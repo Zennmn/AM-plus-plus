@@ -21,7 +21,7 @@ class GlassTabGeometryTest {
         for (index in 0..3) {
             val centre = 448f - 44f - (index + 0.5f) * 100f
             assertEquals(index, geometry.indexAt(centre, false))
-            val thumbLeft = 4f + geometry.thumbOffset(index.toFloat(), false)
+            val thumbLeft = 448f - 4f - geometry.tabWidth + geometry.thumbTranslation(index.toFloat(), false)
             assertEquals(centre, thumbLeft + 50f, 0f)
         }
     }
@@ -29,9 +29,17 @@ class GlassTabGeometryTest {
     @Test fun defaultGeometryPreservesLegacyCellWidthsAndLtrOffsets() {
         val geometry = GlassTabGeometry(408f, 4f, 0f, 4)
         assertEquals(100f, geometry.tabWidth, 0f)
-        assertEquals(0f, geometry.thumbOffset(0f, true), 0f)
-        assertEquals(200f, geometry.thumbOffset(2f, true), 0f)
+        assertEquals(0f, geometry.thumbTranslation(0f, true), 0f)
+        assertEquals(200f, geometry.thumbTranslation(2f, true), 0f)
         assertEquals(2, geometry.indexAt(254f, true))
+    }
+
+    @Test fun rtlThumbWithoutLeadingActionMovesFromTheRightmostCell() {
+        val geometry = GlassTabGeometry(408f, 4f, 0f, 4)
+        for (index in 0..3) {
+            val centre = 408f - 4f - geometry.tabWidth / 2f + geometry.thumbTranslation(index.toFloat(), false)
+            assertEquals(index, geometry.indexAt(centre, false))
+        }
     }
 
     @Test fun narrowOrEmptyPanelsDoNotCreateSelectableCells() {

@@ -9,8 +9,9 @@ data class GlassTabGeometry(val panelWidth: Float, val inset: Float, val leading
         return if (tabWidth <= 0f || logical < 0f || logical >= tabWidth * count) null
         else (logical / tabWidth).toInt().coerceIn(0, count - 1)
     }
-    fun thumbOffset(index: Float, ltr: Boolean): Float =
-        if (ltr) leadingWidth + index * tabWidth else panelWidth - 2 * inset - leadingWidth - (index + 1) * tabWidth
+    /** The thumb's layout origin is the start edge, not the physical left edge. */
+    fun thumbTranslation(index: Float, ltr: Boolean): Float =
+        (leadingWidth + index * tabWidth) * if (ltr) 1f else -1f
     fun draggedIndex(current: Float, deltaX: Float, ltr: Boolean): Float {
         if (!tabWidth.isFinite() || tabWidth <= 0f || !current.isFinite() || !deltaX.isFinite()) return current
         return (current + deltaX / tabWidth * if (ltr) 1f else -1f).coerceIn(0f, (count - 1).toFloat())
