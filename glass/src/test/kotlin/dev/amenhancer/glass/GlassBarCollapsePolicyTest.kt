@@ -25,7 +25,8 @@ class GlassBarCollapsePolicyTest {
         assertEquals(margin, GlassBarCollapsePolicy.miniEndMargin(margin, search + gap, 0f), 0f)
         assertEquals(1f, GlassBarCollapsePolicy.expandedContentAlpha(0f), 0f)
         assertEquals(0f, GlassBarCollapsePolicy.compactContentAlpha(0f), 0f)
-        assertEquals(0f, GlassBarCollapsePolicy.searchAlpha(0f), 0f)
+        assertFalse(GlassBarCollapsePolicy.searchInMotion(0f))
+        assertEquals(1f, GlassBarCollapsePolicy.searchLabelAlpha(0f), 0f)
         assertTrue(GlassBarCollapsePolicy.dragEnabled(0f))
     }
 
@@ -43,7 +44,8 @@ class GlassBarCollapsePolicyTest {
         assertEquals(216f, screen - right - left, 0f)
         assertEquals(0f, GlassBarCollapsePolicy.expandedContentAlpha(1f), 0f)
         assertEquals(1f, GlassBarCollapsePolicy.compactContentAlpha(1f), 0f)
-        assertEquals(1f, GlassBarCollapsePolicy.searchAlpha(1f), 0f)
+        assertTrue(GlassBarCollapsePolicy.searchInMotion(1f))
+        assertEquals(0f, GlassBarCollapsePolicy.searchLabelAlpha(1f), 0f)
         assertFalse(GlassBarCollapsePolicy.dragEnabled(1f))
     }
 
@@ -79,16 +81,35 @@ class GlassBarCollapsePolicyTest {
         assertTrue("the content cross-fade must overlap", overlapping.isNotEmpty())
     }
 
-    @Test fun searchOnlyAcceptsInputOnceItIsTheVisibleAffordance() {
-        // Below the window the in-capsule search tab still owns the action, so the detached
-        // control must stay inert and the two can never compete for one tap.
-        for (step in 0..60) {
+    @Test fun everyTabLabelFadesAfterItsIconStartsReturning() {
+        val policy = GlassBarCollapsePolicy
+        assertEquals(1f, policy.tabLabelAlpha(0f), 0f)
+        assertEquals(0f, policy.tabLabelAlpha(1f), 0f)
+        assertEquals(0.5f, policy.tabLabelAlpha(0.28f), 0.001f)
+        assertTrue("icons can return before labels", policy.expandedContentAlpha(0.55f) > 0f)
+        assertEquals(0f, policy.tabLabelAlpha(0.55f), 0f)
+        assertEquals(1f, policy.expandedContentAlpha(0.28f), 0f)
+        assertTrue(policy.tabLabelAlpha(0.28f) < 1f)
+        var previous = 1f
+        for (step in -5..105) {
             val p = step / 100f
-            if (GlassBarCollapsePolicy.searchAlpha(p) <= 0.5f) {
-                assertFalse(GlassBarCollapsePolicy.searchInteractive(p))
-            }
+            val alpha = policy.tabLabelAlpha(p)
+            assertTrue(alpha in 0f..1f)
+            assertTrue(alpha <= previous)
+            assertEquals("search and the other labels use the same reversible fade",
+                alpha, policy.searchLabelAlpha(p), 0f)
+            previous = alpha
         }
-        assertTrue(GlassBarCollapsePolicy.searchInteractive(1f))
+        assertEquals(1f, policy.tabLabelAlpha(Float.NaN), 0f)
+    }
+
+    @Test fun theMovingSearchTakesOverFromTheFullWidthDragBand() {
+        for (step in -1..105) {
+            val p = step / 100f
+            assertEquals(!GlassBarCollapsePolicy.searchInMotion(p),
+                GlassBarCollapsePolicy.dragEnabled(p, detachedSearch = true))
+            assertEquals(p < 0.5f, GlassBarCollapsePolicy.dragEnabled(p))
+        }
     }
 
     @Test fun exactlyOneFaceOwnsTheRowAtAnyProgress() {
@@ -102,7 +123,7 @@ class GlassBarCollapsePolicyTest {
             assertFalse("the capsule cannot be both live and inert at p=$p", expanded && compact)
             assertTrue(
                 "no face accepts input at p=$p",
-                expanded || compact || GlassBarCollapsePolicy.searchInteractive(p),
+                expanded || compact,
             )
         }
         // A faded tab row must not navigate: this is what stops an invisible cell swallowing a tap.

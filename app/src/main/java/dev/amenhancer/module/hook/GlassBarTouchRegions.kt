@@ -4,7 +4,6 @@ import android.view.MotionEvent
 import android.view.View
 import dev.amenhancer.glass.GlassBarCollapseLayout
 import dev.amenhancer.glass.GlassBarCollapsePolicy
-import dev.amenhancer.glass.GlassPolicy
 
 /** Screen-space chrome regions; native event dispatch and mini controls remain untouched. */
 internal object GlassBarTouchRegions {
@@ -34,21 +33,23 @@ internal object GlassBarTouchRegions {
         glass ?: return false
         if (!glass.isShown || glass.alpha <= 0.001f || glass.width <= 0 || glass.height <= 0) return false
         // The expanded drag node owns the whole strip; compact controls leave the middle free.
-        if (GlassBarCollapsePolicy.dragEnabled(progress)) return contains(glass, event)
+        if (GlassBarCollapsePolicy.dragEnabled(progress, detachedSearch)) return contains(glass, event)
         val location = IntArray(2).also(glass::getLocationOnScreen)
         val x = event.rawX - location[0]
         val y = event.rawY - location[1]
         val rowWidth = glass.width.toFloat()
-        val controls = GlassBarCollapseLayout.controls(rowWidth, GlassPolicy.NAV_HEIGHT_DP * density,
-            density, tabsCount, progress, appearance.collapseReboundScale, appearance.expandReboundScale)
-        fun hits(left: Float, width: Float): Boolean {
+        val controls = GlassBarCollapseLayout.controls(rowWidth, glass.height.toFloat(),
+            density, tabsCount, progress, appearance.collapseReboundScale, appearance.expandReboundScale,
+            detachedSearch = detachedSearch)
+        fun hits(left: Float, top: Float, width: Float, height: Float): Boolean {
             val extraX = (48f * density - width).coerceAtLeast(0f) / 2f
-            val extraY = (48f * density - controls.height).coerceAtLeast(0f) / 2f
+            val extraY = (48f * density - height).coerceAtLeast(0f) / 2f
             return x >= left - extraX && x < left + width + extraX &&
-                y >= controls.top - extraY && y < controls.top + controls.height + extraY
+                y >= top - extraY && y < top + height + extraY
         }
-        if (hits(if (rtl) rowWidth - controls.capsuleWidth else 0f, controls.capsuleWidth)) return true
-        return detachedSearch && GlassBarCollapsePolicy.searchInteractive(progress) &&
-            hits(if (rtl) 0f else rowWidth - controls.searchWidth, controls.searchWidth)
+        if (hits(controls.capsuleLeft(rowWidth, rtl),
+                controls.top, controls.capsuleWidth, controls.height)) return true
+        return controls.searchSeparated && hits(controls.searchLeft(rowWidth, rtl),
+            controls.searchTop, controls.searchWidth, controls.searchHeight)
     }
 }

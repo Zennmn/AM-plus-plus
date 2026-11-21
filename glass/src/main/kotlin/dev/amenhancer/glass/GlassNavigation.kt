@@ -5,14 +5,13 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.Drawable
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.clickable
@@ -34,12 +33,12 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.constrainHeight
-import androidx.compose.ui.unit.constrainWidth
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -51,6 +50,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -58,19 +58,12 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.catalog.components.LiquidBottomTab
 import com.kyant.backdrop.catalog.components.LiquidBottomTabs
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.lens
-import com.kyant.shapes.Capsule
-import dev.amenhancer.backdrop.VibrantBlur
 import dev.amenhancer.backdrop.traceBackdrop
-import dev.amenhancer.glass.BottomBarGlass.refract
-import dev.amenhancer.glass.BottomBarGlass.rim
 import kotlin.math.roundToInt
 
 data class GlassTab(
@@ -129,13 +122,10 @@ fun GlassNavigation(
     }
     // Only the last tab may detach: the collapsed row keeps the expanded order, so pulling a search
     // tab out of the middle would reorder the visible destinations.
+    val bottomBarMaterial = style == GlassNavigationStyle.Stacked
     val searchTab = tabs.lastOrNull()?.takeIf {
-        collapseProgress != null && it.isSearch && tabs.size > 2
+        collapseProgress != null && bottomBarMaterial && it.isSearch && tabs.size > 2
     }
-    // The capsule keeps **every** tab, search included: dropping it would narrow the *expanded* bar,
-    // where the tab is the way to reach search. Collapsed, the row has faded out anyway, so the
-    // detach is the search square fading in at the row's end.
-    val inCapsule = tabs
     val progress: () -> Float = collapseProgress ?: { 0f }
     val liveProgress = rememberUpdatedState(progress)
     val expandedInteractive by remember {
@@ -145,6 +135,9 @@ fun GlassNavigation(
     val sampledForeground = contrast?.foreground
     val labelColor = sampledForeground ?: foreground
     val neutralCompactGlyph = searchTab?.id == selectedId
+    val labelFade = if (collapseProgress != null && bottomBarMaterial) remember {
+        Modifier.graphicsLayer { alpha = GlassBarCollapsePolicy.tabLabelAlpha(liveProgress.value()) }
+    } else Modifier
     // The visible and refraction rows share only the latest layout for each current tab.
     // Keep BasicText in the visible row so its semantics and font invalidation stay native.
     val labelLayouts = if (collapseProgress != null) remember(
@@ -154,30 +147,35 @@ fun GlassNavigation(
     // A menu replacement must discard gestures whose indices refer to the old menu.
     key(tabs.map { it.id }, rejectedSelection) {
         val selection = remember { { confirmedIndex.value } }
-        // The bar occupies only the top `panelHeight` of the host island, so the detached control
-        // needs this row box to share the capsule's bottom edge instead of the island's.
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart)) {
-                val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean) -> Unit = { refraction ->
-                    inCapsule.forEach { tab ->
+                val tabContent: @Composable RowScope.(Boolean, Boolean) -> Unit = { refraction, searchSeparated ->
+                    tabs.forEach { tab ->
+                        if (searchSeparated && tab.id == searchTab?.id) {
+                            // Retain the weighted slot while the glass/icon move independently.
+                            // Removing this child makes the 4-tab row jump back to 5 slots at p=0.
+                            LiquidBottomTab(onClick = null) { Box(Modifier.size(1.dp)) }
+                            return@forEach
+                        }
+                        val exposed = !refraction && expandedInteractive
                         LiquidBottomTab(
                             shape = GlassCollapseShapes.capsule(collapseProgress != null),
-                            onClick = { if (expandedInteractive) request(tab) },
-                            modifier = Modifier.semantics {
+                            onClick = if (exposed && tab.enabled) { { request(tab) } } else null,
+                            modifier = if (!exposed) Modifier.clearAndSetSemantics {} else Modifier.semantics {
                                 selected = tab.id == selectedId
                                 contentDescription = tab.title
+                                if (!tab.enabled) disabled()
                             },
                         ) {
-                            if (style == GlassNavigationStyle.Stacked || tab.icon != null) {
-                                // The moving lens supplies the accent over the adaptive row.
+                            if (bottomBarMaterial || tab.icon != null) {
                                 NavigationIcon(tab.icon, if (refraction) null else sampledForeground)
                             }
                             if (style == GlassNavigationStyle.Stacked || tab.icon == null) {
                                 val textStyle = TextStyle(color = labelColor,
                                     fontSize = if (style == GlassNavigationStyle.Stacked) 11.sp else 14.sp)
-                                if (labelLayouts == null) BasicText(tab.title, style = textStyle,
+                                if (labelLayouts == null) BasicText(tab.title, modifier = labelFade, style = textStyle,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                else NavigationLabel(tab.id, tab.title, textStyle, labelLayouts, refraction)
+                                else NavigationLabel(tab.id, tab.title, textStyle, labelLayouts, refraction, labelFade)
                             }
                         }
                     }
@@ -186,12 +184,12 @@ fun GlassNavigation(
                     selectedTabIndex = selection,
                     // The drag path navigates too, so it takes the same gate as the tap path.
                     onTabSelected = { i ->
-                        if (expandedInteractive) inCapsule.getOrNull(i)?.let { if (it.id != confirmedId.value) request(it) }
+                        if (expandedInteractive) tabs.getOrNull(i)?.let { if (it.id != confirmedId.value) request(it) }
                     },
-                    onSelectedTabClick = { i -> if (expandedInteractive) inCapsule.getOrNull(i)?.let(::request) },
-                    isTabEnabled = { i -> inCapsule.getOrNull(i)?.enabled == true },
+                    onSelectedTabClick = { i -> if (expandedInteractive) tabs.getOrNull(i)?.let(::request) },
+                    isTabEnabled = { i -> tabs.getOrNull(i)?.enabled == true },
                     backdrop = backdrop,
-                    tabsCount = inCapsule.size,
+                    tabsCount = tabs.size,
                     accentOverride = accent,
                     panelHeight = panelHeight,
                     panelBlur = panelBlur,
@@ -213,31 +211,13 @@ fun GlassNavigation(
                     expandReboundScale = expandReboundScale,
                     onSampleMaterial = contrast?.sampleMaterial,
                     sampleCompactForeground = neutralCompactGlyph,
-                    refractionContent = if (labelLayouts != null) { { tabContent(true) } } else null,
-                    bottomBarMaterial = style == GlassNavigationStyle.Stacked,
-                ) {
-                    tabContent(false)
-                }
-                if (searchTab != null) {
-                    DetachedSearchControl(
-                        tab = searchTab,
-                        selectedId = selectedId,
-                        accent = accent,
-                        backdrop = backdrop,
-                        panelBlur = panelBlur,
-                        // The row's own height is the control's expanded cell and the box it
-                        // bottom-anchors inside, so it comes from the same value the capsule uses.
-                        rowHeight = panelHeight,
-                        // The cell width needs the same three inputs the capsule's geometry does,
-                        // so the control's expanded footprint matches the tab it stands for.
-                        tabsCount = inCapsule.size,
-                        leadingWidth = if (onDrawer == null) 0.dp else panelHeight - 8.dp,
-                        collapseProgress = progress,
-                        onSelect = { request(searchTab) },
-                        collapseReboundScale = collapseReboundScale,
-                        expandReboundScale = expandReboundScale,
-                        adaptiveForeground = adaptiveForeground,
-                    )
+                    refractionContent = if (labelLayouts != null) { { separated -> tabContent.invoke(this, true, separated) } } else null,
+                    bottomBarMaterial = bottomBarMaterial,
+                    detachedSearchContent = searchTab?.let { tab -> { labelAlpha ->
+                        MovingSearchFace(tab, selectedId == tab.id, labelColor, accent, labelAlpha) { request(tab) }
+                    } },
+                ) { separated ->
+                    tabContent.invoke(this, false, separated)
                 }
             }
         }
@@ -252,12 +232,13 @@ private fun NavigationLabel(
     textStyle: TextStyle,
     layouts: MutableMap<Int, Pair<Constraints, TextLayoutResult>>,
     refraction: Boolean,
+    modifier: Modifier = Modifier,
 ) {
     if (!refraction) {
         val measured = remember(title, textStyle) { arrayOfNulls<TextLayoutResult>(1) }
         BasicText(title, style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis,
             onTextLayout = { measured[0] = it },
-            modifier = Modifier.layout { measurable, constraints ->
+            modifier = modifier.layout { measurable, constraints ->
                 val child = measurable.measure(constraints)
                 measured[0]?.let { layouts[id] = constraints to it }
                 layout(child.width, child.height, mapOf(
@@ -270,6 +251,7 @@ private fun NavigationLabel(
     val fontResolver = LocalFontFamilyResolver.current
     var sharedLayout by remember { mutableStateOf<TextLayoutResult?>(null, referentialEqualityPolicy()) }
     Layout(
+        modifier = modifier,
         content = {
             // A reused label still needs a real placed drawing node in the recorded source.
             // Skipping the Box's inner coordinator also skipped its drawWithContent path.
@@ -305,127 +287,63 @@ private fun NavigationLabel(
     }
 }
 
-/**
- * The search destination, drawn as its own capsule at the row's end edge once the main capsule
- * withdraws. It is the control the expanded bar already offers as the last tab, so both states
- * select the same destination, and it uses the same glass recipe as the main panel.
- */
 @Composable
-private fun BoxScope.DetachedSearchControl(
+private fun MovingSearchFace(
     tab: GlassTab,
-    selectedId: Int,
+    selected: Boolean,
+    foreground: Color,
     accent: Color,
-    backdrop: Backdrop,
-    panelBlur: Dp,
-    rowHeight: Dp,
-    tabsCount: Int,
-    leadingWidth: Dp,
-    collapseProgress: () -> Float,
+    labelAlpha: () -> Float,
     onSelect: () -> Unit,
-    /** User-set rebound amplitudes, shared with the capsule. See [GlassNavigation]. */
-    collapseReboundScale: Float = 1f,
-    expandReboundScale: Float = 1f,
-    adaptiveForeground: Boolean = true,
 ) {
-    val density = LocalDensity.current
-    val liveProgress = rememberUpdatedState(collapseProgress)
-    val searchAlpha = remember {
-        derivedStateOf { GlassBarCollapsePolicy.searchAlpha(liveProgress.value()) }
-    }
-    val interactive by remember {
-        derivedStateOf { GlassBarCollapsePolicy.searchInteractive(liveProgress.value()) }
-    }
-    val reserveLayer by remember {
-        derivedStateOf {
-            val progress = liveProgress.value()
-            progress != 0f && progress != 1f
+    val resources = LocalContext.current.resources
+    val icon = remember(tab.icon, selected, accent) {
+        val source = tab.icon
+        if (!selected) source
+        else {
+            val copy = source?.constantState?.newDrawable(resources)?.mutate()
+            copy?.setTint(accent.toArgb())
+            copy ?: source
         }
     }
-    val radiusPx = with(density) { panelBlur.toPx() }
-    val material = remember(radiusPx) { VibrantBlur(radiusPx) }
-    val isLight = !isSystemInDarkTheme()
-    val shape = GlassCollapseShapes.capsule(true)
-    val selected = tab.id == selectedId
-    val contrast = rememberGlassTextContrast(enabled = adaptiveForeground && !selected && tab.icon != null)
-    BoxWithConstraints(
-        Modifier.align(Alignment.BottomEnd).fillMaxWidth().height(rowHeight),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
-        val rowWidthPx = with(density) { maxWidth.toPx() }
-        val rowHeightPx = with(density) { rowHeight.toPx() }
-        val leadingPx = with(density) { leadingWidth.toPx() }
-        val expandedCell = GlassTabGeometry(rowWidthPx, 4f * density.density, leadingPx, tabsCount).tabWidth
-        val minLayerSize = if (reserveLayer) IntSize(
-            (maxOf(expandedCell, GlassBarCollapsePolicy.CONTROL_DP * density.density) +
-                GlassBarCollapsePolicy.GAP_DP * density.density).roundToInt(),
-            rowHeightPx.roundToInt(),
-        ) else IntSize.Zero
-        val materialModifier = remember(backdrop, material, isLight, minLayerSize, contrast) {
-            Modifier.drawBackdrop(
-                backdrop = backdrop,
-                minLayerSize = material.paddedSize(minLayerSize),
-                clipCompositingStrategy = CompositingStrategy.Auto,
-                shape = { shape },
-                effects = {
-                    material.applyTo(this)
-                    refract()
-                },
-                highlight = null,
-                onDrawSurface = { drawRect(BottomBarGlass.surface(isLight)) },
-                onSampleMaterial = contrast?.sampleMaterial,
-            ).rim(shape, isLight)
-        }
-        val controls = remember(rowWidthPx, rowHeightPx, density, tabsCount, leadingPx,
-            collapseReboundScale, expandReboundScale) {
-            derivedStateOf {
-                GlassBarCollapseLayout.controls(
-                    rowWidthPx = rowWidthPx,
-                    rowHeightPx = rowHeightPx,
-                    density = density.density,
-                    tabsCount = tabsCount,
-                    progress = liveProgress.value(),
-                    collapseReboundScale = collapseReboundScale,
-                    expandReboundScale = expandReboundScale,
-                    leadingWidthPx = leadingPx,
-                )
+    Layout(
+        modifier = Modifier.fillMaxSize()
+            .clip(GlassCollapseShapes.capsule(true))
+            .clickable(enabled = tab.enabled, role = Role.Tab, onClick = onSelect)
+            .semantics { contentDescription = tab.title; this.selected = selected }
+            .drawBehind {
+                val shadeAlpha = if (selected) labelAlpha() * 0.1f else 0f
+                val inset = 4.dp.toPx()
+                if (shadeAlpha > 0f && size.minDimension > 2f * inset) {
+                    // The moving face already occupies the tab's full weighted width. Its initial
+                    // selection must match the original thumb, which only has a vertical inset.
+                    val inner = Size(size.width, size.height - 2f * inset)
+                    drawRoundRect(foreground.copy(alpha = shadeAlpha), Offset(0f, inset), inner,
+                        CornerRadius(inner.minDimension / 2f))
+                }
             }
-        }
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                // The native hit test uses this same geometry. Read the spring in measurement,
-                // keeping the drawable/icon composition and its material stable between frames.
-                .layout { measurable, constraints ->
-                    if (searchAlpha.value <= 0.001f) {
-                        layout(0, 0) {}
-                    } else {
-                        val bounds = controls.value
-                        val width = constraints.constrainWidth(bounds.searchWidth.roundToInt())
-                        val height = constraints.constrainHeight(bounds.height.roundToInt())
-                        val child = measurable.measure(Constraints.fixed(width, height))
-                        layout(width, height) { child.placeRelative(0, 0) }
-                    }
-                }
-                .graphicsLayer {
-                    alpha = searchAlpha.value
-                    translationY = if (alpha > 0.001f) controls.value.top else 0f
-                }
-                .then(materialModifier)
-                // Clipped to the capsule the glass draws: the layout node is square, so an
-                // unclipped indication would show a square behind a round button.
-                .clip(GlassCollapseShapes.capsule(true))
-                // Interactive only once it is on screen; below that the expanded tab strip holds
-                // the same destination.
-                .then(
-                    if (interactive) {
-                        Modifier
-                            .clickable(role = Role.Button, onClick = onSelect)
-                            .semantics { contentDescription = tab.title; this.selected = selected }
-                    } else Modifier.clearAndSetSemantics {}
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            NavigationIcon(tab.icon, if (selected) accent else contrast?.foreground)
+            .padding(horizontal = 4.dp),
+        content = {
+            NavigationIcon(icon, if (selected) accent else foreground)
+            BasicText(tab.title,
+                Modifier.clearAndSetSemantics {}.graphicsLayer { alpha = labelAlpha() },
+                TextStyle(color = if (selected) accent else foreground, fontSize = 11.sp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        },
+    ) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val glyph = measurables[0].measure(loose)
+        val reveal = labelAlpha()
+        val label = if (reveal > 0f) measurables[1].measure(loose) else null
+        val gap = 2.dp.roundToPx()
+        val glyphY = ((constraints.maxHeight - glyph.height - (label?.let { it.height + gap } ?: 0) * reveal) / 2f)
+            .roundToInt().coerceAtLeast(0)
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            glyph.placeRelative((constraints.maxWidth - glyph.width) / 2, glyphY)
+            label?.let {
+                it.placeRelative((constraints.maxWidth - it.width) / 2, glyphY + glyph.height + gap)
+            }
         }
     }
 }
@@ -433,7 +351,8 @@ private fun BoxScope.DetachedSearchControl(
 /**
  * The withdrawn capsule's face: the selected tab's glyph, so the user can still tell where they
  * are. Only when the selected tab is the detached search does it fall back to the first tab's glyph
- * and use the normal foreground.
+ * and drop the accent. The glyph is **copied** before it is tinted, since a `Drawable`'s
+ * tint belongs to the drawable and would repaint the expanded tab row.
  */
 @Composable
 private fun CompactSelectionGlyph(
@@ -463,7 +382,6 @@ private fun NavigationIcon(source: Drawable?, tint: Color?) {
             setTint(tint.toArgb())
         }
     }
-    // An icon without constant state can still be colored without mutating the host drawable.
     val tintLayer = remember(source, tint, tinted) {
         if (tinted == null && source != null && tint != null) Paint().apply {
             colorFilter = PorterDuffColorFilter(tint.toArgb(), PorterDuff.Mode.SRC_IN)
