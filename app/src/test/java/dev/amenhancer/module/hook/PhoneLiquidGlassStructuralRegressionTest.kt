@@ -444,9 +444,9 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(session.contains("GlassBarTouchRegions.mini(event, barCollapse.progress, miniRoot, miniContent, miniGlass)"))
         // The dip must not become a second writer on the mini's vertical position.
         assertTrue(!session.contains("miniRoot?.translationY ="))
-        // The moving face owns search's selection, and no droplet may survive hidden tabs.
+        // Moving faces own selection during absorption; the old droplet cannot cover their glyphs.
         assertTrue(tabs.contains("current.expandedAlpha > 0.001f"))
-        assertTrue(tabs.contains("if (gates.expandedVisible && (!gates.searchSeparated || selectedTabIndex() != tabsCount - 1))"))
+        assertTrue(tabs.contains("if (gates.expandedVisible && !movingTabs && (!gates.searchSeparated || selectedTabIndex() != tabsCount - 1))"))
     }
 
     @Test
@@ -473,7 +473,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // The collapsed search button IS the selection when search is the active tab, so it has
         // to be tinted exactly like the capsule's compact face. Leaving it uncoloured made the
         // collapsed row look like nothing was selected while the expanded row had clearly shown red.
-        assertTrue(navigation.contains("NavigationIcon(tab.icon, if (selected) accent else contrast?.foreground)"))
+        assertTrue(navigation.contains("NavigationIcon(icon, if (selected) accent else foreground)"))
     }
 
     @Test

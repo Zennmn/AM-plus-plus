@@ -37,8 +37,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -58,6 +65,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
@@ -126,6 +135,7 @@ fun GlassNavigation(
     val searchTab = tabs.lastOrNull()?.takeIf {
         collapseProgress != null && bottomBarMaterial && it.isSearch && tabs.size > 2
     }
+    val absorbingTabs = searchTab != null
     val progress: () -> Float = collapseProgress ?: { 0f }
     val liveProgress = rememberUpdatedState(progress)
     val expandedInteractive by remember {
@@ -157,7 +167,7 @@ fun GlassNavigation(
                             LiquidBottomTab(onClick = null) { Box(Modifier.size(1.dp)) }
                             return@forEach
                         }
-                        val exposed = !refraction && expandedInteractive
+                        val exposed = !refraction && expandedInteractive && !(absorbingTabs && searchSeparated)
                         LiquidBottomTab(
                             shape = GlassCollapseShapes.capsule(collapseProgress != null),
                             onClick = if (exposed && tab.enabled) { { request(tab) } } else null,
@@ -205,7 +215,11 @@ fun GlassNavigation(
                     optimizeCollapseRendering = collapseProgress != null,
                     // Always present: the withdrawn capsule is the only way back, so it needs a
                     // face and a tap target whether or not search could be detached.
-                    compactContent = { CompactSelectionGlyph(tabs, selectedId, searchTab, accent, labelColor) },
+                    compactContent = {
+                        // The moving active face already survives at the compact centre. Keep
+                        // this existing slot as an input target without painting a second glyph.
+                        if (!absorbingTabs) CompactSelectionGlyph(tabs, selectedId, searchTab, accent, labelColor)
+                    },
                     onExpandRequest = onExpandRequest,
                     collapseReboundScale = collapseReboundScale,
                     expandReboundScale = expandReboundScale,
@@ -216,11 +230,130 @@ fun GlassNavigation(
                     detachedSearchContent = searchTab?.let { tab -> { labelAlpha ->
                         MovingSearchFace(tab, selectedId == tab.id, labelColor, accent, labelAlpha) { request(tab) }
                     } },
+                    collapsingTabs = if (absorbingTabs) { { controls ->
+                        AbsorbingNavigationTabs(tabs, selectedId, foreground, accent, controls,
+                            progress = { liveProgress.value() }, interactive = expandedInteractive,
+                            onSelect = ::request)
+                    } } else null,
                 ) { separated ->
                     tabContent.invoke(this, false, separated)
                 }
             }
         }
+    }
+}
+
+/** Ordinary faces keep their own trajectories and are revealed/covered by the moving active face. */
+@Composable
+private fun AbsorbingNavigationTabs(
+    tabs: List<GlassTab>,
+    selectedId: Int,
+    foreground: Color,
+    accent: Color,
+    controls: () -> GlassBarControls,
+    progress: () -> Float,
+    interactive: Boolean,
+    onSelect: (GlassTab) -> Unit,
+) {
+    val faces = remember(tabs) { tabs.dropLast(1) }
+    // When search owns selection, retain the same unaccented first destination as the compact bar.
+    val active = faces.indexOfFirst { it.id == selectedId }.coerceAtLeast(0)
+    val labelAlpha = remember(progress) { { GlassBarCollapsePolicy.tabLabelAlpha(progress()) } }
+    Layout(
+        modifier = Modifier.fillMaxSize(),
+        content = {
+            faces.forEachIndexed { index, tab ->
+                key(tab.id) {
+                    MovingSearchFace(tab, selectedId == tab.id, foreground, accent, labelAlpha,
+                        modifier = Modifier.tabOcclusion(index, active, tabs.size, controls, progress),
+                        interactive = interactive, horizontalPadding = 0.dp, onSelect = { onSelect(tab) })
+                }
+            }
+        },
+    ) { measurables, constraints ->
+        val frame = controls()
+        val cell = GlassTabGeometry(constraints.maxWidth.toFloat(), 4.dp.toPx(), 0f, tabs.size).tabWidth
+        val faceWidth = minOf(cell, frame.capsuleWidth).roundToInt().coerceAtLeast(1)
+        val faceHeight = frame.height.roundToInt().coerceAtLeast(1)
+        val placeables = measurables.map { it.measure(Constraints.fixed(faceWidth, faceHeight)) }
+        val motion = GlassTabAbsorption.motions(frame, density, tabs.size, active, progress())
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeables.forEachIndexed { index, face ->
+                val item = motion[index]
+                face.placeRelative((item.centerX - face.width / 2f).roundToInt(),
+                    frame.top.roundToInt(), zIndex = if (index == active) 1f else 0f)
+            }
+        }
+    }
+}
+
+/** Apply coverage to drawing and hit testing without moving, scaling or fading the ordinary face. */
+private fun Modifier.tabOcclusion(
+    index: Int,
+    active: Int,
+    tabsCount: Int,
+    controls: () -> GlassBarControls,
+    progress: () -> Float,
+): Modifier = graphicsLayer {
+    if (size.width > 0f && size.height > 0f) {
+        val frame = controls()
+        val motion = GlassTabAbsorption.motions(frame, density, tabsCount, active, progress())
+        shape = TabOcclusionShape(
+            sourceLeft = (motion[index].centerX - size.width / 2f).roundToInt().toFloat(),
+            activeLeft = (motion[active].centerX - size.width / 2f).roundToInt().toFloat(),
+            capsuleWidth = frame.capsuleWidth,
+            capsuleHeight = frame.height,
+            capsuleTop = frame.top - frame.top.roundToInt(),
+            side = index.compareTo(active),
+        )
+        clip = true
+    } else {
+        shape = RectangleShape
+        clip = false
+    }
+}
+
+/** The active pill's curved leading edge also covers its swept trail; expansion unwinds the trail. */
+private class TabOcclusionShape(
+    val sourceLeft: Float,
+    val activeLeft: Float,
+    val capsuleWidth: Float,
+    val capsuleHeight: Float,
+    val capsuleTop: Float,
+    val side: Int,
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        fun localLeft(left: Float, right: Float): Float =
+            if (rtl) sourceLeft + size.width - right else left - sourceLeft
+        val bodyLeft = localLeft(0f, capsuleWidth)
+        val bodyRadius = CornerRadius(minOf(capsuleWidth, capsuleHeight) / 2f)
+        val body = Path().apply {
+            addRoundRect(RoundRect(bodyLeft, capsuleTop, bodyLeft + capsuleWidth,
+                capsuleTop + capsuleHeight, topLeftCornerRadius = bodyRadius,
+                topRightCornerRadius = bodyRadius, bottomRightCornerRadius = bodyRadius,
+                bottomLeftCornerRadius = bodyRadius))
+        }
+        val face = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
+        val visible = Path.combine(PathOperation.Intersect, face, body)
+        if (side == 0) return Outline.Generic(visible)
+
+        // Left neighbours are covered from their right; right neighbours are covered from
+        // their left as the glass's own contraction brings their cells back. Their centres
+        // never interpolate towards active, and no ordinary icon acquires a fade or scale.
+        val left = if (side < 0) activeLeft else minOf(0f, activeLeft)
+        val right = if (side < 0) maxOf(capsuleWidth, activeLeft + size.width) else activeLeft + size.width
+        val coverLeft = localLeft(left, right)
+        val roundedLeft = (side < 0) != rtl
+        val radius = CornerRadius(size.minDimension / 2f)
+        val cover = Path().apply {
+            addRoundRect(RoundRect(coverLeft, 0f, coverLeft + right - left, size.height,
+                topLeftCornerRadius = if (roundedLeft) radius else CornerRadius.Zero,
+                topRightCornerRadius = if (roundedLeft) CornerRadius.Zero else radius,
+                bottomRightCornerRadius = if (roundedLeft) CornerRadius.Zero else radius,
+                bottomLeftCornerRadius = if (roundedLeft) radius else CornerRadius.Zero))
+        }
+        return Outline.Generic(Path.combine(PathOperation.Difference, visible, cover))
     }
 }
 
@@ -294,6 +427,9 @@ private fun MovingSearchFace(
     foreground: Color,
     accent: Color,
     labelAlpha: () -> Float,
+    modifier: Modifier = Modifier,
+    interactive: Boolean = true,
+    horizontalPadding: Dp = 4.dp,
     onSelect: () -> Unit,
 ) {
     val resources = LocalContext.current.resources
@@ -307,10 +443,12 @@ private fun MovingSearchFace(
         }
     }
     Layout(
-        modifier = Modifier.fillMaxSize()
+        modifier = modifier.fillMaxSize()
             .clip(GlassCollapseShapes.capsule(true))
-            .clickable(enabled = tab.enabled, role = Role.Tab, onClick = onSelect)
-            .semantics { contentDescription = tab.title; this.selected = selected }
+            .then(if (interactive) Modifier
+                .clickable(enabled = tab.enabled, role = Role.Tab, onClick = onSelect)
+                .semantics { contentDescription = tab.title; this.selected = selected }
+            else Modifier.clearAndSetSemantics {})
             .drawBehind {
                 val shadeAlpha = if (selected) labelAlpha() * 0.1f else 0f
                 val inset = 4.dp.toPx()
@@ -322,7 +460,7 @@ private fun MovingSearchFace(
                         CornerRadius(inner.minDimension / 2f))
                 }
             }
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = horizontalPadding),
         content = {
             NavigationIcon(icon, if (selected) accent else foreground)
             BasicText(tab.title,
