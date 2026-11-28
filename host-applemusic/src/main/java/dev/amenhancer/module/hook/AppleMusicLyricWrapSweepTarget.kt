@@ -6,6 +6,7 @@ import android.animation.ValueAnimator
 import android.util.SparseArray
 import android.view.View
 import android.view.ViewGroup
+import androidx.core.view.OneShotPreDrawListener
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 import java.lang.ref.WeakReference
@@ -36,6 +37,7 @@ internal class AppleMusicLyricWrapSweepTarget(
         fun prepare(contract: LyricWrapSweepContract): LyricWrapSweepGeometry? {
             geometry?.takeIf { it.valid(contract) }?.let { return it }
             val view = flex.get() ?: return null
+            if (view.isLayoutRequested) return null
             val values = bindings.map { it.get() ?: return null }
             if (!matchesContent(contract)) return null
             return LyricWrapSweepGeometry.create(contract, values, view, bottom, rtl).also { geometry = it }
@@ -57,6 +59,7 @@ internal class AppleMusicLyricWrapSweepTarget(
         var colors: IntArray? = null
         var feather = 0f
         var ownsMasks = false
+        var awaitingFinalFrame = false
     }
 
     private class StaticFrame(val recipe: Recipe, val colors: IntArray, val prefixColors: IntArray)
@@ -65,6 +68,7 @@ internal class AppleMusicLyricWrapSweepTarget(
     }
     private class Handoff(val recipe: Recipe, val geometry: LyricWrapSweepGeometry, var positions: FloatArray)
     private class HandoffWrite(val handoff: Handoff, val positions: FloatArray)
+    private class EntrancePaint(val palette: IntArray, val litIndex: Int)
 
     private val sweeps = WeakIdentityMap<ValueAnimator, Sweep>()
     private val rushes = WeakIdentityMap<ValueAnimator, Sweep>()
@@ -73,6 +77,8 @@ internal class AppleMusicLyricWrapSweepTarget(
     private val maskOwners = WeakIdentityMap<Any, MaskOwner>()
     private val handoffs = WeakIdentityMap<Any, Handoff>()
     private val boundPositions = WeakIdentityMap<Any, Int>()
+    private val entrance = ThreadLocal<Method>()
+    private val entrancePaint = ThreadLocal<EntrancePaint>()
     private var registration: HookRegistrationScope? = null
     private var lastFailure: String? = null
 
@@ -88,6 +94,18 @@ internal class AppleMusicLyricWrapSweepTarget(
             fun hook(method: Method, callback: ModernMethodHook) {
                 check(ModernXposedRuntime.hookMethod(method, callback, scope))
             }
+            listOfNotNull(contract.foregroundEnter, contract.backgroundEnter).forEach { method ->
+                hook(method, object : ModernMethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        param.extras[PREVIOUS_ENTRANCE] = entrance.get()
+                        entrance.set(method)
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        entrance.set(param.extras.remove(PREVIOUS_ENTRANCE) as? Method)
+                    }
+                })
+            }
             hook(contract.build, object : ModernMethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (param.throwable != null) return
@@ -97,6 +115,10 @@ internal class AppleMusicLyricWrapSweepTarget(
             hook(contract.maskUpdate, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val mask = param.thisObject ?: return
+                    if (contract.maskColors != null && entrancePaint.get() != null) {
+                        guarded { preserveEntranceBrightness(contract, param, mask) }
+                        if (param.extras.containsKey(HELD_ENTRANCE_PAINT)) return
+                    }
                     val handoff = handoffs[mask] ?: return
                     guarded {
                         if (!handoff.geometry.valid(contract)) {
@@ -152,6 +174,7 @@ internal class AppleMusicLyricWrapSweepTarget(
                             sweep.ownsMasks = true
                             param.result = null
                         }
+                        if (fraction >= 1f) finishAfterLayout(contract, animator, sweep, colors, feather)
                     }
                 }
             })
@@ -189,15 +212,14 @@ internal class AppleMusicLyricWrapSweepTarget(
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     guarded {
                         val holder = param.args.firstOrNull() ?: return@guarded
+                        val adapter = param.thisObject
                         val binding = contract.holderBinding.get(holder) ?: return@guarded
                         val root = contract.bindingRoot.get(binding) as? View ?: return@guarded
                         val models = contract.wordMaps.flatMap { (it.get(holder) as? Map<*, *>)?.values.orEmpty() }
                         retire { it.recipe.belongsTo(root) && models.none { model -> model === it.recipe.word.get() } }
                         forgetFrames { it.recipe.belongsTo(root) && models.none { model -> model === it.recipe.word.get() } }
                         forgetHandoffs { it.belongsTo(root) && models.none { model -> model === it.word.get() } }
-                        sweeps.keys().forEach { animator ->
-                            sweeps[animator]?.takeIf { it.recipe.belongsTo(root) }?.recipe?.geometry = null
-                        }
+                        handOffActiveSweeps(contract, adapter, holder, root)
                     }
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -214,11 +236,25 @@ internal class AppleMusicLyricWrapSweepTarget(
             })
             hook(contract.staticMask, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    guarded { releaseInactiveHandoff(contract, param) }
+                    guarded {
+                        val entry = entrance.get()
+                        if (entry != null) {
+                            val rtl = param.args[5] as Boolean
+                            val palette = contract.sweepPalette(requireNotNull(param.thisObject), entry == contract.backgroundEnter, rtl)
+                            param.extras[PREVIOUS_ENTRANCE_PAINT] = entrancePaint.get()
+                            entrancePaint.set(EntrancePaint(palette, if (rtl) 2 else 0))
+                        }
+                        releaseInactiveHandoff(contract, param)
+                    }
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (param.throwable != null) return
-                    guarded { restoreStatic(contract, param) }
+                    try {
+                        if (param.throwable == null) guarded { restoreStatic(contract, param) }
+                    } finally {
+                        if (param.extras.containsKey(PREVIOUS_ENTRANCE_PAINT)) {
+                            entrancePaint.set(param.extras.remove(PREVIOUS_ENTRANCE_PAINT) as? EntrancePaint)
+                        }
+                    }
                 }
             })
             // Old callbacks must not write newly bound row masks or a replacement TTML document.
@@ -329,6 +365,26 @@ internal class AppleMusicLyricWrapSweepTarget(
         }
     }
 
+    private fun preserveEntranceBrightness(contract: LyricWrapSweepContract, param: ModernMethodHook.MethodHookParam,
+        mask: Any) {
+        val paint = entrancePaint.get() ?: return
+        if (contract.maskColors?.get(mask) !== paint.palette) return
+        val colors = param.args[0] as? IntArray ?: return
+        if (colors.size != 4 || colors[0] != colors[1] || colors[2] != colors[3]) return
+        val lit = paint.litIndex
+        val unlit = lit xor 2
+        val visible = paint.palette[lit]
+        if ((colors[lit] ushr 24) >= (visible ushr 24)) return
+        if (colors[lit] == colors[unlit]) {
+            // A uniform entry fill would replace both the sung color and its boundary.
+            param.extras[HELD_ENTRANCE_PAINT] = true
+            param.result = null
+        } else if (colors[unlit] == paint.palette[unlit]) {
+            // Preserve the sung color while letting this write use the native gradient geometry.
+            param.args[0] = paint.palette
+        }
+    }
+
     private fun installSweep(contract: LyricWrapSweepContract, param: ModernMethodHook.MethodHookParam) {
         val adapter = param.thisObject ?: return
         val word = param.args[2] ?: return
@@ -338,6 +394,10 @@ internal class AppleMusicLyricWrapSweepTarget(
         val sourceMask = sourceMasks.lastOrNull() ?: return
         val bottom = bankFor(contract, flex, sourceMask) ?: return
         staticFrames[flex]?.remove(bottom)
+        if (layoutObservers[flex] != null) {
+            // A newer native word on this bank takes precedence, even if it fits on one row.
+            retire { it.awaitingFinalFrame && it.recipe.flex.get() === flex && it.recipe.bottom == bottom }
+        }
         val rtl = param.args[6] as? Boolean ?: return
         if (!LyricWrapSweepGeometry.spansRows(contract, bindings, flex, bottom)) return
         val browser = contract.browser(adapter) ?: return
@@ -364,7 +424,10 @@ internal class AppleMusicLyricWrapSweepTarget(
         observeLayout(contract, flex)
         val animatorRef = WeakReference(animator)
         animator.addListener(object : AnimatorListenerAdapter() {
-            override fun onAnimationEnd(animation: Animator) { animatorRef.get()?.let(sweeps::remove) }
+            override fun onAnimationEnd(animation: Animator) {
+                if (!sweep.awaitingFinalFrame || sweep.recipe.flex.get()?.isAttachedToWindow != true)
+                    animatorRef.get()?.let(sweeps::remove)
+            }
             override fun onAnimationCancel(animation: Animator) { sweep.retired = true }
         })
         // Keep native scheduling; suppress a rush only while the last rendered geometry is still owned.
@@ -445,12 +508,31 @@ internal class AppleMusicLyricWrapSweepTarget(
             if (previous == null || previous.flex.get() !== flex || previous.bottom != recipe.bottom)
                 maskOwners[mask] = MaskOwner(flex, recipe.bottom)
         }
-        if (!geometry.render(contract, progress, colors, feather)) return false
+        if (!geometry.render(contract, masks, progress, colors, feather)) return false
         if (progress >= 1f) rememberHandoffs(contract, recipe, geometry, masks, colors) { index ->
             val end = geometry.plan.fragments[index].end
             floatArrayOf(0f, end, end, 1f)
         }
         return true
+    }
+
+    private fun finishAfterLayout(contract: LyricWrapSweepContract, animator: ValueAnimator, sweep: Sweep,
+        colors: IntArray, feather: Float) {
+        val flex = sweep.recipe.flex.get() ?: return
+        if (sweep.awaitingFinalFrame || !flex.isAttachedToWindow || !flex.isLayoutRequested) return
+        sweep.awaitingFinalFrame = true
+        // The native animator can end before new mask geometry becomes drawable.
+        OneShotPreDrawListener.add(flex) {
+            sweep.awaitingFinalFrame = false
+            guarded {
+                if (!sweep.retired && sweeps[animator] === sweep &&
+                    (!sweep.ownsMasks || sweep.recipe.geometry?.valid(contract) != true)) {
+                    sweep.ownsMasks = renderGeometry(contract, sweep.recipe, 1f, colors, feather)
+                    if (sweep.ownsMasks) sweep.lastProgress = 1f
+                }
+            }
+            if (!animator.isStarted) sweeps.remove(animator)
+        }
     }
 
     private fun handOffActiveSweeps(contract: LyricWrapSweepContract, adapter: Any?, holder: Any, root: View) {
@@ -488,14 +570,7 @@ internal class AppleMusicLyricWrapSweepTarget(
         if (layoutObservers[view] != null) return
         val observer = View.OnLayoutChangeListener { source, _, _, _, _, _, _, _, _ ->
             val flex = source as? ViewGroup ?: return@OnLayoutChangeListener
-            guarded {
-                forgetHandoffs { it.flex.get() === flex }
-                staticFrames[flex]?.values?.forEach { it.recipe.geometry = null }
-                sweeps.keys().forEach { animator ->
-                    sweeps[animator]?.takeIf { it.recipe.flex.get() === flex }?.recipe?.geometry = null
-                }
-                restoreFrames(contract, flex)
-            }
+            guarded { restoreFrames(contract, flex) }
         }
         layoutObservers[view] = observer
         view.addOnLayoutChangeListener(observer)
@@ -530,8 +605,12 @@ internal class AppleMusicLyricWrapSweepTarget(
         val colors = param.args[3] as? IntArray
         val inactive = word == null || colors == null || contract.isInactiveStatic(adapter, colors)
         val position = if (inactive) null else contract.browser(adapter)?.let(contract::position)
-        if (inactive || position == null || position < contract.wordBegin.getInt(word))
+        if (inactive || position == null || position < contract.wordBegin.getInt(word)) {
             forgetHandoffs { it.flex.get() === flex && it.bottom == bottom }
+            if (layoutObservers[flex] != null) {
+                retire { it.awaitingFinalFrame && it.recipe.flex.get() === flex && it.recipe.bottom == bottom }
+            }
+        }
     }
 
     private fun isSweepPalette(colors: IntArray, rtl: Boolean): Boolean {
@@ -569,5 +648,8 @@ internal class AppleMusicLyricWrapSweepTarget(
 
     private companion object {
         const val HANDOFF_WRITE = "lyricWrapSweep.handoffWrite"
+        const val PREVIOUS_ENTRANCE = "lyricWrapSweep.previousEntrance"
+        const val PREVIOUS_ENTRANCE_PAINT = "lyricWrapSweep.previousEntrancePaint"
+        const val HELD_ENTRANCE_PAINT = "lyricWrapSweep.heldEntrancePaint"
     }
 }

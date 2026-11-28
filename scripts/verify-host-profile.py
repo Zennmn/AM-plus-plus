@@ -205,7 +205,7 @@ def verify_fragment_contracts(document, classes, failures):
     # Optional independent renderer correction. Missing roles cannot silently pass as an empty inventory.
     wrap = document.get('lyricWrapSweep')
     if wrap is not None:
-        if not isinstance(wrap, dict) or wrap.get('contractVersion') != 1:
+        if not isinstance(wrap, dict) or wrap.get('contractVersion') not in (1, 2):
             failures.append('lyricWrapSweep: missing versioned contract')
         else:
             required = {
@@ -218,10 +218,84 @@ def verify_fragment_contracts(document, classes, failures):
                            'words', 'backgroundWords', 'pronunciationWords', 'pronunciationBackgroundWords',
                            'foregroundInactiveColors', 'backgroundInactiveColors', 'fadeMask'},
             }
+            if wrap['contractVersion'] == 2:
+                required['methods'].update({'foregroundEnter', 'backgroundEnter'})
+                required['fields'].update({'maskColors', 'foregroundLtr', 'foregroundRtl', 'backgroundLtr', 'backgroundRtl'})
             for group, roles in required.items():
                 for role in sorted(roles - wrap.get(group, {}).keys()):
                     failures.append(f'lyricWrapSweep.{group}.{role}: missing required role')
             sections['lyricWrapSweep'] = wrap
+    scroll_motion = document.get('lyricScrollMotion')
+    if scroll_motion is not None:
+        key = 'lyricScrollMotion'
+        if not isinstance(scroll_motion, dict) or scroll_motion.get('contractVersion') != 8:
+            failures.append(f'{key}: missing versioned contract')
+        else:
+            required = {
+                'methods': {'focus', 'move', 'moveStart', 'moveCancel', 'moveEnd', 'endHolder', 'endAll', 'rowPosition',
+                            'rowHolder', 'rowType', 'scrollState', 'layout', 'backgroundExpand', 'backgroundCollapse',
+                            'createView', 'destroyView', 'layoutChildren', 'findRow', 'scrollWithinLayout', 'itemCount',
+                            'invalidateDecorations', 'decorate', 'controls',
+                            'mapPosition', 'reader', 'readLine', 'lineGet', 'lineBegin'},
+                'fields': {'focusFragment', 'binding', 'recycler', 'fragmentAnimator', 'layoutManager', 'pendingPosition',
+                           'adapter', 'focusStart', 'focusEnd', 'forceFollow', 'deferScroll', 'holderView', 'holderType', 'moveHolder',
+                            'moveDeltaX', 'moveDeltaY', 'nativeMovingRows', 'backgroundHeight', 'karaokeBinding',
+                            'backgroundView', 'expandHolder', 'collapseHolder', 'layoutRecycler', 'layoutHeight',
+                            'pendingOffset', 'preLayout'},
+            }
+            for group, roles in required.items():
+                entries = scroll_motion.get(group, {})
+                if not isinstance(entries, dict):
+                    failures.append(f'{key}.{group}: invalid inventory')
+                    continue
+                for role in sorted(roles - entries.keys()):
+                    failures.append(f'{key}.{group}.{role}: missing required role')
+            sections[key] = scroll_motion
+    placement = document.get('lyricBackgroundPlacement')
+    if placement is not None:
+        key = 'lyricBackgroundPlacement'
+        if not isinstance(placement, dict) or placement.get('contractVersion') != 3:
+            failures.append(f'{key}: missing versioned contract')
+        else:
+            required = {
+                'methods': {'bind', 'mapPosition', 'reader', 'readLine', 'lineGet', 'mainWords', 'backgroundWords',
+                            'vectorSize', 'vectorGet', 'wordGet', 'wordBegin', 'karaokeMotion', 'plainMotion', 'plainBind'},
+                'fields': {'holderBinding', 'mainView', 'backgroundView', 'backgroundHeight',
+                           'topToTop', 'topToBottom', 'bottomToTop', 'bottomToBottom', 'holderView', 'karaokeScale',
+                           'plainScale', 'karaokeIn', 'karaokeOut', 'plainIn', 'plainOut'},
+                'constructors': {'karaokeAdapter', 'plainAdapter'},
+            }
+            for group, roles in required.items():
+                entries = placement.get(group, {})
+                if not isinstance(entries, dict):
+                    failures.append(f'{key}.{group}: invalid inventory')
+                    continue
+                for role in sorted(roles - entries.keys()):
+                    failures.append(f'{key}.{group}.{role}: missing required role')
+            sections[key] = placement
+    background_glow = document.get('lyricBackgroundGlow')
+    if background_glow is not None:
+        key = 'lyricBackgroundGlow'
+        if not isinstance(background_glow, dict) or background_glow.get('contractVersion') != 2:
+            failures.append(f'{key}: missing versioned contract')
+        else:
+            required = {
+                'methods': {'transition', 'bind', 'resetRow', 'wordBindings', 'classify', 'rtl',
+                            'bindWords', 'buildGlyphs', 'wordLift', 'immediateLift', 'baselineBottom'},
+                'fields': {'backgroundWords', 'backgroundLanguage', 'holderView', 'wordText', 'spanDuration',
+                           'wordDuration', 'wordLength', 'groupId', 'splitBindings', 'sweep', 'mainText', 'backgroundText',
+                           'blockedScript', 'blockedGlowScript', 'glowInterpolator', 'backgroundBinding',
+                           'wordPositions', 'liftTarget', 'resettingWord'},
+                'constructors': {'transform', 'rise', 'fall', 'endRise', 'spacing', 'lifecycle', 'liftLifecycle'},
+            }
+            for group, roles in required.items():
+                entries = background_glow.get(group, {})
+                if not isinstance(entries, dict):
+                    failures.append(f'{key}.{group}: invalid inventory')
+                    continue
+                for role in sorted(roles - entries.keys()):
+                    failures.append(f'{key}.{group}.{role}: missing required role')
+            sections[key] = background_glow
     # Independent native active-row retention; an absent section leaves the capability unsupported.
     background = document.get('lyricBackgroundHighlight')
     if background is not None:
@@ -325,8 +399,9 @@ def verify_fragment_contracts(document, classes, failures):
                         continue
                     native = classes.get(descriptor(contract['owner']), {})
                     if group == 'fields':
+                        flags = native.get('field_access', {}).get(contract['name'])
                         valid = (native.get('fields', {}).get(contract['name']) == descriptor(contract['type'])
-                                 and not native.get('field_access', {}).get(contract['name'], 8) & 8)
+                                 and flags is not None and bool(flags & 8) == contract.get('static', False))
                     else:
                         name = '<init>' if group == 'constructors' else contract['name']
                         returns = 'V' if group == 'constructors' else descriptor(contract['returns'])

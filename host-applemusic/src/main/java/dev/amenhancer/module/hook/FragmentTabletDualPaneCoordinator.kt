@@ -187,6 +187,9 @@ internal object FragmentTabletDualPaneCoordinator {
     fun artworkSize(cover: View): android.util.Size? = sessions.values.firstNotNullOfOrNull { session ->
         if (failed[session.controller] != true && eligible(session.root.context)) session.artworkSize(cover) else null
     }
+    fun lyricPane(view: View): FragmentTabletDualPaneSession? = sessions.values.firstOrNull { session ->
+        session.installed && failed[session.controller] != true && session.containsLyrics(view) && eligible(session.root.context)
+    }
     fun active(player: View?): Boolean = sessions.values.any { it.installed && it.player === player && failed[it.controller] != true && eligible(it.root.context) }
     fun activeController(owner: Any): Boolean = sessions[owner]?.let {
         it.installed && failed[owner] != true && eligible(it.root.context)

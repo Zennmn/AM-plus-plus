@@ -851,7 +851,7 @@ internal class AppleMusicCjkKaraokeAnimationTarget(
         }?.lineNumber == aggregateTrimLine
     }
 
-    private companion object {
+    companion object {
         const val SPLIT_WORD_GLOW_LIMIT = 7
         const val SPLIT_WORD_GLOW_RISE_SPEED = 1.5f
         const val SPLIT_WORD_GLOW_ANIMATION = "splitWordGlow.animation"

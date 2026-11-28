@@ -13,6 +13,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import java.util.IdentityHashMap
+import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.HostViewSessionController
 import dev.amenhancer.module.host.OwnedHostProperty
 import android.util.Size
@@ -98,8 +99,10 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     private val rootLocation = IntArray(2)
     private var rightRoot: View? = null
     private var chrome: List<View> = emptyList()
+    private var lyricArtworkChanged = true
     private val artworkListener = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
         if (l != oldL || t != oldT || r != oldR || b != oldB) controlsDirty = true
+        if (t != oldT || b != oldB) lyricArtworkChanged = true
         root.postInvalidateOnAnimation()
     }
     var installed = false
@@ -220,7 +223,10 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
                 artworkLayoutPending = false
             }
             // A completed rebound can omit the last slide(1); trust the native settled state.
-            if (behaviorField.get(controller)?.let { behaviorState.getInt(it) == 3 } == true) slide = 1f
+            if (behaviorField.get(controller)?.let { behaviorState.getInt(it) == 3 } == true) {
+                if (slide < .999f) lyricArtworkChanged = true
+                slide = 1f
+            }
             // Native lyrics chrome can be re-shown by asynchronous media updates.
             val child = if (right.childCount > 0) right.getChildAt(0) else null
             if (rightRoot !== child) {
@@ -252,6 +258,14 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
                 root.postInvalidateOnAnimation()
                 return false
             }
+            if (lyricArtworkChanged && lyricAnchorArtwork() != null) {
+                lyricArtworkChanged = false
+                if (TargetConfigClient.currentSettings().lyricEffectsOptimizationEnabled) {
+                    find(right, "lyrics_main_content")?.let { list ->
+                        list.post { if (installed && !closing && list.isAttachedToWindow) list.requestLayout() }
+                    }
+                }
+            }
             applyPanePresentation()
             if (!componentsFailed) runCatching {
                 ensureComponents()
@@ -269,6 +283,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     fun onSlide(progress: Float) {
         if (!installed || closing || !progress.isFinite()) return
         if (progress != slide && (progress <= .001f || progress >= .999f)) controlsDirty = true
+        if (slide < .999f && progress >= .999f) lyricArtworkChanged = true
         slide = progress.coerceIn(0f, 1f)
         songColumn?.fullscreenForProgress(slide)
         applyTransition()
@@ -283,14 +298,20 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
 
     /** Same current SONG/QUEUE cover that the native animator selects; measurement only. */
-    fun nativeCoverReady(): Boolean {
-        val artwork = nativeCoverGetter.invoke(null, controller) as? View ?: return false
-        return artwork.isAttachedToWindow && artwork.width > 0 && artwork.height > 0
+    fun nativeCoverReady(): Boolean = measuredCover() != null
+
+    fun containsLyrics(view: View): Boolean = generateSequence(view) { it.parent as? View }.any { it === right }
+
+    fun lyricAnchorArtwork(): View? = if (slide >= .999f) measuredCover() else null
+
+    private fun measuredCover(): View? = (nativeCoverGetter.invoke(null, controller) as? View)?.takeIf {
+        it.isAttachedToWindow && it.width > 0 && it.height > 0
     }
 
     private fun trackArtworkLayout(): View? {
         val artwork = nativeCoverGetter.invoke(null, controller) as? View ?: return null
         if (cover !== artwork) {
+            lyricArtworkChanged = true
             if (artworkContainer !== artwork.parent) {
                 artworkLease?.close(); artworkLease = null
                 releaseArtworkBaseline()

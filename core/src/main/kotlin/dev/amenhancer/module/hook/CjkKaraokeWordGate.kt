@@ -19,8 +19,8 @@ data class CjkKaraokeWordTiming(
  * z.a0; this gate only blocks merged or multi-character CJK chunks. Unicode
  * punctuation does not count as a CJK character, but stays in the native length.
  */
-fun isSingleUnmergedCjkWord(timing: CjkKaraokeWordTiming): Boolean {
-    if (timing.isBackground) return false
+fun isSingleUnmergedCjkWord(timing: CjkKaraokeWordTiming, allowBackground: Boolean = false): Boolean {
+    if (timing.isBackground && !allowBackground) return false
 
     val normalized = timing.text.toString().trim()
     val nativeCharacterCount = normalized.codePointCount(0, normalized.length)
@@ -38,12 +38,12 @@ fun isSingleUnmergedCjkWord(timing: CjkKaraokeWordTiming): Boolean {
 }
 
 /**
- * Allows a short unmerged foreground CJK span whose native duration averages
+ * Allows a short unmerged CJK span whose native duration averages
  * at least 1000 ms per CJK character, ignoring punctuation in that count.
  * The host still owns the animation gates and the original word length.
  */
-fun isUnmergedCjkSpan(timing: CjkKaraokeWordTiming, maxCharacters: Int): Boolean {
-    if (timing.isBackground || maxCharacters < 2) return false
+fun isUnmergedCjkSpan(timing: CjkKaraokeWordTiming, maxCharacters: Int, allowBackground: Boolean = false): Boolean {
+    if ((timing.isBackground && !allowBackground) || maxCharacters < 2) return false
 
     val normalized = timing.text.toString().trim()
     val cjkText = cjkKaraokeTextWithoutPunctuation(normalized)

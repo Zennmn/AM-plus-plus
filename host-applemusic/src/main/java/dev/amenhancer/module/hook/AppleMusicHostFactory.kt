@@ -126,6 +126,11 @@ object AppleMusicHostFactory {
             maxSpanGlowCharacters = profile.document.optJSONObject("cjk")
                 ?.optInt("maxSpanGlowCharacters", 1) ?: 1,
         )
+        val backgroundGlow by lazy {
+            installLyricBackgroundGlow(profile, classLoader, application.resources,
+                nativeEnabled = settings.lyricEffectsOptimizationEnabled,
+                cjkEnabled = settings.cjkKaraokeAnimationEnabled)
+        }
         val lyricRepairs by lazy {
             val parser = customLyrics.installParserRepair()
             val alignment = installLineLyricAgentAlignment(profile, classLoader, application.resources) {
@@ -136,7 +141,10 @@ object AppleMusicHostFactory {
             val splitGlow = karaokeAnimation.installSplitWordGlow(
                 profile.document.optJSONObject("cjk")?.optJSONObject("splitWordGlow"),
             )
-            val optionalRepairs = listOf(alignment, pronunciationAlignment, terminal, splitGlow)
+            val scrollMotion = installLyricScrollMotion(profile, classLoader)
+            val backgroundPlacement = installLyricBackgroundPlacement(profile, classLoader)
+            val optionalRepairs = listOf(alignment, pronunciationAlignment, terminal, splitGlow, scrollMotion,
+                backgroundPlacement, backgroundGlow)
             val repairs = listOf(parser) + optionalRepairs.filterNot { it is TargetCapabilityInstall.Unsupported }
             val message = (listOf(parser) + optionalRepairs).joinToString("; ") { it.message }
             when {
@@ -172,7 +180,18 @@ object AppleMusicHostFactory {
                 enabled = { config.settings().forceCellularDataEntryEnabled },
             ),
             bidirectionalLyricBlur = AppleMusicBidirectionalLyricBlurTarget(profile, classLoader),
-            cjkKaraokeAnimation = karaokeAnimation,
+            cjkKaraokeAnimation = CjkKaraokeAnimationTarget {
+                val foreground = karaokeAnimation.install()
+                when (val background = backgroundGlow) {
+                    is TargetCapabilityInstall.Unsupported -> foreground
+                    else -> {
+                        val message = "${foreground.message}; ${background.message}"
+                        if (foreground is TargetCapabilityInstall.Active && background is TargetCapabilityInstall.Active) {
+                            TargetCapabilityInstall.Active(message)
+                        } else TargetCapabilityInstall.Degraded(message)
+                    }
+                }
+            },
             lyricWrapSweep = AppleMusicLyricWrapSweepTarget(profile, classLoader),
             lyricBackgroundHighlight = AppleMusicLyricBackgroundHighlightTarget(profile, classLoader,
                 onFailure = { message -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(

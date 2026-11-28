@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.graphics.Rect
+import android.text.TextUtils
 import android.util.SparseArray
 import android.view.View
 import android.view.ViewGroup
@@ -19,7 +20,9 @@ internal class LyricWrapSweepGeometry private constructor(
     val plan: LyricWrapSweepPlan,
 ) {
     private data class Piece(val root: WeakReference<View>, val text: WeakReference<TextView>, val childIndex: Int,
-        val textWidth: Int, val layout: WeakReference<android.text.Layout>, val content: String)
+        val textLeft: Int, val textWidth: Int, val content: String)
+
+    private val textBounds = Rect()
 
     fun belongsTo(root: View): Boolean {
         var current: View? = flex.get()
@@ -32,23 +35,27 @@ internal class LyricWrapSweepGeometry private constructor(
 
     fun valid(contract: LyricWrapSweepContract): Boolean {
         val view = flex.get() ?: return false
-        if (view.width != width || !view.isAttachedToWindow || view.isLayoutRequested) return false
+        // A height request can leave the currently drawn horizontal geometry unchanged.
+        if (view.width != width || !view.isAttachedToWindow) return false
         val bank = (if (bottom) contract.bottomMasks else contract.topMasks).get(view) as? SparseArray<*> ?: return false
         if (masks.indices.any { bank.get(keys[it]) !== masks[it].get() }) return false
         return pieces.all { piece ->
             val root = piece.root.get() ?: return@all false
             val text = piece.text.get() ?: return@all false
             val child = directChild(root, view) ?: return@all false
-            view.getChildAt(piece.childIndex) === child && text.width == piece.textWidth &&
-                text.layout === piece.layout.get() && text.text.toString() == piece.content && !text.isLayoutRequested
+            if (view.getChildAt(piece.childIndex) !== child || text.width != piece.textWidth ||
+                text.layout?.lineCount != 1 || !TextUtils.equals(text.text, piece.content)) return@all false
+            textBounds.set(0, 0, text.width, text.height)
+            view.offsetDescendantRectToMyCoords(text, textBounds)
+            textBounds.left == piece.textLeft
         }
     }
 
     fun maskIdentities(): List<Any>? = masks.map { it.get() ?: return null }
 
-    fun render(contract: LyricWrapSweepContract, progress: Float, colors: IntArray, feather: Float): Boolean {
-        if (!progress.isFinite() || colors.size != 4 || !feather.isFinite() || feather !in 0f..1f || !valid(contract)) return false
-        val targets = masks.map { it.get() ?: return false }
+    fun render(contract: LyricWrapSweepContract, targets: List<Any>, progress: Float, colors: IntArray,
+        feather: Float): Boolean {
+        if (!progress.isFinite() || colors.size != 4 || !feather.isFinite() || feather !in 0f..1f) return false
         targets.forEachIndexed { index, mask ->
             val edge = plan.edge(index, progress, feather)
             val fragment = plan.fragments[index]
@@ -96,6 +103,7 @@ internal class LyricWrapSweepGeometry private constructor(
             val groups = linkedMapOf<Int, Pair<Float, Float>>()
             val selected = linkedMapOf<Int, Any>()
             val pieces = ArrayList<Piece>()
+            val rect = Rect()
             var lastKey: Int? = null
             bindings.forEach { binding ->
                 binding ?: return null
@@ -110,7 +118,7 @@ internal class LyricWrapSweepGeometry private constructor(
                 val key = contract.maskFirst.getInt(mask)
                 // Mixed directional runs which revisit a row need a different mask representation.
                 if (key != lastKey && groups.containsKey(key)) return null
-                val rect = Rect(0, 0, text.width, text.height)
+                rect.set(0, 0, text.width, text.height)
                 flex.offsetDescendantRectToMyCoords(text, rect)
                 val left = rect.left.toFloat() / flex.width
                 val right = rect.right.toFloat() / flex.width
@@ -120,8 +128,8 @@ internal class LyricWrapSweepGeometry private constructor(
                 groups[key] = if (previous == null) left to right
                     else minOf(previous.first, left) to maxOf(previous.second, right)
                 selected[key] = mask
-                pieces += Piece(WeakReference(root), WeakReference(text), childIndex, text.width,
-                    WeakReference(text.layout ?: return null), text.text.toString())
+                pieces += Piece(WeakReference(root), WeakReference(text), childIndex, rect.left, text.width,
+                    text.text.toString())
                 lastKey = key
             }
             val fragments = groups.values.map { (left, right) ->

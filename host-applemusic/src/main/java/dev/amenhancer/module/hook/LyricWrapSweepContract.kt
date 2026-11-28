@@ -8,15 +8,19 @@ import org.json.JSONObject
 
 /** Dependencies are code-owned and resolved once, before any callback is activated. */
 internal class LyricWrapSweepContract(profile: AppleMusicHostProfile, loader: ClassLoader, names: JSONObject) {
+    private val version = names.getInt("contractVersion")
     private val members = FragmentProfileMembers(loader, names, "lyricWrapSweep", FragmentMemberRequirements(
         methods = setOf("build", "update", "rushUpdate", "fadeUpdate", "staticMask", "rebind", "bind", "recycle", "document",
             "clearMasks", "textView", "maskUpdate", "animationTag", "mediaBrowser", "mediaPosition",
-            "seek", "pause", "pauseRequested", "resume"),
+            "seek", "pause", "pauseRequested", "resume") +
+            if (version == 2) setOf("foregroundEnter", "backgroundEnter") else emptySet(),
         fields = setOf("topMasks", "bottomMasks", "maskFirst", "maskLast", "wordBegin", "wordDuration",
             "bindingRoot", "holderBinding", "adapterCallback", "callbackFragment", "featherPixels",
             "listenerMask", "listenerColors", "listenerFeather", "listenerRtl", "wordText", "wordAnimator",
             "words", "backgroundWords", "pronunciationWords", "pronunciationBackgroundWords",
-            "foregroundInactiveColors", "backgroundInactiveColors", "fadeMask"),
+            "foregroundInactiveColors", "backgroundInactiveColors", "fadeMask") +
+            if (version == 2) setOf("maskColors", "foregroundLtr", "foregroundRtl", "backgroundLtr", "backgroundRtl")
+            else emptySet(),
     ))
     val build = members.method("build")
     val update = members.method("update")
@@ -58,9 +62,14 @@ internal class LyricWrapSweepContract(profile: AppleMusicHostProfile, loader: Cl
     val backgroundInactiveColors = members.field("backgroundInactiveColors")
     val fadeMask = members.field("fadeMask")
     val wordMaps = listOf("words", "backgroundWords", "pronunciationWords", "pronunciationBackgroundWords").map(members::field)
+    val foregroundEnter = if (version == 2) members.method("foregroundEnter") else null
+    val backgroundEnter = if (version == 2) members.method("backgroundEnter") else null
+    val maskColors = if (version == 2) members.field("maskColors") else null
+    private val sweepColors = if (version == 2)
+        listOf("foregroundLtr", "foregroundRtl", "backgroundLtr", "backgroundRtl").map(members::field) else emptyList()
 
     init {
-        check(profile.productionEnabled && names.getInt("contractVersion") == 1)
+        check(profile.productionEnabled && version in 1..2)
         check(build.declaringClass == rebind.declaringClass && build.declaringClass == adapterCallback.declaringClass)
         check(build.parameterTypes[2] == wordBegin.declaringClass && wordBegin.declaringClass == wordDuration.declaringClass)
         check(ViewGroup::class.java.isAssignableFrom(clearMasks.declaringClass))
@@ -73,6 +82,9 @@ internal class LyricWrapSweepContract(profile: AppleMusicHostProfile, loader: Cl
         check(rushUpdate.parameterTypes.contentEquals(arrayOf(ValueAnimator::class.java)))
         check(fadeUpdate.parameterTypes.contentEquals(arrayOf(ValueAnimator::class.java)))
         check(fadeMask.declaringClass == fadeUpdate.declaringClass && fadeMask.type == maskUpdate.declaringClass)
+        check(listOfNotNull(foregroundEnter, backgroundEnter).all { it.parameterTypes.contentEquals(update.parameterTypes) })
+        check(maskColors == null || maskColors.declaringClass == maskUpdate.declaringClass && maskColors.type == IntArray::class.java)
+        check(sweepColors.all { it.declaringClass == build.declaringClass && it.type == IntArray::class.java })
         check(listOf(foregroundInactiveColors, backgroundInactiveColors).all {
             it.declaringClass == build.declaringClass && it.type == IntArray::class.java
         })
@@ -97,6 +109,9 @@ internal class LyricWrapSweepContract(profile: AppleMusicHostProfile, loader: Cl
     fun isInactiveStatic(adapter: Any, colors: IntArray): Boolean =
         colors.contentEquals(foregroundInactiveColors.get(adapter) as IntArray) ||
             colors.contentEquals(backgroundInactiveColors.get(adapter) as IntArray)
+
+    fun sweepPalette(adapter: Any, background: Boolean, rtl: Boolean): IntArray =
+        sweepColors[(if (background) 2 else 0) + if (rtl) 1 else 0].get(adapter) as IntArray
 
     fun isRush(animation: Any): Boolean = animationTag.declaringClass.isInstance(animation) &&
         animationTag.invoke(animation) == "KARAOKE_SPLIT_ON_CHARS_LANGUAGES_RUSH_GRADIENT_TAG"
