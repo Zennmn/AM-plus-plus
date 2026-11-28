@@ -19,15 +19,20 @@ import org.json.JSONObject
 internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject) {
     private class Session(document: Any, val timeline: AmllLyricGroupTimeline) {
         val reader = WeakReference(document)
+        val duetWords = HashMap<Int, List<WordCue>>()
         var nativeCue: NativeCue? = null
+        var exitingDuetRows = emptySet<Int>()
         var replaying = false
         var refreshingSeek = false
+        var focusedIdleSeek = false
     }
 
-    private class LyricSeek(adapter: Any, val target: Long, val origin: Long, val requestedAt: Long) {
+    private class LyricSeek(adapter: Any, val target: Long, val origin: Long, val requestedAt: Long,
+        val lyricTap: Boolean, val repeat: Boolean = false) {
         val adapter = WeakReference(adapter)
 
         fun hasLanded(position: Long, now: Long): Boolean {
+            if (repeat) return position in 0..SEEK_TIMEOUT_MS && position < origin - SEEK_CLOCK_SLOP_MS
             if (position < target || origin - target > SEEK_CLOCK_SLOP_MS && position >= origin) return false
             return position - target <= now - requestedAt + SEEK_CLOCK_SLOP_MS
         }
@@ -37,10 +42,12 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         val sweeps = ArrayList<ValueAnimator>(2)
     }
 
+    private data class WordCue(val id: Int, val begin: Long, val end: Long, val background: Boolean)
     private data class NativeCue(val ids: List<Int>, val delay: Int, val position: Long)
     private class Commit(val adapter: Any, val before: Set<Int>, val highlight: AmllLyricGroupTimeline.Highlight,
         val refreshingSeek: Boolean) {
         val wanted = highlight.lines
+        val exitingDuetRows = if (!refreshingSeek && before.size > 1) before - wanted else emptySet()
         var focusSubmitted = false
     }
 
@@ -50,12 +57,14 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
             "mainWords", "backgroundWords", "pronunciationBackgroundWords", "vectorSize", "vectorGet", "wordGet",
             "timingBegin", "timingEnd", "wordText", "mediaBrowser", "mediaPosition", "seek", "seekPosition",
             "processFrame", "lyricTap", "allowBackwardRows", "wordId", "pronunciationWords",
-            "findLyricHolder", "startWordSweep", "buildWordSweep", "refreshWordRow"),
+            "findLyricHolder", "startWordSweep", "buildWordSweep", "refreshWordRow", "playerEvents", "hasPlayerEvent",
+            "repeatMode", "isPlaying", "playbackState", "cancelLyricUpdate", "runLyricUpdate", "bindWordRow"),
         fields = setOf("reader", "lineReader", "currentLines", "lineCurrentRows", "previousLines", "linePreviousRows",
             "wordHighlightIds", "backgroundHighlightIds", "adapterCallback", "lineCallback", "callbackFragment",
             "focusStart", "focusEnd", "forceFollow", "fragmentAdapter", "frameFragment",
             "lyricsBinding", "lyricsList", "holderView", "holderWords", "holderBackgroundWords",
-            "boundWordBegin", "boundWordDuration"),
+            "boundWordBegin", "boundWordDuration", "listenerFragment", "playerEventFlags", "boundWordLine",
+            "holderMainEntering", "holderBackgroundEntering"),
     ))
     private val wordCommit = members.method("commit")
     private val lineCommit = members.method("lineCommit")
@@ -64,6 +73,7 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
     private val focus = members.method("focus")
     private val browser = members.method("mediaBrowser")
     private val mediaPosition = members.method("mediaPosition")
+    private val repeatMode = members.method("repeatMode")
     private val lineAt = members.method("lineAt")
     private val lineCount = members.method("lineCount")
     private val lineGet = members.method("lineGet")
@@ -94,13 +104,21 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
     private val holderView = members.field("holderView")
     private val holderWords = members.field("holderWords")
     private val holderBackgroundWords = members.field("holderBackgroundWords")
+    private val holderMainEntering = members.field("holderMainEntering")
+    private val holderBackgroundEntering = members.field("holderBackgroundEntering")
+    private val boundWordLine = members.field("boundWordLine")
     private val boundWordBegin = members.field("boundWordBegin")
     private val boundWordDuration = members.field("boundWordDuration")
+    private val foregroundHighlights = members.field("wordHighlightIds")
+    private val backgroundHighlights = members.field("backgroundHighlightIds")
     private val refreshWordRow = members.method("refreshWordRow")
     private val startWordSweep = members.method("startWordSweep")
     private val focusStart = members.field("focusStart")
     private val focusEnd = members.field("focusEnd")
     private val forceFollow = members.field("forceFollow")
+    private val listenerFragment = members.field("listenerFragment")
+    private val playerEventFlags = members.field("playerEventFlags")
+    private val hasPlayerEvent = members.method("hasPlayerEvent")
     private val sessions = WeakHashMap<Any, Session>()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var tappedFragment: WeakReference<Any>? = null
@@ -153,7 +171,14 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         })
         hook(focus, object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                val call = committing ?: return
+                val call = committing
+                if (call == null) {
+                    if (param.args[0] as Int >= 0) return
+                    val fragment = callbackFragment.get(param.thisObject) ?: return
+                    val adapter = fragmentAdapter.get(fragment) ?: return
+                    if (sessions[adapter]?.focusedIdleSeek == true) param.result = null
+                    return
+                }
                 val adapter = host(call.adapter) ?: return
                 if (param.thisObject == null || adapter.callback.get(call.adapter) !== param.thisObject) return
                 val row = adapter.position(call.adapter, call.highlight.focus)
@@ -170,6 +195,11 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
                 if (param.throwable == null && Looper.myLooper() === Looper.getMainLooper()) guarded { finishFrame(param) }
             }
         })
+        hook(members.method("playerEvents"), object : ModernMethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (param.throwable == null && Looper.myLooper() === Looper.getMainLooper()) guarded { positionChanged(param) }
+            }
+        })
         hook(members.method("lyricTap"), object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 if (Looper.myLooper() !== Looper.getMainLooper()) return
@@ -182,6 +212,20 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
                 mainHandler.post { if (tappedFragment === tap) tappedFragment = null }
             }
         })
+        val bindWordRow = members.method("bindWordRow")
+        for (method in listOf(bindWordRow, refreshWordRow)) {
+            hook(method, object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (Looper.myLooper() === Looper.getMainLooper()) guarded { preserveExitMasks(param, method === bindWordRow) }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val holder = param.args[0] ?: return
+                    if (param.extras.remove("duetMainExit") == true) holderMainEntering.setBoolean(holder, false)
+                    if (param.extras.remove("duetBackgroundExit") == true) holderBackgroundEntering.setBoolean(holder, false)
+                }
+            })
+        }
         if (Log.isLoggable(LyricHighlightProbe.TAG, Log.DEBUG)) {
             hook(startWordSweep, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
@@ -220,7 +264,7 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
                     guarded {
                         when (role) {
                             "destroyView" -> fragmentAdapter.get(owner)?.let(::forget)
-                            "seek", "seekPosition" -> beginSeek(owner, param.args.last() as Long)
+                            "seek", "seekPosition" -> beginSeek(owner, param.args.last() as Long, role == "seekPosition")
                             else -> forget(owner)
                         }
                     }
@@ -243,27 +287,32 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         if (seekProbe?.adapter?.get() === adapter) seekProbe = null
     }
 
-    private fun beginSeek(owner: Any, target: Long) {
+    private fun beginSeek(owner: Any, target: Long, sameItem: Boolean) {
         val fragment = tappedFragment?.get()
         val tappedAdapter = fragment?.takeIf { browser.invoke(it) === owner }?.let(fragmentAdapter::get)
         probe("seek-call target=$target tapSeen=${fragment != null} adapterMatched=${tappedAdapter != null}")
+        var seekAdapter = tappedAdapter
         sessions.forEach { (adapter, state) ->
             val current = host(adapter)?.callback?.get(adapter)?.let(callbackFragment::get)
             if (current != null && browser.invoke(current) === owner) {
+                if (sameItem && seekAdapter == null) seekAdapter = adapter
                 state.timeline.restart()
                 state.nativeCue = null
+                state.exitingDuetRows = emptySet()
+                state.focusedIdleSeek = false
                 if (lyricSeek?.adapter?.get() === adapter) lyricSeek = null
                 if (landing?.adapter?.get() === adapter) landing = null
             }
         }
-        if (fragment == null || tappedAdapter == null || target < 0L) return
-        tappedFragment = null
-        val host = host(tappedAdapter) ?: return
-        if (sessionFor(tappedAdapter, host) == null) {
+        val adapter = seekAdapter ?: return
+        if (target < 0L) return
+        if (tappedAdapter != null) tappedFragment = null
+        val host = host(adapter) ?: return
+        if (sessionFor(adapter, host) == null) {
             probe("no-lyric-document target=$target")
             return
         }
-        val seek = LyricSeek(tappedAdapter, target, mediaPosition.invoke(owner) as Long, SystemClock.uptimeMillis())
+        val seek = LyricSeek(adapter, target, mediaPosition.invoke(owner) as Long, SystemClock.uptimeMillis(), tappedAdapter != null)
         lyricSeek = seek
         if (Log.isLoggable(LyricHighlightProbe.TAG, Log.DEBUG)) {
             seekProbe = seek
@@ -271,8 +320,48 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
             probedNativeFrame = false
             probedNativeWord = false
             probedRowRefresh = false
-            probe("started target=$target origin=${seek.origin} wordAdapter=${host === wordHost} active=${host.rows(tappedAdapter).size}", seek)
+            probe("started target=$target origin=${seek.origin} lyric-tap=${seek.lyricTap} active=${host.rows(adapter).size}", seek)
         }
+    }
+
+    private fun positionChanged(param: ModernMethodHook.MethodHookParam) {
+        val fragment = listenerFragment.get(param.thisObject) ?: return
+        if (!frameFragment.type.isInstance(fragment)) return
+        val flags = playerEventFlags.get(param.args[1])
+        if (hasPlayerEvent.invoke(flags, POSITION_DISCONTINUITY_EVENT) != true) return
+        val adapter = fragmentAdapter.get(fragment) ?: return
+        val clock = sessions[adapter] ?: return
+        val player = param.args[0] ?: return
+        if (browser.invoke(fragment) !== player) return
+        val pending = lyricSeek?.takeIf { it.adapter.get() === adapter }
+        if (pending?.lyricTap == true) return
+        val position = mediaPosition.invoke(player) as Long
+        val seek = pending ?: repeatSeek(adapter, clock, fragment, position) ?: return
+        lyricSeek = seek
+        mainHandler.post {
+            if (lyricSeek !== seek) return@post
+            guarded {
+                if (members.method("isPlaying").invoke(player) == true) {
+                    members.method("cancelLyricUpdate").invoke(fragment)
+                    members.method("runLyricUpdate").invoke(fragment, members.method("playbackState").invoke(player))
+                } else {
+                    val landedPosition = mediaPosition.invoke(player) as Long
+                    if (seek.hasLanded(landedPosition, SystemClock.uptimeMillis())) {
+                        lyricSeek = null
+                        val host = host(adapter) ?: return@guarded
+                        applyLanding(seek, fragment, adapter, host, clock, landedPosition, paint = false)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun repeatSeek(adapter: Any, clock: Session, fragment: Any, position: Long): LyricSeek? {
+        val origin = clock.timeline.lastTime
+        if (position !in 0..SEEK_TIMEOUT_MS || position >= origin - SEEK_CLOCK_SLOP_MS) return null
+        val player = browser.invoke(fragment) ?: return null
+        if (repeatMode.invoke(player) != REPEAT_MODE_ONE) return null
+        return LyricSeek(adapter, 0L, origin, SystemClock.uptimeMillis(), lyricTap = false, repeat = true)
     }
 
     private fun sessionFor(adapter: Any, host: Adapter): Session? {
@@ -281,26 +370,54 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
             ?: Session(document, readTimeline(document)).also { sessions[adapter] = it }
     }
 
-    private fun submitLanding(seek: LyricSeek, fragment: Any, adapter: Any, host: Adapter, clock: Session,
-        highlight: AmllLyricGroupTimeline.Highlight, position: Long) {
+    private fun applyLanding(seek: LyricSeek, fragment: Any, adapter: Any, host: Adapter, clock: Session,
+        position: Long, paint: Boolean = true): Boolean {
+        clock.exitingDuetRows = emptySet()
+        clock.timeline.seek(position, retainLingering = seek.lyricTap)
+        val highlight = clock.timeline.highlight
+        if (highlight == null) {
+            if (seek.lyricTap) return false
+            val line = clock.timeline.nextOrLastLine() ?: return false
+            val row = host.position(adapter, line)
+            val callback = host.callback.get(adapter) ?: return false
+            if (row < 0) return false
+            clock.focusedIdleSeek = true
+            val delay = clock.timeline.untilNextChange(position)?.coerceIn(0, Int.MAX_VALUE.toLong())?.toInt() ?: 0
+            withSeekFocus(fragment) {
+                publish(adapter, host, clock, emptyList(), delay, position)
+                forceFollow.setBoolean(fragment, true)
+                focus.invoke(callback, row, row)
+            }
+            probe("accepted idle audio=$position focus=$row repeat=${seek.repeat}", seek)
+            return true
+        }
+        clock.focusedIdleSeek = false
         val firstNativeLine = host.rows(adapter).minOrNull()
         if (host === wordHost && firstNativeLine != null && firstNativeLine > highlight.lines.min()) {
             members.method("allowBackwardRows").invoke(adapter)
         }
-        val previousSeekFocus = confirmedLyricSeekFocus.get()
-        confirmedLyricSeekFocus.set(fragment)
-        try {
+        if (seekProbe === seek) probeLines = highlight.lines
+        probe("accepted audio=$position focus=${highlight.focus} rows=${highlight.lines} repeat=${seek.repeat}", seek)
+        withSeekFocus(fragment) {
             publish(adapter, host, clock, highlight.lines.toList(), 0, position, refreshingSeek = true)
-        } finally {
-            if (previousSeekFocus == null) confirmedLyricSeekFocus.remove()
-            else confirmedLyricSeekFocus.set(previousSeekFocus)
         }
         if (seekProbe === seek) probe("committed rows=${host.rows(adapter)} focus=${focusStart.getInt(fragment)}", seek)
-        if (host !== wordHost) return
-        val list = lyricsBinding.get(fragment)?.let(lyricsList::get) as? View ?: return
-        if (!list.isAttachedToWindow) return
+        if (!paint || host !== wordHost) return true
+        val list = lyricsBinding.get(fragment)?.let(lyricsList::get) as? View ?: return true
+        if (!list.isAttachedToWindow) return true
         landing = seek
         OneShotPreDrawListener.add(list) { guarded { paintLanding(seek, list, highlight.lines, position) } }
+        return true
+    }
+
+    private inline fun withSeekFocus(fragment: Any, action: () -> Unit) {
+        val previous = confirmedLyricSeekFocus.get()
+        confirmedLyricSeekFocus.set(fragment)
+        try {
+            action()
+        } finally {
+            if (previous == null) confirmedLyricSeekFocus.remove() else confirmedLyricSeekFocus.set(previous)
+        }
     }
 
     private fun paintLanding(seek: LyricSeek, list: View, lines: Set<Int>, position: Long) {
@@ -311,10 +428,7 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         var sweeps = 0
         for (line in lines) {
             if (line !in wordHost.rows(adapter)) continue
-            val holder = findLyricHolder.invoke(list, wordHost.position(adapter, line)) ?: continue
-            if (!holderWords.declaringClass.isInstance(holder)) continue
-            val row = holderView.get(holder) as View
-            if (!row.isAttachedToWindow || !row.isLaidOut) continue
+            val holder = visibleWordHolder(list, adapter, line) ?: continue
             visible++
             // The empty-to-active native commit can update focus without refreshing this attached holder.
             refreshWordRow.invoke(adapter, holder, line)
@@ -340,11 +454,24 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
             }
         }
         val id = selected ?: return 0
+        return paintWord(adapter, holder, line, id, position, remaining.toInt(), background)
+    }
+
+    private fun visibleWordHolder(list: View, adapter: Any, line: Int): Any? {
+        val holder = findLyricHolder.invoke(list, wordHost.position(adapter, line)) ?: return null
+        if (!holderWords.declaringClass.isInstance(holder)) return null
+        val row = holderView.get(holder) as View
+        return holder.takeIf { row.isAttachedToWindow && row.isLaidOut }
+    }
+
+    private fun paintWord(adapter: Any, holder: Any, line: Int, id: Int, position: Long,
+        remaining: Int, background: Boolean, recovered: Boolean = false): Int {
         val paint = WordPaint(adapter, position)
         wordPaint = paint
         try {
-            startWordSweep.invoke(adapter, holder, line, id, remaining.toInt(), background)
-            paint.sweeps.forEach { it.setCurrentFraction(0f) }
+            startWordSweep.invoke(adapter, holder, line, id, remaining, background)
+            // During playback the native AnimatorSet advances its children on its own timeline.
+            if (!recovered) paint.sweeps.forEach { it.setCurrentFraction(0f) }
         } finally {
             wordPaint = null
         }
@@ -377,6 +504,7 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         }
         val position = param.args[1] as Long
         val seek = lyricSeek?.takeIf { it.adapter.get() === adapter }
+            ?: repeatSeek(adapter, clock, fragment, position)
         val landed = if (seek != null) {
             val now = SystemClock.uptimeMillis()
             val accepted = seek.hasLanded(position, now)
@@ -385,24 +513,29 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
                 shortenDelay(param, SEEK_RETRY_DELAY_MS)
                 return
             }
-            lyricSeek = null
+            if (lyricSeek === seek) lyricSeek = null
             if (!accepted) probe("timeout audio=$position", seek)
             accepted
         } else false
         if (position < 0L) return
         val previous = clock.timeline.highlight
-        clock.timeline.advance(position)
-        val showing = clock.timeline.highlight
-        val snapshot = clock.nativeCue
-        if (seek != null && landed && showing != null) {
-            if (seekProbe === seek) probeLines = showing.lines
-            probe("accepted audio=$position focus=${showing.focus} rows=${showing.lines}", seek)
-            submitLanding(seek, fragment, adapter, host, clock, showing, position)
-        } else if (showing != null && host.rows(adapter) != showing.lines) {
-            publish(adapter, host, clock, showing.lines.toList(), snapshot?.delay ?: 0, position)
-        } else if (showing == null && snapshot != null &&
-            (seek != null && snapshot.position == position || previous != null && snapshot.ids.isEmpty())) {
-            publish(adapter, host, clock, snapshot.ids, snapshot.delay, snapshot.position)
+        val previousTime = clock.timeline.lastTime
+        if (seek == null || !landed || !applyLanding(seek, fragment, adapter, host, clock, position)) {
+            clock.timeline.advance(position)
+            val showing = clock.timeline.highlight
+            val snapshot = clock.nativeCue
+            if (showing != null) {
+                clock.focusedIdleSeek = false
+                if (host.rows(adapter) != showing.lines) {
+                    publish(adapter, host, clock, showing.lines.toList(), snapshot?.delay ?: 0, position)
+                }
+            } else if (snapshot != null &&
+                (seek != null && snapshot.position == position || previous != null && snapshot.ids.isEmpty())) {
+                publish(adapter, host, clock, snapshot.ids, snapshot.delay, snapshot.position)
+            }
+        }
+        if (host === wordHost) {
+            updateDuetWords(param, fragment, adapter, clock, if (seek == null) previousTime else position, position)
         }
         val delay = clock.timeline.untilNextChange(position)?.coerceAtLeast(1L) ?: return
         shortenDelay(param, delay)
@@ -411,6 +544,104 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
     private fun shortenDelay(param: ModernMethodHook.MethodHookParam, delay: Long) {
         val nativeDelay = param.result as Long
         if (nativeDelay <= 0L || delay < nativeDelay) param.result = delay
+    }
+
+    private fun updateDuetWords(param: ModernMethodHook.MethodHookParam, fragment: Any, adapter: Any,
+        clock: Session, previousTime: Long, position: Long) {
+        val lines = clock.timeline.highlight?.lines ?: return
+        if (lines.size < 2) return
+        val document = clock.reader.get() ?: return
+        var nextWord = Long.MAX_VALUE
+        for (line in lines) {
+            val cues = clock.duetWords.getOrPut(line) { readWordCues(document, line) }
+            if (cues.isEmpty()) continue
+            val next = firstWordAfter(cues, position)
+            val main = paintedWords(adapter, line, false).orEmpty()
+            val backing = paintedWords(adapter, line, true).orEmpty()
+            for (index in next until cues.size) {
+                val word = cues[index]
+                if (word.begin >= nextWord) break
+                // The native processor can start a sweep shortly before its TTML timestamp.
+                if (word.id in (if (word.background) backing else main)) continue
+                nextWord = word.begin
+                break
+            }
+            if (previousTime !in 0 until position || line !in wordHost.rows(adapter)) continue
+            for (index in firstWordAfter(cues, previousTime) until next) {
+                val word = cues[index]
+                if (word.end <= position || word.id in (if (word.background) backing else main)) continue
+                val list = lyricsBinding.get(fragment)?.let(lyricsList::get) as? View ?: continue
+                val holder = visibleWordHolder(list, adapter, line) ?: continue
+                val bank = (if (word.background) holderBackgroundWords else holderWords).get(holder) as? Map<*, *>
+                val bound = bank?.get(word.id) ?: continue
+                if (boundWordLine.getInt(bound) != line || boundWordBegin.getInt(bound).toLong() != word.begin) continue
+                paintWord(adapter, holder, line, word.id, position, (word.end - position).toInt(),
+                    word.background, recovered = true)
+            }
+        }
+        if (nextWord != Long.MAX_VALUE) shortenDelay(param, nextWord - position)
+    }
+
+    private fun firstWordAfter(cues: List<WordCue>, position: Long): Int {
+        var low = 0
+        var high = cues.size
+        while (low < high) {
+            val middle = (low + high) ushr 1
+            if (cues[middle].begin <= position) low = middle + 1 else high = middle
+        }
+        return low
+    }
+
+    private fun readWordCues(document: Any, id: Int): List<WordCue> {
+        val line = lineAt.invoke(document, id)?.let { lineGet.invoke(it) } ?: return emptyList()
+        val cues = ArrayList<WordCue>()
+        fun read(vector: Any?, background: Boolean) {
+            if (vector == null) return
+            val count = vectorSize.invoke(vector) as Long
+            for (i in 0L until count) {
+                val word = vectorGet.invoke(vector, i)?.let { wordGet.invoke(it) } ?: continue
+                val start = time(begin, word)
+                val finish = time(end, word)
+                if (start >= 0L && finish > start && !(wordText.invoke(word) as? String).isNullOrBlank()) {
+                    cues.add(WordCue(wordId.invoke(word) as Int, start, finish, background))
+                }
+            }
+        }
+        read(mainWords.invoke(line), false)
+        read(bgWords.invoke(line, false), true)
+        cues.sortBy(WordCue::begin)
+        return cues
+    }
+
+    private fun paintedWords(adapter: Any, line: Int, background: Boolean): Collection<*>? {
+        val field = if (background) backgroundHighlights else foregroundHighlights
+        return (field.get(adapter) as SparseArray<*>).get(line) as? Collection<*>
+    }
+
+    private fun preserveExitMasks(param: ModernMethodHook.MethodHookParam, adapterPosition: Boolean) {
+        val adapter = param.thisObject ?: return
+        val fading = sessions[adapter]?.exitingDuetRows ?: return
+        if (fading.isEmpty()) return
+        val holder = param.args[0] ?: return
+        if (!holderWords.declaringClass.isInstance(holder) || !(holderView.get(holder) as View).isAttachedToWindow) return
+        val index = param.args[1] as Int
+        val line = if (adapterPosition) members.method("mapPosition").invoke(adapter, index, true) as Int else index
+        if (line !in fading || line !in wordHost.previousRows(adapter) || line in wordHost.rows(adapter)) return
+        // A.l and A.j0 also use these flags while the entrance scale has yet to reach its exact native endpoint.
+        val main = preserveExitBank(adapter, holder, line, false)
+        if (main) param.extras["duetMainExit"] = true
+        val backing = preserveExitBank(adapter, holder, line, true)
+        if (backing) param.extras["duetBackgroundExit"] = true
+    }
+
+    private fun preserveExitBank(adapter: Any, holder: Any, line: Int, background: Boolean): Boolean {
+        val flag = if (background) holderBackgroundEntering else holderMainEntering
+        if (flag.getBoolean(holder) || paintedWords(adapter, line, background).isNullOrEmpty()) return false
+        val bank = (if (background) holderBackgroundWords else holderWords).get(holder) as? Map<*, *>
+        val word = bank?.values?.firstOrNull() ?: return false
+        if (boundWordLine.getInt(word) != line) return false
+        flag.setBoolean(holder, true)
+        return true
     }
 
     private fun prepareCommit(param: ModernMethodHook.MethodHookParam) {
@@ -431,7 +662,10 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
         val host = host(adapter) ?: return
         val call = Commit(adapter, TreeSet(host.rows(adapter)), highlight, session.refreshingSeek)
         param.args[0] = ArrayList(highlight.lines)
-        if (host === wordHost && !call.refreshingSeek) param.args[2] = keepPaintedWords(call, payload)
+        if (host === wordHost && !call.refreshingSeek) {
+            if (call.before != call.wanted) session.exitingDuetRows = call.exitingDuetRows
+            param.args[2] = keepPaintedWords(call, payload)
+        }
         param.extras["previousAmllCommit"] = committing
         param.extras["amllCommit"] = call
         committing = call
@@ -509,11 +743,12 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
 
     private fun keepPaintedWords(call: Commit, payload: List<Pair<*, *>>): Array<Pair<*, *>> {
         val result = payload.filter { it.first !== wordIds && it.first !== backgroundIds }.toMutableList()
+        val retained = if (call.exitingDuetRows.isEmpty()) call.wanted else call.wanted + call.exitingDuetRows
         for ((tag, role) in listOf(wordIds to "wordHighlightIds", backgroundIds to "backgroundHighlightIds")) {
             val source = members.field(role).get(call.adapter) as SparseArray<*>
             val supplied = payload.lastOrNull { it.first === tag }?.second as? SparseArray<*>
             val merged = SparseArray<TreeSet<Int>>()
-            for (line in call.wanted) {
+            for (line in retained) {
                 val ids = TreeSet<Int>()
                 (source.get(line) as? Collection<*>)?.filterIsInstanceTo(ids)
                 (supplied?.get(line) as? Collection<*>)?.filterIsInstanceTo(ids)
@@ -614,6 +849,8 @@ internal class AppleMusicAmllGroupFollow(loader: ClassLoader, names: JSONObject)
     }
 
     private companion object {
+        val POSITION_DISCONTINUITY_EVENT = intArrayOf(11)
+        const val REPEAT_MODE_ONE = 1
         const val SEEK_RETRY_DELAY_MS = 40L
         const val SEEK_CLOCK_SLOP_MS = 100L
         const val SEEK_TIMEOUT_MS = 1_500L

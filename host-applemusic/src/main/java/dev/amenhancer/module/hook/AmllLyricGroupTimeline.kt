@@ -18,7 +18,8 @@ internal class AmllLyricGroupTimeline(groups: List<Group>) {
     }
     private val playing = TreeSet<Int>()
     private var cursor = 0
-    private var lastTime = -1L
+    var lastTime = -1L
+        private set
     private var interludeCursor = 0
     var highlight: Highlight? = null
         private set
@@ -49,6 +50,13 @@ internal class AmllLyricGroupTimeline(groups: List<Group>) {
         lastTime = -1L
         highlight = null
     }
+
+    fun seek(time: Long, retainLingering: Boolean) {
+        locate(time)
+        if (!retainLingering && playing.isEmpty()) highlight = null
+    }
+
+    fun nextOrLastLine(): Int? = (bounds.getOrNull(cursor) ?: bounds.lastOrNull())?.lineId
 
     fun untilNextChange(time: Long): Long? {
         if (time >= lastEnd) return null

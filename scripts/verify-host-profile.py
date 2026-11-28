@@ -335,11 +335,15 @@ def verify_fragment_contracts(document, classes, failures):
                 required['methods'].update({'processFrame', 'lineCommit', 'lineMap', 'lineDocument',
                                             'mainWords', 'wordText', 'seekPosition', 'lyricTap',
                                             'allowBackwardRows', 'wordId', 'pronunciationWords',
-                                            'findLyricHolder', 'startWordSweep', 'buildWordSweep', 'refreshWordRow'})
+                                            'findLyricHolder', 'startWordSweep', 'buildWordSweep', 'refreshWordRow',
+                                            'playerEvents', 'hasPlayerEvent', 'repeatMode', 'isPlaying', 'playbackState',
+                                            'cancelLyricUpdate', 'runLyricUpdate', 'bindWordRow'})
                 required['fields'].update({'fragmentAdapter', 'frameFragment', 'lineReader', 'lineCurrentRows',
                                            'linePreviousRows', 'lineCallback', 'lyricsBinding', 'lyricsList',
                                            'holderView', 'holderWords', 'holderBackgroundWords',
-                                           'boundWordBegin', 'boundWordDuration', 'forceFollow'})
+                                           'boundWordBegin', 'boundWordDuration', 'forceFollow', 'listenerFragment',
+                                           'playerEventFlags', 'boundWordLine', 'holderMainEntering',
+                                           'holderBackgroundEntering'})
             for group, roles in required.items():
                 entries = background.get(group, {})
                 if not isinstance(entries, dict):
