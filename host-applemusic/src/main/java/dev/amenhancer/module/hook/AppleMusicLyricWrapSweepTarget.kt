@@ -68,7 +68,9 @@ internal class AppleMusicLyricWrapSweepTarget(
     }
     private class Handoff(val recipe: Recipe, val geometry: LyricWrapSweepGeometry, var positions: FloatArray)
     private class HandoffWrite(val handoff: Handoff, val positions: FloatArray)
-    private class EntrancePaint(val palette: IntArray, val litIndex: Int)
+    private class EntrancePaint(val palette: IntArray) {
+        var keptSweep = false
+    }
 
     private val sweeps = WeakIdentityMap<ValueAnimator, Sweep>()
     private val rushes = WeakIdentityMap<ValueAnimator, Sweep>()
@@ -115,9 +117,16 @@ internal class AppleMusicLyricWrapSweepTarget(
             hook(contract.maskUpdate, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val mask = param.thisObject ?: return
-                    if (contract.maskColors != null && entrancePaint.get() != null) {
-                        guarded { preserveEntranceBrightness(contract, param, mask) }
-                        if (param.extras.containsKey(HELD_ENTRANCE_PAINT)) return
+                    val entry = entrancePaint.get()
+                    if (entry != null) {
+                        guarded {
+                            if (contract.maskColors?.get(mask) === entry.palette) {
+                                // The entry fade has its own word boundary. Leave the sweep's shader and front together.
+                                entry.keptSweep = true
+                                param.result = null
+                            }
+                        }
+                        return
                     }
                     val handoff = handoffs[mask] ?: return
                     guarded {
@@ -165,7 +174,9 @@ internal class AppleMusicLyricWrapSweepTarget(
                         if (sweep.recipe.word.get() == null || sweep.recipe.browser.get() == null) return@guarded
                         // The native animator advances the part of the word that remains after attachment.
                         val fraction = animator.animatedFraction
-                        val progress = if (fraction >= 1f) 1f else maxOf(sweep.lastProgress,
+                        val progress = if (animator.interpolator is LyricSeekSweepInterpolator) {
+                            fraction
+                        } else if (fraction >= 1f) 1f else maxOf(sweep.lastProgress,
                             sweep.initialProgress + (1f - sweep.initialProgress) * fraction)
                         if (renderGeometry(contract, sweep.recipe, progress, colors, feather)) {
                             sweep.lastProgress = progress
@@ -242,19 +253,21 @@ internal class AppleMusicLyricWrapSweepTarget(
                             val rtl = param.args[5] as Boolean
                             val palette = contract.sweepPalette(requireNotNull(param.thisObject), entry == contract.backgroundEnter, rtl)
                             param.extras[PREVIOUS_ENTRANCE_PAINT] = entrancePaint.get()
-                            entrancePaint.set(EntrancePaint(palette, if (rtl) 2 else 0))
+                            entrancePaint.set(EntrancePaint(palette))
+                        } else {
+                            releaseInactiveHandoff(contract, param)
                         }
-                        releaseInactiveHandoff(contract, param)
                     }
                 }
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    try {
-                        if (param.throwable == null) guarded { restoreStatic(contract, param) }
-                    } finally {
-                        if (param.extras.containsKey(PREVIOUS_ENTRANCE_PAINT)) {
-                            entrancePaint.set(param.extras.remove(PREVIOUS_ENTRANCE_PAINT) as? EntrancePaint)
-                        }
+                    val keptSweep = if (param.extras.containsKey(PREVIOUS_ENTRANCE_PAINT)) {
+                        val kept = entrancePaint.get()?.keptSweep == true
+                        entrancePaint.set(param.extras.remove(PREVIOUS_ENTRANCE_PAINT) as? EntrancePaint)
+                        kept
+                    } else {
+                        false
                     }
+                    if (!keptSweep && param.throwable == null) guarded { restoreStatic(contract, param) }
                 }
             })
             // Old callbacks must not write newly bound row masks or a replacement TTML document.
@@ -362,26 +375,6 @@ internal class AppleMusicLyricWrapSweepTarget(
             scope.close()
             ModernXposedRuntime.log("Wrapped lyric sweep kept native behavior", error)
             TargetCapabilityInstall.Degraded("Wrapped lyric sweep contract/registration failed; ${profile.id}: ${error.message}")
-        }
-    }
-
-    private fun preserveEntranceBrightness(contract: LyricWrapSweepContract, param: ModernMethodHook.MethodHookParam,
-        mask: Any) {
-        val paint = entrancePaint.get() ?: return
-        if (contract.maskColors?.get(mask) !== paint.palette) return
-        val colors = param.args[0] as? IntArray ?: return
-        if (colors.size != 4 || colors[0] != colors[1] || colors[2] != colors[3]) return
-        val lit = paint.litIndex
-        val unlit = lit xor 2
-        val visible = paint.palette[lit]
-        if ((colors[lit] ushr 24) >= (visible ushr 24)) return
-        if (colors[lit] == colors[unlit]) {
-            // A uniform entry fill would replace both the sung color and its boundary.
-            param.extras[HELD_ENTRANCE_PAINT] = true
-            param.result = null
-        } else if (colors[unlit] == paint.palette[unlit]) {
-            // Preserve the sung color while letting this write use the native gradient geometry.
-            param.args[0] = paint.palette
         }
     }
 
@@ -650,6 +643,5 @@ internal class AppleMusicLyricWrapSweepTarget(
         const val HANDOFF_WRITE = "lyricWrapSweep.handoffWrite"
         const val PREVIOUS_ENTRANCE = "lyricWrapSweep.previousEntrance"
         const val PREVIOUS_ENTRANCE_PAINT = "lyricWrapSweep.previousEntrancePaint"
-        const val HELD_ENTRANCE_PAINT = "lyricWrapSweep.heldEntrancePaint"
     }
 }

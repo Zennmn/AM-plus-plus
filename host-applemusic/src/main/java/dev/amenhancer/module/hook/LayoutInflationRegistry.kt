@@ -83,6 +83,7 @@ internal object LayoutInflationRegistry {
             "player_root" -> "fragment_player_main"
             "song_lyrics_line" -> "lyrics_line"
             "song_lyrics_word" -> "lyrics_word_karaoke"
+            "song_lyrics_bg_word" -> "lyrics_word_karaoke_bg"
             else -> null
         }
         if (exact != null && callbacks.containsKey(exact)) return exact

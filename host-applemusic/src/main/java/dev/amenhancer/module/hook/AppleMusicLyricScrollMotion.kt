@@ -6,6 +6,7 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.os.Build
 import android.os.Looper
+import android.util.Log
 import android.util.SparseIntArray
 import android.view.Choreographer
 import android.view.View
@@ -23,23 +24,28 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
+/** The native focus callback runs synchronously inside a confirmed lyric jump. */
+internal val confirmedLyricSeekFocus = ThreadLocal<Any>()
+
 internal fun installLyricScrollMotion(profile: AppleMusicHostProfile, loader: ClassLoader): TargetCapabilityInstall {
     val names = profile.document.optJSONObject("lyricScrollMotion")
         ?: return TargetCapabilityInstall.Unsupported("Lyric scroll motion has no verified host contract")
     val scope = HookRegistrationScope()
     return try {
-        check(names.getInt("contractVersion") == 8)
+        check(names.getInt("contractVersion") == 9)
         val host = LyricScrollHost(FragmentProfileMembers(loader, names, "lyricScrollMotion", FragmentMemberRequirements(
             methods = setOf("focus", "move", "moveStart", "moveCancel", "moveEnd", "endHolder", "endAll",
                 "rowPosition", "rowHolder", "rowType", "scrollState", "layout", "backgroundExpand", "backgroundCollapse",
                 "createView", "destroyView", "layoutChildren", "findRow", "scrollWithinLayout", "itemCount",
-                "invalidateDecorations", "decorate", "controls",
-                "mapPosition", "reader", "readLine", "lineGet", "lineBegin"),
+                "invalidateDecorations", "decorate", "itemDecorInsets", "controls",
+                "mapPosition", "reader", "readLine", "lineGet", "lineBegin", "runPendingMoves"),
             fields = setOf("focusFragment", "binding", "recycler", "fragmentAnimator", "layoutManager", "pendingPosition",
                 "adapter", "focusStart", "focusEnd", "forceFollow", "deferScroll", "holderView", "holderType",
                 "moveHolder", "moveDeltaX", "moveDeltaY", "nativeMovingRows", "backgroundHeight", "karaokeBinding",
-                "backgroundView", "expandHolder", "collapseHolder", "layoutRecycler", "layoutHeight", "pendingOffset", "preLayout"),
-        )), names.getInt("lineRowType"), names.getInt("wordRowType"))
+                "backgroundView", "expandHolder", "collapseHolder", "layoutRecycler", "layoutHeight", "pendingOffset",
+                "preLayout", "pendingRemovals"),
+        )), names.getInt("lineRowType"), names.getInt("wordRowType"), names.getInt("creditsRowType"),
+            names.getInt("instrumentalRowType"))
         host.install(scope)
         scope.activate()
         TargetCapabilityInstall.Active("Native lyric focus alignment and per-row spring settling")
@@ -54,6 +60,8 @@ private class LyricScrollHost(
     private val members: FragmentProfileMembers,
     private val lineRowType: Int,
     private val wordRowType: Int,
+    private val creditsRowType: Int,
+    private val instrumentalRowType: Int,
 ) {
     private val focusFragment = members.field("focusFragment")
     private val binding = members.field("binding")
@@ -76,6 +84,8 @@ private class LyricScrollHost(
     private val moveDeltaX = members.field("moveDeltaX")
     private val moveDeltaY = members.field("moveDeltaY")
     private val nativeMovingRows = members.field("nativeMovingRows")
+    private val pendingRemovals = members.field("pendingRemovals")
+    private val endHolder = members.method("endHolder")
     private val backgroundHeight = members.field("backgroundHeight")
     private val karaokeBinding = members.field("karaokeBinding")
     private val backgroundView = members.field("backgroundView")
@@ -83,6 +93,7 @@ private class LyricScrollHost(
     private val findRow = members.method("findRow")
     private val scrollWithinLayout = members.method("scrollWithinLayout")
     private val itemCount = members.method("itemCount")
+    private val itemDecorInsets = members.method("itemDecorInsets")
     private val invalidateDecorations = members.method("invalidateDecorations")
     private val controls = members.method("controls")
     private val rowPosition = members.method("rowPosition")
@@ -110,7 +121,6 @@ private class LyricScrollHost(
         fun hook(role: String, callback: ModernMethodHook) {
             check(ModernXposedRuntime.hookMethod(members.method(role), callback, scope)) { "Cannot hook $role" }
         }
-
         hook("createView", object : ModernMethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.throwable != null) return
@@ -165,10 +175,12 @@ private class LyricScrollHost(
                 if (Looper.myLooper() !== Looper.getMainLooper()) return
                 val fragment = focusFragment.get(param.thisObject) ?: return
                 val animator = fragmentAnimator.get(fragment) ?: return
-                if (forceFollow.getBoolean(fragment) || deferScroll.getBoolean(fragment)) {
+                val seekFocus = confirmedLyricSeekFocus.get() === fragment
+                if (!seekFocus && (forceFollow.getBoolean(fragment) || deferScroll.getBoolean(fragment))) {
                     alignments.remove(animator)
                     return
                 }
+                param.extras["seekFocus"] = seekFocus
                 param.extras["previousFocus"] = focusStart.getInt(fragment)
                 param.extras["previousFocusEnd"] = focusEnd.getInt(fragment)
             }
@@ -179,21 +191,39 @@ private class LyricScrollHost(
                 val fragment = focusFragment.get(param.thisObject) ?: return
                 val animator = fragmentAnimator.get(fragment) ?: return
                 val focus = focusStart.getInt(fragment)
-                if (focus == previous) return
+                val seekFocus = param.extras["seekFocus"] == true
+                if (focus == previous && !seekFocus) return
                 alignments.remove(animator)
                 if (focus < 0) return
                 val layout = layoutManager.get(fragment) ?: return
                 if (pendingPosition.getInt(layout) != focus) return
                 val list = lyricList(fragment) ?: return
-                if (scrollState.invoke(list) != 0) return
+                if (!seekFocus && scrollState.invoke(list) != 0) return
                 val lyrics = adapter.get(fragment) ?: return
                 if (!isLyric(rowType.invoke(lyrics, focus) as Int)) return
                 val previousEnd = param.extras["previousFocusEnd"] as Int
                 val currentEnd = focusEnd.getInt(fragment)
-                val singleGroup = previousEnd <= previous && currentEnd == focus
+                val singleGroup = !seekFocus && previousEnd <= previous && currentEnd == focus
                 val hasBackground = hasVisibleBackground(list, previous..previousEnd, focus..currentEnd)
                 alignments[animator] = Alignment(WeakReference(layout), WeakReference(list),
-                    WeakReference(lyrics), focus, interval(lyrics, focus), singleGroup, hasBackground)
+                    WeakReference(lyrics), focus, interval(lyrics, focus), singleGroup, hasBackground).apply {
+                    awaitingSeekMoves = seekFocus
+                }
+            }
+        })
+
+        hook("runPendingMoves", object : ModernMethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val owner = param.thisObject ?: return
+                val alignment = alignments[owner]?.takeIf { it.awaitingSeekMoves } ?: return
+                alignment.awaitingSeekMoves = false
+                val removals = pendingRemovals.get(owner) as List<*>
+                val interludes = removals.filter { holderType.getInt(it) == instrumentalRowType }
+                // The native movement batch otherwise waits for the one-second instrumental outro.
+                interludes.forEach { endHolder.invoke(owner, it) }
+                if (Log.isLoggable(LyricHighlightProbe.TAG, Log.DEBUG)) {
+                    Log.d(LyricHighlightProbe.TAG, "seek focus-moves row=${alignment.focus} ended-interludes=${interludes.size}")
+                }
             }
         })
 
@@ -215,7 +245,9 @@ private class LyricScrollHost(
                 queuedMoves.remove(holder)
                 val owner = param.thisObject ?: return
                 val alignment = alignments[owner] ?: return
-                if (param.result != true || param.args[1] != param.args[3] || !isLyric(holderType.getInt(holder))) return
+                if (param.result != true || param.args[1] != param.args[3]) return
+                val type = holderType.getInt(holder)
+                if (!isMovingRow(type)) return
                 val align = alignment.layout.get()?.let { pendingPosition.getInt(it) == alignment.focus } == true
                 val position = position(holderView.get(holder) as View)
                 val reflow = reflows[alignment.list.get()]?.takeIf { it.alignment === alignment }
@@ -223,7 +255,7 @@ private class LyricScrollHost(
                 if (!align && !reflow) return
                 if (align) {
                     val shift = (param.args[4] as Int) - (param.args[2] as Int)
-                    alignment.recordShift(shift)
+                    if (isLyric(type)) alignment.recordShift(shift)
                     if (shift == 0 && !reflow) return
                     if (alignment.staggerEnabled && alignment.delays == null) alignment.delays = stagger(alignment)
                 }
@@ -342,21 +374,23 @@ private class LyricScrollHost(
             anchor.index = -1
             return null
         }
+        val adapterChanged = anchor.adapter?.get() !== lyrics
         if (requested) {
             anchor.adapter = WeakReference(lyrics)
             anchor.index = index
         }
 
         val viewport = focusViewport(list, fragment, layoutHeight.getInt(layout), anchor.viewport) ?: return null
-        val resized = viewport != anchor.viewport
+        val edgesChanged = viewport != anchor.viewport || count != anchor.count || adapterChanged
         val edgeRefresh = anchor.edgeRefresh
         anchor.edgeRefresh = false
         anchor.viewport = viewport
         anchor.count = count
-        if (resized) {
+        if (edgesChanged) {
             // Edge offsets may be cached on attached holders. Invalidate outside RecyclerView's layout pass.
             list.post {
-                if (list.isAttachedToWindow && focusAnchors[list] === anchor && anchor.viewport == viewport) {
+                if (list.isAttachedToWindow && focusAnchors[list] === anchor && anchor.viewport == viewport &&
+                    anchor.count == count && anchor.adapter?.get() === lyrics) {
                     anchor.edgeRefresh = true
                     invalidateDecorations.invoke(list)
                 }
@@ -366,12 +400,12 @@ private class LyricScrollHost(
             val measured = if (viewport.centered) (findRow.invoke(layout, index) as? View)?.height ?: 0 else 0
             val leading = if (index == 0) viewport.leadingSpace(list) else 0
             pendingOffset.setInt(layout, viewport.rowTop(measured) - list.paddingTop - leading)
-        } else if ((resized || edgeRefresh || viewport.centered) && !reflows.containsKey(list) && ValueAnimator.areAnimatorsEnabled()) {
+        } else if ((edgesChanged || edgeRefresh || viewport.centered) && !reflows.containsKey(list) && ValueAnimator.areAnimatorsEnabled()) {
             val owner = fragmentAnimator.get(fragment) ?: return null
             val alignment = reflowAlignment(owner, layout, list, lyrics, index)
             recordReflow(list, owner, alignment)
         }
-        val realign = requested || resized || edgeRefresh || reflows.containsKey(list)
+        val realign = requested || edgesChanged || edgeRefresh || reflows.containsKey(list)
         return if (realign || viewport.centered) FocusLayout(anchor, viewport, lyrics, index, realign) else null
     }
 
@@ -382,7 +416,18 @@ private class LyricScrollHost(
         val delta = view.top - placement.viewport.rowTop(view.height)
         if (delta != 0 && (placement.realign || resized)) {
             // Move the native layout before RecyclerView records the new holder positions for ItemAnimator.
-            scrollWithinLayout.invoke(layout, delta, recycler, state)
+            val scrolled = scrollWithinLayout.invoke(layout, delta, recycler, state) as Int
+            val remaining = delta - scrolled
+            if (placement.viewport.centered && remaining > 0) {
+                val tail = findRow.invoke(layout, anchor.count - 1) as? View
+                if (tail != null) {
+                    val list = layoutRecycler.get(layout) as ViewGroup
+                    val insets = itemDecorInsets.invoke(list, tail) as Rect
+                    // LinearLayoutManager reads these live insets when computing its scroll limit.
+                    insets.bottom = maxOf(insets.bottom + remaining, placement.viewport.trailingSpace)
+                    scrollWithinLayout.invoke(layout, remaining, recycler, state)
+                }
+            }
         }
         anchor.adapter = WeakReference(placement.adapter)
         anchor.index = placement.index
@@ -473,7 +518,7 @@ private class LyricScrollHost(
             val view = list.getChildAt(index)
             if (view.visibility != View.VISIBLE || view.y + view.height <= 0 || view.y >= list.height) continue
             val row = rowHolder.invoke(null, view) ?: continue
-            if (!isLyric(holderType.getInt(row))) continue
+            if (!isMovingRow(holderType.getInt(row))) continue
             val position = position(view)
             if (position >= 0) reflow.rows[row] = ReflowRow(position, view.top)
         }
@@ -529,6 +574,8 @@ private class LyricScrollHost(
 
     private fun isLyric(type: Int): Boolean = type == lineRowType || type == wordRowType
 
+    private fun isMovingRow(type: Int): Boolean = isLyric(type) || type == creditsRowType
+
     private fun position(view: View): Int = rowPosition.invoke(null, view) as Int
 
     private fun stagger(alignment: Alignment): SparseIntArray {
@@ -537,11 +584,15 @@ private class LyricScrollHost(
         val adapter = alignment.adapter.get() ?: return delays
         val positions = IntArray(list.childCount)
         var count = 0
+        var credits = -1
         for (index in 0 until list.childCount) {
             val child = list.getChildAt(index)
             if (child.bottom < 0 || child.visibility != View.VISIBLE) continue
             val position = position(child)
-            if (position >= 0 && isLyric(rowType.invoke(adapter, position) as Int)) positions[count++] = position
+            if (position < 0) continue
+            val type = rowType.invoke(adapter, position) as Int
+            if (isLyric(type)) positions[count++] = position
+            if (type == creditsRowType) credits = position
         }
         Arrays.sort(positions, 0, count)
         var delay = 0.0
@@ -555,6 +606,8 @@ private class LyricScrollHost(
             if (position >= alignment.focus) step /= 1.05
             previous = position
         }
+        // Credits share the preceding lyric's delay without adding a stagger step.
+        if (previous >= 0 && credits > previous) delays.append(credits, delays.get(previous))
         return delays
     }
 
@@ -614,6 +667,7 @@ private class LyricScrollHost(
         var staggerEnabled = singleGroup
             private set
         var delays: SparseIntArray? = null
+        var awaitingSeekMoves = false
         val spring = LyricSpring(interval)
 
         fun recordShift(shift: Int) {

@@ -202,6 +202,23 @@ def verify_fragment_contracts(document, classes, failures):
                         contract.get('returns') != returns or contract.get('static') is not False):
                     failures.append(f'settings.members.methods.{role}: invalid required role')
             sections['settings.members'] = settings_members
+    terminal = (document.get('cjk') or {}).get('terminalGradient')
+    if terminal is not None:
+        key = 'cjk.terminalGradient'
+        if not isinstance(terminal, dict) or terminal.get('contractVersion') not in (1, 2):
+            failures.append(f'{key}: missing versioned contract')
+        else:
+            required = {
+                'methods': {'build', 'margin', 'readerLine', 'lineGet', 'lineWords', 'linePronunciationWords',
+                            'vectorSize', 'vectorGet', 'wordGet', 'wordBegin', 'wordEnd', 'nativeWordId', 'animationTag'},
+                'fields': {'reader', 'rowId', 'wordId', 'text'},
+            }
+            if terminal['contractVersion'] == 2:
+                required['methods'].update({'backgroundWords', 'backgroundPronunciationWords'})
+            for group, roles in required.items():
+                for role in sorted(roles - terminal.get(group, {}).keys()):
+                    failures.append(f'{key}.{group}.{role}: missing required role')
+            sections[key] = terminal
     # Optional independent renderer correction. Missing roles cannot silently pass as an empty inventory.
     wrap = document.get('lyricWrapSweep')
     if wrap is not None:
@@ -228,20 +245,23 @@ def verify_fragment_contracts(document, classes, failures):
     scroll_motion = document.get('lyricScrollMotion')
     if scroll_motion is not None:
         key = 'lyricScrollMotion'
-        if not isinstance(scroll_motion, dict) or scroll_motion.get('contractVersion') != 8:
+        if not isinstance(scroll_motion, dict) or scroll_motion.get('contractVersion') != 9:
             failures.append(f'{key}: missing versioned contract')
         else:
+            for role in ('lineRowType', 'wordRowType', 'creditsRowType', 'instrumentalRowType'):
+                if type(scroll_motion.get(role)) is not int:
+                    failures.append(f'{key}.{role}: missing row type')
             required = {
                 'methods': {'focus', 'move', 'moveStart', 'moveCancel', 'moveEnd', 'endHolder', 'endAll', 'rowPosition',
                             'rowHolder', 'rowType', 'scrollState', 'layout', 'backgroundExpand', 'backgroundCollapse',
                             'createView', 'destroyView', 'layoutChildren', 'findRow', 'scrollWithinLayout', 'itemCount',
-                            'invalidateDecorations', 'decorate', 'controls',
-                            'mapPosition', 'reader', 'readLine', 'lineGet', 'lineBegin'},
+                            'invalidateDecorations', 'decorate', 'itemDecorInsets', 'controls',
+                            'mapPosition', 'reader', 'readLine', 'lineGet', 'lineBegin', 'runPendingMoves'},
                 'fields': {'focusFragment', 'binding', 'recycler', 'fragmentAnimator', 'layoutManager', 'pendingPosition',
                            'adapter', 'focusStart', 'focusEnd', 'forceFollow', 'deferScroll', 'holderView', 'holderType', 'moveHolder',
                             'moveDeltaX', 'moveDeltaY', 'nativeMovingRows', 'backgroundHeight', 'karaokeBinding',
                             'backgroundView', 'expandHolder', 'collapseHolder', 'layoutRecycler', 'layoutHeight',
-                            'pendingOffset', 'preLayout'},
+                            'pendingOffset', 'preLayout', 'pendingRemovals'},
             }
             for group, roles in required.items():
                 entries = scroll_motion.get(group, {})
@@ -299,7 +319,7 @@ def verify_fragment_contracts(document, classes, failures):
     # Independent native active-row retention; an absent section leaves the capability unsupported.
     background = document.get('lyricBackgroundHighlight')
     if background is not None:
-        if not isinstance(background, dict) or background.get('contractVersion') != 4:
+        if not isinstance(background, dict) or background.get('contractVersion') not in (4, 6):
             failures.append('lyricBackgroundHighlight: missing versioned contract')
         else:
             required = {
@@ -311,6 +331,15 @@ def verify_fragment_contracts(document, classes, failures):
                 'fields': {'reader', 'currentLines', 'previousLines', 'wordHighlightIds', 'backgroundHighlightIds',
                            'adapterCallback', 'callbackFragment', 'focusStart', 'focusEnd'},
             }
+            if background['contractVersion'] == 6:
+                required['methods'].update({'processFrame', 'lineCommit', 'lineMap', 'lineDocument',
+                                            'mainWords', 'wordText', 'seekPosition', 'lyricTap',
+                                            'allowBackwardRows', 'wordId', 'pronunciationWords',
+                                            'findLyricHolder', 'startWordSweep', 'buildWordSweep', 'refreshWordRow'})
+                required['fields'].update({'fragmentAdapter', 'frameFragment', 'lineReader', 'lineCurrentRows',
+                                           'linePreviousRows', 'lineCallback', 'lyricsBinding', 'lyricsList',
+                                           'holderView', 'holderWords', 'holderBackgroundWords',
+                                           'boundWordBegin', 'boundWordDuration', 'forceFollow'})
             for group, roles in required.items():
                 entries = background.get(group, {})
                 if not isinstance(entries, dict):

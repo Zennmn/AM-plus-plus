@@ -2,12 +2,10 @@ package dev.amenhancer.module.hook
 
 import android.view.View
 import android.view.ViewGroup
-import android.widget.TextView
 import dev.amenhancer.module.ModuleConstants
 import java.lang.ref.WeakReference
 import java.lang.reflect.Proxy
 import java.util.WeakHashMap
-import kotlin.math.abs
 
 /** Scoped to the independent right fragment. Phone/fullscreen lyrics keep their native controls. */
 internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
@@ -172,27 +170,7 @@ internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
 
         private fun applyRow(row: View) {
             if (closed || !TabletModeQualifier.isEligible(row.context)) return
-            val primaryIds = listOf("song_lyrics_line", "song_lyrics_word").map {
-                row.resources.getIdentifier(it, "id", ModuleConstants.TARGET_PACKAGE)
-            }.filter { it != 0 }.toSet()
-            val display = row.resources.displayMetrics
-            val sizeSp = TabletLyricVisualPolicy.textSizeSp(display.widthPixels.toFloat(), display.heightPixels.toFloat(),
-                display.density * row.resources.configuration.fontScale)
-            val sizePx = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp, display)
-            fun visit(view: View) {
-                if (view is TextView && view.id in primaryIds && abs(view.textSize - sizePx) > 0.5f) {
-                    view.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, sizeSp)
-                }
-                (view as? ViewGroup)?.let { group -> repeat(group.childCount) { visit(group.getChildAt(it)) } }
-            }
-            visit(row)
-            if (row.getTag(dev.amenhancer.host.applemusic.R.id.am_enhancer_lyric_spacing_applied) != true) {
-                (row.layoutParams as? ViewGroup.MarginLayoutParams)?.let {
-                    it.bottomMargin += (TabletLyricVisualPolicy.ITEM_SPACING_EXTRA_DP * row.resources.displayMetrics.density + 0.5f).toInt()
-                    row.layoutParams = it
-                    row.setTag(dev.amenhancer.host.applemusic.R.id.am_enhancer_lyric_spacing_applied, true)
-                }
-            }
+            TabletLyricTypography.applyToLyricRow(row)
         }
 
         private fun applyRows() {

@@ -62,6 +62,12 @@ internal class AppleMusicLyricBackgroundHighlightTarget(
             ?: return TargetCapabilityInstall.Unsupported("Background vocal native highlighting has no exact contract; ${profile.id}")
         val scope = HookRegistrationScope()
         return try {
+            if (names.getInt("contractVersion") == 6) {
+                AppleMusicAmllGroupFollow(loader, names).install(scope)
+                scope.activate()
+                registration = scope
+                return TargetCapabilityInstall.Active("AMLL lyric group follow; ${profile.id}")
+            }
             val native = BackgroundHighlightContract(profile, loader, names)
             contract = native
             // O must cross its post-filter subset seam rather than an inlined copy of that helper.

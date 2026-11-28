@@ -2999,7 +2999,7 @@
       "q8.I9"
     ],
     "terminalGradient": {
-      "contractVersion": 1,
+      "contractVersion": 2,
       "methods": {
         "build": {
           "owner": "com.apple.android.music.player.A",
@@ -3059,6 +3059,24 @@
           "owner": "com.apple.android.music.ttml.javanative.model.LyricsLine$LyricsLineNative",
           "name": "getPronunciationWords",
           "parameters": [],
+          "returns": "com.apple.android.music.ttml.javanative.model.LyricsWordVector",
+          "static": false
+        },
+        "backgroundWords": {
+          "owner": "com.apple.android.music.ttml.javanative.model.LyricsLine$LyricsLineNative",
+          "name": "getBackgroundWords",
+          "parameters": [
+            "boolean"
+          ],
+          "returns": "com.apple.android.music.ttml.javanative.model.LyricsWordVector",
+          "static": false
+        },
+        "backgroundPronunciationWords": {
+          "owner": "com.apple.android.music.ttml.javanative.model.LyricsLine$LyricsLineNative",
+          "name": "getPronunciationBackgroundWords",
+          "parameters": [
+            "boolean"
+          ],
           "returns": "com.apple.android.music.ttml.javanative.model.LyricsWordVector",
           "static": false
         },
@@ -6004,9 +6022,11 @@
     }
   },
   "lyricScrollMotion": {
-    "contractVersion": 8,
+    "contractVersion": 9,
     "lineRowType": 0,
     "wordRowType": 3,
+    "creditsRowType": 1,
+    "instrumentalRowType": 2,
     "methods": {
       "focus": {
         "owner": "com.apple.android.music.player.fragment.K",
@@ -6029,6 +6049,13 @@
           "int"
         ],
         "returns": "boolean",
+        "static": false
+      },
+      "runPendingMoves": {
+        "owner": "mc.y",
+        "name": "j",
+        "parameters": [],
+        "returns": "void",
         "static": false
       },
       "rowType": {
@@ -6225,6 +6252,14 @@
         "returns": "void",
         "static": false
       },
+      "itemDecorInsets": {
+        "owner": "androidx.recyclerview.widget.RecyclerView",
+        "name": "P",
+        "parameters": ["android.view.View"],
+        "returns": "android.graphics.Rect",
+        "static": false,
+        "invocationOnly": true
+      },
       "controls": {
         "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
         "name": "S1",
@@ -6318,6 +6353,11 @@
       "nativeMovingRows": {
         "owner": "mc.y",
         "name": "p",
+        "type": "java.util.ArrayList"
+      },
+      "pendingRemovals": {
+        "owner": "mc.y",
+        "name": "h",
         "type": "java.util.ArrayList"
       },
       "backgroundHeight": {
@@ -6851,8 +6891,128 @@
     }
   },
   "lyricBackgroundHighlight": {
-    "contractVersion": 4,
+    "contractVersion": 6,
     "methods": {
+      "processFrame": {
+        "owner": "com.apple.android.music.ttml.f",
+        "name": "c",
+        "parameters": [
+          "com.apple.android.music.ttml.javanative.model.SongInfo$SongInfoPtr",
+          "long",
+          "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$f",
+          "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$g",
+          "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$n",
+          "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$p",
+          "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$r"
+        ],
+        "returns": "long",
+        "static": false
+      },
+      "lineCommit": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "P",
+        "parameters": ["java.util.List", "int", "[Landroid.util.Pair;"],
+        "returns": "void",
+        "static": false
+      },
+      "lineMap": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "F",
+        "parameters": ["int", "boolean"],
+        "returns": "int",
+        "static": false
+      },
+      "lineDocument": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "S",
+        "parameters": ["com.apple.android.music.ttml.javanative.model.SongInfo$SongInfoPtr"],
+        "returns": "void",
+        "static": false
+      },
+      "mainWords": {
+        "owner": "com.apple.android.music.ttml.javanative.model.LyricsLine$LyricsLineNative",
+        "name": "getWords",
+        "parameters": [],
+        "returns": "com.apple.android.music.ttml.javanative.model.LyricsWordVector",
+        "static": false
+      },
+      "wordText": {
+        "owner": "com.apple.android.music.ttml.javanative.model.LyricsWord$LyricsWordNative",
+        "name": "getHtmlLineText",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false
+      },
+      "seekPosition": {
+        "owner": "J4.B",
+        "name": "seekTo",
+        "parameters": ["long"],
+        "returns": "void",
+        "static": false
+      },
+      "pronunciationWords": {
+        "owner": "com.apple.android.music.ttml.javanative.model.LyricsLine$LyricsLineNative",
+        "name": "getPronunciationWords",
+        "parameters": [],
+        "returns": "com.apple.android.music.ttml.javanative.model.LyricsWordVector",
+        "static": false
+      },
+      "wordId": {
+        "owner": "com.apple.android.music.ttml.javanative.model.LyricsWord$LyricsWordNative",
+        "name": "getWordId",
+        "parameters": [],
+        "returns": "int",
+        "static": false
+      },
+      "lyricTap": {
+        "owner": "com.apple.android.music.player.fragment.K",
+        "name": "a",
+        "parameters": ["int"],
+        "returns": "void",
+        "static": false
+      },
+      "findLyricHolder": {
+        "owner": "androidx.recyclerview.widget.RecyclerView",
+        "name": "J",
+        "parameters": ["int"],
+        "returns": "androidx.recyclerview.widget.RecyclerView$D",
+        "static": false
+      },
+      "refreshWordRow": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "j0",
+        "parameters": ["com.apple.android.music.player.A$a", "int"],
+        "returns": "void",
+        "static": false
+      },
+      "startWordSweep": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "W",
+        "parameters": ["com.apple.android.music.player.A$a", "int", "int", "int", "boolean"],
+        "returns": "void",
+        "static": false
+      },
+      "buildWordSweep": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "e0",
+        "parameters": [
+          "java.lang.Integer",
+          "[Lcom.apple.android.music.common.views.FullWidthAlphaGradientFlexboxLayout$a;",
+          "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
+          "java.util.List",
+          "com.apple.android.music.common.views.FullWidthAlphaGradientFlexboxLayout",
+          "boolean", "boolean", "boolean", "int"
+        ],
+        "returns": "java.util.ArrayList",
+        "static": false
+      },
+      "allowBackwardRows": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "O",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
       "lineSubset": {
         "owner": "com.apple.android.music.player.i1",
         "name": "E",
@@ -7069,6 +7229,71 @@
       }
     },
     "fields": {
+      "frameFragment": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$f",
+        "name": "a",
+        "type": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment"
+      },
+      "lyricsBinding": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "l0",
+        "type": "q8.X4"
+      },
+      "lyricsList": {
+        "owner": "q8.X4",
+        "name": "d0",
+        "type": "androidx.recyclerview.widget.RecyclerView"
+      },
+      "holderView": {
+        "owner": "androidx.recyclerview.widget.RecyclerView$D",
+        "name": "a",
+        "type": "android.view.View"
+      },
+      "holderWords": {
+        "owner": "com.apple.android.music.player.A$a",
+        "name": "G",
+        "type": "android.util.ArrayMap"
+      },
+      "holderBackgroundWords": {
+        "owner": "com.apple.android.music.player.A$a",
+        "name": "H",
+        "type": "android.util.ArrayMap"
+      },
+      "boundWordBegin": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
+        "name": "d",
+        "type": "int"
+      },
+      "boundWordDuration": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
+        "name": "e",
+        "type": "int"
+      },
+      "lineReader": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "m",
+        "type": "com.apple.android.music.ttml.j"
+      },
+      "lineCurrentRows": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "n",
+        "type": "java.util.TreeSet"
+      },
+      "linePreviousRows": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "o",
+        "type": "java.util.TreeSet"
+      },
+      "lineCallback": {
+        "owner": "com.apple.android.music.player.V0",
+        "name": "p",
+        "type": "com.apple.android.music.player.fragment.K"
+      },
+      "fragmentAdapter": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "n0",
+        "type": "com.apple.android.music.player.i1"
+      },
       "reader": {
         "owner": "com.apple.android.music.player.A",
         "name": "p",
@@ -7108,6 +7333,11 @@
         "owner": "com.apple.android.music.player.A",
         "name": "w",
         "type": "android.util.SparseArray"
+      },
+      "forceFollow": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "T0",
+        "type": "boolean"
       },
       "backgroundHighlightIds": {
         "owner": "com.apple.android.music.player.A",
@@ -7165,9 +7395,9 @@
       "sourceIdentity": "com.apple.android.music / 7.0.3 / 1626",
       "memberSource": "1626 A.P retains current/previous row sets and both word-payload sets. i1.E selects the subset and RecyclerView.f.h dispatches it. K.b reads the focus bounds from PlayerLyricsViewFragment.G0/H0; A.J/K/L remain the playback dispatch.",
       "runtimeVerified": false,
-      "timing": "native LyricsTiming milliseconds against commit PLAYBACK_POSITION after suggestedLineOffset; align expiry polling to the same clock; retain parent through greatest background or pronunciation-background word end",
-      "ownership": "Augment native P submission and preserve held parents across the current and previous row sets and both word payload tables. Confirm the native focus fields before returning.",
-      "dispatch": "native P remains the submission entry; post-commit native E/h notifications and K.b focus correction cover compiled filters; caller deoptimization is optional",
+      "timing": "A K.a lyric tap samples the same audio clock as ttml.f.d until landing. The native renderer receives row and word state before draw and ttml.f.c resumes normal updates.",
+      "ownership": "Use one highlighted group set for native A.P/V0.P, rendered rows and K.b focus. Preserve native word paint data.",
+      "dispatch": "use the native P submission and tail/interlude paths; before the filter returns, the candidate collection is the AMLL highlighted set",
       "release": "replay latest native rows, remove only module-expired parents and their word IDs, and let native bind/observers perform exit",
       "lifecycle": "pause/resume, seek, document replacement, adapter detach and Fragment view destruction"
     }

@@ -23,7 +23,7 @@ internal object FragmentDualPaneResources {
         // Do not also reparent with the former wrapper during native DataBinding inflation.
         // Native flexbox masks cache line heights during binding. Set both lyric layers before
         // that first measurement, rather than changing text metrics only at RecyclerView attach.
-        listOf("lyrics_line", "lyrics_word_karaoke").forEach { layout ->
+        listOf("lyrics_line", "lyrics_word_karaoke", "lyrics_word_karaoke_bg").forEach { layout ->
             LayoutInflationRegistry.register(layout) { root ->
                 if (isFragmentRoot(root) && TabletModeQualifier.isEligible(root.context)) {
                     TabletLyricTypography.applyToInflatedLayout(root)

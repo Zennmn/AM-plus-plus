@@ -14,7 +14,7 @@ internal class AppleMusicCjkTerminalGradientTarget(
 ) {
     private data class Sweep(val word: Any, var compensated: Boolean = false)
     private val sweep = ThreadLocal<Sweep>()
-    private val lastByReader = WeakHashMap<Any, MutableMap<Int, Set<Int>>>()
+    private val lastByReader = WeakHashMap<Any, MutableMap<Long, Set<Int>>>()
     private var registration: HookRegistrationScope? = null
     private var lastFailure: String? = null
 
@@ -44,10 +44,12 @@ internal class AppleMusicCjkTerminalGradientTarget(
                     guarded {
                         val adapter = param.thisObject ?: return@guarded
                         val word = param.args[2] ?: return@guarded
-                        // The alternate sweep branch and Latin readings retain their native margins.
+                        // The RTL branch and Latin readings retain their native margins.
                         if (param.args[7] == true) return@guarded
+                        val background = param.args[8] == true
+                        if (background && !contract.supportsBackground) return@guarded
                         val text = contract.field("text").get(word) as? CharSequence ?: return@guarded
-                        if (containsCjkKaraokeScript(text) && isTerminal(contract, adapter, word)) {
+                        if (containsCjkKaraokeScript(text) && isTerminal(contract, adapter, word, background)) {
                             sweep.set(Sweep(word))
                         }
                     }
@@ -84,18 +86,23 @@ internal class AppleMusicCjkTerminalGradientTarget(
         }
     }
 
-    private fun isTerminal(contract: TerminalGradientContract, adapter: Any, word: Any): Boolean {
+    private fun isTerminal(contract: TerminalGradientContract, adapter: Any, word: Any, background: Boolean): Boolean {
         val reader = contract.field("reader").get(adapter) ?: return false
         val row = contract.field("rowId").getInt(word)
         val expected = contract.field("wordId").getInt(word)
+        // Word IDs can be reused across the foreground and background tracks of a row.
+        val key = row.toLong() * 2 + if (background) 1 else 0
         return synchronized(lastByReader) {
-            lastByReader[reader]?.get(row)?.let { return@synchronized expected in it }
+            lastByReader[reader]?.get(key)?.let { return@synchronized expected in it }
             val pointer = contract.method("readerLine").invoke(reader, row) ?: return@synchronized false
             val line = contract.method("lineGet").invoke(pointer) ?: return@synchronized false
             val ids = mutableSetOf<Int>()
             // Original text and native pronunciation have independent word IDs.
-            for (role in listOf("lineWords", "linePronunciationWords")) {
-                val vector = contract.method(role).invoke(line) ?: continue
+            val roles = if (background) listOf("backgroundWords", "backgroundPronunciationWords")
+                else listOf("lineWords", "linePronunciationWords")
+            for (role in roles) {
+                val method = contract.method(role)
+                val vector = (if (background) method.invoke(line, false) else method.invoke(line)) ?: continue
                 val count = (contract.method("vectorSize").invoke(vector) as Number).toLong()
                 if (count !in 2L..4096L) continue
                 var last: Int? = null
@@ -112,7 +119,7 @@ internal class AppleMusicCjkTerminalGradientTarget(
                 }
                 last?.let(ids::add)
             }
-            lastByReader.getOrPut(reader) { mutableMapOf() }[row] = ids
+            lastByReader.getOrPut(reader) { mutableMapOf() }[key] = ids
             expected in ids
         }
     }
@@ -134,15 +141,18 @@ internal class AppleMusicCjkTerminalGradientTarget(
 
 /** Every private member is resolved from the selected build before either hook becomes active. */
 private class TerminalGradientContract(profile: AppleMusicHostProfile, loader: ClassLoader, names: JSONObject) {
+    private val version = names.getInt("contractVersion")
+    val supportsBackground = version == 2
     private val members = FragmentProfileMembers(loader, names, "cjk.terminalGradient", FragmentMemberRequirements(
         methods = setOf("build", "margin", "readerLine", "lineGet", "lineWords", "linePronunciationWords",
-            "vectorSize", "vectorGet", "wordGet", "wordBegin", "wordEnd", "nativeWordId", "animationTag"),
+            "vectorSize", "vectorGet", "wordGet", "wordBegin", "wordEnd", "nativeWordId", "animationTag") +
+            if (supportsBackground) setOf("backgroundWords", "backgroundPronunciationWords") else emptySet(),
         fields = setOf("reader", "rowId", "wordId", "text"),
     ))
     private val taggedAnimator = method("animationTag").declaringClass
 
     init {
-        check(profile.productionEnabled && names.getInt("contractVersion") == 1)
+        check(profile.productionEnabled && version in 1..2)
         check(taggedAnimator.isInterface)
         check(method("build").declaringClass == field("reader").declaringClass)
         check(method("build").parameterTypes[2] == field("text").declaringClass)

@@ -15,10 +15,16 @@ import kotlin.math.abs
 internal object TabletLyricTypography {
     private val states = WeakHashMap<ViewGroup, TypographyState>()
     private val eligibilityByResources = WeakHashMap<Resources, Pair<Int, Boolean>>()
+    private val textIdsByResources = WeakHashMap<Resources, LyricTextIds>()
 
     fun applyToInflatedLayout(root: View) {
         if (!isTargetTabletLandscape(root)) return
-        applyPrimaryLyricTextSize(root, resolvePrimaryLyricTextIds(root))
+        applyLyricTextSizes(root)
+    }
+
+    fun applyToLyricRow(row: View) {
+        applyLyricTextSizes(row)
+        applyLyricRowSpacing(row)
     }
 
     fun attach(fragment: Any, recyclerGetter: java.lang.reflect.Method) {
@@ -35,7 +41,6 @@ internal object TabletLyricTypography {
 
     private class TypographyState(recycler: ViewGroup) {
         private val recyclerRef = WeakReference(recycler)
-        private val primaryLyricTextIds = resolvePrimaryLyricTextIds(recycler)
         private var installed = false
 
         @Suppress("unused")
@@ -61,11 +66,6 @@ internal object TabletLyricTypography {
             repeat(recycler.childCount) { index ->
                 applyToLyricRow(recycler.getChildAt(index))
             }
-        }
-
-        private fun applyToLyricRow(row: View) {
-            applyPrimaryLyricTextSize(row, primaryLyricTextIds)
-            applyLyricRowSpacing(row)
         }
 
         private fun installChildAttachObserver(recycler: ViewGroup) {
@@ -113,29 +113,39 @@ internal object TabletLyricTypography {
         }
     }
 
-    private fun resolvePrimaryLyricTextIds(view: View): Set<Int> = listOf(
-        "song_lyrics_line",
-        "song_lyrics_word",
-    ).mapTo(mutableSetOf()) { name ->
-        view.resources.getIdentifier(name, "id", ModuleConstants.TARGET_PACKAGE)
-    }.filterTo(mutableSetOf()) { id -> id != 0 && id != View.NO_ID }
+    private data class LyricTextIds(val line: Int, val word: Int, val background: Int)
 
-    private fun applyPrimaryLyricTextSize(root: View, primaryLyricTextIds: Set<Int>) {
-        if (primaryLyricTextIds.isEmpty()) return
-        val metrics = root.resources.displayMetrics
+    private fun applyLyricTextSizes(root: View) {
+        val resources = root.resources
+        val ids = synchronized(textIdsByResources) {
+            textIdsByResources.getOrPut(resources) {
+                fun id(name: String) = resources.getIdentifier(name, "id", ModuleConstants.TARGET_PACKAGE)
+                LyricTextIds(id("song_lyrics_line"), id("song_lyrics_word"), id("song_lyrics_bg_word"))
+            }
+        }
+        val metrics = resources.displayMetrics
         val targetSizeSp = TabletLyricVisualPolicy.textSizeSp(
             viewportWidthPx = metrics.widthPixels.toFloat(),
             viewportHeightPx = metrics.heightPixels.toFloat(),
-            scaledDensity = metrics.density * root.resources.configuration.fontScale,
+            scaledDensity = metrics.density * resources.configuration.fontScale,
         )
         val targetSizePx = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
             targetSizeSp,
             metrics,
         )
+        // Keep the backing vocals proportional to the resolved primary size, with a logical-pixel floor.
+        val backgroundSizePx = maxOf(targetSizePx * 0.6f, 10f * metrics.density)
         fun visit(view: View) {
-            if (view is TextView && view.id in primaryLyricTextIds && abs(view.textSize - targetSizePx) > 0.5f) {
-                view.setTextSize(TypedValue.COMPLEX_UNIT_SP, targetSizeSp)
+            if (view is TextView && view.id > 0) {
+                val sizePx = when (view.id) {
+                    ids.line, ids.word -> targetSizePx
+                    ids.background -> backgroundSizePx
+                    else -> 0f
+                }
+                if (sizePx > 0f && abs(view.textSize - sizePx) > 0.5f) {
+                    view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx)
+                }
             }
             (view as? ViewGroup)?.let { parent ->
                 repeat(parent.childCount) { childIndex -> visit(parent.getChildAt(childIndex)) }
