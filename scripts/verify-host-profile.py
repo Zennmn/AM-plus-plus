@@ -279,10 +279,12 @@ def verify_fragment_contracts(document, classes, failures):
         else:
             required = {
                 'methods': {'bind', 'mapPosition', 'reader', 'readLine', 'lineGet', 'mainWords', 'backgroundWords',
-                            'vectorSize', 'vectorGet', 'wordGet', 'wordBegin', 'karaokeMotion', 'plainMotion', 'plainBind'},
+                            'vectorSize', 'vectorGet', 'wordGet', 'wordBegin', 'karaokeMotion', 'plainMotion',
+                            'plainBind', 'karaokeScaleBinding'},
                 'fields': {'holderBinding', 'mainView', 'backgroundView', 'backgroundHeight',
                            'topToTop', 'topToBottom', 'bottomToTop', 'bottomToBottom', 'holderView', 'karaokeScale',
-                           'plainScale', 'karaokeIn', 'karaokeOut', 'plainIn', 'plainOut'},
+                           'plainScale', 'karaokeReader', 'karaokeActiveRows', 'karaokeIn', 'karaokeOut',
+                           'plainIn', 'plainOut'},
                 'constructors': {'karaokeAdapter', 'plainAdapter'},
             }
             for group, roles in required.items():
@@ -303,7 +305,7 @@ def verify_fragment_contracts(document, classes, failures):
                 'methods': {'transition', 'bind', 'resetRow', 'wordBindings', 'classify', 'rtl',
                             'bindWords', 'buildGlyphs', 'wordLift', 'immediateLift', 'baselineBottom'},
                 'fields': {'backgroundWords', 'backgroundLanguage', 'holderView', 'wordText', 'spanDuration',
-                           'wordDuration', 'wordLength', 'groupId', 'splitBindings', 'sweep', 'mainText', 'backgroundText',
+                           'wordDuration', 'wordLength', 'groupId', 'splitBindings', 'sweep', 'backgroundText',
                            'blockedScript', 'blockedGlowScript', 'glowInterpolator', 'backgroundBinding',
                            'wordPositions', 'liftTarget', 'resettingWord'},
                 'constructors': {'transform', 'rise', 'fall', 'endRise', 'spacing', 'lifecycle', 'liftLifecycle'},
@@ -326,8 +328,7 @@ def verify_fragment_contracts(document, classes, failures):
                 'methods': {'commit', 'lineSubset', 'notifyRow', 'mapPosition', 'focus', 'payloadKind', 'document', 'detach',
                             'lineCount', 'lineAt', 'lineGet', 'lineId', 'backgroundWords',
                             'pronunciationBackgroundWords', 'vectorSize', 'vectorGet', 'wordGet',
-                            'timingBegin', 'timingEnd', 'mediaBrowser', 'mediaPosition', 'seek',
-                            'pause', 'pauseRequested', 'resume', 'destroyView'},
+                            'timingBegin', 'timingEnd', 'mediaBrowser', 'mediaPosition', 'seek', 'destroyView'},
                 'fields': {'reader', 'currentLines', 'previousLines', 'wordHighlightIds', 'backgroundHighlightIds',
                            'adapterCallback', 'callbackFragment', 'focusStart', 'focusEnd'},
             }
@@ -337,13 +338,16 @@ def verify_fragment_contracts(document, classes, failures):
                                             'allowBackwardRows', 'wordId', 'pronunciationWords',
                                             'findLyricHolder', 'startWordSweep', 'buildWordSweep', 'refreshWordRow',
                                             'playerEvents', 'hasPlayerEvent', 'repeatMode', 'isPlaying', 'playbackState',
-                                            'cancelLyricUpdate', 'runLyricUpdate', 'bindWordRow'})
+                                            'cancelLyricUpdate', 'runLyricUpdate', 'bindWordRow', 'usesOriginalWords',
+                                            'lineAgent'})
                 required['fields'].update({'fragmentAdapter', 'frameFragment', 'lineReader', 'lineCurrentRows',
                                            'linePreviousRows', 'lineCallback', 'lyricsBinding', 'lyricsList',
                                            'holderView', 'holderWords', 'holderBackgroundWords',
                                            'boundWordBegin', 'boundWordDuration', 'forceFollow', 'listenerFragment',
                                            'playerEventFlags', 'boundWordLine', 'holderMainEntering',
-                                           'holderBackgroundEntering'})
+                                           'holderBackgroundEntering', 'boundWordSweep', 'boundWordEffects'})
+            else:
+                required['methods'].update({'pause', 'pauseRequested', 'resume'})
             for group, roles in required.items():
                 entries = background.get(group, {})
                 if not isinstance(entries, dict):
@@ -355,7 +359,9 @@ def verify_fragment_contracts(document, classes, failures):
             entry = background.get('duetEntry')
             if entry is not None:
                 key = 'lyricBackgroundHighlight.duetEntry'
-                if not isinstance(entry, dict) or entry.get('contractVersion') != 1:
+                if background['contractVersion'] != 4:
+                    failures.append(f'{key}: only used by background highlight contract 4')
+                elif not isinstance(entry, dict) or entry.get('contractVersion') != 1:
                     failures.append(f'{key}: missing versioned contract')
                 else:
                     required = {

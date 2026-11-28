@@ -46,7 +46,7 @@ internal fun installLyricBackgroundGlow(
                 methods = setOf("transition", "bind", "resetRow", "wordBindings", "classify", "rtl",
                     "bindWords", "buildGlyphs", "wordLift", "immediateLift", "baselineBottom"),
                 fields = setOf("backgroundWords", "backgroundLanguage", "holderView", "wordText", "spanDuration",
-                    "wordDuration", "wordLength", "groupId", "splitBindings", "sweep", "mainText", "backgroundText",
+                    "wordDuration", "wordLength", "groupId", "splitBindings", "sweep", "backgroundText",
                     "blockedScript", "blockedGlowScript", "glowInterpolator", "backgroundBinding", "wordPositions",
                     "liftTarget", "resettingWord"),
                 constructors = setOf("transform", "rise", "fall", "endRise", "spacing", "lifecycle", "liftLifecycle"),
@@ -94,7 +94,6 @@ private class LyricBackgroundGlow(
     private val groupId = members.field("groupId")
     private val splitBindings = members.field("splitBindings")
     private val sweep = members.field("sweep")
-    private val mainText = members.field("mainText")
     private val backgroundText = members.field("backgroundText")
     private val backgroundBinding = members.field("backgroundBinding")
     private val wordPositions = members.field("wordPositions")
@@ -147,7 +146,7 @@ private class LyricBackgroundGlow(
                 if (Looper.myLooper() !== Looper.getMainLooper()) return
                 param.extras["xbgPreviousLift"] = deferredLiftViews
                 deferredLiftViews = null
-                if (param.args[4] != true) return
+                if (param.args[4] != true || (param.args[3] as Int) <= 1) return
                 runCatching {
                     val holder = param.args[0] ?: return
                     val words = backgroundWords.get(holder) as? ArrayMap<*, *> ?: return
@@ -274,9 +273,8 @@ private class LyricBackgroundGlow(
         }
         if (bindings.isEmpty()) return null
         val views = bindings.map { binding ->
-            val field = if (mainText.declaringClass.isInstance(binding)) mainText else backgroundText
-            if (!field.declaringClass.isInstance(binding)) return null
-            val view = field.get(binding) as? TextView ?: return null
+            if (!backgroundText.declaringClass.isInstance(binding)) return null
+            val view = backgroundText.get(binding) as? TextView ?: return null
             if (!view.isAttachedToWindow || view.width <= 0 || view.height <= 0) return null
             view
         }

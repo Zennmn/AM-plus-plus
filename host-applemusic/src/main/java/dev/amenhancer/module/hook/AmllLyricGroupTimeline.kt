@@ -1,10 +1,12 @@
 package dev.amenhancer.module.hook
 
 import java.util.TreeSet
+import kotlin.math.abs
 
 /** The native document supplies group identities and word times. This clock supplies presentation state. */
 internal class AmllLyricGroupTimeline(groups: List<Group>) {
-    data class Group(val lineId: Int, val begin: Long, val end: Long)
+    data class Group(val lineId: Int, val begin: Long, val end: Long,
+        val agent: String? = null, val leadEnd: Long = end)
     data class Highlight(val lines: Set<Int>, val focus: Int)
 
     private val bounds = optimize(groups)
@@ -97,9 +99,11 @@ internal class AmllLyricGroupTimeline(groups: List<Group>) {
 
     private companion object {
         const val INTERLUDE = 7_000L
+        const val DUET_START_GAP = 50L
 
         fun optimize(source: List<Group>): List<Group> {
             val groups = source.sortedBy(Group::begin).toMutableList()
+            val partners = duetPartners(groups)
             for (i in groups.indices) {
                 val group = groups[i]
                 for (j in i + 1 until groups.size) {
@@ -133,7 +137,30 @@ internal class AmllLyricGroupTimeline(groups: List<Group>) {
                 }
                 previous = groups[i]
             }
-            return groups
+            for ((index, partner) in partners.withIndex()) {
+                if (partner <= index || partners[partner] != index) continue
+                val first = groups[index]
+                val second = groups[partner]
+                val entry = minOf(first.begin, second.begin)
+                groups[index] = first.copy(begin = entry)
+                groups[partner] = second.copy(begin = entry)
+            }
+            return groups.sortedBy(Group::begin)
+        }
+
+        fun duetPartners(groups: List<Group>): IntArray {
+            val positions = groups.indices.associateBy { groups[it].lineId }
+            return IntArray(groups.size) { index ->
+                val group = groups[index]
+                if (group.agent == null) -1 else {
+                    listOfNotNull(positions[group.lineId - 1], positions[group.lineId + 1]).singleOrNull { candidate ->
+                        val other = groups[candidate]
+                        other.agent != null && other.agent != group.agent &&
+                            abs(other.begin - group.begin) <= DUET_START_GAP &&
+                            maxOf(group.begin, other.begin) < minOf(group.leadEnd, other.leadEnd)
+                    } ?: -1
+                }
+            }
         }
     }
 }

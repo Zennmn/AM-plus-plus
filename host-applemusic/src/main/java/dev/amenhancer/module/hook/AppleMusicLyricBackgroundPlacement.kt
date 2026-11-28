@@ -12,6 +12,8 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AnimationUtils
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
+import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
+import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlin.math.sqrt
 
@@ -24,10 +26,11 @@ internal fun installLyricBackgroundPlacement(profile: AppleMusicHostProfile, loa
         val placement = LyricBackgroundPlacement(FragmentProfileMembers(loader, names, "lyricBackgroundPlacement",
             FragmentMemberRequirements(
                 methods = setOf("bind", "mapPosition", "reader", "readLine", "lineGet", "mainWords", "backgroundWords",
-                    "vectorSize", "vectorGet", "wordGet", "wordBegin", "plainBind", "karaokeMotion", "plainMotion"),
+                    "vectorSize", "vectorGet", "wordGet", "wordBegin", "plainBind", "karaokeMotion", "plainMotion",
+                    "karaokeScaleBinding"),
                 fields = setOf("holderBinding", "holderView", "mainView", "backgroundView", "backgroundHeight",
                     "topToTop", "topToBottom", "bottomToTop", "bottomToBottom", "karaokeScale", "plainScale",
-                    "karaokeIn", "karaokeOut", "plainIn", "plainOut"),
+                    "karaokeReader", "karaokeActiveRows", "karaokeIn", "karaokeOut", "plainIn", "plainOut"),
                 constructors = setOf("karaokeAdapter", "plainAdapter"),
             )))
         placement.install(scope)
@@ -41,6 +44,14 @@ internal fun installLyricBackgroundPlacement(profile: AppleMusicHostProfile, loa
 }
 
 private class LyricBackgroundPlacement(private val members: FragmentProfileMembers) {
+    private class BoundRow(adapter: Any, document: Any?, val position: Int) {
+        private val adapter = WeakReference(adapter)
+        private val document = WeakReference(document)
+
+        fun matches(adapter: Any, document: Any?, position: Int) =
+            this.adapter.get() === adapter && this.document.get() === document && this.position == position
+    }
+
     private val bind = members.method("bind")
     private val mapPosition = members.method("mapPosition")
     private val reader = members.method("reader")
@@ -57,14 +68,19 @@ private class LyricBackgroundPlacement(private val members: FragmentProfileMembe
     private val mainView = members.field("mainView")
     private val backgroundView = members.field("backgroundView")
     private val backgroundHeight = members.field("backgroundHeight")
+    private val karaokeReader = members.field("karaokeReader")
+    private val karaokeActiveRows = members.field("karaokeActiveRows")
     private val topToTop = members.field("topToTop")
     private val topToBottom = members.field("topToBottom")
     private val bottomToTop = members.field("bottomToTop")
     private val bottomToBottom = members.field("bottomToBottom")
     private val slides = WeakHashMap<View, BackgroundSlide>()
+    private val boundRows = WeakIdentityMap<View, BoundRow>()
     private val lineScale = LyricLineScaleMotion()
-    private val scaleListeners = mapOf(
-        members.field("karaokeIn").declaringClass to true, members.field("karaokeOut").declaringClass to false,
+    private val nativeMotionActive = ThreadLocal<Boolean>()
+    private val karaokeScaleListeners = listOf(members.field("karaokeIn"), members.field("karaokeOut"))
+        .associateBy { it.declaringClass }
+    private val plainScaleListeners = mapOf(
         members.field("plainIn").declaringClass to true, members.field("plainOut").declaringClass to false,
     )
 
@@ -72,6 +88,29 @@ private class LyricBackgroundPlacement(private val members: FragmentProfileMembe
         // The two native builders call the framework start wrapper directly.
         val module = checkNotNull(ModernXposedRuntime.activeModule())
         check(module.deoptimize(members.method("karaokeMotion")) && module.deoptimize(members.method("plainMotion")))
+        for (kind in listOf("karaokeMotion", "plainMotion")) {
+            check(ModernXposedRuntime.hookMethod(members.method(kind), object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    if (Looper.myLooper() !== Looper.getMainLooper()) return
+                    param.extras["previousNativeMotion"] = nativeMotionActive.get()
+                    nativeMotionActive.set(true)
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (Looper.myLooper() !== Looper.getMainLooper()) return
+                    if (param.extras.remove("previousNativeMotion") == true) nativeMotionActive.set(true)
+                    else nativeMotionActive.remove()
+                    if (kind != "karaokeMotion" || param.throwable != null) return
+                    val adapter = param.thisObject ?: return
+                    val main = mainView.get(holderBinding.get(param.args[0])) as View
+                    val row = boundRows[main] ?: return
+                    val index = param.args[1] as Int
+                    if (row.matches(adapter, karaokeReader.get(adapter), index)) {
+                        lineScale.retarget(main, karaokeScaleTarget(adapter, index))
+                    }
+                }
+            }, scope))
+        }
         for (kind in listOf("karaoke", "plain")) {
             val scale = members.field("${kind}Scale")
             check(ModernXposedRuntime.hookMethod(members.constructor("${kind}Adapter"), object : ModernMethodHook() {
@@ -82,28 +121,46 @@ private class LyricBackgroundPlacement(private val members: FragmentProfileMembe
         }
         check(ModernXposedRuntime.hookMethod(AnimatorSet::class.java.getDeclaredMethod("start"), object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (Looper.myLooper() !== Looper.getMainLooper()) return
+                if (nativeMotionActive.get() != true || Looper.myLooper() !== Looper.getMainLooper()) return
                 val animator = param.thisObject as AnimatorSet
                 for (listener in animator.listeners.orEmpty()) {
-                    val scaleUp = scaleListeners[listener.javaClass] ?: continue
+                    val karaokeHolder = karaokeScaleListeners[listener.javaClass]
+                    if (karaokeHolder != null) {
+                        val main = mainView.get(holderBinding.get(karaokeHolder.get(listener))) as View
+                        lineScale.adopt(animator, target = null, main = main)
+                        return
+                    }
+                    val scaleUp = plainScaleListeners[listener.javaClass] ?: continue
                     lineScale.adopt(animator, if (scaleUp) 100.0 else 97.0)
                     return
                 }
             }
         }, scope))
+        check(ModernXposedRuntime.hookMethod(members.method("karaokeScaleBinding"), object : ModernMethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                if (Looper.myLooper() !== Looper.getMainLooper()) return
+                val main = mainView.get(param.thisObject) as View
+                if (boundRows[main] == null) return
+                param.extras["lineScale"] = floatArrayOf(main.scaleX, main.scaleY)
+            }
+
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val scale = param.extras.remove("lineScale") as? FloatArray ?: return
+                // Consume the generated binding's dirty flags without keeping its scale endpoints.
+                val main = mainView.get(param.thisObject) as View
+                if (main.scaleX != scale[0]) main.scaleX = scale[0]
+                if (main.scaleY != scale[1]) main.scaleY = scale[1]
+            }
+        }, scope))
         check(ModernXposedRuntime.hookMethod(members.method("plainBind"), object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                lineScale.release(holderView.get(param.args[0]) as View)
+                val adapter = param.thisObject ?: return
+                val holder = param.args[0] ?: return
+                val root = holderView.get(holder) as View
+                if (rememberRow(root, adapter, reader.invoke(adapter), param.args[1] as Int)) lineScale.release(root)
             }
         }, scope))
         check(ModernXposedRuntime.hookMethod(bind, object : ModernMethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val holder = param.args[0] ?: return
-                val binding = holderBinding.get(holder) ?: return
-                if (!backgroundView.declaringClass.isInstance(binding)) return
-                lineScale.release(holderView.get(holder) as View)
-            }
-
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.throwable != null) return
                 val adapter = param.thisObject ?: return
@@ -112,9 +169,19 @@ private class LyricBackgroundPlacement(private val members: FragmentProfileMembe
                 if (!backgroundView.declaringClass.isInstance(binding)) return
                 val background = backgroundView.get(binding) as View
                 val main = mainView.get(binding) as View
+                val document = karaokeReader.get(adapter)
+                val index = mapPosition.invoke(adapter, param.args[1], true) as Int
+                if (document != null && index >= 0) {
+                    val target = karaokeScaleTarget(adapter, index)
+                    if (rememberRow(main, adapter, document, index)) lineScale.reset(main, target)
+                    else lineScale.retarget(main, target)
+                } else {
+                    boundRows.remove(main)
+                    lineScale.release(main)
+                }
                 val height = backgroundHeight.getInt(holder)
                 val front = height > 0 && background.visibility == View.VISIBLE && runCatching {
-                    backgroundBeginsFirst(adapter, param.args[1] as Int)
+                    document != null && index >= 0 && backgroundBeginsFirst(document, index)
                 }.onFailure {
                     ModernXposedRuntime.log("Could not read lyric start times for background placement", it)
                 }.getOrDefault(false)
@@ -123,10 +190,16 @@ private class LyricBackgroundPlacement(private val members: FragmentProfileMembe
         }, scope))
     }
 
-    private fun backgroundBeginsFirst(adapter: Any, position: Int): Boolean {
-        val document = reader.invoke(adapter) ?: return false
-        val index = mapPosition.invoke(adapter, position, true) as Int
-        if (index < 0) return false
+    private fun rememberRow(view: View, adapter: Any, document: Any?, position: Int): Boolean {
+        if (boundRows[view]?.matches(adapter, document, position) == true) return false
+        boundRows[view] = BoundRow(adapter, document, position)
+        return true
+    }
+
+    private fun karaokeScaleTarget(adapter: Any, index: Int): Double =
+        if (index in (karaokeActiveRows.get(adapter) as Set<*>)) 100.0 else 97.0
+
+    private fun backgroundBeginsFirst(document: Any, index: Int): Boolean {
         val pointer = readLine.invoke(document, index) ?: return false
         val line = lineGet.invoke(pointer) ?: return false
         val background = firstWordBegin(backgroundWords.invoke(line, false)) ?: return false
@@ -238,15 +311,15 @@ private class LyricLineScaleMotion {
     private var frameScheduled = false
     private val frame = Choreographer.FrameCallback { update() }
 
-    fun adopt(animator: AnimatorSet, target: Double) {
-        val now = AnimationUtils.currentAnimationTimeMillis()
+    fun adopt(animator: AnimatorSet, target: Double?, main: View? = null) {
         for (child in animator.childAnimations) {
             if (child !is ObjectAnimator || child.values.size != 2 ||
                 child.values.any { it.propertyName !in SCALE_PROPERTIES }
             ) continue
             val view = child.target as? View ?: continue
+            if (main != null && view !== main) continue
             parkVisualProperties(child)
-            retarget(view, target, now)
+            if (target != null) retarget(view, target)
         }
     }
 
@@ -258,16 +331,21 @@ private class LyricLineScaleMotion {
         }
     }
 
-    private fun retarget(view: View, target: Double, now: Long) {
+    fun reset(view: View, target: Double) {
+        moves.remove(view)
+        setScale(view, target)
+    }
+
+    fun retarget(view: View, target: Double) {
         val old = moves[view]?.takeIf { it.lastScale == view.scaleX }
         if (old?.spring?.target == target) return
+        val now = AnimationUtils.currentAnimationTimeMillis()
         val from = view.scaleX * 100.0
         val velocity = old?.let { it.spring.velocity(it.seconds(now)) } ?: 0.0
         if (!view.isAttachedToWindow || !ValueAnimator.areAnimatorsEnabled() ||
             (view.scaleX == (target / 100.0).toFloat() && velocity == 0.0)
         ) {
-            setScale(view, target)
-            moves.remove(view)
+            reset(view, target)
             return
         }
         // AMLL line scale uses mass 2, damping 25 and stiffness 100.

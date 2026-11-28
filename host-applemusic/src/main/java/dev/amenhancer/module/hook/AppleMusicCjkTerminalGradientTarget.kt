@@ -44,10 +44,9 @@ internal class AppleMusicCjkTerminalGradientTarget(
                     guarded {
                         val adapter = param.thisObject ?: return@guarded
                         val word = param.args[2] ?: return@guarded
-                        // The RTL branch and Latin readings retain their native margins.
-                        if (param.args[7] == true) return@guarded
-                        val background = param.args[8] == true
-                        if (background && !contract.supportsBackground) return@guarded
+                        // Contract 2 separates RTL and vocal track. The last argument is duration.
+                        if (param.args[if (contract.supportsBackground) 6 else 7] == true) return@guarded
+                        val background = contract.supportsBackground && param.args[7] == true
                         val text = contract.field("text").get(word) as? CharSequence ?: return@guarded
                         if (containsCjkKaraokeScript(text) && isTerminal(contract, adapter, word, background)) {
                             sweep.set(Sweep(word))

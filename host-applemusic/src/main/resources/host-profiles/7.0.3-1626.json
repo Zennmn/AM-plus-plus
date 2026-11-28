@@ -6512,6 +6512,13 @@
         "returns": "void",
         "static": false
       },
+      "karaokeScaleBinding": {
+        "owner": "q8.p9",
+        "name": "l",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
       "plainMotion": {
         "owner": "com.apple.android.music.player.V0",
         "name": "V",
@@ -6578,6 +6585,16 @@
         "name": "D",
         "type": "float"
       },
+      "karaokeReader": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "p",
+        "type": "com.apple.android.music.ttml.j"
+      },
+      "karaokeActiveRows": {
+        "owner": "com.apple.android.music.player.A",
+        "name": "r",
+        "type": "java.util.TreeSet"
+      },
       "plainScale": {
         "owner": "com.apple.android.music.player.V0",
         "name": "v",
@@ -6617,7 +6634,7 @@
       }
     },
     "evidence": {
-      "memberSource": "A.l binds the main and background siblings, reads source word timing and measures background height into A$a.M. A.j0 and V0.V start the native AnimatorSets. Their exact listeners identify main focus scale in both directions. The adapter normal scales are A.D and V0.v. Native r/t callbacks drive background height used for the front placement's translation.",
+      "memberSource": "A.l binds the main and background siblings, reads source word timing and measures background height into A$a.M. A.p is the karaoke document and A.r holds its applied lyric indices. The generated q8.p9.l consumes dirty flags and writes the size endpoints to q8.o9.Y. A.j0 and V0.V start the native AnimatorSets. Their exact listeners identify main focus scale in both directions. The adapter normal scales are A.D and V0.v. Native r/t callbacks drive background height used for the front placement's translation.",
       "runtimeVerified": false
     }
   },
@@ -6780,11 +6797,6 @@
         "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
         "name": "o",
         "type": "android.animation.Animator"
-      },
-      "mainText": {
-        "owner": "q8.G9",
-        "name": "X",
-        "type": "com.apple.android.music.common.views.CustomTextView"
       },
       "backgroundText": {
         "owner": "q8.E9",
@@ -7041,6 +7053,20 @@
         "returns": "void",
         "static": false
       },
+      "usesOriginalWords": {
+        "owner": "com.apple.android.music.player.i1",
+        "name": "C",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
+      "lineAgent": {
+        "owner": "com.apple.android.music.ttml.javanative.model.LyricsTiming",
+        "name": "getAgent",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false
+      },
       "startWordSweep": {
         "owner": "com.apple.android.music.player.A",
         "name": "W",
@@ -7206,27 +7232,6 @@
         "returns": "void",
         "static": false
       },
-      "pause": {
-        "owner": "com.apple.android.music.player.A",
-        "name": "J",
-        "parameters": [],
-        "returns": "void",
-        "static": false
-      },
-      "pauseRequested": {
-        "owner": "com.apple.android.music.player.A",
-        "name": "K",
-        "parameters": [],
-        "returns": "void",
-        "static": false
-      },
-      "resume": {
-        "owner": "com.apple.android.music.player.A",
-        "name": "L",
-        "parameters": [],
-        "returns": "void",
-        "static": false
-      },
       "destroyView": {
         "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
         "name": "onDestroyView",
@@ -7335,6 +7340,16 @@
         "name": "e",
         "type": "int"
       },
+      "boundWordSweep": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
+        "name": "o",
+        "type": "android.animation.Animator"
+      },
+      "boundWordEffects": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
+        "name": "p",
+        "type": "F.b"
+      },
       "boundWordLine": {
         "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel$e",
         "name": "a",
@@ -7426,55 +7441,9 @@
         "type": "android.util.SparseArray"
       }
     },
-    "duetEntry": {
-      "contractVersion": 1,
-      "methods": {
-        "lineEvent": {
-          "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$f",
-          "name": "invoke",
-          "parameters": [
-            "java.lang.Object",
-            "java.lang.Object",
-            "java.lang.Object"
-          ],
-          "returns": "java.lang.Object",
-          "static": false
-        },
-        "lineAgent": {
-          "owner": "com.apple.android.music.ttml.javanative.model.LyricsTiming",
-          "name": "getAgent",
-          "parameters": [],
-          "returns": "java.lang.String",
-          "static": false
-        }
-      },
-      "fields": {
-        "eventFragment": {
-          "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$f",
-          "name": "a",
-          "type": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment"
-        },
-        "fragmentAdapter": {
-          "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
-          "name": "n0",
-          "type": "com.apple.android.music.player.i1"
-        }
-      },
-      "constructors": {
-        "request": {
-          "owner": "com.apple.android.music.player.fragment.I",
-          "parameters": [
-            "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$f",
-            "java.util.ArrayList",
-            "java.lang.Long",
-            "java.lang.Long"
-          ]
-        }
-      }
-    },
     "evidence": {
       "sourceIdentity": "com.apple.android.music / 7.0.3 / 1626",
-      "memberSource": "1626 A.P retains current/previous row sets and both word-payload sets. i1.E selects the subset and RecyclerView.f.h dispatches it. K.b reads the focus bounds from PlayerLyricsViewFragment.G0/H0; A.J/K/L remain the playback dispatch.",
+      "memberSource": "A.P retains current/previous rows and both word-payload sets. i1.E filters rows, i1.C selects original or pronunciation word events, and K.b applies focus. WordProperties.o and p own the native sweep and word effects.",
       "runtimeVerified": false,
       "timing": "A K.a lyric tap samples the same audio clock as ttml.f.d until landing. The native renderer receives row and word state before draw and ttml.f.c resumes normal updates.",
       "ownership": "Use one highlighted group set for native A.P/V0.P, rendered rows and K.b focus. Preserve native word paint data.",

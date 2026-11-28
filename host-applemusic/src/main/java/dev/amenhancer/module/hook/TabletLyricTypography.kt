@@ -41,6 +41,7 @@ internal object TabletLyricTypography {
 
     private class TypographyState(recycler: ViewGroup) {
         private val recyclerRef = WeakReference(recycler)
+        private val attachRefreshGate = DelayedApplyGate()
         private var installed = false
 
         @Suppress("unused")
@@ -80,7 +81,7 @@ internal object TabletLyricTypography {
                 when (method.name) {
                     "onChildViewAttachedToWindow" -> {
                         (args?.firstOrNull() as? View)?.let(::applyToLyricRow)
-                        recycler.postDelayed(::applyRows, 80L)
+                        scheduleAttachedApply()
                         null
                     }
                     "equals" -> proxy === args?.firstOrNull()
@@ -99,6 +100,15 @@ internal object TabletLyricTypography {
             }.onSuccess {
                 childAttachListener = listener
             }
+        }
+
+        private fun scheduleAttachedApply() {
+            val recycler = recyclerRef.get() ?: return
+            if (!attachRefreshGate.tryAcquire(recycler)) return
+            recycler.postDelayed({
+                attachRefreshGate.release(recycler)
+                applyRows()
+            }, 80L)
         }
     }
 
