@@ -24,7 +24,8 @@ def main():
         assert profile['verification']['version_code'] == str(key[2])
         if 'lyricWrapSweep' in profile:
             wrap = profile['lyricWrapSweep']
-            assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'
+            version = wrap.get('contractVersion')
+            assert version in (1, 2), f'unsupported wrap sweep contract: {filename}'
             required_wrap = {
                 'methods': {'build', 'update', 'rushUpdate', 'fadeUpdate', 'staticMask', 'rebind', 'bind', 'recycle', 'document',
                             'clearMasks', 'textView', 'maskUpdate', 'animationTag', 'mediaBrowser',
@@ -35,6 +36,9 @@ def main():
                            'words', 'backgroundWords', 'pronunciationWords', 'pronunciationBackgroundWords',
                            'foregroundInactiveColors', 'backgroundInactiveColors', 'fadeMask'},
             }
+            if version == 2:
+                required_wrap['methods'].update({'foregroundEnter', 'backgroundEnter'})
+                required_wrap['fields'].update({'maskColors', 'foregroundLtr', 'foregroundRtl', 'backgroundLtr', 'backgroundRtl'})
             for group, roles in required_wrap.items():
                 assert roles <= wrap.get(group, {}).keys(), f'missing wrap sweep {group}: {filename}'
             assert profile['productionEnabled'], f'wrap sweep must use an enabled exact profile: {filename}'
