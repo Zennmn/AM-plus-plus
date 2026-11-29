@@ -333,6 +333,7 @@
 
 [维护规则](host-adaptation-guide.md#lyrics-component)
 
+- [ ] `host-applemusic` 经 `:lyrics` 的接口接入视图和解析器。宿主的私有成员与播放器生命周期留在适配层，`:lyrics` 不依赖其他 AM++ 模块。
 - [ ] 在当前精确生产 profile 核对 `lyricsComponent`、歌词 Fragment 创建/销毁、binding、列表所在容器及媒体控制器；重启后按“歌词效果优化”设置核对是否挂载。
 - [ ] 直供须同时解析并安装 `lyricsComponentPresentation`、`lyricsDirectEntry` 和歌词菜单接缝。核对注解状态与宿主偏好、空态、结束加载和迟到回调的 Fragment 归属，以及歌词按钮绑定、刷新、歌词栏可用性和当前歌曲身份。缺少直供资格时，核对组件仍能显示原生安装的文档，并可回退到原生列表。
 - [ ] 手机歌词页与平板双栏分别核对布局、拖动、原生菜单和播放控件。关闭页面或重新创建后，旧 View 的解析和采样已释放。
