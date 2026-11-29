@@ -118,7 +118,7 @@ class OrdinarySettingsWritePolicyTest {
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
                 "cjk_karaoke_animation_enabled" to true,
-                "lyric_effects_optimization_enabled" to false,
+                "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
                 "startup_page_prewarm_enabled" to true,

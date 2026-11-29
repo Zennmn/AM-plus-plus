@@ -246,7 +246,7 @@ CJK 资格与平均时长按去除 Unicode 标点 `\p{P}` 的正文判断，显�
 
 [维护规则](host-adaptation-guide.md#lyric-background-highlight) · [证据清单](host-adaptation-checklist.md#lyric-background-highlight-checks)
 
-设置项“歌词效果优化”默认关闭；更改后重启 Apple Music 生效。本能力与跨行扫光共用该开关，但仍只在各自的精确原生契约可用时启用，支持范围见维护规则。
+设置项“歌词效果优化”缺键默认开启，已保存的关闭值在升级后保留。更改后重启 Apple Music 生效。本能力与跨行扫光共用该开关，但仍只在各自的精确原生契约可用时启用，支持范围见维护规则。
 
 | 场景 | 预期 |
 |---|---|

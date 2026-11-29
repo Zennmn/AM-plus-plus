@@ -255,7 +255,7 @@
 - [ ] 同一前景 Latin 词组超过 7 字符、至少两个连续 span，且某段原始时长 ≥1000ms、trim 后长度 2～7（含标点）；词向量中无法唯一匹配的文本、单个超长 span、内部空白及混合脚本不放宽。
 - [ ] 核对 builder 返回键为原生词 ID，发布前恢复所有获准条目的 `g`，嵌套或异常退出清理绑定作用域。核对 `i`/`k` 原生字母绑定、`a`/`l` 分组和 `c`/`e`/`f`/`g`；动画仅对同一视觉行的有效绑定临时令 `g=7` 并在退出时恢复。真实长度与 7 在其余读取点行为相同。
 - [ ] 核对 `riseFunction`/`riseView` 指向原生上升监听器的函数及目标字母；仅调整当前合格组的上升插值进度，回缩、错峰和动画时长保留原值。核对各 span 的扫光时序、整词触发、取消、结束和循环；缺失契约时不启用，不借用邻近 profile。
-- [ ] 可选`terminalGradient`按代码必需角色完整解析，profile路径不变；CJK开关只门禁 CJK 辉光。“歌词效果优化”默认关闭并重启生效后，`AppleMusicHostFactory` 的 `lyricRepairs` 组在 `LyricsParserFeature` 门禁下独立安装末词补偿及英语拆词资格，并保留各项完整诊断。
+- [ ] 可选`terminalGradient`按代码必需角色完整解析，profile路径不变；CJK开关只门禁 CJK 辉光。“歌词效果优化”默认开启，更改后重启生效。开启时，`AppleMusicHostFactory` 的 `lyricRepairs` 组在 `LyricsParserFeature` 门禁下独立安装末词补偿及英语拆词资格，并保留各项完整诊断。
 - [ ] 原文/发音尾词、时间/ID、余量调用与延迟补亮标签语义一致。
 - [ ] 整体状态按 parser 与已声明可选项计算：全为 `Active` 时为 `Active`，仅全为 `Unsupported` 时为 `Unsupported`，否则为 `Degraded`；缺契约的 `Unsupported` 保留在诊断中。单项失败或不可用时，辉光、解析修复、逐行对齐已安装项不互相撤销。
 
@@ -265,7 +265,7 @@
 
 [维护规则](host-adaptation-guide.md#lyric-wrap-sweep) · [人工场景](feature-preservation.md#lyric-wrap-sweep)
 
-- [ ] 与简体替换和声修复、逐行双声部对齐、CJK末词补偿、活动行高亮共用“歌词效果优化”开关；默认/缺键关闭且更改后重启生效。关闭时本 Feature 返回 `DISABLED`、不调用 `target.install`，CJK 辉光开关不控制本项。
+- [ ] 与简体替换和声修复、逐行双声部对齐、CJK末词补偿、活动行高亮共用“歌词效果优化”开关；缺键默认开启，保留已保存的关闭值，更改后重启生效。关闭时本 Feature 返回 `DISABLED`、不调用 `target.install`，CJK 辉光开关不控制本项。
 - [ ] 独立 `lyricWrapSweep` 契约/资格/作用域明确；设置开启只作门禁，不因共用开关或其他能力成功而授予支持。
 - [ ] 视觉行键、child范围、原文/发音bank与四路模型关系有当前证据。
 - [ ] 时间单位、原生主扫光的 animatedFraction 和时长、静态/暗色/渐暗/后继写入的真实路径已核对。半途接管从媒体时间对应的进度起扫，原生 fraction 只推进剩余段。
@@ -277,7 +277,7 @@
 
 [维护规则](host-adaptation-guide.md#lyric-background-highlight) · [人工场景](feature-preservation.md#lyric-background-highlight)
 
-- [ ] 与简体替换和声修复、逐行双声部对齐、CJK末词补偿、跨行扫光共用“歌词效果优化”开关；默认/缺键关闭且更改后重启生效。关闭时本 Feature 返回 `DISABLED`、不调用 `target.install`。
+- [ ] 与简体替换和声修复、逐行双声部对齐、CJK末词补偿、跨行扫光共用“歌词效果优化”开关；缺键默认开启，保留已保存的关闭值，更改后重启生效。关闭时本 Feature 返回 `DISABLED`、不调用 `target.install`。
 - [ ] 精确 profile 的 `lyricBackgroundHighlight` 分区声明独立契约，代码必需成员/关系校验、调用方去优化和注册均成功；未声明与安装失败的状态及 scope 清理正确。与 `lyricWrapSweep` 分别报告支持、降级或失败，一方不可用不阻止另一方。
 - [ ] 当前构建活动行的内部过滤路径有据；原始输入仍含父行时也能识别未结束背景句，候选覆盖当前、输入与已保留行。
 - [ ] `lineSubset` 仅处理同次提交、同一当前集合的首次过滤结果及真子集变化；模块保留与释放不影响其他原生成员或调用。
@@ -294,7 +294,7 @@
 
 [维护规则](host-adaptation-guide.md#line-lyric-agent-alignment) · 人工结果沿用歌词效果优化矩阵
 
-- [ ] 共享“歌词效果优化”开关、默认关闭与重启门禁；精确 profile 显式授予 `capabilities.lineLyricAgentAlignment=true`，相邻构建不自动继承。
+- [ ] 沿用“歌词效果优化”的缺键默认开启及重启门禁。精确 profile 显式授予 `capabilities.lineLyricAgentAlignment=true`，相邻构建不自动继承。
 - [ ] 随现有 `LyricsParserFeature` 门禁下的 `lyricRepairs` 组处理，缺资格保留原 parser并计入完整诊断；整体状态按 4.5 的汇总规则，任一子项失败不撤销其他已安装项，不依赖模糊开关或其他模糊成员的解析。
 - [ ] 所选 `lyricBlur` 行角色、普通行筛选、位置换算、三个文本资源和稳定 native agent ABI 均已核对。
 - [ ] 只为 Line 文档的两个有效 `Person`/`Other`（至少一 `Person`）分侧；首个实际 `Person` 原文决定主侧，Group 行、未知/单声部、更大阵容及 Word 文档恢复原生布局。

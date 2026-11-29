@@ -73,6 +73,7 @@ class ModuleSettingsSchemaTest {
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = true,
                 cjkKaraokeAnimationEnabled = true,
+                lyricEffectsOptimizationEnabled = true,
                 navigationCompensationEnabled = false,
                 lyricBlurRadiusOffsetPx = 0,
                 titleCorrectionEnabled = false,
@@ -113,7 +114,7 @@ class ModuleSettingsSchemaTest {
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
                 "cjk_karaoke_animation_enabled" to true,
-                "lyric_effects_optimization_enabled" to false,
+                "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
                 "startup_page_prewarm_enabled" to true,
@@ -174,7 +175,7 @@ class ModuleSettingsSchemaTest {
                 "future_blur_enabled" to true,
                 "lyrics_lightweight_mode" to false,
                 "cjk_karaoke_animation_enabled" to true,
-                "lyric_effects_optimization_enabled" to false,
+                "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
                 "startup_page_prewarm_enabled" to true,
@@ -263,12 +264,12 @@ class ModuleSettingsSchemaTest {
     }
 
     @Test
-    fun `schema 18 upgrades with saved LLM configuration and preserves thinking type`() {
+    fun `schema 18 upgrade preserves the lyrics opt out and saved LLM configuration`() {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to 18,
                 "dual_pane_enabled" to false,
-                "lyric_effects_optimization_enabled" to true,
+                "lyric_effects_optimization_enabled" to false,
                 "llm_lyrics_enabled" to true,
                 "llm_lyrics_base_url" to "https://example.test/v1",
                 "llm_lyrics_api_key" to "test-api-key",
@@ -283,7 +284,7 @@ class ModuleSettingsSchemaTest {
 
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded["schema_version"])
         assertEquals(false, upgraded["dual_pane_enabled"])
-        assertEquals(true, upgraded["lyric_effects_optimization_enabled"])
+        assertEquals(false, upgraded["lyric_effects_optimization_enabled"])
         assertEquals(true, upgraded["llm_lyrics_enabled"])
         assertEquals("https://example.test/v1", upgraded["llm_lyrics_base_url"])
         assertEquals("test-api-key", upgraded["llm_lyrics_api_key"])

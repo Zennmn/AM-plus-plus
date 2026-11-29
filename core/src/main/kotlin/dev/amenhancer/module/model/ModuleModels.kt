@@ -61,8 +61,8 @@ data class ModuleSettings(
     /** Enables the native rush-gradient adaptation for CJK karaoke lyrics. */
     val cjkKaraokeAnimationEnabled: Boolean = true,
     /** Enables native pronunciation requests and matching at host startup. */
-    /** Opt-in corrections for wrapped sweeps and main lyric highlighting; applied at host startup. */
-    val lyricEffectsOptimizationEnabled: Boolean = false,
+    /** Enables corrections for wrapped sweeps and main lyric highlighting at host startup. */
+    val lyricEffectsOptimizationEnabled: Boolean = true,
     val navigationCompensationEnabled: Boolean = false,
     /** Restores native Data settings and the app's cellular availability predicate. */
     val forceCellularDataEntryEnabled: Boolean = false,
