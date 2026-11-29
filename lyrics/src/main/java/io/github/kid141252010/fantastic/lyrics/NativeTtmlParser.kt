@@ -11,6 +11,7 @@ import kotlin.math.floor
 
 private const val APPLE_NS = "http://music.apple.com/lyric-ttml-internal"
 private const val META_NS = "http://www.w3.org/ns/ttml#metadata"
+private const val STYLING_NS = "http://www.w3.org/ns/ttml#styling"
 private const val XML_NS = "http://www.w3.org/XML/1998/namespace"
 private const val INVALID_XML = "无法解析 TTML：XML 格式不正确"
 private val timeField = Regex("[0-9]+(?:\\.[0-9]+)?")
@@ -23,6 +24,8 @@ private sealed interface TtmlChild {
 
 private data class AttributeName(val namespace: String, val name: String)
 
+private val rubyAttribute = AttributeName(STYLING_NS, "ruby")
+
 private class TtmlElement(
     val namespace: String,
     val name: String,
@@ -34,6 +37,8 @@ private class TtmlElement(
         attributes[AttributeName(namespace, name)]?.ifEmpty { fallback } ?: fallback
 
     val role: String get() = attr("role", META_NS)
+    val rubyRole: String? = attributes[rubyAttribute]
+    val isRubyAnnotation: Boolean get() = rubyRole == "text" || rubyRole == "textContainer" || rubyRole == "delimiter"
 
     fun first(name: String): TtmlElement? = children.firstNotNullOfOrNull {
         (it as? TtmlElement)?.takeIf { element -> element.name == name }
@@ -44,9 +49,10 @@ private class TtmlElement(
     }
 
     fun appendText(out: StringBuilder) {
+        val rubyBases = rubyRole == "container" || rubyRole == "baseContainer"
         for (child in children) when (child) {
-            is TtmlChild.Text -> out.append(child.value)
-            is TtmlElement -> child.appendText(out)
+            is TtmlChild.Text -> if (!rubyBases || !child.value.isLyricBlank()) out.append(child.value) else Unit
+            is TtmlElement -> if (!child.isRubyAnnotation) child.appendText(out)
         }
     }
 
@@ -174,7 +180,7 @@ private fun TtmlElement?.textWithoutRoles(): String {
     return buildString {
         for (child in children) when (child) {
             is TtmlChild.Text -> if (!child.cdata) append(child.value) else Unit
-            is TtmlElement -> if (child.role.isEmpty()) child.appendText(this) else Unit
+            is TtmlElement -> if (child.role.isEmpty() && !child.isRubyAnnotation) child.appendText(this) else Unit
         }
     }.collapseLyricSpace()
 }
@@ -186,12 +192,62 @@ private fun TtmlElement?.wordSpans(): List<ParsedToken> {
         is TtmlChild.Text -> if (!child.cdata && child.value.isNotEmpty() && child.value.isLyricBlank()) {
             tokens.add(ParsedToken(0, 0, child.value, whitespace = true))
         } else Unit
-        is TtmlElement -> if (child.name == "span" && child.role.isEmpty()) {
-            val text = child.textContent()
-            tokens.add(ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank()))
+        is TtmlElement -> if (child.name == "span" && child.role.isEmpty() && !child.isRubyAnnotation) {
+            val ruby = child.rubyContainer()
+            if (ruby != null) {
+                val token = child.rubyToken(ruby)
+                if (!token.whitespace) tokens.add(token)
+            } else {
+                val text = child.textContent()
+                tokens.add(ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank()))
+            }
         } else Unit
     }
     return tokens
+}
+
+private fun TtmlElement.rubyContainer(): TtmlElement? {
+    if (rubyRole == "container") return this
+    val child = children.singleOrNull {
+        it is TtmlElement || it is TtmlChild.Text && !it.value.isLyricBlank()
+    } as? TtmlElement ?: return null
+    return if (child.name == "span" && child.role.isEmpty()) child.rubyContainer() else null
+}
+
+private fun MutableList<LyricRuby>.addRubyText(element: TtmlElement) {
+    when (element.rubyRole) {
+        "text" -> {
+            val text = element.textContent().trimLyricSpace()
+            if (text.isNotEmpty()) add(LyricRuby(text, optionalTime(element.attr("begin")), optionalTime(element.attr("end"))))
+        }
+        "textContainer" -> for (child in element.children) if (child is TtmlElement) addRubyText(child)
+    }
+}
+
+private fun TtmlElement.explicitRubyBounds(): Pair<Long, Long>? {
+    val begin = optionalTime(attr("begin")) ?: return null
+    val end = optionalTime(attr("end")) ?: return null
+    return if (end > begin) begin to end else null
+}
+
+private fun TtmlElement.rubyToken(container: TtmlElement): ParsedToken {
+    val text = textContent()
+    val ruby = buildList {
+        for (child in container.children) if (child is TtmlElement) addRubyText(child)
+    }
+    val bounds = explicitRubyBounds() ?: container.takeUnless { it === this }?.explicitRubyBounds()
+    if (bounds != null) return ParsedToken(bounds.first, bounds.second, text, text.isLyricBlank(), ruby = ruby)
+
+    var begin = Long.MAX_VALUE
+    var end = Long.MIN_VALUE
+    for (fragment in ruby) {
+        val fragmentBegin = fragment.begin ?: continue
+        val fragmentEnd = fragment.end ?: continue
+        if (fragmentEnd < fragmentBegin) continue
+        begin = minOf(begin, fragmentBegin)
+        end = maxOf(end, fragmentEnd)
+    }
+    return ParsedToken(if (begin <= end) begin else 0L, if (begin <= end) end else 0L, text, text.isLyricBlank(), ruby = ruby)
 }
 
 internal fun finalLyricParenthesisGroup(text: String): IntRange? {
@@ -261,13 +317,12 @@ private fun voice(
 ): ParsedVoice {
     val translation = translationNode ?: node.inlineRole("x-translation", preferred)
     val romanization = romanizationNode ?: node.inlineRole("x-roman", preferred)
-    val readings = romanization.wordSpans()
     return ParsedVoice(
         text = node.textWithoutRoles(),
         tokens = node.wordSpans(),
         translation = translation?.textContent()?.trimLyricSpace().orEmpty(),
-        pronunciation = if (readings.isEmpty()) romanization.textWithoutRoles() else "",
-        pronunciationTokens = readings,
+        pronunciation = romanization.textWithoutRoles(),
+        pronunciationTokens = romanization.wordSpans(),
         begin = node?.attr("begin")?.let(::optionalTime),
         end = node?.attr("end")?.let(::optionalTime),
         agent = node?.attr("agent", META_NS)?.takeIf(String::isNotBlank),

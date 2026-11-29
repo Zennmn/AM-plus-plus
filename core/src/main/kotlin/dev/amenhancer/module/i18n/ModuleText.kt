@@ -195,13 +195,13 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     BOTTOM_BAR_MINI_SINK_BOUNCE_SUMMARY("Extra dip past the mini player's resting height before it springs back · 4 dp is recommended", "迷你播放器下沉到最低点后额外多沉一点再弹回 · 推荐 4dp，0 为关闭"),
     BIDIRECTIONAL_LYRIC_BLUR("Bidirectional lyric blur", "双向歌词模糊"),
     BIDIRECTIONAL_LYRIC_BLUR_SUMMARY("Resumes one second after manual scrolling stops", "手动滚动停止 1 秒后恢复"),
+    LYRICS_LIGHTWEIGHT_MODE("Lightweight lyrics mode", "歌词轻量模式"),
+    LYRICS_LIGHTWEIGHT_MODE_SUMMARY(
+        "Keep word-by-word highlighting while reducing scroll and backing vocal animations, glow, and blur.",
+        "保留逐字扫光，减少滚动和和声收放动画、辉光及模糊。",
+    ),
     CJK_KARAOKE_ANIMATION("CJK lyric tail animation", "CJK 长尾歌词动画"),
     CJK_KARAOKE_ANIMATION_SUMMARY("Native rush-gradient for CJK lyrics · Restart Apple Music to apply", "CJK 歌词启用原生 rush-gradient 动画 · 重开 Apple Music 后生效"),
-    LYRICS_PRONUNCIATION("Lyrics pronunciation", "歌词发音"),
-    LYRICS_PRONUNCIATION_SUMMARY(
-        "Enable Show Pronunciation. Restart Apple Music to apply.",
-        "开启「显示发音」功能，重启 Apple Music 后生效",
-    ),
     LYRIC_EFFECTS_OPTIMIZATION("Lyric effects optimization", "歌词效果优化"),
     LYRIC_EFFECTS_OPTIMIZATION_SUMMARY("Enhance lyric rendering. Restart Apple Music to apply.", "优化歌词显示，重启 Apple Music 后生效"),
     TITLE_CORRECTION("Song title correction", "歌曲名显示修正"),

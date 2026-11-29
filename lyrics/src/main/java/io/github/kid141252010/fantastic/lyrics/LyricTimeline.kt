@@ -207,8 +207,18 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
             addAll(highlighted)
             addAll(tails)
         }
+        val latestHighlighted = lastLine(highlighted)
         val expanded = TreeSet<Int>().apply {
-            for (index in highlighted) if (lines.getOrNull(index)?.hasBackground == true) add(index)
+            for (index in highlighted) if (lines[index].hasBackground) add(index)
+            // AMLL keeps the intermediate groups open while the focus remains held by an overlap.
+            if (latestHighlighted != null) {
+                val from = compiled.orderBySongIndex[scrollLineIndex]
+                val to = compiled.orderBySongIndex[latestHighlighted]
+                for (order in from until to) {
+                    val line = compiled.playbackLines[order]
+                    if (line.hasBackground) add(line.songIndex)
+                }
+            }
         }
         val addedHighlighted = difference(highlighted, previousHighlighted)
         val removedHighlighted = difference(previousHighlighted, highlighted)
@@ -232,7 +242,7 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
             addedHighlightedLineIndices = addedHighlighted,
             removedHighlightedLineIndices = removedHighlighted,
             scrollToIndex = scrollLineIndex,
-            latestHighlightedIndex = lastLine(highlighted),
+            latestHighlightedIndex = latestHighlighted,
             activeInterlude = currentInterlude,
             isFocusOnInterlude = isFocusOnInterlude,
             isEndOfSong = isEnd,

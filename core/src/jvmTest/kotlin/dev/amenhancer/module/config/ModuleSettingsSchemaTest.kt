@@ -111,8 +111,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_rebound_percent" to 100,
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
+                "lyrics_lightweight_mode" to false,
                 "cjk_karaoke_animation_enabled" to true,
-                "lyrics_pronunciation_enabled" to true,
                 "lyric_effects_optimization_enabled" to false,
                 "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
@@ -152,6 +152,7 @@ class ModuleSettingsSchemaTest {
             legacyValues = mapOf(
                 "dual_pane_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
+                "lyrics_pronunciation_enabled" to false,
             ),
         )
 
@@ -171,8 +172,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_rebound_percent" to 100,
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to true,
+                "lyrics_lightweight_mode" to false,
                 "cjk_karaoke_animation_enabled" to true,
-                "lyrics_pronunciation_enabled" to true,
                 "lyric_effects_optimization_enabled" to false,
                 "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,

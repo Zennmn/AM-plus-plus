@@ -16,9 +16,13 @@ import java.util.concurrent.Executor
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
-/** Receives only documents that the native lyrics installer completed on the main thread. */
-internal fun interface LyricsDocumentSink {
+/** Delivers the selected text directly and observes native installs for the fallback source. */
+internal interface LyricsDocumentSink {
     fun onInstalled(fragment: Any, currentSongId: Long?, pointer: Any?, finalTtml: String?)
+    fun holdNative(fragment: Any, currentSongId: Long)
+    fun supportsDirect(): Boolean
+    fun offerDirect(fragment: Any, currentSongId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean
+    fun hasDirect(fragment: Any, currentSongId: Long): Boolean
 }
 
 /** Owns the native parser seam and submits prepared lyrics through the host result contract. */
@@ -29,6 +33,7 @@ internal class AppleMusicCustomLyricsTarget(
     private val autoLyricsRuntime: AutoLyricsRuntime? = null,
     private val installMenu: ((HookRegistrationScope) -> TargetCapabilityInstall)? = null,
     private val lyricsDocumentSink: LyricsDocumentSink? = null,
+    private val installDirectEntry: ((HookRegistrationScope, (Any) -> Boolean, (() -> Unit) -> Unit) -> TargetCapabilityInstall)? = null,
 ) : CustomLyricsTarget {
     private var installedResult: TargetCapabilityInstall? = null
     private val registration = HookRegistrationScope()
@@ -38,6 +43,10 @@ internal class AppleMusicCustomLyricsTarget(
     private val lyricsDataRegistration = HookRegistrationScope()
     private val timingObservations = TtmlTimingObservationRegistry()
     @Volatile private var parserObserver: ((String, Any?) -> Unit)? = null
+    @Volatile private var directReadiness: ((Any) -> Boolean)? = null
+
+    internal fun isDirectLyricsReady(item: Any): Boolean =
+        registration.isActive && directReadiness?.invoke(item) == true
 
     /** Native input repair is independent of enabling user-managed lyric replacement. */
     @Synchronized fun installParserRepair(): TargetCapabilityInstall {
@@ -254,6 +263,21 @@ internal class AppleMusicCustomLyricsTarget(
             },
             logger = ModernXposedRuntime::log,
         )
+        var refreshDirectEntry: () -> Unit = {}
+        val directEntryActive = if (lyricsDocumentSink?.supportsDirect() == true) {
+            val entry = installDirectEntry?.invoke(registration, ::isDirectLyricsReady) { refreshDirectEntry = it }
+            if (entry != null && entry !is TargetCapabilityInstall.Active) {
+                ModernXposedRuntime.log("Direct lyrics entry unavailable: ${entry.message}")
+            }
+            entry is TargetCapabilityInstall.Active
+        } else false
+        val menu = if (config.settings().customLyricsEnabled || directEntryActive) {
+            installMenu?.invoke(registration)?.also {
+                if (it !is TargetCapabilityInstall.Active) ModernXposedRuntime.log("Lyric menu unavailable: ${it.message}")
+            }
+        } else null
+        val useDirect = directEntryActive && menu is TargetCapabilityInstall.Active
+        val prepareLyrics = if (useDirect) parser::prepareDocument else parser::parse
         registration.onClose { preparationExecutor.shutdownNow() }
         val fileReader = CustomLyricsFileReader { fileId ->
             config.openFile(fileId)?.let { input ->
@@ -275,7 +299,7 @@ internal class AppleMusicCustomLyricsTarget(
                 )
             },
             readTtml = fileReader::read,
-            parseTtml = parser::parse,
+            parseTtml = prepareLyrics,
             isAlive = parser::isAlive,
             verifyPtr = parser::isValid,
             readAdamId = parser::adamIdOf,
@@ -326,7 +350,7 @@ internal class AppleMusicCustomLyricsTarget(
                     }
                 },
                 cache = runtime.cache,
-                parseTtml = parser::parse,
+                parseTtml = prepareLyrics,
                 isAlive = parser::isAlive,
                 verifyPtr = parser::isValid,
                 readAdamId = parser::adamIdOf,
@@ -367,7 +391,7 @@ internal class AppleMusicCustomLyricsTarget(
         llmSession = autoLyricsRuntime?.llm?.let { runtime ->
             LlmLyricsReplacementSession(
                 runtime = runtime,
-                parseTtml = parser::parse,
+                parseTtml = prepareLyrics,
                 isAlive = parser::isAlive,
                 verifyPtr = parser::isValid,
                 readAdamId = parser::adamIdOf,
@@ -395,8 +419,8 @@ internal class AppleMusicCustomLyricsTarget(
                 registration.onClose(translation::close)
             }
         }
-        // Every selection, including a user choice and timing copy, uses this one result channel.
-        val selectReplacement: (Long, Long, Any?) -> Any? = { id, nativeId, original ->
+        // Select source, annotations and offset once before deciding how to display the result.
+        val selectDocument: (Long, Any?) -> LyricsDocumentSelection = { id, original ->
             val settings = config.settings()
             val automaticEnabled = settings.customLyricsEnabled && settings.automaticLyricsEnabled
             val manual = if (settings.customLyricsEnabled) session.replacementFor(id) else null
@@ -404,17 +428,31 @@ internal class AppleMusicCustomLyricsTarget(
             val metadata = timingObservations.metadataOf(original)
             val nativeRaw = timingObservations.nativeTtmlOf(original)
             val manualRaw = manual?.let(parser::documentOf)
-            val explicit = if (settings.customLyricsEnabled) playback?.select(id, native, nativeRaw, manual, manualRaw) else null
+            var explicit = if (settings.customLyricsEnabled) playback?.select(id, native, nativeRaw, manual, manualRaw) else null
+            val selectionPending = settings.customLyricsEnabled && playback?.snapshot(id)?.pendingSource != null
+            val preferred = playback?.preferredSource(id)
+            if (settings.customLyricsEnabled && explicit == null && !selectionPending && preferred != null) {
+                // A preferred source may finish between selection and the pending check.
+                explicit = playback?.select(id, native, nativeRaw, manual, manualRaw)
+            }
             val sources = automaticLyricsLookupSources(settings, native != null, metadata)
-            val automatic = if (explicit == null && manual == null && automaticEnabled && playback?.preferredSource(id) == null) {
-                autoSession?.configureSources(id, sources)
-                if (sources.isNotEmpty()) autoSession?.replacementFor(id) else null
-            } else null
+            var automatic: Any? = null
+            var automaticPending = false
+            val activeAutoSession = autoSession
+            if (explicit == null && manual == null && automaticEnabled && preferred == null && activeAutoSession != null) {
+                activeAutoSession.configureSources(id, sources)
+                if (sources.isNotEmpty()) {
+                    automatic = activeAutoSession.replacementFor(id)
+                    automaticPending = automatic == null && activeAutoSession.hasPendingLookup(id)
+                    if (automatic == null && !automaticPending) automatic = activeAutoSession.readyReplacementFor(id)
+                }
+            }
             val candidate = autoSession?.candidateFor(id)
+            val waitingForSource = explicit == null && manual == null && automatic == null &&
+                (automaticPending || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)
             val nativeSelected = explicit?.source == CustomLyricsSources.AM_NATIVE ||
-                (explicit == null && manual == null && automatic == null && native != null &&
-                    (!automaticEnabled || sources.isEmpty() || autoSession?.hasLookupMiss(id) == true))
-            val base = explicit?.payload ?: manual ?: automatic ?: native
+                (explicit == null && manual == null && automatic == null && native != null && !waitingForSource)
+            val base = explicit?.payload ?: manual ?: automatic ?: native.takeUnless { waitingForSource }
             val source = explicit?.source ?: when {
                 manual != null -> CustomLyricsSources.MANUAL
                 automatic != null -> candidate?.source ?: CustomLyricsSources.AUTO_CACHE
@@ -437,7 +475,6 @@ internal class AppleMusicCustomLyricsTarget(
                 (explicit != null || (playback?.manualEntry(id)?.enabled != true &&
                     !session.isMapped(id))) &&
                 metadata?.hasTranslation != true && (metadata == null || metadata.language == null || metadata.isForeign)
-            val selectionPending = playback?.snapshot(id)?.pendingSource != null
             val enhanced = if (selectionPending) {
                 llmSession?.pauseForSourceChange(id, raw)
             } else if (sourceSelected && base != null) {
@@ -458,7 +495,7 @@ internal class AppleMusicCustomLyricsTarget(
             val adjusted = if (display != null && settings.customLyricsEnabled) {
                 playback?.withOffset(id, source, display, displayRaw) ?: display
             } else display
-            parser.forSubmission(adjusted, id, nativeId)
+            LyricsDocumentSelection(adjusted, waitingForSource)
         }
         resultBridge = LyricsResultSubmissionBridge.create(
             symbols = symbols,
@@ -467,26 +504,34 @@ internal class AppleMusicCustomLyricsTarget(
             fragmentSongId = { seam.currentItemCanonicalIdOf(it, currentSong.current()) },
             nativeFragmentSongId = seam::currentItemAdamIdOf,
             itemSongId = { seam.canonicalAdamIdOf(it, currentSong.current()) },
-            selectReplacement = selectReplacement,
+            selectDocument = selectDocument,
+            forNativeSubmission = parser::forSubmission,
+            isSubmissionPending = parser::isSubmissionPending,
+            holdNative = { fragment, id -> lyricsDocumentSink?.holdNative(fragment, id) },
+            deliverDirect = { fragment, id, document ->
+                useDirect && lyricsDocumentSink?.offerDirect(fragment, id, document) {
+                    if (registration.isActive) resultBridge.onReplacementPublished(id)
+                } == true
+            },
+            hasDirect = { fragment, id -> lyricsDocumentSink?.hasDirect(fragment, id) == true },
+            refreshDirectEntry = { if (useDirect) refreshDirectEntry() },
             automaticLookupCanDeliver = { id ->
                 autoSession?.let { it.hasPendingLookup(id) || it.readyReplacementFor(id) != null } == true
             },
             isAlive = parser::isAlive,
             isCurrentSubmission = parser::isCurrentSubmission,
             documentOf = parser::documentOf,
+            directDocumentOf = parser::directDocumentOf,
             logger = ModernXposedRuntime::log,
         ) ?: return TargetCapabilityInstall.Degraded("Lyric ViewModel result contract unavailable")
         registration.onClose(resultBridge::close)
-        if (config.settings().customLyricsEnabled) installMenu?.invoke(registration)?.let {
-            if (it !is TargetCapabilityInstall.Active) ModernXposedRuntime.log("Lyric menu unavailable: ${it.message}")
-        }
         var observedManual: CustomLyricsEntry? = null
         var observedCacheGeneration = playback?.cacheGeneration()
         playback?.let { controls ->
             controls.onSongChanged(currentSong.current()?.details?.appleMusicId)
             registration.onClose(controls.bind(
                 prepare = { id, ttml ->
-                    parser.parse(ttml)?.takeIf { payload ->
+                    prepareLyrics(ttml)?.takeIf { payload ->
                         parser.isValid(payload) && parser.bindAdamId(payload, id) && parser.adamIdOf(payload) == id
                     }
                 },
@@ -550,7 +595,9 @@ internal class AppleMusicCustomLyricsTarget(
                 val fragment = param.thisObject ?: return
                 val emptyInstall = param.args.isNotEmpty() && param.args[0] == null
                 resultBridge.attach(fragment, publish = !emptyInstall)
-                if (emptyInstall && resultBridge.suppressEmptyInstall(fragment)) {
+                val pointer = param.args.getOrNull(0)
+                if (resultBridge.deferNativeInstall(fragment, pointer) ||
+                    (emptyInstall && resultBridge.suppressEmptyInstall(fragment))) {
                     param.extras[SUPPRESSED_EMPTY_INSTALL] = true
                     param.result = null
                 } else if (lyricsDocumentSink != null) beginNativeInstallTrace(param)
@@ -572,6 +619,19 @@ internal class AppleMusicCustomLyricsTarget(
             }
         })
         if (!hooked) return TargetCapabilityInstall.Degraded("Lyric ViewModel owner hook unavailable")
+        fun replacementReady(id: Long): Boolean = session.replacementOrPrepareFor(id) != null ||
+            autoSession?.replacementFor(id) != null || playback?.hasReadyLyrics(id) == true
+
+        if (useDirect) {
+            directReadiness = readiness@{ item ->
+                if (!config.settings().customLyricsEnabled) return@readiness false
+                val current = currentSong.current() ?: return@readiness false
+                val id = seam.canonicalAdamIdOf(item, current) ?: return@readiness false
+                id == current.details.appleMusicId && (session.readyReplacementFor(id) != null ||
+                    autoSession?.readyReplacementFor(id) != null || playback?.hasReadyLyrics(id) == true)
+            }
+            registration.onClose { directReadiness = null }
+        }
         val availabilityResolution = symbols.resolve(AppleMusicSymbols.LyricsAvailabilityPredicate)
         val availabilityMethod = availabilityResolution.valueOrNull()
         val availabilityHooked = availabilityMethod != null && runCatching {
@@ -587,9 +647,7 @@ internal class AppleMusicCustomLyricsTarget(
                         session.ensureRequested(appleMusicId)
                         autoSession?.configureSources(appleMusicId, sources)
                         autoSession?.ensureRequested(appleMusicId)
-                        val replacementReady = session.replacementOrPrepareFor(appleMusicId) != null ||
-                            autoSession?.replacementFor(appleMusicId) != null ||
-                            playback?.hasReadyLyrics(appleMusicId) == true
+                        val replacementReady = replacementReady(appleMusicId)
                         // The first host check can gate both the item update and its lyrics request.
                         val cachedLyricsAvailable = !replacementReady && playback?.hasCachedLyrics(
                             appleMusicId,
@@ -650,7 +708,7 @@ internal class AppleMusicCustomLyricsTarget(
                 listOf(
                     installMethodResolution.summary,
                     availabilityResolution.summary,
-                    "delivery=ViewModel-result",
+                    if (useDirect) "delivery=Fantastic with ViewModel fallback" else "delivery=ViewModel-result",
                     ptrResolution.summary,
                     nativeResolution.summary,
                     parserResolution.summary,

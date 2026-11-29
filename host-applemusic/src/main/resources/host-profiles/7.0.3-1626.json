@@ -5287,6 +5287,56 @@
       "scroll": "setScrollState/getScrollState and observed native touch methods; child h(p), p.d/p.b"
     }
   },
+  "lyricsDirectEntry": {
+    "songLyricsClickClass": "com.apple.android.music.player.fragment.x0",
+    "methods": {
+      "paneAvailable": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "q2",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
+      "activity": {
+        "owner": "androidx.fragment.app.o",
+        "name": "getActivity",
+        "parameters": [],
+        "returns": "androidx.fragment.app.t",
+        "static": false
+      },
+      "bindControls": {
+        "owner": "q8.u2",
+        "name": "l",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "notifyPlaybackItem": {
+        "owner": "q8.u2",
+        "name": "p0",
+        "parameters": ["com.apple.android.music.model.PlaybackItem"],
+        "returns": "void",
+        "static": false
+      }
+    },
+    "fields": {
+      "controlItem": {
+        "owner": "q8.t2",
+        "name": "l0",
+        "type": "com.apple.android.music.model.PlaybackItem"
+      },
+      "controlLyricsButton": {
+        "owner": "q8.t2",
+        "name": "d0",
+        "type": "android.widget.ImageView"
+      },
+      "controlLyricsClick": {
+        "owner": "q8.t2",
+        "name": "t0",
+        "type": "android.view.View$OnClickListener"
+      }
+    }
+  },
   "lyricsComponent": {
     "contractVersion": 4,
     "methods": {
@@ -5417,6 +5467,113 @@
         "owner": "com.apple.android.music.player.i1",
         "name": "e",
         "type": "boolean"
+      }
+    }
+  },
+  "lyricsComponentPresentation": {
+    "contractVersion": 1,
+    "methods": {
+      "liveValue": {
+        "owner": "androidx.lifecycle.H",
+        "name": "getValue",
+        "parameters": [],
+        "returns": "java.lang.Object",
+        "static": false
+      },
+      "setLiveValue": {
+        "owner": "androidx.lifecycle.H",
+        "name": "setValue",
+        "parameters": [
+          "java.lang.Object"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "translationAvailable": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
+        "name": "getTranslationAvailableLiveResult",
+        "parameters": [],
+        "returns": "androidx.lifecycle.MutableLiveData",
+        "static": false
+      },
+      "pronunciationAvailable": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
+        "name": "getPronunciationAvailableLiveResult",
+        "parameters": [],
+        "returns": "androidx.lifecycle.MutableLiveData",
+        "static": false
+      },
+      "translationPreference": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
+        "name": "getTranslationSelectedLiveResult",
+        "parameters": [],
+        "returns": "androidx.lifecycle.H",
+        "static": false
+      },
+      "pronunciationPreference": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
+        "name": "getPronunciationSelectedLiveResult",
+        "parameters": [],
+        "returns": "androidx.lifecycle.H",
+        "static": false
+      },
+      "setTranslationPreference": {
+        "owner": "ja.i0",
+        "name": "n",
+        "parameters": [
+          "boolean"
+        ],
+        "returns": "void",
+        "static": true
+      },
+      "setPronunciationPreference": {
+        "owner": "ja.i0",
+        "name": "m",
+        "parameters": [
+          "boolean"
+        ],
+        "returns": "void",
+        "static": true
+      },
+      "setEmpty": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "z2",
+        "parameters": [
+          "boolean"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "finishLoading": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "o2",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "showLoading": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$i",
+        "name": "run",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      }
+    },
+    "fields": {
+      "viewModel": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "m1",
+        "type": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel"
+      },
+      "emptyLabel": {
+        "owner": "q8.X4",
+        "name": "h0",
+        "type": "com.apple.android.music.common.views.CustomTextView"
+      },
+      "loadingFragment": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$i",
+        "name": "a",
+        "type": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment"
       }
     }
   },

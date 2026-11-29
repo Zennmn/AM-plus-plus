@@ -398,7 +398,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
             }
         } else {
             EmbeddedSettingsIconAction(EmbeddedSvgIcon.Document, localizedText(ModuleText.SETTINGS_DETAILS_ACTION)) {
-                showEmbeddedPageDetails(activity, page)
+                showEmbeddedPageDetails(activity, page, settings)
             }
         }
     }
@@ -526,9 +526,9 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     val fontName = if (font.enabled) font.displayName else localizedText(ModuleText.ORIGINAL_FONT)
     val effectCount = listOf(
         settings.futureBlurEnabled,
+        settings.lyricsLightweightMode && canShowLightweightLyricsMode(activity, settings),
         settings.cjkKaraokeAnimationEnabled,
         settings.lyricEffectsOptimizationEnabled,
-        settings.lyricsPronunciationEnabled && nativeBridge.supportsLyricsPronunciation(activity),
     ).count { it }
     val dpi = if (settings.appleMusicDpiOverrideDpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
         localizedText(ModuleText.SUMMARY_DPI_SYSTEM)
@@ -587,18 +587,18 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     when (page) {
         EmbeddedSettingsPage.LYRICS_EFFECTS -> {
             EmbeddedSettingsGroup {
-                if (nativeBridge.supportsLyricsPronunciation(activity)) {
-                    Setting(ModuleText.LYRICS_PRONUNCIATION, ModuleText.LYRICS_PRONUNCIATION_SUMMARY,
-                        settings.lyricsPronunciationEnabled, EmbeddedSvgIcon.Translation) { value ->
-                        onEdit { it.copy(lyricsPronunciationEnabled = value) }
-                    }
-                }
                 Setting(ModuleText.BIDIRECTIONAL_LYRIC_BLUR, ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                     settings.futureBlurEnabled, EmbeddedSvgIcon.LyricsBlur) { value -> onEdit { it.copy(futureBlurEnabled = value) } }
                 Setting(ModuleText.CJK_KARAOKE_ANIMATION, ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
                     settings.cjkKaraokeAnimationEnabled, EmbeddedSvgIcon.Karaoke) { value -> onEdit { it.copy(cjkKaraokeAnimationEnabled = value) } }
                 Setting(ModuleText.LYRIC_EFFECTS_OPTIMIZATION, ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
                     settings.lyricEffectsOptimizationEnabled, EmbeddedSvgIcon.LyricEffects) { value -> onEdit { it.copy(lyricEffectsOptimizationEnabled = value) } }
+                if (canShowLightweightLyricsMode(activity, settings)) {
+                    Setting(ModuleText.LYRICS_LIGHTWEIGHT_MODE, ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
+                        settings.lyricsLightweightMode, EmbeddedSvgIcon.LyricEffects) { value ->
+                        onEdit { it.copy(lyricsLightweightMode = value) }
+                    }
+                }
                 EmbeddedSettingRange(
                     title = localizedText(ModuleText.LYRIC_BLUR_OFFSET),
                     value = settings.lyricBlurRadiusOffsetPx,
@@ -745,7 +745,14 @@ private fun EmbeddedSettingsHost.showEmbeddedDpiDialog(activity: Activity, curre
     }
 }
 
-private fun EmbeddedSettingsHost.showEmbeddedPageDetails(activity: Activity, page: EmbeddedSettingsPage) {
+private fun EmbeddedSettingsHost.canShowLightweightLyricsMode(activity: Activity, settings: ModuleSettings): Boolean =
+    settings.lyricEffectsOptimizationEnabled && nativeBridge.supportsLyricsComponent(activity)
+
+private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
+    activity: Activity,
+    page: EmbeddedSettingsPage,
+    settings: ModuleSettings,
+) {
     val entries = when (page) {
         EmbeddedSettingsPage.MAIN -> emptyList()
         EmbeddedSettingsPage.CUSTOM_LYRICS -> listOf(
@@ -762,10 +769,12 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(activity: Activity, pag
             ModuleText.LYRICS_CACHE_SEARCH to ModuleText.LYRICS_CACHE_SEARCH_SUMMARY,
             ModuleText.LYRICS_CACHE_DELETE_ALL to ModuleText.LYRICS_CACHE_DELETE_ALL_SUMMARY,
         )
-        EmbeddedSettingsPage.LYRICS_EFFECTS -> listOf(
+        EmbeddedSettingsPage.LYRICS_EFFECTS -> listOfNotNull(
             ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
             ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
             ModuleText.LYRIC_EFFECTS_OPTIMIZATION to ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
+            (ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY)
+                .takeIf { canShowLightweightLyricsMode(activity, settings) },
             ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
         )
         EmbeddedSettingsPage.INTERFACE -> listOf(

@@ -72,12 +72,9 @@ object ModuleSettingsSchema {
                 ModuleSettings.MAX_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
             ) ?: EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
         futureBlurEnabled = values.boolean(KEY_FUTURE_BLUR, default = true),
+        lyricsLightweightMode = values.boolean(KEY_LYRICS_LIGHTWEIGHT_MODE, default = false),
         cjkKaraokeAnimationEnabled = values.boolean(
             KEY_CJK_KARAOKE_ANIMATION_ENABLED,
-            default = true,
-        ),
-        lyricsPronunciationEnabled = values.boolean(
-            KEY_LYRICS_PRONUNCIATION_ENABLED,
             default = true,
         ),
         lyricEffectsOptimizationEnabled = values.boolean(KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED, default = false),
@@ -170,8 +167,8 @@ object ModuleSettingsSchema {
                     settings.phoneLiquidGlassMiniSinkBounceDp,
                 ),
             KEY_FUTURE_BLUR to settings.futureBlurEnabled,
+            KEY_LYRICS_LIGHTWEIGHT_MODE to settings.lyricsLightweightMode,
             KEY_CJK_KARAOKE_ANIMATION_ENABLED to settings.cjkKaraokeAnimationEnabled,
-            KEY_LYRICS_PRONUNCIATION_ENABLED to settings.lyricsPronunciationEnabled,
             KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED to settings.lyricEffectsOptimizationEnabled,
             KEY_NAVIGATION_COMPENSATION to settings.navigationCompensationEnabled,
             KEY_FORCE_CELLULAR_DATA_ENTRY to settings.forceCellularDataEntryEnabled,
@@ -411,8 +408,8 @@ object ModuleSettingsSchema {
         KEY_PHONE_LIQUID_GLASS_MINI_REBOUND_PERCENT,
         KEY_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
         KEY_FUTURE_BLUR,
+        KEY_LYRICS_LIGHTWEIGHT_MODE,
         KEY_CJK_KARAOKE_ANIMATION_ENABLED,
-        KEY_LYRICS_PRONUNCIATION_ENABLED,
         KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED,
         KEY_NAVIGATION_COMPENSATION,
         KEY_FORCE_CELLULAR_DATA_ENTRY,
@@ -470,9 +467,9 @@ object ModuleSettingsSchema {
     private const val KEY_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP =
         "phone_liquid_glass_mini_sink_bounce_dp"
     private const val KEY_FUTURE_BLUR = "future_blur_enabled"
+    private const val KEY_LYRICS_LIGHTWEIGHT_MODE = "lyrics_lightweight_mode"
     private const val KEY_STARTUP_PAGE_PREWARM = "startup_page_prewarm_enabled"
     private const val KEY_CJK_KARAOKE_ANIMATION_ENABLED = "cjk_karaoke_animation_enabled"
-    private const val KEY_LYRICS_PRONUNCIATION_ENABLED = "lyrics_pronunciation_enabled"
     private const val KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED = "lyric_effects_optimization_enabled"
     private const val KEY_NAVIGATION_COMPENSATION = "navigation_compensation_enabled"
     private const val KEY_FORCE_CELLULAR_DATA_ENTRY = "force_cellular_data_entry_enabled"

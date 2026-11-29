@@ -9,8 +9,8 @@ internal object LyricsPronunciationMatching {
 
     @Synchronized
     fun install(profile: AppleMusicHostProfile, loader: ClassLoader) {
+        if (!profile.productionEnabled || installed) return
         val names = profile.document.optJSONObject("lyricPronunciation") ?: return
-        if (installed) return
         val registration = HookRegistrationScope()
         runCatching {
             val members = FragmentProfileMembers(loader, names, "lyricPronunciation", FragmentMemberRequirements(

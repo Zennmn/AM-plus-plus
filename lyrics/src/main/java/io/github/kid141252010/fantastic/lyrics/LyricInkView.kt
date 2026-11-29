@@ -82,15 +82,18 @@ internal class LyricInkView(
         val pivotY = y + if (rightAligned == null) layout.height / 2f else layout.height.toFloat()
     }
 
-    private class TimedCell(val main: Block, val reading: Block?, val columnLeft: Float, columnWidth: Float) {
+    private class TimedCell(
+        val main: Block, val reading: Block?, val ruby: Block?, val columnLeft: Float, columnWidth: Float,
+    ) {
         val mainBounds = main.bands.map { it.inkBounds }
-        val sharesColumn = columnWidth > 0f && main.bands.size == 1 && (reading?.bands?.size ?: 0) <= 1
+        val sharesColumn = columnWidth > 0f && main.bands.size == 1 &&
+            (reading?.bands?.size ?: 0) <= 1 && (ruby?.bands?.size ?: 0) <= 1
         val width = if (sharesColumn) columnWidth else mainBounds.sumOf { it.width.toDouble() }.toFloat() * main.scaleX
         var distance = 0f
     }
 
     private class SpanColumn(
-        val token: LyricToken, val main: StaticLayout, val reading: StaticLayout?,
+        val token: LyricToken, val main: StaticLayout, val reading: StaticLayout?, val ruby: StaticLayout?,
         val width: Float, val gap: Float, val scale: Float, val offset: Int, val tokenIndex: Int,
         val grouped: Boolean, val total: Int, var wrapped: Boolean = false,
     )
@@ -161,6 +164,11 @@ internal class LyricInkView(
             )
         }
 
+        fun cancelPending(now: Long) {
+            current(now)
+            pending = null
+        }
+
         fun moving(): Boolean = spring != null || pending != null
     }
 
@@ -201,7 +209,9 @@ internal class LyricInkView(
     private var usesExpandedRowEffect = false
     private var appliedViewAlpha = 1f
     private var appliedViewRenderEffect: RenderEffect? = null
-    val drawingOutsetPx get() = if (hasGlowOverflow) ceil(effectInkOutset).toInt() + blurOutset else 0
+    private val inkOutsetPx get() = if (hasGlowOverflow) ceil(effectInkOutset).toInt() + blurOutset else 0
+    private val backingOverflows get() = backgroundVisible && !backgroundAbove && !backingTargetVisible
+    val drawingOutsetPx get() = inkOutsetPx + if (backingOverflows) expandedContentHeight - collapsedContentHeight else 0
     var wrapperOpacity = 1f
         set(value) {
             if (field == value) return
@@ -227,8 +237,8 @@ internal class LyricInkView(
         val backingTime = backingRetirement?.mediaTime ?: position
         val glowCanPlay = !reduceMotion &&
             (((emphasized || mainRetirement != null) && mainTime > mainGlowStart) ||
-                ((backingTargetVisible || backingRetirement != null) && backingTime > backingGlowStart))
-        val expanded = glowCanPlay && (wrapperOpacity < 1f || blurOutset > 0)
+                ((backingHighlighted || backingRetirement != null) && backingTime > backingGlowStart))
+        val expanded = (glowCanPlay || backingOverflows) && (wrapperOpacity < 1f || blurOutset > 0)
         if (expanded != usesExpandedRowEffect) {
             usesExpandedRowEffect = expanded
             if (expanded && Build.VERSION.SDK_INT >= 31) {
@@ -273,6 +283,7 @@ internal class LyricInkView(
     private var backgroundContentHeightPx = 0f
     private var backgroundVisible = false
     private var backingTargetVisible = false
+    private var backingHighlighted = false
     private var backingMotionActive = false
     private var awaitingBackingStagger = false
     private var backingMotionEnd = 0L
@@ -280,7 +291,13 @@ internal class LyricInkView(
     private var backingAlphaTarget = 0f
     private var backingAlphaAt = 0L
     private var backingAlphaDuration = 0L
-    private val finishBackingExit = Runnable { updateBackingMotion(SystemClock.uptimeMillis()) }
+    private val finishBackingExit = object : Runnable {
+        override fun run() {
+            updateBackingMotion(SystemClock.uptimeMillis())
+            // A clipped row can stop receiving draw callbacks before its upper slot has settled.
+            if (backgroundVisible && !backingTargetVisible) postDelayed(this, BACKGROUND_EXIT_CHECK_MS)
+        }
+    }
     private val backgroundSlide = ScalarSpring(-80f)
     private var foregroundPivotX = 0f
     private var foregroundPivotY = 0f
@@ -293,6 +310,7 @@ internal class LyricInkView(
     internal val rowActivationAllowed: Boolean get() = touchActivationAllowed
 
     private var expandedContentHeight = 0
+    private var collapsedContentHeight = 0
     private var line: LyricLine? = null
     private var credits = ""
     private var creditsAttribution = ""
@@ -323,6 +341,11 @@ internal class LyricInkView(
         }
     private var emphasized = false
     var reduceMotion = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
 
     var onContentLayoutChanged: () -> Unit = {}
     fun bind(
@@ -377,6 +400,7 @@ internal class LyricInkView(
             scaleInitialized = false
             backgroundVisible = hasBackground && isStatic
             backingTargetVisible = backgroundVisible
+            backingHighlighted = false
             backingMotionActive = false
             awaitingBackingStagger = false
             backingAlphaFrom = if (backgroundVisible) 1f else 0f
@@ -500,9 +524,9 @@ internal class LyricInkView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         if (width > 0 && builtWidth != width) traced("Fantastic.lyrics.rowLayout") { build(width) }
-        // Reserve the backing slot once. Motion is composed inside it; the list only
-        // measures again when a voice actually opens or finishes leaving.
-        setMeasuredDimension(width, resolveSize(expandedContentHeight, heightMeasureSpec))
+        // A departing lower harmony keeps drawing against its expanded geometry, without occupying a row slot.
+        val contentHeight = if (backgroundVisible && !backingOverflows) expandedContentHeight else collapsedContentHeight
+        setMeasuredDimension(width, resolveSize(contentHeight, heightMeasureSpec))
     }
 
     fun setLinePresentation(
@@ -514,6 +538,7 @@ internal class LyricInkView(
         animationDelayMs: Long = 0L,
         playing: Boolean = true,
         deferBackingSlide: Boolean = false,
+        backingSpring: LyricSpring.Parameters = LyricSpring.background,
     ) {
         // A tail can hold an already highlighted line through its last word.
         // Receiving it after the line began to retire must not trigger another entrance.
@@ -526,7 +551,12 @@ internal class LyricInkView(
         val target = if (isStatic || foregroundActive || !playing) 1f else LyricMotion.normalScale
         val backingTarget = if (isStatic || backingActive || !playing) 1f else .75f
         mainInk.set(foregroundActive, now, shouldSnap)
-        backingInk.set(backingActive, now, shouldSnap)
+        val highlightBacking = backingActive && emphasized
+        backingInk.set(highlightBacking, now, shouldSnap)
+        if (shouldSnap || highlightBacking != backingHighlighted) {
+            backingRetirement = if (!shouldSnap && !highlightBacking) WordRetirement(position, now) else null
+        }
+        backingHighlighted = highlightBacking
         if (shouldSnap) {
             mainRetirement = null
             lineScale.set(target)
@@ -547,13 +577,21 @@ internal class LyricInkView(
             now = now,
             animationDelayMs = animationDelayMs,
             deferSlide = deferBackingSlide,
+            spring = backingSpring,
         )
         applyRowEffectProperties()
         wasPlaying = playing
         if (presentationChanged) invalidate()
     }
 
-    private fun setBackingVisibility(show: Boolean, snap: Boolean, now: Long, animationDelayMs: Long, deferSlide: Boolean) {
+    private fun setBackingVisibility(
+        show: Boolean,
+        snap: Boolean,
+        now: Long,
+        animationDelayMs: Long,
+        deferSlide: Boolean,
+        spring: LyricSpring.Parameters,
+    ) {
         val slideTarget = if (show) 0f else hiddenBackgroundSlide()
         if (!show && !backgroundVisible && !backingMotionActive) {
             removeCallbacks(finishBackingExit)
@@ -565,11 +603,10 @@ internal class LyricInkView(
             (!snap || (!backingMotionActive && !backgroundSlide.moving() && !awaitingBackingStagger))) {
             if (awaitingBackingStagger && !deferSlide) {
                 awaitingBackingStagger = false
-                backgroundSlide.retarget(slideTarget, now, animationDelayMs, LyricSpring.background)
+                backgroundSlide.retarget(slideTarget, now, animationDelayMs, spring)
             }
             return
         }
-        backingRetirement = if (!snap && !show) WordRetirement(position, now) else null
         backingTargetVisible = show
         if (snap) {
             removeCallbacks(finishBackingExit)
@@ -587,32 +624,31 @@ internal class LyricInkView(
             invalidate()
             return
         }
-        backingMotionActive = true
         removeCallbacks(finishBackingExit)
-        backingAlphaFrom = currentBackingAlpha(now)
-        if (show) {
-            val opening = !backgroundVisible
-            backingAlphaTarget = 1f
-            backingAlphaAt = now
-            backingAlphaDuration = BACKGROUND_OPACITY_MS
-            backingMotionEnd = backingAlphaAt + backingAlphaDuration
-            if (opening) {
-                backgroundVisible = true
-                backgroundSlide.set(hiddenBackgroundSlide())
-                builtWidth = -1
-                updateContentDescription()
-                onContentLayoutChanged()
-                requestLayout()
-            }
-        } else {
-            backingAlphaTarget = 0f
-            backingAlphaAt = now
-            backingAlphaDuration = BACKGROUND_OPACITY_MS
-            backingMotionEnd = now + backingAlphaDuration
-            scheduleBackingExit()
-        }
+        backgroundSlide.cancelPending(now)
         awaitingBackingStagger = deferSlide
-        if (!deferSlide) backgroundSlide.retarget(slideTarget, now, animationDelayMs, LyricSpring.background)
+        if (!deferSlide) backgroundSlide.retarget(slideTarget, now, animationDelayMs, spring)
+
+        backingAlphaFrom = currentBackingAlpha(now)
+        backingAlphaTarget = if (show) 1f else 0f
+        backingAlphaAt = now
+        // CSS shortens a reversed fade to the remaining opacity distance.
+        backingAlphaDuration = (BACKGROUND_OPACITY_MS * abs(backingAlphaTarget - backingAlphaFrom)).roundToLong()
+        backingMotionActive = backingAlphaDuration > 0L
+        backingMotionEnd = now + backingAlphaDuration
+
+        val opening = show && !backgroundVisible
+        if (opening) {
+            backgroundVisible = true
+            // The row can reuse both measured voices after an exit or a quick reversal.
+            if (expandedContentHeight == collapsedContentHeight) builtWidth = -1
+            updateContentDescription()
+        }
+        if (opening || !backgroundAbove) {
+            onContentLayoutChanged()
+            requestLayout()
+        }
+        if (!show) scheduleBackingExit()
         invalidate()
         postInvalidateOnAnimation()
     }
@@ -649,19 +685,17 @@ internal class LyricInkView(
 
     private fun finishBackingExitIfHidden() {
         if (backingTargetVisible || !backgroundVisible || backingMotionActive) return
+        if (awaitingBackingStagger || (backgroundAbove && backgroundSlide.moving())) return
         removeCallbacks(finishBackingExit)
         backgroundVisible = false
         backingRetirement = null
         releaseGlyphTextures(backingOnly = true)
-        awaitingBackingStagger = false
-        backingMotionEnd = 0L
-        // The spring can still be moving while alpha is already zero. Dropping it
-        // here keeps an invisible voice from scheduling frames until its tail settles.
-        backgroundSlide.set(hiddenBackgroundSlide())
-        builtWidth = -1
+        if (backgroundAbove) {
+            onContentLayoutChanged()
+            requestLayout()
+        }
         updateContentDescription()
-        onContentLayoutChanged()
-        requestLayout()
+        applyRowEffectProperties()
         invalidate()
     }
 
@@ -776,7 +810,7 @@ internal class LyricInkView(
     // characters. The logical document stays untouched, including seek and gap boundaries.
     private fun amllAnimationTokens(source: List<LyricToken>, showReading: Boolean): List<LyricToken> = buildList {
         for (original in source) {
-            if (original.text.isBlank()) {
+            if (original.text.isBlank() || original.ruby.isNotEmpty()) {
                 add(original)
                 continue
             }
@@ -818,12 +852,12 @@ internal class LyricInkView(
     }
 
     private fun wordEnd(tokens: List<LyricToken>, first: Int): Int {
-        if (AmllWordMotion.isAmllCjk(tokens[first].text.trim())) return first
+        if (tokens[first].ruby.isNotEmpty() || AmllWordMotion.isAmllCjk(tokens[first].text.trim())) return first
         var last = first
         while (last + 1 < tokens.size && !tokens[last].spaceAfter &&
             tokens[last].text.lastOrNull()?.let(::isSpace) == false &&
             tokens[last + 1].text.firstOrNull()?.let(::isSpace) == false &&
-            !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim())) last++
+            tokens[last + 1].ruby.isEmpty() && !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim())) last++
         return last
     }
 
@@ -858,32 +892,35 @@ internal class LyricInkView(
                 groupIndices[i] = count
                 count += graphemeCount(tokens[i].text, iterator)
             }
+            val rubyCount = (first..last).sumOf { i -> tokens[i].ruby.sumOf { it.text.length } }
             val timing = AmllWordMotion.emphasisTiming(start, end, lineStartMs = 0L,
-                characterCount = count, rubyCharCount = 0, lastWord = lastWord in text)
+                characterCount = count, rubyCharCount = rubyCount, lastWord = lastWord in text)
             val group = Emphasis(timing, count)
             for (i in first..last) result[i] = group
         }
         return result
     }
 
-    private fun addTimedVoice(
+    private fun addWordVoice(
         sourceTokens: List<LyricToken>, size: Float, backing: Boolean, duetRightAligned: Boolean?,
-        x: Float, top: Float, available: Int, paired: Boolean,
+        x: Float, top: Float, available: Int, paired: Boolean, timed: Boolean,
     ): Float {
         val tokens = amllAnimationTokens(sourceTokens, paired)
         val mainPaint = lyricPaint(size, 700)
         val readingPaint = lyricPaint(resolvedPronunciationTextSize(backing), 700).apply {
             letterSpacing = if (backing) LyricMotion.backgroundAnnotationTrackingEm else LyricMotion.mainAnnotationTrackingEm
         }
+        val readingPadding = readingPaint.textSize * INLINE_READING_PADDING_EM
+        val rubyPaint = if (tokens.any { it.ruby.isNotEmpty() }) lyricPaint(size * .5f, 700) else null
         val rawSource = tokens.asText()
         val spacedSource = LyricTextAutospace.apply(rawSource)
         val source = spacedSource.text
         val rawReading = if (paired) buildString { for (token in tokens) append(token.pronunciation) } else ""
         val spacedReading = if (paired) LyricTextAutospace.apply(rawReading) else null
         val columns = ArrayList<SpanColumn>(tokens.size)
-        val cells = arrayOfNulls<TimedCell>(tokens.size)
+        val cells = if (timed) arrayOfNulls<TimedCell>(tokens.size) else null
         val groupIndices = IntArray(tokens.size)
-        val emphasis = wordGroups(tokens, groupIndices)
+        val emphasis = if (timed) wordGroups(tokens, groupIndices) else null
         var sourceOffset = 0
         var readingOffset = 0
         var wordFirst = 0
@@ -943,9 +980,19 @@ internal class LyricInkView(
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
             val readingLayout = if (readingText.isBlank()) null else textLayout(readingLayoutText, readingPaint,
                 minOf(naturalReadingWidth, available))
-            val width = maxOf(mainLayout.width, readingLayout?.width ?: 0).toFloat()
+            // AMLL leaves space on both sides of each reading, including adjoining spans.
+            val readingColumnWidth = readingLayout?.let {
+                minOf(it.width + readingPadding * 2f, available.toFloat())
+            } ?: 0f
+            val rubyLayout = rubyPaint?.takeIf { token.ruby.isNotEmpty() }?.let { paint ->
+                val text = token.ruby.joinToString("") { it.text }
+                if (text.isBlank()) return@let null
+                val width = ceil(Layout.getDesiredWidth(text, paint)).toInt().coerceIn(1, available)
+                textLayout(text, paint, width)
+            }
+            val width = maxOf(mainLayout.width.toFloat(), readingColumnWidth, rubyLayout?.width?.toFloat() ?: 0f)
             val gap = maxOf(mainAutoGap, if (paired) readingAutoGap else 0f)
-            columns += SpanColumn(token, mainLayout, readingLayout, minOf(width, available.toFloat()), gap,
+            columns += SpanColumn(token, mainLayout, readingLayout, rubyLayout, minOf(width, available.toFloat()), gap,
                 (available / width).coerceAtMost(1f), offset, tokenIndex, tokenIndex != wordLast, wordTotal)
             sourceOffset += token.text.length + if (token.spaceAfter) 1 else 0
             readingOffset += token.pronunciation.length
@@ -984,6 +1031,8 @@ internal class LyricInkView(
             Bidi.reorderVisually(levels, 0, row, 0, row.size)
             val rightAligned = duetRightAligned ?: (bidi.baseLevel == 1)
             var left = x + if (rightAligned) available - rowWidth else 0f
+            val rubyHeight = row.maxOf { it.ruby?.height ?: 0 }
+            val mainTop = y + rubyHeight
             val mainBaseline = row.maxOf { it.main.getLineBaseline(0) }
             val mainDescent = row.maxOf { it.main.height - it.main.getLineBaseline(0) }
             val readingBaseline = row.maxOf { it.reading?.getLineBaseline(0) ?: 0 }
@@ -993,35 +1042,102 @@ internal class LyricInkView(
                 val rightToLeft = bidi.getLevelAt(column.offset) % 2 != 0
                 val gap = if (column.offset == lastOffset) 0f else column.gap
                 if (rightToLeft) left += gap
-                fun addCell(layout: StaticLayout, baseline: Float, reading: Boolean): Block {
-                    val layoutWidth = layout.width * column.scale
-                    // Main text and inline pronunciation share one measured column and stay centered.
-                    val cellLeft = left + (column.width - layoutWidth) / 2f
+                fun addCell(
+                    layout: StaticLayout,
+                    baseline: Float,
+                    reading: Boolean = false,
+                    ruby: Boolean = false,
+                    cellLeft: Float = left + (column.width - layout.width * column.scale) / 2f,
+                ): Block {
                     val block = Block(layout.text.toString(), layout.paint, layout, cellLeft,
                         baseline - layout.getLineBaseline(0), scaleX = column.scale, rightAligned = rightAligned).apply {
                         this.backing = backing
                         pronunciation = reading
                     }
-                    val token = column.token
-                    buildTimedCell(block, token, if (reading) null else emphasis[column.tokenIndex],
-                        groupIndices[column.tokenIndex])
+                    if (timed) {
+                        val floating = !reading && !ruby
+                        buildTimedCell(
+                            block, column.token, if (floating) emphasis?.get(column.tokenIndex) else null,
+                            groupIndices[column.tokenIndex], floating,
+                        )
+                    }
                     blocks += block
                     return block
                 }
-                val main = addCell(column.main, y + mainBaseline, reading = false)
+                val ruby = column.ruby?.let {
+                    addCell(it, mainTop - it.height + it.getLineBaseline(0), ruby = true)
+                }
+                val main = addCell(column.main, mainTop + mainBaseline)
                 val reading = if (paired) column.reading?.let {
-                    addCell(it, y + mainBaseline + mainDescent + readingBaseline, reading = true)
+                    addCell(
+                        it,
+                        mainTop + mainBaseline + mainDescent + readingBaseline,
+                        reading = true,
+                        cellLeft = alignedReadingLeft(main, it, left, column.width, readingPadding),
+                    )
                 } else null
-                cells[column.tokenIndex] = TimedCell(main, reading, left, if (paired) column.width + gap else 0f)
+                val sweepWidth = if (paired || ruby != null) column.width + gap else 0f
+                cells?.set(column.tokenIndex, TimedCell(main, reading, ruby, left, sweepWidth))
                 left += column.width + if (rightToLeft) 0f else gap
             }
-            y += mainBaseline + mainDescent + readingBaseline + readingDescent +
+            y = mainTop + mainBaseline + mainDescent + readingBaseline + readingDescent +
                 (if (paired) dp(LyricMotion.pronunciationRowPaddingDp) else 0f)
             start = end
         }
-        val sweep = buildSweep(tokens, cells)
+        val sweep = cells?.let { buildSweep(tokens, it) }
         if (backing) backingSweep = sweep else mainSweep = sweep
         return y
+    }
+
+    private fun alignedReadingLeft(
+        main: Block,
+        reading: StaticLayout,
+        columnLeft: Float,
+        columnWidth: Float,
+        padding: Float,
+    ): Float {
+        val scale = main.scaleX
+        val columnCenter = columnLeft + columnWidth / 2f
+        val centered = columnCenter - reading.width * scale / 2f
+        if (main.layout.lineCount != 1 || reading.lineCount != 1) return centered
+        val source = main.text
+        val roman = reading.text
+        if (!hasInlineAlignmentEdges(source) && !hasInlineAlignmentEdges(roman)) return centered
+
+        val sourceStart = source.indexOfFirst { !isSpace(it) }
+        val sourceEnd = source.indexOfLast { !isSpace(it) } + 1
+        val readingStart = roman.indexOfFirst { !isSpace(it) }
+        val readingEnd = roman.indexOfLast { !isSpace(it) } + 1
+        val sourceCenter = letterCenter(main.layout, sourceStart, sourceEnd)
+        val readingCenter = letterCenter(reading, readingStart, readingEnd)
+
+        // Preserve both insets when the reading shifts toward the body text.
+        reading.getSelectionPath(readingStart, readingEnd, glyphPath)
+        glyphPath.computeBounds(glyphBounds, true)
+        val centeredReading = columnCenter - glyphBounds.centerX() * scale
+        val room = ((columnWidth - glyphBounds.width() * scale) / 2f - padding * scale).coerceAtLeast(0f)
+        val aligned = main.x + (sourceCenter - readingCenter) * scale
+        return centeredReading + (aligned - centeredReading).coerceIn(-room, room)
+    }
+
+    private fun hasInlineAlignmentEdges(text: CharSequence): Boolean =
+        isSpace(text.first()) || isSpace(text.last()) ||
+            text.first() in INLINE_ALIGNMENT_PUNCTUATION || text.last() in INLINE_ALIGNMENT_PUNCTUATION
+
+    private fun letterCenter(layout: StaticLayout, start: Int, end: Int): Float {
+        val text = layout.text
+        var left = start
+        var right = end
+        if ((text[start] in INLINE_ALIGNMENT_PUNCTUATION || text[end - 1] in INLINE_ALIGNMENT_PUNCTUATION) &&
+            inlineAlignmentLetter.containsMatchIn(text)
+        ) {
+            while (text[left] in INLINE_ALIGNMENT_PUNCTUATION) left++
+            while (text[right - 1] in INLINE_ALIGNMENT_PUNCTUATION) right--
+        }
+        // Use the laid-out advances, including the selected font and tracking.
+        layout.getSelectionPath(left, right, glyphPath)
+        glyphPath.computeBounds(glyphBounds, true)
+        return glyphBounds.centerX()
     }
 
     private fun build(width: Int) {
@@ -1106,8 +1222,8 @@ internal class LyricInkView(
             val mainSize = resolvedMainTextSize(backing)
             val timed = isWord && hasTimed
             val paired = timed && showPronunciation && tokens.any { it.pronunciation.isNotBlank() }
-            if (timed) {
-                y = addTimedVoice(tokens, mainSize, backing, duetRightAligned, x, y, available, paired)
+            if (timed || tokens.any { it.ruby.isNotEmpty() }) {
+                y = addWordVoice(tokens, mainSize, backing, duetRightAligned, x, y, available, paired, timed)
             } else {
                 addText(tokens.asText().ifBlank { plain }, mainSize, backing, rightAligned = rightAligned)
             }
@@ -1163,7 +1279,7 @@ internal class LyricInkView(
         }
         val bottomPadding = dp(if (isStatic && model != null) 11f else 10f)
         val mainBottom = y
-        val collapsedContentHeight = (mainBottom + bottomPadding - backgroundAboveHeightPx).roundToInt()
+        collapsedContentHeight = (mainBottom + bottomPadding - backgroundAboveHeightPx).roundToInt()
         expandedContentHeight = if (!interlude && model != null && hasBackground && backgroundVisible &&
             !renderBackgroundAbove) {
             y += dp(22f)
@@ -1217,10 +1333,11 @@ internal class LyricInkView(
         token: LyricToken,
         emphasis: Emphasis?,
         groupIndex: Int,
+        floating: Boolean,
     ) {
         val layout = block.layout
         val text = block.text
-        val divide = !block.pronunciation && (emphasis != null ||
+        val divide = floating && (emphasis != null ||
             (token.pronunciation.isNotBlank() && AmllWordMotion.isAmllCjk(token.text)))
         val individual = divide || LyricTextAutospace.GAP_CHAR in text
         val iterator = if (individual) BreakIterator.getCharacterInstance().apply { setText(text) } else null
@@ -1246,7 +1363,7 @@ internal class LyricInkView(
                 }
                 layout.getSelectionPath(at, end, glyphPath)
                 glyphPath.computeBounds(glyphBounds, true)
-                val animated = token.isTimed && !block.pronunciation
+                val animated = token.isTimed && floating
                 val shadowRadius = (emphasis?.timing?.blur ?: 0f) * .3f * block.paint.textSize
                 val ink = glyphInk.get(
                     text, at, end, rtl, block.paint, glyphBounds.left, glyphBounds.width(),
@@ -1281,20 +1398,37 @@ internal class LyricInkView(
         val words = ArrayList<LyricSweepTrack.Word>()
         var wordIndex = first
         var widths = ArrayList<Float>()
+        var segments = emptyList<LyricSweepTrack.Segment>()
         var distance = 0f
+        fun appendWord() {
+            val token = tokens[wordIndex]
+            // The ordinary track also absorbs nearby untimed punctuation into this word.
+            val trailingWidth = if (segments.isEmpty()) 0f else
+                widths.sum() - segments.sumOf { it.width.toDouble() }.toFloat()
+            val timedParts = if (trailingWidth > 0f) {
+                segments.dropLast(1) + segments.last().let { it.copy(width = it.width + trailingWidth) }
+            } else segments
+            words += LyricSweepTrack.Word(token.begin, token.end, widths, timedParts)
+        }
         for (index in cells.indices) {
             val cell = cells[index] ?: continue
             if (index > wordIndex && tokens[index].isTimed) {
-                val token = tokens[wordIndex]
-                words += LyricSweepTrack.Word(token.begin, token.end, widths)
+                appendWord()
                 wordIndex = index
                 widths = ArrayList()
+                segments = emptyList()
             }
             cell.distance = distance
             distance += cell.width
             // AMLL subdivides CJK carrying inline romanization into equal time slices
             // with measured character advances. Ordinary words use one time slice.
-            if (cell.reading != null && AmllWordMotion.isAmllCjk(tokens[index].text)) {
+            val token = tokens[index]
+            if (cell.ruby != null && index == wordIndex) {
+                if (cell.width > 0f) {
+                    widths.add(cell.width)
+                    segments = rubySweepSegments(cell, cell.ruby, token)
+                }
+            } else if (cell.reading != null && AmllWordMotion.isAmllCjk(token.text)) {
                 for ((band, bounds) in cell.main.bands.zip(cell.mainBounds)) {
                     if (bounds.width <= 0f) continue
                     val glyphs = band.glyphs.sortedBy { it.x }
@@ -1317,8 +1451,7 @@ internal class LyricInkView(
                 else widths[widths.lastIndex] += cell.width
             }
         }
-        val token = tokens[wordIndex]
-        words += LyricSweepTrack.Word(token.begin, token.end, widths)
+        appendWord()
         val track = LyricSweepTrack.compile(words) ?: return null
         for (index in cells.indices) {
             val cell = cells[index] ?: continue
@@ -1327,6 +1460,62 @@ internal class LyricInkView(
             projectSweep(cell, track, inlineCjk = cell.reading != null && AmllWordMotion.isAmllCjk(token.text))
         }
         return track
+    }
+
+    private fun rubySweepSegments(cell: TimedCell, ruby: Block, token: LyricToken): List<LyricSweepTrack.Segment> {
+        val timings = token.ruby.map { note ->
+            val begin = note.begin
+            val end = note.end
+            if (begin != null && end != null && end > begin) begin..end else null
+        }
+        if (timings.all { it == null }) return emptyList()
+        val unitCount = ruby.text.length
+        val physical = cell.sharesColumn && ruby.layout.getParagraphDirection(0) == Layout.DIR_LEFT_TO_RIGHT
+        var offset = 0
+        var previousEdge = 0f
+        val advances = token.ruby.mapIndexed { index, note ->
+            offset += note.text.length
+            val edge = when {
+                index == token.ruby.lastIndex -> cell.width
+                physical -> (ruby.x - cell.columnLeft + ruby.layout.getPrimaryHorizontal(offset) * ruby.scaleX)
+                    .coerceIn(previousEdge, cell.width)
+                else -> cell.width * offset / unitCount
+            }
+            (edge - previousEdge).also { previousEdge = edge }
+        }
+
+        val result = ArrayList<LyricSweepTrack.Segment>(timings.size)
+        var time = token.begin
+        var index = 0
+        while (index < timings.size) {
+            val authored = timings[index]
+            if (authored != null) {
+                val start = authored.first.coerceIn(time, token.end)
+                val end = authored.last.coerceIn(start, token.end)
+                if (advances[index] > 0f) result += LyricSweepTrack.Segment(start, end, advances[index])
+                time = end
+                index++
+                continue
+            }
+            // Lay out an untimed run in the room available before the next authored note.
+            var next = index + 1
+            while (next < timings.size && timings[next] == null) next++
+            val end = (timings.getOrNull(next)?.first ?: token.end).coerceIn(time, token.end)
+            val duration = end - time
+            val runWidth = (index until next).sumOf { advances[it].toDouble() }
+            var covered = 0.0
+            var start = time
+            while (index < next) {
+                val width = advances[index++]
+                if (width <= 0f) continue
+                covered += width
+                val boundary = time + (duration * covered / runWidth).roundToLong()
+                result += LyricSweepTrack.Segment(start, boundary, width)
+                start = boundary
+            }
+            time = end
+        }
+        return result
     }
 
     private fun projectSweep(cell: TimedCell, track: LyricSweepTrack, inlineCjk: Boolean) {
@@ -1344,8 +1533,7 @@ internal class LyricInkView(
             if (bounds.width <= 0f) continue
             val origin = if (cell.sharesColumn) (cell.columnLeft - main.x) / main.scaleX else bounds.left
             val bandWidth = bounds.width * main.scaleX
-            val sweepWidth = if (cell.sharesColumn) cell.width else bandWidth
-            band.sweep = LyricSweepBand(origin, distanceBefore, feather, main.scaleX, sweepWidth)
+            band.sweep = LyricSweepBand(origin, distanceBefore, feather, main.scaleX)
             for (glyph in band.glyphs) {
                 val emphasis = glyph.emphasis
                 if (emphasis == null && !inlineCjk) continue
@@ -1363,11 +1551,15 @@ internal class LyricInkView(
             distanceBefore += bandWidth
         }
 
-        val reading = cell.reading ?: return
+        cell.reading?.let { projectAnnotationSweep(cell, it, feather) }
+        cell.ruby?.let { projectAnnotationSweep(cell, it, feather) }
+    }
+
+    private fun projectAnnotationSweep(cell: TimedCell, reading: Block, feather: Float) {
+        val main = cell.main
         if (cell.sharesColumn) {
             val origin = (cell.columnLeft - reading.x) / reading.scaleX
-            reading.bands.single().sweep = LyricSweepBand(origin, cell.distance, feather, reading.scaleX,
-                cell.width)
+            reading.bands.single().sweep = LyricSweepBand(origin, cell.distance, feather, reading.scaleX)
             return
         }
         val readingBounds = reading.bands.map { it.inkBounds }
@@ -1392,8 +1584,7 @@ internal class LyricInkView(
             val band = reading.bands[index]
             val bounds = readingBounds[index]
             if (bounds.width <= 0f) continue
-            band.sweep = LyricSweepBand(bounds.left, readingStart, feather, readingScale,
-                bounds.width * readingScale)
+            band.sweep = LyricSweepBand(bounds.left, readingStart, feather, readingScale)
             readingStart += bounds.width * readingScale
         }
     }
@@ -1407,11 +1598,12 @@ internal class LyricInkView(
         }
         // Like AMLL's overflow-clip-margin, this affects the paint box only.
         // Include the blur kernel as well so a fading lyric can keep its glow.
-        val outset = drawingOutsetPx
+        val outset = inkOutsetPx
+        val contentBottom = if (backingOverflows) maxOf(height, expandedContentHeight) else height
         if (Build.VERSION.SDK_INT >= 31 && canvas.isHardwareAccelerated) {
             traced("Fantastic.lyrics.rowEffectRecord") {
                 val layer = effectLayer ?: RowEffectLayer().also { effectLayer = it }
-                val recording = layer.begin(width, height, outset, wrapperOpacity)
+                val recording = layer.begin(width, contentBottom, outset, wrapperOpacity)
                 try {
                     super.draw(recording)
                 } finally {
@@ -1422,7 +1614,7 @@ internal class LyricInkView(
         } else {
             traced("Fantastic.lyrics.rowEffectSoftware") {
                 val layer = canvas.saveLayerAlpha(-outset.toFloat(), -outset.toFloat(),
-                    (width + outset).toFloat(), (height + outset).toFloat(),
+                    (width + outset).toFloat(), (contentBottom + outset).toFloat(),
                     (255f * wrapperOpacity).roundToInt())
                 super.draw(canvas)
                 canvas.restoreToCount(layer)
@@ -1483,11 +1675,8 @@ internal class LyricInkView(
         val backingSample = if (backingAlpha <= 0f || backingPalette.maskBright == 0) null else
             backingSweep?.sample(backingRetirement?.mediaTime ?: position)
         val scale = if (isStatic) 1f else currentScale(now)
-        // An above-line XBG is in normal flow. Close its slot on the same opacity
-        // clock so the main line has reached the collapsed origin before the one
-        // RecyclerView relayout commits that height.
-        val aboveReveal = if (backgroundAbove) minOf(reveal, backingAlpha) else reveal
-        val backgroundAboveShift = -backgroundAboveHeightPx * (1f - aboveReveal)
+        // Match the upper XBG's spring-driven margin. Its fade is independent of geometry.
+        val backgroundAboveShift = -backgroundAboveHeightPx * (1f - reveal)
         val saved = canvas.save()
         val wordContainerMode = !isStatic && line != null
         var activeVoiceBacking: Boolean? = null
@@ -1498,12 +1687,12 @@ internal class LyricInkView(
             activeVoiceBacking = backing
             activeVoiceSaved = canvas.save()
             if (backing) {
-                // Open only the backing voice to the row while it grows into its expanded slot.
+                // Keep the fading lower voice drawable after its layout slot is released.
+                val backingBottom = maxOf(height, expandedContentHeight) + effectInkOutset
                 if (expandingBacking) canvas.clipRect(-effectInkOutset, -effectInkOutset,
-                    width + effectInkOutset, height + effectInkOutset)
-                // All contiguous backing blocks fade as one sibling voice.
+                    width + effectInkOutset, backingBottom)
                 if (backingAlpha < 1f) canvas.saveLayerAlpha(-effectInkOutset, -effectInkOutset,
-                    width + effectInkOutset, height + effectInkOutset,
+                    width + effectInkOutset, backingBottom,
                     (255 * backingAlpha).roundToInt())
                 canvas.translate(0f, backingTranslation + backgroundAboveShift)
                 if (wordContainerMode) {
@@ -1554,7 +1743,7 @@ internal class LyricInkView(
                 val sample = if (block.backing) backingSample else mainSample
                 val palette = if (block.backing) backingPalette else mainPalette
                 val retirement = if (block.backing) backingRetirement else mainRetirement
-                val active = if (block.backing) backingTargetVisible else emphasized
+                val active = if (block.backing) backingHighlighted else emphasized
                 for (bandIndex in block.bands.indices) {
                     hasRetiringMotion = paintBand(canvas, block, block.bands[bandIndex], sample, palette,
                         active, retirement, now) ||
@@ -1565,8 +1754,8 @@ internal class LyricInkView(
         }
         if (activeVoiceBacking != null) canvas.restoreToCount(activeVoiceSaved)
         canvas.restoreToCount(saved)
-        if (!reduceMotion && (hasRetiringMotion || expandingBacking || backgroundSlide.moving() ||
-                lineScale.moving() || backingLineScale.moving() ||
+        if (!reduceMotion && (hasRetiringMotion || expandingBacking ||
+                lineScale.moving() || (backgroundVisible && backingLineScale.moving()) ||
                 mainInk.moving(now) || backingInk.moving(now) ||
                 backingMotionActive)) postInvalidateOnAnimation()
     }
@@ -1662,20 +1851,18 @@ internal class LyricInkView(
         return hasRetiringMotion
     }
 
-    /** Keeps the sweep in band coordinates while fitting both brightness levels to one glyph. */
+    /** Projects the same moving feather into each band with fixed brightness levels. */
     private fun applyInkMask(
         paint: Paint,
         sweep: LyricSweepBand?,
         sample: LyricSweepSample?,
-        lightAlpha: Int,
+        brightAlpha: Int,
         darkAlpha: Int,
         left: Float,
         right: Float,
     ): Int {
         paint.shader = null
-        if (sweep == null || sample == null || lightAlpha == darkAlpha) return darkAlpha
-        val brightAlpha = darkAlpha + ((lightAlpha - darkAlpha) * sweep.entryProgress(sample)).roundToInt()
-        if (brightAlpha == darkAlpha) return darkAlpha
+        if (sweep == null || sample == null || brightAlpha == darkAlpha) return darkAlpha
         val center = sweep.center(sample)
         val fadeLeft = center - sweep.halfFeather
         val fadeRight = center + sweep.halfFeather
@@ -1691,7 +1878,13 @@ internal class LyricInkView(
         const val INK_OVERFLOW_EM = .5f
         const val LEGACY_STATIC_LINE_HEIGHT_SP = 26f
         const val WORD_FADE_WIDTH = .5f
+        const val INLINE_READING_PADDING_EM = .15f
+        // MusicPlus AMLL's edge punctuation for inline pronunciation.
+        const val INLINE_ALIGNMENT_PUNCTUATION =
+            "‥…、。「」『』【】〔〗！（），．：；？［］｛｝"
+        val inlineAlignmentLetter = Regex("[\\p{L}\\p{N}]")
         const val BACKGROUND_OPACITY_MS = 300L
+        const val BACKGROUND_EXIT_CHECK_MS = 50L
         val wordSpace = Regex("[\\s\\p{Z}]+")
         val wordAndSpace = Regex("[\\s\\p{Z}]+|[^\\s\\p{Z}]+")
     }

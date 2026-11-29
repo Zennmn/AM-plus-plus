@@ -15,13 +15,15 @@ import dev.amenhancer.module.i18n.ModuleText
 import kotlin.math.roundToInt
 
 /**
- * Adds the module's lyrics entry after Apple Music's native pronunciation and
- * translation rows. The native rows and their callbacks remain untouched.
+ * Adds the module's entry to the Apple Music lyrics menu and uses the displayed
+ * document's annotation tracks while Fantastic owns the lyrics panel.
  */
 internal class AppleMusicLyricsMenuTarget(
     private val profile: AppleMusicHostProfile,
     private val loader: ClassLoader,
     private val onOpen: (Activity) -> Unit,
+    private val directPresentation: () -> LyricsComponentPresentation? = { null },
+    private val showCustomEntry: () -> Boolean = { true },
 ) {
     private val rowTag = Any()
     private val rowResources = profile.document.optJSONObject("lyricsMenu")
@@ -182,6 +184,13 @@ internal class AppleMusicLyricsMenuTarget(
         if (container.orientation != LinearLayout.VERTICAL) return
         if (container.findViewWithTag<View>(rowTag) != null) return
 
+        val presentation = directPresentation()
+        val annotations = presentation?.annotations(fragment)
+        if (presentation != null && annotations != null) {
+            replaceAnnotationRows(container, nativePopup, fragment, presentation, annotations)
+        }
+        if (!showCustomEntry()) return
+
         val row = inflateRow(container.context) ?: return
         row.text = ModuleText.LYRICS_MENU.text()
         applyEndIcon(row)
@@ -218,9 +227,63 @@ internal class AppleMusicLyricsMenuTarget(
     }
 
     private fun ensureVisible(fragment: Any, members: FragmentProfileMembers) {
+        if (!showCustomEntry()) return
         val binding = members.field("fragmentBinding").get(fragment) ?: return
         val anchor = members.field("menuAnchor").get(binding) as? View ?: return
         anchor.visibility = View.VISIBLE
+    }
+
+    private fun replaceAnnotationRows(
+        container: LinearLayout,
+        popup: PopupWindow,
+        fragment: Any,
+        presentation: LyricsComponentPresentation,
+        annotations: LyricsComponentPresentation.Annotations,
+    ) {
+        // The 1626 popup builder adds only its two SongInfoPtr-derived rows at this seam.
+        val rows = ArrayList<TextView>(2)
+        if (annotations.pronunciation) {
+            val row = annotationRow(
+                container.context, "pronunciation", presentation.pronunciationSelected(fragment) == true,
+            ) {
+                presentation.togglePronunciation(fragment)
+                popup.dismiss()
+            } ?: return
+            rows.add(row)
+        }
+        if (annotations.translation) {
+            val row = annotationRow(
+                container.context, "translation", presentation.translationSelected(fragment) == true,
+            ) {
+                presentation.toggleTranslation(fragment)
+                popup.dismiss()
+            } ?: return
+            rows.add(row)
+        }
+        container.removeAllViews()
+        rows.forEachIndexed { index, row ->
+            if (index > 0) applySeparator(row)
+            container.addView(row)
+        }
+    }
+
+    private fun annotationRow(context: Context, track: String, selected: Boolean, toggle: () -> Unit): TextView? {
+        val row = inflateRow(context) ?: return null
+        val action = if (selected) "hide" else "show"
+        val labelName = "lyrics_" + action + "_" + track
+        val label = context.resources.getIdentifier(labelName, "string", profile.packageName)
+        if (label == 0) return null
+        row.setText(label)
+        val iconName = if (selected) "ic_hide_" + track else "ic_" + track
+        val icon = context.resources.getIdentifier(iconName, "drawable", profile.packageName)
+        if (icon != 0) row.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, icon, 0)
+        row.minimumHeight = maxOf(
+            row.minimumHeight,
+            (MIN_TOUCH_DP * row.resources.displayMetrics.density).roundToInt(),
+        )
+        row.isFocusable = true
+        row.setOnClickListener { toggle() }
+        return row
     }
 
     private fun inflateRow(context: Context): TextView? {

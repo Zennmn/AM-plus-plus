@@ -112,7 +112,7 @@ object AppleMusicHostFactory {
         )
         val typefaceSession = lyricsTypefaceSession as LyricsTypefaceSession
         val settings = config.settings()
-        if (settings.lyricsPronunciationEnabled) LyricsPronunciationMatching.install(profile, classLoader)
+        LyricsPronunciationMatching.install(profile, classLoader)
         val lyricsComponent = if (settings.lyricEffectsOptimizationEnabled && profile.productionEnabled &&
             profile.document.has("lyricsComponent")
         ) {
@@ -124,12 +124,37 @@ object AppleMusicHostFactory {
             symbols = resolver,
             currentSong = currentSong,
             autoLyricsRuntime = autoLyricsRuntime,
-            installMenu = { registration -> AppleMusicLyricsMenuTarget(profile, classLoader, onOpenLyricsMenu).install(registration) },
+            installMenu = { registration ->
+                AppleMusicLyricsMenuTarget(
+                    profile, classLoader, onOpenLyricsMenu,
+                    { lyricsComponent?.directPresentationForMenu() },
+                    { config.settings().customLyricsEnabled },
+                ).install(registration)
+            },
+            installDirectEntry = { registration, ready, onRefreshAvailable ->
+                installDirectLyricsEntry(profile, classLoader, resolver, registration, ready, onRefreshAvailable)
+            },
             lyricsDocumentSink = lyricsComponent?.let { component ->
-                LyricsDocumentSink { fragment, id, pointer, ttml ->
-                    if (componentInstall is TargetCapabilityInstall.Active && component.ownsInstalledPointer(fragment, pointer)) {
-                        component.onInstalled(fragment, id, ttml)
+                object : LyricsDocumentSink {
+                    override fun onInstalled(fragment: Any, currentSongId: Long?, pointer: Any?, finalTtml: String?) {
+                        if (componentInstall is TargetCapabilityInstall.Active && component.ownsInstalledPointer(fragment, pointer)) {
+                            component.onInstalled(fragment, currentSongId, finalTtml)
+                        }
                     }
+
+                    override fun supportsDirect(): Boolean =
+                        componentInstall is TargetCapabilityInstall.Active && component.supportsDirect()
+
+                    override fun holdNative(fragment: Any, currentSongId: Long) {
+                        if (componentInstall is TargetCapabilityInstall.Active) component.holdNative(fragment, currentSongId)
+                    }
+
+                    override fun offerDirect(fragment: Any, currentSongId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean =
+                        componentInstall is TargetCapabilityInstall.Active &&
+                            component.offerDirect(fragment, currentSongId, document, onFallback)
+
+                    override fun hasDirect(fragment: Any, currentSongId: Long): Boolean =
+                        componentInstall is TargetCapabilityInstall.Active && component.hasDirect(fragment, currentSongId)
                 }
             },
         )
@@ -179,7 +204,9 @@ object AppleMusicHostFactory {
                     build.displayName,
                 )) },
             ),
-            dualPane = if (profile.family == "fragment-content") FragmentDualPaneTarget(resolver, build)
+            dualPane = if (profile.family == "fragment-content") FragmentDualPaneTarget(
+                resolver, build, directLyricsReady = customLyrics::isDirectLyricsReady,
+            )
                 else AppleMusicDualPaneTarget(resolver, build),
             editorialVideo = editorialVideoTargetForFamily(profile.family) {
                 AppleMusicEditorialVideoTarget(application, resolver)

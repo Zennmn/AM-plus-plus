@@ -22,7 +22,8 @@ import android.util.Size
 /** Native fragments and media callbacks remain native; presentation composes around their layout. */
 internal class FragmentTabletDualPaneSession(val controller: Any, val root: ViewGroup,
     private val native: FragmentDualPaneContract, private val songRuntime: FragmentTabletSongLayoutRuntime?,
-    private val video: FragmentTabletVideoContract) : ViewTreeObserver.OnPreDrawListener {
+    private val video: FragmentTabletVideoContract,
+    directLyricsReady: (Any) -> Boolean) : ViewTreeObserver.OnPreDrawListener {
     private val ids = HashMap<String, Int>()
     private val progressContent = TabletProgressContent(::find)
     val player = find(root, "player_root") as ViewGroup
@@ -48,7 +49,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         id = 0x00a71606; clipChildren = false; clipToPadding = false; alpha = 0f
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
-    private val nativeLyricsAvailability = native.lyricsAvailability(controller, root.context)
+    private val lyricsAvailability = native.lyricsAvailability(controller, root.context, directLyricsReady)
     private val states = native.states
     private val fragmentAccessor = native.fragmentAccessor
     private val tagAccessor = native.tagAccessor
@@ -398,7 +399,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         if (components == null) components = TabletPlayerComponents(root, songHost, right,
             { (paneField.get(controller) as? Enum<*>)?.name == "SONG" },
             { lyricsExpanded }, ::toggleLyrics,
-            currentLyricsAvailability = { nativeLyricsAvailability.available() },
+            currentLyricsAvailability = lyricsAvailability::available,
             referenceControls = { songColumn?.readyForPane((paneField.get(controller) as? Enum<*>)?.name == "SONG") == true })
     }
 

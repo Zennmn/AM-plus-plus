@@ -52,9 +52,16 @@ public data class LyricToken(
     val text: String,
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
+    val ruby: List<LyricRuby> = emptyList(),
 ) {
     public val isTimed: Boolean get() = begin != 0L || end != 0L
 }
+
+public data class LyricRuby(
+    val text: String,
+    val begin: Long? = null,
+    val end: Long? = null,
+)
 
 public data class LyricAgent(
     val type: String = "",

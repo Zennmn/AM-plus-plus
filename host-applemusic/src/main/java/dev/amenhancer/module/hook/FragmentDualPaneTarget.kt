@@ -1,7 +1,11 @@
 package dev.amenhancer.module.hook
 
 /** Installs only the exact Fragment profile selected by the composition factory. */
-internal class FragmentDualPaneTarget(private val symbols: TargetSymbolResolver, private val targetBuild: TargetBuild) : DualPaneTarget {
+internal class FragmentDualPaneTarget(
+    private val symbols: TargetSymbolResolver,
+    private val targetBuild: TargetBuild,
+    private val directLyricsReady: (Any) -> Boolean,
+) : DualPaneTarget {
     private val registration = HookRegistrationScope()
     private var installed: TargetCapabilityInstall? = null
     @Synchronized override fun install(): TargetCapabilityInstall {
@@ -11,7 +15,7 @@ internal class FragmentDualPaneTarget(private val symbols: TargetSymbolResolver,
                 targetBuild.packageName, targetBuild.versionName, targetBuild.versionCode))
             check(profile.productionEnabled && profile.family == "fragment-content" && profile.document.has("fragmentDualPane"))
             val create = checkNotNull(symbols.resolve(AppleMusicSymbols.PlayerControllerCreateView).valueOrNull())
-            FragmentTabletDualPaneCoordinator.install(checkNotNull(create.declaringClass.classLoader), targetBuild, registration)
+            FragmentTabletDualPaneCoordinator.install(checkNotNull(create.declaringClass.classLoader), targetBuild, registration, directLyricsReady)
             TargetCapabilityInstall.Active("${targetBuild.displayName} player: native SONG/QUEUE left, native lyrics right, native artwork/video animation")
         }.getOrElse { error ->
             registration.close()

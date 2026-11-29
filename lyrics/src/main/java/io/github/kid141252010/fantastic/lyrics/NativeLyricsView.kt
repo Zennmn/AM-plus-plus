@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
 import android.util.LongSparseArray
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -62,6 +63,38 @@ open class NativeLyricsView @JvmOverloads constructor(
         fun prepareSong(song: LyricSong): PreparedSong =
             traced("Fantastic.lyrics.prepare") { prepareDisplayedSong(displayedSong(song)) }
 
+        private fun LyricSong.withoutDuplicatePronunciation(): LyricSong {
+            val wordTimed = timing == "Word"
+            val prepared = lines.map { line ->
+                val main = line.main.withoutDuplicatePronunciation(wordTimed)
+                val background = line.background.withoutDuplicatePronunciation(wordTimed)
+                if (main === line.main && background === line.background) line else
+                    line.copy(main = main, background = background)
+            }
+            return copy(lines = prepared)
+        }
+
+        private fun LyricVoice.withoutDuplicatePronunciation(wordTimed: Boolean): LyricVoice {
+            val hasWordReadings = wordTimed && tokens.any { it.pronunciation.isNotBlank() }
+            if (pronunciation.isBlank() && !hasWordReadings) return this
+            val original = text.ifEmpty {
+                buildString {
+                    for (token in tokens) {
+                        append(token.text)
+                        if (token.spaceAfter) append(' ')
+                    }
+                }
+            }
+            val duplicateLine = isDuplicatePronunciation(original, pronunciation, wordTimed)
+            val duplicateWords = hasWordReadings &&
+                isDuplicatePronunciation(original, tokens.joinToString("") { it.pronunciation }, wordTimed)
+            if (!duplicateLine && !duplicateWords) return this
+            return copy(
+                tokens = if (duplicateWords) tokens.map { it.copy(pronunciation = "") } else tokens,
+                pronunciation = if (duplicateLine) "" else pronunciation,
+            )
+        }
+
         private fun prepareDisplayedSong(song: LyricSong): PreparedSong {
             val credits = song.credits.filter { it.isNotBlank() }.joinToString(", ")
                 .takeIf { it.isNotEmpty() }?.let { "创作者：$it" }.orEmpty()
@@ -80,13 +113,14 @@ open class NativeLyricsView @JvmOverloads constructor(
 
         /** Apple Music optimizes timed lyric rows by their first sung word before display. */
         private fun displayedSong(song: LyricSong): LyricSong {
-            if (song.timing == "None") return song
-            val aligned = alignLyricVoices(song)
+            val display = song.withoutDuplicatePronunciation()
+            if (display.timing == "None") return display
+            val aligned = alignLyricVoices(display)
             val ordered = aligned.withIndex()
                 .sortedWith(compareBy<IndexedValue<LyricLine>> { (_, line) -> line.displayStart() }
                     .thenBy { (index) -> index })
                 .map { it.value }
-            return song.copy(lines = ordered)
+            return display.copy(lines = ordered)
         }
 
         private fun LyricLine.displayStart(): Long = main.tokens
@@ -242,6 +276,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var hasClock = false
     private var playing = false
     private var allowBackwardCorrection = false
+    private var lightweightMode = false
     private var animate = true
     private var intro = false
     private var snapInk = true
@@ -428,6 +463,13 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (distanceBlurEnabled == enabled && distanceBlurOffsetPx == offsetPx) return
         distanceBlurEnabled = enabled
         distanceBlurOffsetPx = offsetPx
+        if (document != null) updateFrame(keepBrowse = true)
+    }
+
+    /** Keeps lyric timing and sweep while suppressing decorative motion and distance blur. */
+    fun setLightweightMode(enabled: Boolean) {
+        if (lightweightMode == enabled) return
+        lightweightMode = enabled
         if (document != null) updateFrame(keepBrowse = true)
     }
 
@@ -648,7 +690,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (next == showingGap) return
         val now = SystemClock.uptimeMillis()
         setGap(next, dismiss = false, now = now)
-        if (!browsing) timeline?.let { updateFocus(it, current, current, now, first = false) }
+        if (!browsing) timeline?.let { updateFocus(it, current, current, now, first = false, gapChanged = true) }
     }
 
     private fun adapterPosition(line: Int): Int =
@@ -701,7 +743,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             return
         }
         frameWork?.let { it.frames++ }
-        val enabled = ValueAnimator.areAnimatorsEnabled()
+        val enabled = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
         if (enabled != animate) {
             animate = enabled
             snapInk = true
@@ -733,17 +775,12 @@ open class NativeLyricsView @JvmOverloads constructor(
                 }
                 val gap = rawGap?.takeIf { canShowInterludeDots(it, gapSeekAnchor) }
                 val gapChanged = showingGap != gap
-                if (gapChanged && !browsing && animate && !resetTime) {
-                    captureLayout(now)
-                    scrollParameters = LyricSpring.scroll(true, null, next.isEndOfSong)
-                    move = Move(scrollParameters, false,
-                        restartFromBelow = move?.restartFromBelow == true)
-                }
+
                 position = time
                 snapshot = next
                 setGap(gap, dismiss = animate && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
-                if (!keepBrowse && (first || next.hasChanged || resetFocus)) {
-                    updateFocus(engine, next, previous, now, first)
+                if (!keepBrowse && (first || next.hasChanged || resetFocus || gapChanged)) {
+                    updateFocus(engine, next, previous, now, first, gapChanged)
                 }
                 resetTime = false
                 resetFocus = false
@@ -799,6 +836,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         previous: LyricTimeline.Snapshot?,
         now: Long,
         first: Boolean,
+        gapChanged: Boolean,
     ) {
         frameWork?.let { it.focusUpdates++ }
         if (engine.lines.isEmpty()) return
@@ -807,32 +845,33 @@ open class NativeLyricsView @JvmOverloads constructor(
         val line = (next.activeInterlude?.nextLineIndex
             ?.takeIf { next.isFocusOnInterlude && !inGap } ?: next.scrollToIndex)
             .coerceIn(0, engine.lines.lastIndex)
-        val interval = if (line > 0) engine.lines[line].entryAt - engine.lines[line - 1].entryAt else null
-        val spring = LyricSpring.scroll(
-            resetFocus || next.isTimeJumped || inGap,
-            interval,
-            next.isEndOfSong,
-        )
-        // Refresh the AMLL parameters whenever focus-driving state changes so a later
-        // layout keeps the same target and timing even when no scroll request is emitted.
-        scrollParameters = spring
         val target = if (inGap) gap!!.nextLineIndex else adapterPosition(line)
         val id = rows.getOrNull(target)?.id ?: return
         val focusChanged = id != installedFocus
+        val interval = if (line > 0) engine.lines[line].entryAt - engine.lines[line - 1].entryAt else null
+        val spring = LyricSpring.scroll(
+            resetFocus || next.isTimeJumped || inGap || (gapChanged && !focusChanged),
+            interval,
+            next.isEndOfSong,
+        )
+        // Refresh the AMLL parameters even when the active row does not need to scroll.
+        scrollParameters = spring
         if (browsing && !resetFocus) {
             val entered = next.enteredLineIndices.isNotEmpty() || previous?.isFocusOnInterlude == true && !inGap
             if (!entered || touched || scrollState != SCROLL_STATE_IDLE || now - idleSince < 500L || !visible(target)) return
             browsing = false
         }
         val reanchorInterlude = inGap && resetFocus
-        if (touched && !resetFocus || !focusChanged && !first && !reanchorInterlude) return
+        // Removing the old dots can move the focused lyric even after focus has left the gap.
+        val sameFocus = !focusChanged && !first && !reanchorInterlude
+        if (touched && !resetFocus || sameFocus && !gapChanged) return
         val previousLine = previous?.scrollToIndex
         val seeking = resetFocus || next.isTimeJumped
         val useIntro = first && intro && animate && !touched
         val useMove = animate && (!first || useIntro)
         installedFocus = id
         installedFocusPosition = target
-        val targetView = if (first) null else layout.findViewByPosition(target)
+        val targetView = if (first) null else attachedRowAt(target)
         if (useMove) {
             // A distant seek may replace the entire laid-out window. Enter from the
             // direction of travel when no old row can supply a measured displacement.
@@ -845,14 +884,31 @@ open class NativeLyricsView @JvmOverloads constructor(
                 else -> 0f
             }
             val layoutSpace = if (useIntro) null else {
-                captureLayout(now, targetView?.let { it.top - focusTop(it) })
+                val origin = targetView ?: gap?.takeIf { inGap && gapChanged }?.let {
+                    findViewHolderForItemId(it.nextLineIndex.toLong())?.itemView
+                }
+                val delta = origin?.let { it.top - focusTop(it) }
+                if (gapChanged && !seeking) {
+                    captureLayout(now, delta ?: 0f, interludeSlotPixels())
+                } else captureLayout(now, delta)
             }
-            move = Move(spring, !seeking && !inGap, fallback,
+            move = Move(spring, !seeking && !inGap && !sameFocus, fallback,
                 restartFromBelow = move?.restartFromBelow == true,
                 seeking = seeking && !useIntro, layoutSpace = layoutSpace)
         } else finishMoves()
-        if (targetView != null && alignAttachedFocus(target, targetView, now)) return
-        layout.scrollToPositionWithOffset(target, 0)
+        if (!gapChanged && targetView != null && alignAttachedFocus(target, targetView, now)) return
+        val offset = if (gapChanged && targetView != null) {
+            (focusTop(targetView) - paddingTop).roundToInt()
+        } else 0
+        layout.scrollToPositionWithOffset(target, offset)
+    }
+
+    private fun interludeSlotPixels(): Float {
+        val metrics = resources.displayMetrics
+        val lyricSize = (typography.mainTextSizeSp ?: LyricMotion.karaokeMainSp).coerceAtLeast(1f)
+        val fontPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lyricSize, metrics)
+        val viewportHeight = rootView.height.takeIf { it > 0 } ?: metrics.heightPixels
+        return interludeSlotHeight(fontPx, viewportHeight.toFloat())
     }
 
     private fun focusTop(view: View): Float = focusCenter
@@ -887,9 +943,15 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
     }
 
+    private fun attachedRowAt(position: Int): View? {
+        val row = rows.getOrNull(position) ?: return null
+        // LayoutManager positions refer to the previous rows until it applies the adapter edit.
+        return if (hasPendingAdapterUpdates()) findViewHolderForItemId(row.id)?.itemView
+        else layout.findViewByPosition(position)
+    }
+
     private fun visible(adapterPosition: Int): Boolean {
-        if (adapterPosition !in rows.indices) return false
-        val child = layout.findViewByPosition(adapterPosition) ?: return false
+        val child = attachedRowAt(adapterPosition) ?: return false
         return isInViewport(child, bottom = visibleBottom)
     }
 
@@ -899,7 +961,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (browsing || touched) return
         val target = focusAdapterPosition()
         if (target == NO_POSITION) return
-        val measured = layout.findViewByPosition(target)
+        val measured = attachedRowAt(target)
         val offset = measured?.let { (focusTop(it) - paddingTop).roundToInt() } ?: 0
         layout.scrollToPositionWithOffset(target, offset)
     }
@@ -910,7 +972,11 @@ open class NativeLyricsView @JvmOverloads constructor(
         move = Move(scrollParameters, false)
     }
 
-    private fun captureLayout(now: Long, scrollDelta: Float? = null): MotionLayoutSpace? {
+    private fun captureLayout(
+        now: Long,
+        scrollDelta: Float? = null,
+        slotChange: Float = 0f,
+    ): MotionLayoutSpace? {
         // A second request can arrive before RecyclerView consumes the pending scroll.
         // Keep the already captured trajectory and velocity in that case.
         val reuseCapture = move != null && captured.size() > 0
@@ -934,7 +1000,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                 below = maxOf(below, -displacement)
             }
         }
-        return scrollDelta?.let { motionLayoutSpace(above, below) }
+        return scrollDelta?.let { motionLayoutSpace(above + slotChange, below + slotChange) }
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
@@ -946,7 +1012,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         super.onLayout(changed, l, t, r, b)
         val center = focusCenter
         if (center != null && !browsing && !touched && scrollState == SCROLL_STATE_IDLE) {
-            val focused = layout.findViewByPosition(focusAdapterPosition())
+            val focused = attachedRowAt(focusAdapterPosition())
             if (focused != null) {
                 // XBG can change the measured group height on subsequent layouts.
                 val delta = focused.top - focusTop(focused)
@@ -1148,7 +1214,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        animate = ValueAnimator.areAnimatorsEnabled()
+        animate = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
         if (clickPreviewDeadline != 0L) {
             postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
         }
@@ -1315,6 +1381,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                 mainTail = tail, backgroundExpanded = background,
                 animationDelayMs = (holder.staggerUntil - now).coerceAtLeast(0L),
                 deferBackingSlide = deferBackingSlide,
+                backingSpring = scrollParameters,
                 playing = presentationPlaying)
         } else {
             frameWork?.let { it.presentationSkips++ }
@@ -1353,7 +1420,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         val activeRange = foregroundActive || current != null && line >= current.scrollToIndex && line < latest
         val density = resources.displayMetrics.density
         val target = when {
-            !distanceBlurEnabled || current == null || browsing || !inViewport || activeRange -> 0f
+            lightweightMode || !distanceBlurEnabled || current == null || browsing || !inViewport || activeRange -> 0f
             else -> (amllBlurLevel(line, current, latest) + distanceBlurOffsetPx / density).coerceAtLeast(0f)
         }
         if (target != holder.blurTo) {

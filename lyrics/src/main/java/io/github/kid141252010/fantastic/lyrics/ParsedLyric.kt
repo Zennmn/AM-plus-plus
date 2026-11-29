@@ -11,6 +11,7 @@ internal data class ParsedToken(
     val whitespace: Boolean = false,
     val spaceAfter: Boolean = false,
     val pronunciation: String = "",
+    val ruby: List<LyricRuby> = emptyList(),
 ) {
     val isTimed: Boolean get() = begin != 0L || end != 0L
 }
@@ -167,6 +168,31 @@ private fun normalizeContainerTokens(tokens: List<ParsedToken>, rightAligned: Bo
 
 private fun readingText(tokens: List<ParsedToken>): String = tokens.joinToString("") { it.text }.trimLyricSpace()
 
+internal fun isDuplicatePronunciation(original: String, reading: String, wordTimed: Boolean): Boolean {
+    if (reading.isEmpty()) return false
+    val source = original.collapseLyricSpace()
+    val annotation = reading.collapseLyricSpace()
+    if (!wordTimed) return annotation.isNotEmpty() && source == annotation
+    val sourceKey = source.lowercase()
+    val readingKey = annotation.lowercase()
+    if (readingKey.isEmpty()) return false
+    if (sourceKey == readingKey) return true
+    if (sourceKey.replace(" ", "") != readingKey.replace(" ", "")) return false
+
+    // Some Latin copies in TTML use different word boundaries (for example "Good night" / "Goodnight").
+    var hasLatin = false
+    var index = 0
+    while (index < sourceKey.length) {
+        val character = sourceKey.codePointAt(index)
+        if (Character.isLetter(character)) {
+            if (Character.UnicodeScript.of(character) != Character.UnicodeScript.LATIN) return false
+            hasLatin = true
+        }
+        index += Character.charCount(character)
+    }
+    return hasLatin
+}
+
 private fun pairReadings(tokens: List<ParsedToken>, readings: List<ParsedToken>): List<ParsedToken>? {
     if (readings.isEmpty() || tokens.none(ParsedToken::isTimed)) return null
     val positional = readings.size == tokens.size && readings.none(ParsedToken::isTimed)
@@ -197,29 +223,25 @@ private fun pairReadings(tokens: List<ParsedToken>, readings: List<ParsedToken>)
 private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean): LyricVoice {
     val normalized = normalizeContainerTokens(tokens, rightAligned)
     val readings = normalizeContainerTokens(pronunciationTokens, rightAligned)
-    if (readings.isEmpty()) return LyricVoice(
-        text = text,
-        tokens = normalized.toLyricTokens(),
-        translation = translation,
-        pronunciation = pronunciation.takeUnless { it.isNotEmpty() && it.collapseLyricSpace() ==
-            text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() } }.orEmpty(),
-        begin = begin,
-        end = end,
-        agent = agent,
-    )
-    val original = text.collapseLyricSpace().ifEmpty { readingText(normalized).collapseLyricSpace() }
-    val timed = readingText(readings)
-    val timedReading = timed.takeUnless { original.isNotEmpty() && it.collapseLyricSpace() == original }.orEmpty()
-    val plainReading = pronunciation.takeUnless { original.isNotEmpty() && it.collapseLyricSpace() == original }.orEmpty()
-    val paired = if (wordTimed && timedReading.isNotEmpty()) {
+    val timedReading = if (readings.isEmpty()) "" else readingText(readings)
+    val completeReading = pronunciation.ifEmpty { timedReading }
+    val distinctReading = if (completeReading.isNotEmpty() &&
+        isDuplicatePronunciation(text.ifEmpty { readingText(normalized) }, completeReading, wordTimed)) "" else completeReading
+    val paired = if (wordTimed && distinctReading.isNotEmpty() && timedReading.isNotEmpty()) {
         val clock = qrcReadingClock
-        if (clock == null) pairReadings(normalized, readings) else pairQrcReadings(normalized, readings, clock)
+        when {
+            clock != null -> pairQrcReadings(normalized, readings, clock)
+            // Keep the entire annotation if these TTML spans omit some of its text.
+            timedReading.collapseLyricSpace() == distinctReading.collapseLyricSpace() ->
+                pairReadings(normalized, readings)
+            else -> null
+        }
     } else null
     return LyricVoice(
         text = text,
         tokens = (paired ?: normalized).toLyricTokens(),
         translation = translation,
-        pronunciation = if (paired == null) plainReading.ifEmpty { timedReading } else "",
+        pronunciation = if (paired == null) distinctReading else "",
         begin = begin,
         end = end,
         agent = agent,
@@ -227,7 +249,7 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
 }
 
 private fun List<ParsedToken>.toLyricTokens(): List<LyricToken> =
-    map { LyricToken(it.begin, it.end, it.text, spaceAfter = it.spaceAfter, pronunciation = it.pronunciation) }
+    map { LyricToken(it.begin, it.end, it.text, spaceAfter = it.spaceAfter, pronunciation = it.pronunciation, ruby = it.ruby) }
 
 internal fun startsRtl(text: String): Boolean {
     var index = 0

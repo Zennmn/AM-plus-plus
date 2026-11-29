@@ -72,11 +72,12 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
         check(executeBinding.parameterTypes.isEmpty() && executeBinding.returnType == Void.TYPE)
     }
 
-    fun lyricsAvailability(controller: Any, context: Context) = FragmentTabletLyricsAvailability(
+    fun lyricsAvailability(controller: Any, context: Context, directLyricsReady: (Any) -> Boolean) = FragmentTabletLyricsAvailability(
         { currentItem.get(controller)?.takeIf(offlineLyrics.declaringClass::isInstance) },
         { supportsLyrics.invoke(null, it) == true },
         { online.invoke(null, context) == true },
         { offlineLyrics.invoke(it) == true },
+        directLyricsReady,
     )
 }
 

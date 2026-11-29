@@ -45,7 +45,15 @@ internal class AppleMusicLyricsComponentTarget(
     private val currentSong: CurrentSongIdentityCache,
     private val typefaceSession: LyricsTypefaceSession,
 ) {
-    private data class Delivery(val appleMusicId: Long?, val ttml: String?, val serial: Long)
+    private data class Delivery(
+        val appleMusicId: Long?,
+        val ttml: String?,
+        val serial: Long,
+        val direct: OpaqueTtmlParser.Document? = null,
+        val onFallback: (() -> Unit)? = null,
+    )
+    private data class Annotations(val translation: Boolean, val pronunciation: Boolean)
+    private data class Prepared(val song: NativeLyricsView.PreparedSong, val annotations: Annotations?)
     private data class Sample(val player: Any, val positionMs: Long, val playing: Boolean)
     private data class PendingSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long)
     private data class LyricViewport(val focusCenter: Float?, val typography: LyricTypography)
@@ -59,6 +67,7 @@ internal class AppleMusicLyricsComponentTarget(
 
     private val main = Handler(Looper.getMainLooper())
     private val parserScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var directPresentation: LyricsComponentPresentation? = null
     private val lyricTheme = AppleMusicLyricsTypefaceTheme(typefaceSession)
     private val sessions = WeakHashMap<Any, Session>()
     private val deliveries = WeakHashMap<Any, Delivery>()
@@ -170,6 +179,7 @@ internal class AppleMusicLyricsComponentTarget(
                     deliveries.clear()
                 }
             }
+            directPresentation = LyricsComponentPresentation.create(profile, loader, scope)
             scope.activate()
             TargetCapabilityInstall.Active(
                 "Fantastic lyric view lifecycle and player clock installed; " + profile.id,
@@ -188,6 +198,35 @@ internal class AppleMusicLyricsComponentTarget(
         onMain { deliver(fragment, appleMusicId, ttml) }
     }
 
+    fun holdNative(fragment: Any, appleMusicId: Long) {
+        if (currentSong.current()?.details?.appleMusicId == appleMusicId) sessions[fragment]?.holdNative(appleMusicId)
+    }
+
+    /** The result bridge offers text after validating the current lyric fragment and item. */
+    fun offerDirect(fragment: Any, appleMusicId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean {
+        if (Looper.myLooper() !== main.looper || currentSong.current()?.details?.appleMusicId != appleMusicId) return false
+        val session = sessions[fragment] ?: return false
+        if (document == null) {
+            if (session.hasDirect(appleMusicId)) {
+                val native = deliveries[fragment]?.takeIf { it.appleMusicId == appleMusicId }
+                if (native != null) {
+                    session.releaseNativeHold()
+                    session.submit(native)
+                } else session.clearDocument()
+            }
+            return false
+        }
+        if (directPresentation == null || session.rejectedDirect(appleMusicId, document.ttml)) return false
+        return session.offerDirect(appleMusicId, document, onFallback)
+    }
+
+    fun hasDirect(fragment: Any, appleMusicId: Long): Boolean =
+        sessions[fragment]?.hasDirect(appleMusicId) == true
+
+    fun supportsDirect(): Boolean = directPresentation != null
+
+    fun directPresentationForMenu(): LyricsComponentPresentation? = directPresentation
+
     /**
      * The native installer can return early. Only relay a timed document once
      * the native Fragment has accepted it. A null pointer allows embedded fallback.
@@ -203,11 +242,15 @@ internal class AppleMusicLyricsComponentTarget(
         if (!lifecycle.createView.declaringClass.isInstance(fragment)) return
         val previous = deliveries[fragment]
         val session = sessions[fragment]
+        if (appleMusicId != null && session != null && !session.hasDirect(appleMusicId)) session.releaseNativeHold()
         session?.updateNativeVisibility()
-        if (previous != null && previous.appleMusicId == appleMusicId && previous.ttml == ttml) return
+        if (previous != null && previous.appleMusicId == appleMusicId && previous.ttml == ttml) {
+            session?.refreshDirectPresentation()
+            return
+        }
         val delivery = Delivery(appleMusicId, ttml?.takeIf(String::isNotBlank), ++deliverySerial)
         deliveries[fragment] = delivery
-        session?.submit(delivery)
+        session?.acceptNative(delivery)
     }
 
     private fun attachFragment(fragment: Any, root: View) {
@@ -250,8 +293,12 @@ internal class AppleMusicLyricsComponentTarget(
     private fun onPublishedSong(appleMusicId: Long?) {
         sessions.entries.toList().forEach { (fragment, session) ->
             if (session.belongsToAnotherSong(appleMusicId)) {
-                deliveries.remove(fragment)
-                session.clearDocument()
+                session.releaseNativeHold()
+                val native = deliveries[fragment]?.takeIf { appleMusicId != null && it.appleMusicId == appleMusicId }
+                if (native != null) session.submit(native) else {
+                    deliveries.remove(fragment)
+                    session.clearDocument()
+                }
             }
         }
     }
@@ -299,9 +346,12 @@ internal class AppleMusicLyricsComponentTarget(
         private var closed = false
         private var mounted = false
         private var ownsDisplay = false
+        private var nativeHoldSongId: Long? = null
         private var ticking = false
         private var delivery: Delivery? = null
-        private var prepared: NativeLyricsView.PreparedSong? = null
+        private var prepared: Prepared? = null
+        private var displayedAnnotations: Annotations? = null
+        private var failedDirect: Pair<Long?, String?>? = null
         private var parseJob: Job? = null
         private var documentId: Long? = null
         private var lastPlayer: WeakReference<Any>? = null
@@ -359,10 +409,12 @@ internal class AppleMusicLyricsComponentTarget(
                     ticking = false
                     return
                 }
-                syncNativeAnnotations()
-                runCatching { sampleAndDraw() }.onFailure {
+                runCatching {
+                    syncNativeAnnotations()
+                    sampleAndDraw()
+                }.onFailure {
                     ModernXposedRuntime.log("Fantastic lyric view clock failed", it)
-                    clearDocument()
+                    failDocument()
                 }
                 if (!ticking || !shouldTick()) {
                     ticking = false
@@ -372,7 +424,7 @@ internal class AppleMusicLyricsComponentTarget(
             }
         }
         private val layout = View.OnLayoutChangeListener { view, l, t, r, b, oldL, oldT, oldR, oldB ->
-            if (mounted) updateNativeVisibility()
+            updateNativeVisibility()
             val changed = l != oldL || t != oldT || r != oldR || b != oldB
             if (changed && (viewport != null || view === root || prepared != null)) {
                 scheduleViewportRefresh()
@@ -409,11 +461,64 @@ internal class AppleMusicLyricsComponentTarget(
         }
 
         fun updateNativeVisibility() {
-            if (!ownsDisplay || nativeList.visibility == View.GONE) return
+            if ((!ownsDisplay && nativeHoldSongId == null) || nativeList.visibility == View.GONE) return
             nativeVisibility = nativeList.visibility
             // INVISIBLE still lets the host RecyclerView lay out and bind rows.
             // The constrained gradient frame and the replacement retain the viewport.
             trace("AM++/lyrics/hide-native-list") { nativeList.visibility = View.GONE }
+        }
+
+        fun holdNative(id: Long) {
+            if (closed) return
+            if (!ownsDisplay && nativeHoldSongId == null) nativeVisibility = nativeList.visibility
+            nativeHoldSongId = id
+            if (belongsToAnotherSong(id)) clearDocument()
+            updateNativeVisibility()
+        }
+
+        fun releaseNativeHold() {
+            if (nativeHoldSongId == null) return
+            nativeHoldSongId = null
+            if (!ownsDisplay && nativeList.visibility == View.GONE) nativeList.visibility = nativeVisibility
+        }
+
+        fun hasDirect(id: Long): Boolean = delivery?.let { it.appleMusicId == id && it.onFallback != null } == true
+
+        fun rejectedDirect(id: Long, ttml: String): Boolean = failedDirect == (id to ttml)
+
+        fun offerDirect(id: Long, document: OpaqueTtmlParser.Document, onFallback: () -> Unit): Boolean {
+            if (closed) return false
+            if (hasDirect(id) && delivery?.ttml == document.ttml) return true
+            failedDirect = null
+            holdNative(id)
+            trace("AM++/lyrics/direct-document") {
+                submit(Delivery(id, document.ttml, ++deliverySerial, document, onFallback))
+            }
+            return true
+        }
+
+        fun acceptNative(next: Delivery) {
+            if (delivery?.onFallback != null && (delivery?.appleMusicId == next.appleMusicId ||
+                    currentSong.current()?.details?.appleMusicId != next.appleMusicId)) {
+                refreshDirectPresentation()
+                return
+            }
+            if (failedDirect?.let { (id, ttml) -> id == next.appleMusicId && ttml == next.ttml } == true) return
+            submit(next)
+        }
+
+        fun refreshDirectPresentation() {
+            val annotations = displayedAnnotations ?: return
+            val fragment = fragmentRef.get() ?: return
+            directPresentation?.apply(fragment, annotations.translation, annotations.pronunciation)
+        }
+
+        private fun setDirectPresentation(annotations: Annotations?) {
+            if (displayedAnnotations == annotations) return
+            displayedAnnotations = annotations
+            val fragment = fragmentRef.get() ?: return
+            if (annotations == null) directPresentation?.restore(fragment) else refreshDirectPresentation()
+            syncNativeAnnotations()
         }
 
         fun submit(next: Delivery) {
@@ -430,14 +535,29 @@ internal class AppleMusicLyricsComponentTarget(
             val xml = next.ttml
             parseJob = parserScope.launch {
                 val document = runCatching {
-                    val song = TtmlLyricsParser.parse(xml)
-                    if (song.lines.isEmpty()) null else NativeLyricsView.prepareSong(song)
+                    val song = next.direct?.song ?: TtmlLyricsParser.parse(xml)
+                    if (song.lines.isEmpty()) null else {
+                        val annotations = if (next.onFallback != null) {
+                            var translation = false
+                            var pronunciation = false
+                            for (line in song.lines) {
+                                translation = translation || line.main.translation.isNotBlank() || line.background.translation.isNotBlank()
+                                pronunciation = pronunciation || line.main.pronunciation.isNotBlank() ||
+                                    line.background.pronunciation.isNotBlank() ||
+                                    line.main.tokens.any { it.pronunciation.isNotBlank() } ||
+                                    line.background.tokens.any { it.pronunciation.isNotBlank() }
+                                if (translation && pronunciation) break
+                            }
+                            Annotations(translation, pronunciation)
+                        } else null
+                        Prepared(NativeLyricsView.prepareSong(song), annotations)
+                    }
                 }.getOrElse { error ->
                     if (error is CancellationException) throw error
                     withContext(Dispatchers.Main.immediate) {
                         if (!closed && delivery?.serial == next.serial) {
                             ModernXposedRuntime.log("Fantastic lyric document preparation failed", error)
-                            clearDocument()
+                            failDocument()
                         }
                     }
                     return@launch
@@ -445,7 +565,7 @@ internal class AppleMusicLyricsComponentTarget(
                 withContext(Dispatchers.Main.immediate) {
                     if (closed || delivery?.serial != next.serial) return@withContext
                     if (document == null) {
-                        clearDocument()
+                        failDocument()
                         return@withContext
                     }
                     prepared = document
@@ -464,8 +584,15 @@ internal class AppleMusicLyricsComponentTarget(
             stopClock()
         }
 
+        private fun failDocument() {
+            val failed = delivery
+            if (failed?.onFallback != null) failedDirect = failed.appleMusicId to failed.ttml
+            clearDocument()
+            failed?.onFallback?.invoke()
+        }
+
         fun belongsToAnotherSong(appleMusicId: Long?): Boolean {
-            val waitingOrDisplayed = delivery?.appleMusicId ?: return false
+            val waitingOrDisplayed = delivery?.appleMusicId ?: nativeHoldSongId ?: return false
             return waitingOrDisplayed != appleMusicId
         }
 
@@ -494,6 +621,7 @@ internal class AppleMusicLyricsComponentTarget(
             hostContainer.removeOnAttachStateChangeListener(attachListener)
             root.removeOnLayoutChangeListener(layout)
             root.removeOnAttachStateChangeListener(attachListener)
+            releaseNativeHold()
             restoreNative()
             fragmentRef.clear()
             lastPlayer = null
@@ -534,11 +662,13 @@ internal class AppleMusicLyricsComponentTarget(
                     }
                     stopWaitingForViewport()
                     prepared = null
+                    setDirectPresentation(document.annotations)
                     if (!mounted) LyricsJankProbe.start(hostContainer, "lyrics-mount")
-                    trace("AM++/lyrics/first-mount") { mount(document, sample, initialViewport) }
+                    trace("AM++/lyrics/first-mount") { mount(document.song, sample, initialViewport) }
                 } else {
                     prepared = null
-                    component.replacePreparedSong(document)
+                    setDirectPresentation(document.annotations)
+                    component.replacePreparedSong(document.song)
                     component.syncPlayback(sample.positionMs, sample.playing)
                     remember(sample)
                 }
@@ -575,8 +705,9 @@ internal class AppleMusicLyricsComponentTarget(
             component.setPreparedSong(document, sample.positionMs, sample.playing)
             component.visibility = View.VISIBLE
             documentId = delivery?.appleMusicId
-            nativeVisibility = nativeList.visibility
+            if (nativeHoldSongId == null) nativeVisibility = nativeList.visibility
             ownsDisplay = true
+            nativeHoldSongId = null
             updateNativeVisibility()
             replayTargets[nativeList] = this
             remember(sample)
@@ -655,11 +786,14 @@ internal class AppleMusicLyricsComponentTarget(
         private fun restoreNative() {
             stopWaitingForViewport()
             cancelQueuedSeek()
+            setDirectPresentation(null)
             replayTargets.remove(nativeList)
             overlayTouchOwned = false
             if (ownsDisplay) {
                 ownsDisplay = false
-                trace("AM++/lyrics/restore-native-list") { nativeList.visibility = nativeVisibility }
+                if (nativeHoldSongId == null) {
+                    trace("AM++/lyrics/restore-native-list") { nativeList.visibility = nativeVisibility }
+                }
             }
             chromeScrollListener?.let { listener ->
                 component.removeOnScrollListener(chromeScrollRelay)
@@ -728,17 +862,26 @@ internal class AppleMusicLyricsComponentTarget(
         private fun applyConfiguration() {
             val settings = TargetConfigClient.currentSettings()
             syncNativeAnnotations()
+            component.setLightweightMode(settings.lyricEffectsOptimizationEnabled && settings.lyricsLightweightMode)
             component.setDistanceBlur(settings.futureBlurEnabled, settings.lyricBlurRadiusOffsetPx)
         }
 
         private fun syncNativeAnnotations() {
             if (closed) return
             val fragment = fragmentRef.get() ?: return
-            val adapter = playback.nativeAdapter.get(fragment) ?: return
-            component.showAnnotations(
-                translation = playback.translationSelected.getBoolean(adapter),
-                pronunciation = playback.pronunciationSelected.getBoolean(adapter),
-            )
+            val annotations = displayedAnnotations
+            if (annotations != null) {
+                component.showAnnotations(
+                    translation = annotations.translation && directPresentation?.translationSelected(fragment) == true,
+                    pronunciation = annotations.pronunciation && directPresentation?.pronunciationSelected(fragment) == true,
+                )
+            } else {
+                val adapter = playback.nativeAdapter.get(fragment) ?: return
+                component.showAnnotations(
+                    translation = playback.translationSelected.getBoolean(adapter),
+                    pronunciation = playback.pronunciationSelected.getBoolean(adapter),
+                )
+            }
         }
 
         private fun bindViewport() {

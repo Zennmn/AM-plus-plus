@@ -167,6 +167,39 @@ def verify_fragment_contracts(document, classes, failures):
                 for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
                     failures.append(f'lyricsComponent.{group}.{role}: missing required role')
             sections['lyricsComponent'] = lyrics_component
+    direct_entry = document.get('lyricsDirectEntry')
+    if direct_entry is not None:
+        if not isinstance(direct_entry, dict):
+            failures.append('lyricsDirectEntry: invalid member inventory')
+        else:
+            click_class = direct_entry.get('songLyricsClickClass')
+            if not isinstance(click_class, str) or descriptor(click_class) not in classes:
+                failures.append('lyricsDirectEntry.songLyricsClickClass: class not found')
+            required = {
+                'methods': {'paneAvailable', 'activity', 'bindControls', 'notifyPlaybackItem'},
+                'fields': {'controlItem', 'controlLyricsButton', 'controlLyricsClick'},
+            }
+            for group, roles in required.items():
+                entries = direct_entry.get(group)
+                for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
+                    failures.append(f'lyricsDirectEntry.{group}.{role}: missing required role')
+            sections['lyricsDirectEntry'] = direct_entry
+    component_presentation = document.get('lyricsComponentPresentation')
+    if component_presentation is not None:
+        if not isinstance(component_presentation, dict) or component_presentation.get('contractVersion') != 1:
+            failures.append('lyricsComponentPresentation: missing versioned contract')
+        else:
+            required = {
+                'methods': {'liveValue', 'setLiveValue', 'translationAvailable', 'pronunciationAvailable',
+                            'translationPreference', 'pronunciationPreference', 'setTranslationPreference',
+                            'setPronunciationPreference', 'setEmpty', 'finishLoading', 'showLoading'},
+                'fields': {'viewModel', 'emptyLabel', 'loadingFragment'},
+            }
+            for group, roles in required.items():
+                entries = component_presentation.get(group)
+                for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
+                    failures.append(f'lyricsComponentPresentation.{group}.{role}: missing required role')
+            sections['lyricsComponentPresentation'] = component_presentation
     pronunciation = document.get('lyricPronunciation')
     if pronunciation is not None:
         sections['lyricPronunciation'] = pronunciation
