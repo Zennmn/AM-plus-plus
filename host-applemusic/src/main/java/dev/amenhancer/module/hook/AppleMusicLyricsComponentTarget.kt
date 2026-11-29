@@ -30,6 +30,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.lang.ref.WeakReference
+import java.util.Locale
 import java.util.WeakHashMap
 import kotlin.math.abs
 
@@ -76,6 +77,7 @@ internal class AppleMusicLyricsComponentTarget(
     private var installedResult: TargetCapabilityInstall? = null
     private lateinit var lifecycle: FragmentLyricsRuntimeContract
     private lateinit var playback: PlaybackContract
+    private var localClock: AppleMusicLyricsLocalClock? = null
 
     @Synchronized
     fun install(): TargetCapabilityInstall {
@@ -112,6 +114,7 @@ internal class AppleMusicLyricsComponentTarget(
                     ),
                 ),
             )
+            localClock = AppleMusicLyricsLocalClock.resolve(profile, loader)
             check(ModernXposedRuntime.hookMethod(lifecycle.createView, object : ModernMethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (param.throwable != null) return
@@ -270,10 +273,12 @@ internal class AppleMusicLyricsComponentTarget(
         val discontinuity = runCatching {
             playback.hasPlayerEvent.invoke(flags, POSITION_DISCONTINUITY_EVENT) == true
         }.getOrDefault(false)
-        if (discontinuity) session.onPlayerDiscontinuity()
-        if (Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
+        val playingChanged = runCatching {
+            playback.hasPlayerEvent.invoke(flags, IS_PLAYING_CHANGED_EVENT) == true
+        }.getOrDefault(false)
+        if (discontinuity || playingChanged) session.onPlayerClockChanged(discontinuity)
+        if (playingChanged && Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()) {
             val playing = runCatching {
-                if (playback.hasPlayerEvent.invoke(flags, IS_PLAYING_CHANGED_EVENT) != true) return@runCatching null
                 val player = playback.mediaBrowser.invoke(fragment)
                 playback.isPlaying.invoke(player) as Boolean
             }.getOrNull()
@@ -521,7 +526,7 @@ internal class AppleMusicLyricsComponentTarget(
             val xml = next.ttml
             parseJob = parserScope.launch {
                 val document = runCatching {
-                    val song = next.direct?.song ?: TtmlLyricsParser.parse(xml)
+                    val song = next.direct?.song ?: TtmlLyricsParser.parse(xml, Locale.getDefault().toLanguageTag())
                     if (song.lines.isEmpty()) null else {
                         val annotations = if (next.onFallback != null) {
                             var translation = false
@@ -582,13 +587,15 @@ internal class AppleMusicLyricsComponentTarget(
             return waitingOrDisplayed != appleMusicId
         }
 
-        fun onPlayerDiscontinuity() {
+        fun onPlayerClockChanged(discontinuity: Boolean) {
             if (closed || !hostContainer.isAttachedToWindow) return
             if (delivery?.ttml == null && prepared == null) return
-            forceDiscontinuity = true
+            // A play-state event must not cut short a pending seek's settling window.
+            if (!discontinuity && forceDiscontinuity && ticking) return
+            if (discontinuity) forceDiscontinuity = true
             handler.removeCallbacks(tick)
             ticking = true
-            handler.postDelayed(tick, EVENT_SETTLE_MS)
+            handler.postDelayed(tick, if (discontinuity) EVENT_SETTLE_MS else 0L)
         }
 
         override fun close() {
@@ -666,7 +673,15 @@ internal class AppleMusicLyricsComponentTarget(
             }
             val discontinuity = forceDiscontinuity || externalJump(sample)
             forceDiscontinuity = false
-            component.syncPlayback(sample.positionMs, sample.playing, discontinuity)
+            val playingDisplayedSong = sample.playing && documentId != null &&
+                documentId == currentSong.current()?.details?.appleMusicId
+            val position = if (playingDisplayedSong && !discontinuity) {
+                // The native supplier is process-wide and may still hold an older playback item.
+                localClock?.positionMs(sample.player)
+                    ?.takeIf { abs(it - sample.positionMs) <= MAX_LOCAL_CLOCK_SKEW_MS }
+                    ?: sample.positionMs
+            } else sample.positionMs
+            component.syncPlayback(position, sample.playing, discontinuity)
             remember(sample)
         }
 
@@ -959,6 +974,7 @@ internal class AppleMusicLyricsComponentTarget(
         const val EVENT_SETTLE_MS = 40L
         const val SEEK_TIMEOUT_MS = 2_500L
         const val SEEK_TOLERANCE_MS = 350L
+        const val MAX_LOCAL_CLOCK_SKEW_MS = 500L
         const val BACKWARD_JUMP_MS = 1_500L
         const val FORWARD_JUMP_MS = 1_500L
         const val NO_POSITION = -1L

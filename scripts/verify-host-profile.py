@@ -167,6 +167,16 @@ def verify_fragment_contracts(document, classes, failures):
                 for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
                     failures.append(f'lyricsComponent.{group}.{role}: missing required role')
             sections['lyricsComponent'] = lyrics_component
+    local_clock = document.get('lyricsComponentLocalClock')
+    if local_clock is not None:
+        if not isinstance(local_clock, dict) or local_clock.get('contractVersion') != 1:
+            failures.append('lyricsComponentLocalClock: missing versioned contract')
+        else:
+            for group, roles in {'methods': {'routeExtras', 'positionUs'}, 'fields': {'positionSupplier'}}.items():
+                entries = local_clock.get(group)
+                for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
+                    failures.append(f'lyricsComponentLocalClock.{group}.{role}: missing required role')
+            sections['lyricsComponentLocalClock'] = local_clock
     direct_entry = document.get('lyricsDirectEntry')
     if direct_entry is not None:
         if not isinstance(direct_entry, dict):
@@ -375,8 +385,9 @@ def verify_fragment_contracts(document, classes, failures):
                         continue
                     native = classes.get(descriptor(contract['owner']), {})
                     if group == 'fields':
+                        flags = native.get('field_access', {}).get(contract['name'])
                         valid = (native.get('fields', {}).get(contract['name']) == descriptor(contract['type'])
-                                 and not native.get('field_access', {}).get(contract['name'], 8) & 8)
+                                 and flags is not None and bool(flags & 8) == contract.get('static', False))
                     else:
                         name = '<init>' if group == 'constructors' else contract['name']
                         returns = 'V' if group == 'constructors' else descriptor(contract['returns'])

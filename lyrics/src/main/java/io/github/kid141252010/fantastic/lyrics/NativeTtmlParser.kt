@@ -19,7 +19,7 @@ private val script = Regex("[a-z]{4}")
 private val region = Regex("[a-z]{2}|[0-9]{3}")
 
 private sealed interface TtmlChild {
-    class Text(val value: String, val cdata: Boolean) : TtmlChild
+    class Text(val value: String) : TtmlChild
 }
 
 private data class AttributeName(val namespace: String, val name: String)
@@ -70,7 +70,7 @@ private suspend fun readTtml(xml: String): TtmlElement {
         if (element == null) {
             require(text.all { it == ' ' || it == '\t' || it == '\r' || it == '\n' }) { INVALID_XML }
         } else {
-            element.children.add(TtmlChild.Text(text.toString(), cdata = false))
+            element.children.add(TtmlChild.Text(text.toString()))
         }
         text.setLength(0)
     }
@@ -85,7 +85,8 @@ private suspend fun readTtml(xml: String): TtmlElement {
         while (true) {
             if (++events % 256 == 0) context.ensureActive()
             val event = parser.nextToken()
-            if (event == XmlPullParser.TEXT || event == XmlPullParser.ENTITY_REF) {
+            if (event == XmlPullParser.TEXT || event == XmlPullParser.ENTITY_REF || event == XmlPullParser.CDSECT) {
+                if (event == XmlPullParser.CDSECT) require(stack.isNotEmpty()) { INVALID_XML }
                 text.append(requireNotNull(parser.text) { INVALID_XML })
                 continue
             }
@@ -117,8 +118,6 @@ private suspend fun readTtml(xml: String): TtmlElement {
                     stack.add(element)
                 }
                 XmlPullParser.END_TAG -> stack.removeAt(stack.lastIndex)
-                XmlPullParser.CDSECT -> requireNotNull(stack.lastOrNull()) { INVALID_XML }
-                    .children.add(TtmlChild.Text(parser.text, cdata = true))
             }
         }
     } catch (e: XmlPullParserException) {
@@ -146,22 +145,49 @@ private fun optionalTime(value: String): Long? = if (value.isEmpty()) null else 
     }
 }
 
-private fun normalizedLanguage(value: String): String = value.trimLyricSpace().replace('_', '-').lowercase()
+private fun languageParts(value: String): List<String> =
+    value.trimLyricSpace().replace('_', '-').lowercase().split('-').filter(String::isNotEmpty)
+
+private fun List<String>.languageSubtags(): List<String> = drop(1).takeWhile { it.length > 1 }
+
+private fun List<String>.languageRegion(): String? = languageSubtags().firstOrNull(region::matches)
+
+private fun List<String>.languageScript(): String? {
+    val explicit = languageSubtags().firstOrNull(script::matches)
+    if (explicit != null || firstOrNull() != "zh") return explicit
+    return when (languageRegion()) {
+        "cn", "sg" -> "hans"
+        "tw", "hk", "mo" -> "hant"
+        else -> null
+    }
+}
 
 private fun languageRank(candidate: String, preferred: List<String>): Int {
-    val parts = normalizedLanguage(candidate).split('-').filter(String::isNotEmpty)
+    val parts = languageParts(candidate)
     if (preferred.isEmpty() || parts.isEmpty()) return 0
-    if (parts == preferred) return 5
+    if (parts == preferred) return 6
     if (parts.first() != preferred.first()) return 0
-    val candidateScript = parts.firstOrNull(script::matches)
-    val preferredScript = preferred.firstOrNull(script::matches)
-    if (candidateScript != null && preferredScript != null) return if (candidateScript == preferredScript) 4 else 1
-    val candidateRegion = parts.firstOrNull(region::matches)
-    return if (candidateRegion != null && candidateRegion == preferred.firstOrNull(region::matches)) 3 else 2
+    val candidateScript = parts.languageScript()
+    val preferredScript = preferred.languageScript()
+    val sameRegion = parts.languageRegion()?.let { it == preferred.languageRegion() } == true
+    if (candidateScript != null && preferredScript != null) {
+        if (candidateScript != preferredScript) return 1
+        return if (sameRegion) 5 else 4
+    }
+    return if (sameRegion) 3 else 2
 }
 
 private fun chooseLanguage(items: List<TtmlElement>, preferred: List<String>): TtmlElement? =
     items.maxByOrNull { languageRank(it.attr("lang", XML_NS), preferred) }
+
+private fun replacementLanguageMatches(candidate: String, preferred: List<String>): Boolean {
+    val parts = languageParts(candidate)
+    if (parts.isEmpty()) return true
+    if (parts.first() != preferred.firstOrNull()) return false
+    val candidateScript = parts.languageScript()
+    val preferredScript = preferred.languageScript()
+    return candidateScript == null || preferredScript == null || candidateScript == preferredScript
+}
 
 private class LocalizedRecords(node: TtmlElement?) {
     val metadata = ParsedAnnotation(
@@ -179,7 +205,7 @@ private fun TtmlElement?.textWithoutRoles(): String {
     if (this == null) return ""
     return buildString {
         for (child in children) when (child) {
-            is TtmlChild.Text -> if (!child.cdata) append(child.value) else Unit
+            is TtmlChild.Text -> append(child.value)
             is TtmlElement -> if (child.role.isEmpty() && !child.isRubyAnnotation) child.appendText(this) else Unit
         }
     }.collapseLyricSpace()
@@ -189,7 +215,7 @@ private fun TtmlElement?.wordSpans(): List<ParsedToken> {
     if (this == null) return emptyList()
     val tokens = ArrayList<ParsedToken>(children.size)
     for (child in children) when (child) {
-        is TtmlChild.Text -> if (!child.cdata && child.value.isNotEmpty() && child.value.isLyricBlank()) {
+        is TtmlChild.Text -> if (child.value.isNotEmpty() && child.value.isLyricBlank()) {
             tokens.add(ParsedToken(0, 0, child.value, whitespace = true))
         } else Unit
         is TtmlElement -> if (child.name == "span" && child.role.isEmpty() && !child.isRubyAnnotation) {
@@ -329,16 +355,6 @@ private fun voice(
     )
 }
 
-private fun chineseScript(language: String): String {
-    val parts = normalizedLanguage(language).split('-')
-    if (parts.first() != "zh") return ""
-    return parts.firstOrNull(script::matches) ?: when (parts.firstOrNull { it.length == 2 }) {
-        "cn", "sg" -> "hans"
-        "tw", "hk", "mo" -> "hant"
-        else -> ""
-    }
-}
-
 internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrcBackgroundTiming: Boolean = false): ParsedSong {
     val context = currentCoroutineContext()
     val root = readTtml(xml)
@@ -355,7 +371,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
         agents[id] = ParsedAgent(agent.attr("type"), name)
     }
 
-    val preferred = normalizedLanguage(preferredLanguage).split('-').filter(String::isNotEmpty)
+    val preferred = languageParts(preferredLanguage)
     val translationNodes = ArrayList<TtmlElement>()
     for (block in headMetadata?.elements("iTunesMetadata").orEmpty()) {
         for (group in block.elements("translations")) {
@@ -364,11 +380,9 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
     val (replacements, translations) = translationNodes.partition { it.attr("type") == "replacement" }
     val translation = LocalizedRecords(chooseLanguage(translations, preferred))
-    val replacement = LocalizedRecords(chooseLanguage(replacements, preferred))
+    val compatibleReplacements = replacements.filter { replacementLanguageMatches(it.attr("lang", XML_NS), preferred) }
+    val replacement = LocalizedRecords(chooseLanguage(compatibleReplacements, preferred))
     val pronunciation = LocalizedRecords(chooseLanguage(metadata?.first("transliterations")?.elements("transliteration").orEmpty(), preferred))
-    val wantedScript = chineseScript(preferredLanguage)
-    val replacementScript = chineseScript(replacement.metadata.language)
-    val allowReplacement = wantedScript.isEmpty() || replacementScript.isEmpty() || wantedScript == replacementScript
 
     val audioOffsets = LinkedHashMap<String, Long>()
     for (audio in metadata?.elements("audio").orEmpty()) {
@@ -407,7 +421,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
             val main = voice(paragraph, translationNode, pronunciationNode, preferred)
             if (qrcBackgroundTiming && backgroundNode != null) background.setQrcBounds(backgroundNode, begin, end)
             if (backgroundTranslations.isNotEmpty()) main.translation = translationNode.textWithoutRoles()
-            if (allowReplacement) replacement.entries[key]?.let { node ->
+            replacement.entries[key]?.let { node ->
                 main.text = node.textWithoutRoles()
                 main.tokens = node.wordSpans()
                 node.elements("span").firstOrNull { it.role == "x-bg" }?.let {

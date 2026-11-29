@@ -41,7 +41,8 @@ internal class FragmentProfileMembers(
         }
         resolve("fields", required.fields) { role, c ->
             fields[role] = type(c.getString("owner")).getDeclaredField(c.getString("name")).apply {
-                check(type == type(c.getString("type")) && !Modifier.isStatic(modifiers)) { "descriptor mismatch: $this" }
+                check(type == type(c.getString("type")) &&
+                    Modifier.isStatic(modifiers) == c.optBoolean("static")) { "descriptor mismatch: $this" }
                 isAccessible = true
             }
         }

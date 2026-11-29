@@ -5458,6 +5458,33 @@
       }
     }
   },
+  "lyricsComponentLocalClock": {
+    "contractVersion": 1,
+    "methods": {
+      "routeExtras": {
+        "owner": "J4.B",
+        "name": "g",
+        "parameters": [],
+        "returns": "android.os.Bundle",
+        "static": false
+      },
+      "positionUs": {
+        "owner": "Ba.M",
+        "name": "invoke",
+        "parameters": [],
+        "returns": "java.lang.Object",
+        "static": false
+      }
+    },
+    "fields": {
+      "positionSupplier": {
+        "owner": "com.apple.android.music.ttml.f",
+        "name": "e",
+        "type": "Ba.M",
+        "static": true
+      }
+    }
+  },
   "lyricsComponentPresentation": {
     "contractVersion": 1,
     "methods": {

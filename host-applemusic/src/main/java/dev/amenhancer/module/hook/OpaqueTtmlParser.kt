@@ -6,6 +6,7 @@ import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import io.github.kid141252010.fantastic.lyrics.LyricSong
 import io.github.kid141252010.fantastic.lyrics.TtmlLyricsParser
 import kotlinx.coroutines.runBlocking
+import java.util.Locale
 
 /** Only this adapter can turn an opaque lyric payload into an Apple Music pointer. */
 internal class OpaqueTtmlParser(
@@ -42,7 +43,7 @@ internal class OpaqueTtmlParser(
     /** Runs on the source worker and keeps the parsed song for direct presentation. */
     fun prepareDocument(ttml: String): NativeLyricsHandle? {
         if (!TtmlInputPolicy.isAcceptable(ttml)) return null
-        val song = runCatching { runBlocking { TtmlLyricsParser.parse(ttml) } }
+        val song = runCatching { runBlocking { TtmlLyricsParser.parse(ttml, Locale.getDefault().toLanguageTag()) } }
             .getOrNull()?.takeIf { it.lines.isNotEmpty() } ?: return null
         return synchronized(this) {
             handles.removeAll { it.get() == null }
