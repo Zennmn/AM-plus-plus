@@ -159,4 +159,3 @@ internal class LyricPlaybackClock {
         const val HARD_CORRECTION_MS = 250L
     }
 }
-

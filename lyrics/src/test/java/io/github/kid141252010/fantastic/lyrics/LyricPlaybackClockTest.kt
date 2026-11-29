@@ -238,4 +238,3 @@ class LyricPlaybackClockTest {
 
     private fun frameTime(index: Int): Long = (index * 1_000.0 / 60.0).roundToLong()
 }
-
