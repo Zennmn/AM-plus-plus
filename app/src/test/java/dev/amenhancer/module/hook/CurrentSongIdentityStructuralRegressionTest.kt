@@ -50,25 +50,32 @@ class CurrentSongIdentityStructuralRegressionTest {
         assertTrue(target.contains("seam.canonicalAdamIdOf(param.args.getOrNull(0), currentSong.current())"))
         assertTrue(target.contains("seam.fieldSummary"))
         assertTrue(target.contains("session.isMapped(appleMusicId)"))
-        assertFalse(target.contains("seam.currentItemAdamIdOf("))
+        assertTrue(target.contains("nativeFragmentSongId = seam::currentItemAdamIdOf"))
+        assertTrue(target.contains("val fragmentId = seam.currentItemCanonicalIdOf(fragment, current)"))
         assertFalse(target.contains("seam.bindCurrentItemOf("))
-        assertFalse(target.contains("currentSong.canRebind("))
         assertFalse(target.contains("private fun currentItemAdamIdOf"))
         assertFalse(target.contains("private fun resolveGetIdMethod"))
     }
 
     @Test
-    fun `opens unavailable lyrics only after an exact replacement is ready`() {
+    fun `checks current item readiness for direct lyrics and retains native availability`() {
         val target = projectFile(
             "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
         )
+        val direct = target.substringAfter("directReadiness = readiness@{")
+            .substringBefore("registration.onClose { directReadiness = null }")
+        val availability = target.substringAfter("val availabilityResolution = symbols.resolve(")
+            .substringBefore("session.start()")
 
-        assertTrue(target.contains("AppleMusicSymbols.LyricsAvailabilityPredicate"))
-        assertTrue(target.contains("override fun afterHookedMethod(param: MethodHookParam)"))
-        assertTrue(target.contains("seam.canonicalAdamIdOf(param.args.getOrNull(0), currentSong.current())"))
-        assertTrue(target.contains("appleMusicId?.let(session::ensureRequested)"))
-        assertTrue(target.contains("session.replacementOrPrepareFor(appleMusicId)"))
-        assertTrue(target.contains("shouldExposeCustomLyrics("))
+        assertTrue(direct.contains("seam.canonicalAdamIdOf(item, current)"))
+        assertTrue(direct.contains("id == current.details.appleMusicId && (session.readyReplacementFor(id) != null"))
+        assertTrue(direct.contains("autoSession?.readyReplacementFor(id) != null"))
+        assertTrue(availability.contains("AppleMusicSymbols.LyricsAvailabilityPredicate"))
+        assertTrue(availability.contains("override fun afterHookedMethod(param: MethodHookParam)"))
+        assertTrue(availability.contains("seam.canonicalAdamIdOf(param.args.getOrNull(0), currentSong.current())"))
+        assertTrue(availability.contains("session.ensureRequested(appleMusicId)"))
+        assertTrue(availability.contains("val replacementReady = replacementReady(appleMusicId)"))
+        assertTrue(availability.contains("shouldExposeCustomLyrics("))
         assertFalse(target.contains("LyricsResultField"))
         assertFalse(target.contains("LyricsLoadMethod"))
         assertFalse(target.contains("LyricsResumeMethod"))
