@@ -180,7 +180,7 @@
 [维护规则](host-adaptation-guide.md#simplified-replacement-backgrounds) · [人工场景](feature-preservation.md#lyrics-sources)
 
 - [ ] `FeatureInstallation` 始终登记 `LyricsParserFeature`；共享 `lyricEffectsOptimizationEnabled` 关闭时返回 `DISABLED` 且不调用 `LyricsParserTarget.install()`，无新增设置，并遵循现有重启策略。
-- [ ] 共享设置开启时，`LyricsParserTarget.install()` 委派的 `AppleMusicCustomLyricsTarget.installParserRepair()` 提供单解析 Hook；普通原生修复不依赖自定义歌词开关或替换会话运行。
+- [ ] 共享设置开启时，`LyricsParserTarget.install()` 启动 `lyricRepairs`。核对组内 `AppleMusicCustomLyricsTarget.installParserRepair()` 复用单一解析 Hook，普通原生修复不依赖自定义歌词开关或替换会话。
 - [ ] 自定义歌词开启而 `LyricsParserFeature` 关闭时，`CustomLyricsFeature` 仍可安装同一 `installParserRepair()` 以保留元数据和 raw-TTML 观察；重复入口复用同一 Hook，before 在共享设置关闭时跳过改写。
 - [ ] `TTMLParser$TTMLParserNative#songInfoFromTTML(String): SongInfo$SongInfoPtr` 的 owner、实例归属、唯一参数与返回闭合到同一精确符号；不可用时只降级本能力并透传原歌词。
 - [ ] 只安装一个解析 Hook：before 先检查共享设置及 locale 再修复参数，after 向可选观察者提供修复前的原始 TTML；设置关闭时观察仍可用，不存在第二 Hook 顺序依赖。
@@ -257,7 +257,7 @@
 - [ ] 核对 `riseFunction`/`riseView` 指向原生上升监听器的函数及目标字母；仅调整当前合格组的上升插值进度，回缩、错峰和动画时长保留原值。核对各 span 的扫光时序、整词触发、取消、结束和循环；缺失契约时不启用，不借用邻近 profile。
 - [ ] 可选`terminalGradient`按代码必需角色完整解析，profile路径不变；CJK开关只门禁 CJK 辉光。“歌词效果优化”默认开启，更改后重启生效。开启时，`AppleMusicHostFactory` 的 `lyricRepairs` 组在 `LyricsParserFeature` 门禁下独立安装末词补偿及英语拆词资格，并保留各项完整诊断。
 - [ ] 原文/发音尾词、时间/ID、余量调用与延迟补亮标签语义一致。
-- [ ] 整体状态按 parser 与已声明可选项计算：全为 `Active` 时为 `Active`，仅全为 `Unsupported` 时为 `Unsupported`，否则为 `Degraded`；缺契约的 `Unsupported` 保留在诊断中。单项失败或不可用时，辉光、解析修复、逐行对齐已安装项不互相撤销。
+- [ ] 按 [共享安装组](host-adaptation-guide.md#lyric-repairs) 核对汇总。解析修复始终计入状态，可选项为 `Unsupported` 时只保留诊断。覆盖可选项缺失、降级及成功，确认各已安装项可独立运行。
 
 <a id="lyric-wrap-sweep-checks"></a>
 
@@ -506,7 +506,7 @@
 | 简体替换和声修复 | 共享歌词效果优化开关/重启门禁、单 parser Hook 两处安装入口、语言门禁、原文快照、专项修复完整性与失败透传 | [规则](host-adaptation-guide.md#simplified-replacement-backgrounds)；矩阵结果链接 |
 | 模糊 | 显示提交与四路动画保护、代际、帧驱动、效果/裁剪所有权 | [规则](host-adaptation-guide.md#lyrics-blur)；矩阵结果链接 |
 | CJK辉光 | 独立 `cjk` 配置/作用域、原生时序与共享高亮一致性 | [CJK](host-adaptation-guide.md#cjk-animation)；矩阵结果链接 |
-| 歌词效果优化 | 共用配置键与重启门禁；替换和声修复、逐行双声部对齐、CJK末词补偿与英语拆词资格使用现有 `lyricRepairs`，保留各项完整诊断并按 parser 与已声明可选项汇总整体状态；英语对象、跨行扫光与活动行高亮各按独立契约安装、报告和验收 | [替换和声](host-adaptation-guide.md#simplified-replacement-backgrounds) / [逐行双声部](host-adaptation-guide.md#line-lyric-agent-alignment) / [CJK末词与英语拆词](host-adaptation-guide.md#cjk-animation) / [跨行](host-adaptation-guide.md#lyric-wrap-sweep) / [活动行](host-adaptation-guide.md#lyric-background-highlight)；矩阵结果链接 |
+| 歌词效果优化 | 共用配置键与重启门禁。核对 [共享安装组](host-adaptation-guide.md#lyric-repairs) 的诊断与状态汇总。另按各自契约核对英语拆词、跨行扫光与活动行高亮 | [替换和声](host-adaptation-guide.md#simplified-replacement-backgrounds) / [逐行双声部](host-adaptation-guide.md#line-lyric-agent-alignment) / [CJK末词与英语拆词](host-adaptation-guide.md#cjk-animation) / [跨行](host-adaptation-guide.md#lyric-wrap-sweep) / [活动行](host-adaptation-guide.md#lyric-background-highlight)；矩阵结果链接 |
 | 玻璃输入/动画 | 单一owner、起点归属、方向/边界、共享几何、原生触摸及展开恢复 | [规则](host-adaptation-guide.md#glass-collapse-rendering)；矩阵结果链接 |
 | 玻璃材质/上游 | 默认门禁、前缀/承载复用、帧阶段、隐藏资源与当前窗口失效 | [规则](host-adaptation-guide.md#glass-collapse-rendering)；来源pin与人工结果 |
 | 预热 | 隐藏事务/同步副作用归属、有界任务与日志阶段，不改导航状态 | [规则](host-adaptation-guide.md#startup-page-prewarm)；矩阵结果链接 |
