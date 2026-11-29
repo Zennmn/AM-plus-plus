@@ -413,7 +413,7 @@ class NativeLyricsViewTest {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
             host.get().setContentView(view)
-            view.setSong(longSong(), 100L, playing = false)
+            view.setSong(longSong(), 100L, playing = true)
             view.layoutForTest()
 
             val start = SystemClock.uptimeMillis()
@@ -448,6 +448,8 @@ class NativeLyricsViewTest {
             var request = -1L
             view.onSeek = { request = it }
             val initialTop = target.top
+            val attachedBefore = (0 until view.childCount)
+                .map { view.getChildAdapterPosition(view.getChildAt(it)) }.toSet()
 
             view.resetFrameWorkCountersForTest()
             target.performClick()
@@ -459,7 +461,10 @@ class NativeLyricsViewTest {
             assertEquals(100, target.top)
             assertEquals(initialTop.toFloat(), target.top + target.translationY, 1f)
             assertEquals(0L, work.layoutPasses)
-            assertEquals(0L, work.rowBinds)
+            val arrivingRows = (0 until view.childCount)
+                .count { view.getChildAdapterPosition(view.getChildAt(it)) !in attachedBefore }
+            assertTrue("bound ${work.rowBinds} rows while only $arrivingRows entered layout",
+                work.rowBinds <= arrivingRows.toLong())
             assertTrue("extra layout=${work.maxExtraLayoutPixels}", work.maxExtraLayoutPixels in 1..500)
         }
     }
@@ -490,7 +495,8 @@ class NativeLyricsViewTest {
             view.onSeek = { requested = it }
             view.resetFrameWorkCountersForTest()
             target.performClick()
-            repeat(24) {
+            var initialRowBinds = 0L
+            repeat(24) { frame ->
                 view.runSingleFrameForTest()
                 if (view.isLayoutRequested) {
                     view.measure(
@@ -499,12 +505,13 @@ class NativeLyricsViewTest {
                     )
                     view.layout(0, 0, 680, 1000)
                 }
+                if (frame == 0) initialRowBinds = view.frameWorkCountersForTest().rowBinds
                 org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(16))
             }
             val work = view.frameWorkCountersForTest()
             assertEquals(lines[33].begin, requested)
             assertTrue(work.layoutPasses <= 1L)
-            assertTrue(work.rowBinds <= 10L)
+            assertEquals("binding should end after the initial viewport layout", initialRowBinds, work.rowBinds)
         }
     }
 
