@@ -547,7 +547,8 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
                     advance = if (overlap < 400L) overlap * 7L / 10L else 400L
                     safeBoundary = previousStart
                 }
-                line.entryAt = maxOf(safeBoundary, line.originalBegin - advance).coerceAtLeast(0L)
+                // A longer overlapping voice can extend the group past this line's start.
+                line.entryAt = maxOf(safeBoundary, line.originalBegin - advance).coerceIn(0L, line.originalBegin)
 
                 if (position > 0 && line.originalBegin < previousGroupEnd && line.originalEnd > previousGroupStart) {
                     previousGroupStart = minOf(previousGroupStart, line.originalBegin)

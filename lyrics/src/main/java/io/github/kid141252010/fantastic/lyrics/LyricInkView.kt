@@ -21,9 +21,12 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
 import android.text.Layout
+import android.text.SpannableStringBuilder
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextDirectionHeuristics
 import android.text.TextPaint
+import android.text.style.AlignmentSpan
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
@@ -94,7 +97,8 @@ internal class LyricInkView(
 
     private class SpanColumn(
         val token: LyricToken, val main: StaticLayout, val reading: StaticLayout?, val ruby: StaticLayout?,
-        val width: Float, val gap: Float, val scale: Float, val offset: Int, val tokenIndex: Int,
+        val width: Float, val gap: Float, val scale: Float, val offset: Int,
+        val sourceWordEnd: Int, val sourceEnd: Int, val tokenIndex: Int,
         val grouped: Boolean, val total: Int, var wrapped: Boolean = false,
     )
 
@@ -181,18 +185,20 @@ internal class LyricInkView(
         fun sample(now: Long): Float = if (duration == 0L) target else AmllWordMotion.lineOpacity(
             LyricMotion.fraction(now - startsAt, duration), from, target)
 
-        fun set(active: Boolean, now: Long, snap: Boolean) {
+        fun set(active: Boolean, now: Long, snap: Boolean): Boolean {
             val next = if (active) 1f else 0f
+            val targetChanged = next != target
             if (snap) {
                 from = next
                 target = next
                 duration = 0L
-            } else if (next != target) {
+            } else if (targetChanged) {
                 from = sample(now)
                 target = next
                 startsAt = now
                 duration = if (active) AmllWordMotion.LINE_ENTER_MS else AmllWordMotion.LINE_EXIT_MS
             }
+            return targetChanged
         }
 
         fun moving(now: Long): Boolean = duration > 0L && now < startsAt + duration
@@ -539,20 +545,23 @@ internal class LyricInkView(
         playing: Boolean = true,
         deferBackingSlide: Boolean = false,
         backingSpring: LyricSpring.Parameters = LyricSpring.background,
+        inActiveRange: Boolean = false,
     ) {
         // A tail can hold an already highlighted line through its last word.
         // Receiving it after the line began to retire must not trigger another entrance.
         val foregroundActive = emphasized || (mainTail && this.emphasized)
+        // A finished row within the active group range keeps its ink and scale.
+        val mainRenderActive = foregroundActive || inActiveRange
         val shouldSnap = snap || reduceMotion
         val backingActive = hasBackground && (isStatic || backgroundExpanded)
         val presentationChanged = !scaleInitialized || foregroundActive != this.emphasized ||
             playing != wasPlaying ||
             (shouldSnap && (lineScale.moving() || mainInk.moving(now) || backingInk.moving(now)))
-        val target = if (isStatic || foregroundActive || !playing) 1f else LyricMotion.normalScale
+        val target = if (isStatic || mainRenderActive || !playing) 1f else LyricMotion.normalScale
         val backingTarget = if (isStatic || backingActive || !playing) 1f else .75f
-        mainInk.set(foregroundActive, now, shouldSnap)
+        val mainInkChanged = mainInk.set(mainRenderActive, now, shouldSnap)
         val highlightBacking = backingActive && emphasized
-        backingInk.set(highlightBacking, now, shouldSnap)
+        val backingInkChanged = backingInk.set(backingActive && (emphasized || inActiveRange), now, shouldSnap)
         if (shouldSnap || highlightBacking != backingHighlighted) {
             backingRetirement = if (!shouldSnap && !highlightBacking) WordRetirement(position, now) else null
         }
@@ -581,7 +590,7 @@ internal class LyricInkView(
         )
         applyRowEffectProperties()
         wasPlaying = playing
-        if (presentationChanged) invalidate()
+        if (presentationChanged || mainInkChanged || backingInkChanged) invalidate()
     }
 
     private fun setBackingVisibility(
@@ -784,9 +793,24 @@ internal class LyricInkView(
         staticLineHeight: Boolean = false,
     ): StaticLayout {
         val direction = TextDirectionHeuristics.ANYRTL_LTR
-        val opposite = rightAligned != null && direction.isRtl(text, 0, text.length) != rightAligned
-        val builder = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
-            .setAlignment(if (opposite) Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL)
+        fun alignment(start: Int, end: Int): Layout.Alignment =
+            if (rightAligned != null && direction.isRtl(text, start, end - start) != rightAligned)
+                Layout.Alignment.ALIGN_OPPOSITE else Layout.Alignment.ALIGN_NORMAL
+
+        // Android restarts bidi at each inserted newline. Keep duet rows on their assigned side.
+        val layoutText = if (rightAligned != null && '\n' in text) {
+            SpannableStringBuilder(text).apply {
+                var start = 0
+                while (start < length) {
+                    val newline = text.indexOf('\n', start)
+                    val end = if (newline < 0) length else newline + 1
+                    setSpan(AlignmentSpan.Standard(alignment(start, end)), start, end, Spanned.SPAN_PARAGRAPH)
+                    start = end
+                }
+            }
+        } else text
+        val builder = StaticLayout.Builder.obtain(layoutText, 0, layoutText.length, paint, width)
+            .setAlignment(alignment(0, text.length))
             .setTextDirection(direction)
             .setBreakStrategy(Layout.BREAK_STRATEGY_BALANCED)
             .setHyphenationFrequency(Layout.HYPHENATION_FREQUENCY_NONE)
@@ -802,6 +826,58 @@ internal class LyricInkView(
             builder.setLineSpacing((sp(lineHeightSp) - naturalHeight).coerceAtLeast(0f), 1f)
         }
         return builder.build()
+    }
+
+    private fun balancePlainLyric(text: String, paint: TextPaint, available: Int): CharSequence {
+        if ('\n' !in text) return balancePlainParagraph(text, paint, available)
+        return SpannableStringBuilder().apply {
+            text.split('\n').forEachIndexed { index, paragraph ->
+                if (index > 0) append('\n')
+                append(balancePlainParagraph(paragraph, paint, available))
+            }
+        }
+    }
+
+    private fun balancePlainParagraph(text: String, paint: TextPaint, available: Int): CharSequence {
+        val spaced = LyricTextAutospace.apply(text)
+        val layoutText = spaced.layoutText()
+        val fullWidth = Layout.getDesiredWidth(layoutText, paint)
+        if (fullWidth <= available) return layoutText
+
+        val words = LyricWordBreaks(text)
+        val ends = words.segmentEnds
+        val widths = FloatArray(ends.size)
+        val gaps = FloatArray(ends.size)
+        var start = 0
+        for (index in ends.indices) {
+            val end = ends[index]
+            val displayEnd = spaced.displayEndOffset(end)
+            widths[index] = Layout.getDesiredWidth(layoutText, spaced.displayOffset(start), displayEnd, paint)
+            gaps[index] = Layout.getDesiredWidth(layoutText, displayEnd, spaced.displayOffset(end), paint)
+            start = end
+        }
+        val measured = widths.sum() + gaps.sum()
+        if (measured <= 0f) return layoutText
+        val scale = fullWidth / measured
+        widths.indices.forEach { index ->
+            widths[index] *= scale
+            gaps[index] *= scale
+        }
+
+        val rowEnds = balanceLyricRows(widths, gaps, BooleanArray(ends.size) { true }, available.toFloat()) {
+            words.weightsAfter(ends)
+        }
+        if (rowEnds.size < 2) return layoutText
+        val wrapped = buildString {
+            var offset = 0
+            for (rowEnd in rowEnds) {
+                if (offset > 0) append('\n')
+                val end = ends[rowEnd - 1]
+                append(text, offset, end)
+                offset = end
+            }
+        }
+        return LyricTextAutospace.apply(wrapped).layoutText()
     }
 
     private fun isSpace(char: Char) = Character.isWhitespace(char) || Character.isSpaceChar(char)
@@ -916,7 +992,6 @@ internal class LyricInkView(
         val spacedSource = LyricTextAutospace.apply(rawSource)
         val source = spacedSource.text
         val rawReading = if (paired) buildString { for (token in tokens) append(token.pronunciation) } else ""
-        val spacedReading = if (paired) LyricTextAutospace.apply(rawReading) else null
         val columns = ArrayList<SpanColumn>(tokens.size)
         val cells = if (timed) arrayOfNulls<TimedCell>(tokens.size) else null
         val groupIndices = IntArray(tokens.size)
@@ -937,7 +1012,7 @@ internal class LyricInkView(
                 readingOffset += token.pronunciation.length
                 continue
             }
-            val leading = token.text.indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+            val leading = token.text.indexOfFirst { !isSpace(it) }.coerceAtLeast(0)
             val offset = spacedSource.displayOffset(sourceOffset + leading)
             var nextIndex = tokenIndex + 1
             var nextSourceOffset = sourceOffset + token.text.length + if (token.spaceAfter) 1 else 0
@@ -948,22 +1023,19 @@ internal class LyricInkView(
                 nextIndex++
             }
             val next = tokens.getOrNull(nextIndex)
-            val nextLeading = next?.text?.indexOfFirst { !it.isWhitespace() }?.coerceAtLeast(0) ?: 0
+            val nextLeading = next?.text?.indexOfFirst { !isSpace(it) }?.coerceAtLeast(0) ?: 0
             val nextReadingLeading = next?.pronunciation?.indexOfFirst { !it.isWhitespace() }?.coerceAtLeast(0) ?: 0
-            val mainAutoGap = if (next != null && !token.spaceAfter) {
-                if (spacedSource.hasGapBefore(nextSourceOffset + nextLeading)) mainPaint.textSize * .125f else 0f
-            } else 0f
-            val readingAutoGap = if (next != null && spacedReading?.hasGapBefore(nextReadingOffset) == true)
-                readingPaint.textSize * .125f else 0f
-            val gapEnd = nextSourceOffset + if (duetRightAligned == true) 0 else nextLeading
-            val readingGapEnd = nextReadingOffset + if (duetRightAligned == true) 0 else nextReadingLeading
-            // c0/b0 put real whitespace INSIDE the measured word View, including a wrap boundary.
-            val mainStart = when {
-                columns.isEmpty() -> 0
-                duetRightAligned == true -> sourceOffset
-                else -> sourceOffset + leading
+            val sourceWordEnd = sourceOffset + token.text.indexOfLast { !isSpace(it) } + 1
+            val sourceEnd = nextSourceOffset + nextLeading
+            // Like autospace, literal separators occupy width only between words on the same row.
+            val gap = when {
+                next == null -> 0f
+                sourceWordEnd < sourceEnd -> Layout.getDesiredWidth(rawSource, sourceWordEnd, sourceEnd, mainPaint)
+                spacedSource.hasGapBefore(sourceEnd) -> mainPaint.textSize * .125f
+                else -> 0f
             }
-            val mainText = rawSource.substring(mainStart, gapEnd)
+            val readingGapEnd = nextReadingOffset + if (duetRightAligned == true) 0 else nextReadingLeading
+            val mainText = rawSource.substring(sourceOffset + leading, sourceWordEnd)
             val mainSpaced = LyricTextAutospace.apply(mainText)
             val mainLayoutText = mainSpaced.layoutText()
             val naturalMainWidth = ceil(Layout.getDesiredWidth(mainLayoutText, mainPaint)).toInt().coerceAtLeast(1)
@@ -991,9 +1063,9 @@ internal class LyricInkView(
                 textLayout(text, paint, width)
             }
             val width = maxOf(mainLayout.width.toFloat(), readingColumnWidth, rubyLayout?.width?.toFloat() ?: 0f)
-            val gap = maxOf(mainAutoGap, if (paired) readingAutoGap else 0f)
-            columns += SpanColumn(token, mainLayout, readingLayout, rubyLayout, minOf(width, available.toFloat()), gap,
-                (available / width).coerceAtMost(1f), offset, tokenIndex, tokenIndex != wordLast, wordTotal)
+            columns += SpanColumn(token, mainLayout, readingLayout, rubyLayout, minOf(width, available.toFloat()),
+                gap, (available / width).coerceAtMost(1f), offset, sourceWordEnd,
+                sourceEnd, tokenIndex, tokenIndex != wordLast, wordTotal)
             sourceOffset += token.text.length + if (token.spaceAfter) 1 else 0
             readingOffset += token.pronunciation.length
         }
@@ -1017,7 +1089,16 @@ internal class LyricInkView(
             FloatArray(columns.size) { columns[it].gap },
             BooleanArray(columns.size) { !columns[it].grouped || !columns[it].wrapped },
             available.toFloat(),
-        )
+        ) {
+            // AMLL scores both sides of a literal space.
+            val offsets = IntArray(columns.size * 2)
+            columns.forEachIndexed { index, column ->
+                offsets[index * 2] = column.sourceWordEnd
+                offsets[index * 2 + 1] = column.sourceEnd
+            }
+            val weights = LyricWordBreaks(rawSource).weightsAfter(offsets)
+            DoubleArray(columns.size) { minOf(weights[it * 2], weights[it * 2 + 1]) }
+        }
         var y = top
         var start = 0
         for (end in rowEnds) {
@@ -1181,10 +1262,9 @@ internal class LyricInkView(
             text: String, size: Float, backing: Boolean,
             weight: Int = 700, translation: Boolean = false, pronunciation: Boolean = false,
             writerCredit: Boolean = false, attribution: Boolean = false,
-            rightAligned: Boolean? = null,
+            rightAligned: Boolean? = null, balance: Boolean = false,
         ) {
             if (text.isBlank()) return
-            val spaced = LyricTextAutospace.apply(text)
             val paint = lyricPaint(size, weight, customize = !writerCredit && !attribution).apply {
                 if (translation || pronunciation) letterSpacing = when {
                     translation && isStatic -> LyricMotion.legacyTranslationTrackingEm
@@ -1195,10 +1275,13 @@ internal class LyricInkView(
             }
             val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
-            val layout = textLayout(spaced.layoutText(), paint, (available - badgeWidth).coerceAtLeast(1),
+            val textWidth = (available - badgeWidth).coerceAtLeast(1)
+            val layoutText = if (balance) balancePlainLyric(text, paint, textWidth)
+                else LyricTextAutospace.apply(text).layoutText()
+            val layout = textLayout(layoutText, paint, textWidth,
                 rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
-            val block = Block(spaced.text, paint, layout, textX, y, rightAligned = rightAligned).apply {
+            val block = Block(layoutText.toString(), paint, layout, textX, y, rightAligned = rightAligned).apply {
                 this.backing = backing
                 this.translation = translation
                 this.pronunciation = pronunciation
@@ -1225,7 +1308,8 @@ internal class LyricInkView(
             if (timed || tokens.any { it.ruby.isNotEmpty() }) {
                 y = addWordVoice(tokens, mainSize, backing, duetRightAligned, x, y, available, paired, timed)
             } else {
-                addText(tokens.asText().ifBlank { plain }, mainSize, backing, rightAligned = rightAligned)
+                addText(tokens.asText().ifBlank { plain }, mainSize, backing,
+                    rightAligned = rightAligned, balance = !isStatic)
             }
             if (showTranslation && voice.translation.isNotBlank() && !voice.translation.equals(plain, true)) {
                 val size = resolvedTranslationTextSize(backing)
@@ -1668,11 +1752,13 @@ internal class LyricInkView(
         val backingScale = backingLineScale.current(now)
         val backingSlide = backgroundSlide.current(now)
         val backingTranslation = backingSlide / 100f * backgroundContentHeightPx
-        val ink = currentAlpha(now)
-        val mainPalette = LyricSweepPalette(ink, backing = false)
-        val backingPalette = LyricSweepPalette(backingInk.sample(now), backing = true)
-        val mainSample = if (mainPalette.maskBright == 0) null else mainSweep?.sample(mainRetirement?.mediaTime ?: position)
-        val backingSample = if (backingAlpha <= 0f || backingPalette.maskBright == 0) null else
+        // Timed plain text gets its emphasis from the row opacity, including Ruby glyphs.
+        val lineTimed = !isWord && !isStatic
+        val mainPalette = LyricSweepPalette(currentAlpha(now), backing = false, solid = lineTimed)
+        val backingPalette = LyricSweepPalette(backingInk.sample(now), backing = true, solid = lineTimed)
+        val mainSample = if (lineTimed || mainPalette.maskBright == 0) null else
+            mainSweep?.sample(mainRetirement?.mediaTime ?: position)
+        val backingSample = if (lineTimed || backingAlpha <= 0f || backingPalette.maskBright == 0) null else
             backingSweep?.sample(backingRetirement?.mediaTime ?: position)
         val scale = if (isStatic) 1f else currentScale(now)
         // Match the upper XBG's spring-driven margin. Its fade is independent of geometry.

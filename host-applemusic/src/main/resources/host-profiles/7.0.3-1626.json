@@ -5423,13 +5423,6 @@
         "parameters": ["androidx.recyclerview.widget.RecyclerView", "int", "int"],
         "returns": "void",
         "static": false
-      },
-      "chromeOverlayTouch": {
-        "owner": "com.apple.android.music.player.fragment.c",
-        "name": "onTouch",
-        "parameters": ["android.view.View", "android.view.MotionEvent"],
-        "returns": "boolean",
-        "static": false
       }
     },
     "fields": {
@@ -5447,11 +5440,6 @@
         "owner": "androidx.recyclerview.widget.RecyclerView",
         "name": "M0",
         "type": "java.util.ArrayList"
-      },
-      "chromeOverlayFragment": {
-        "owner": "com.apple.android.music.player.fragment.c",
-        "name": "h",
-        "type": "com.apple.android.music.player.fragment.e"
       },
       "nativeAdapter": {
         "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",

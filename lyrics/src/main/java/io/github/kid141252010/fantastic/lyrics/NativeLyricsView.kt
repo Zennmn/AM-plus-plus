@@ -35,6 +35,7 @@ private const val PRESENTATION_BACKGROUND = 1 shl 2
 private const val PRESENTATION_REDUCED_MOTION = 1 shl 3
 private const val PRESENTATION_PLAYING = 1 shl 4
 private const val PRESENTATION_DEFER_BACKGROUND_SLIDE = 1 shl 5
+private const val PRESENTATION_ACTIVE_RANGE = 1 shl 6
 
 /**
  * Native Android lyrics surface. A host supplies a parsed song and its media clock, and owns
@@ -1349,13 +1350,16 @@ open class NativeLyricsView @JvmOverloads constructor(
         val tail = line != null && current != null && line in current.sweepTailLineIndices
         val background = line != null && current != null && line in current.expandedBackgroundLineIndices
         val foregroundActive = emphasized || tail
+        val latest = current?.latestHighlightedIndex
+        val inActiveRange = line != null && current != null && latest != null &&
+            line >= current.scrollToIndex && line < latest
         val previewFocus = positioned && clickPreviewDeadline != 0L && seekPreview != null &&
             foregroundActive && row.id == installedFocus
         if (previewFocus) {
             // A clicked line is the selected target, so show it sharp before
             // starting its ink. Releasing its old distance blur on a timer would
             // allocate a blurred, expanded layer as soon as its glow starts.
-            updateBlur(holder, row, current, foregroundActive = true, inViewport = true, now = now, snap = true)
+            updateBlur(holder, row, current, visuallyActive = true, inViewport = true, now = now, snap = true)
         }
         val reduced = !animate
         val mediaActive = foregroundActive || background
@@ -1372,7 +1376,8 @@ open class NativeLyricsView @JvmOverloads constructor(
             (if (background) PRESENTATION_BACKGROUND else 0) or
             (if (reduced) PRESENTATION_REDUCED_MOTION else 0) or
             (if (presentationPlaying) PRESENTATION_PLAYING else 0) or
-            (if (deferBackingSlide) PRESENTATION_DEFER_BACKGROUND_SLIDE else 0)
+            (if (deferBackingSlide) PRESENTATION_DEFER_BACKGROUND_SLIDE else 0) or
+            (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0)
         val presentationChanged = holder.presentationBits != presentationBits
         if (snap || presentationChanged) {
             frameWork?.let { it.presentationCommits++ }
@@ -1382,7 +1387,8 @@ open class NativeLyricsView @JvmOverloads constructor(
                 animationDelayMs = (holder.staggerUntil - now).coerceAtLeast(0L),
                 deferBackingSlide = deferBackingSlide,
                 backingSpring = scrollParameters,
-                playing = presentationPlaying)
+                playing = presentationPlaying,
+                inActiveRange = inActiveRange)
         } else {
             frameWork?.let { it.presentationSkips++ }
         }
@@ -1401,7 +1407,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             // Match AMLL's layout instructions. A spring crossing a viewport edge
             // does not change where the row is going or restart its blur transition.
             val inViewport = isInViewport(view, ignoreTranslation = true, bottom = visibleBottom)
-            updateBlur(holder, row, current, foregroundActive, inViewport, now)
+            updateBlur(holder, row, current, foregroundActive || inActiveRange, inViewport, now)
         }
     }
 
@@ -1409,7 +1415,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         holder: InkHolder,
         row: Row,
         current: LyricTimeline.Snapshot?,
-        foregroundActive: Boolean,
+        visuallyActive: Boolean,
         inViewport: Boolean,
         now: Long,
         snap: Boolean = false,
@@ -1417,10 +1423,9 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val line = row.line ?: return
         val latest = current?.latestHighlightedIndex ?: current?.scrollToIndex ?: line
-        val activeRange = foregroundActive || current != null && line >= current.scrollToIndex && line < latest
         val density = resources.displayMetrics.density
         val target = when {
-            lightweightMode || !distanceBlurEnabled || current == null || browsing || !inViewport || activeRange -> 0f
+            lightweightMode || !distanceBlurEnabled || current == null || browsing || !inViewport || visuallyActive -> 0f
             else -> (amllBlurLevel(line, current, latest) + distanceBlurOffsetPx / density).coerceAtLeast(0f)
         }
         if (target != holder.blurTo) {

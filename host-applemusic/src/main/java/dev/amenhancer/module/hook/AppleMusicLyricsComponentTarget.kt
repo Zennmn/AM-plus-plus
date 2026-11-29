@@ -104,10 +104,9 @@ internal class AppleMusicLyricsComponentTarget(
                             "mediaBrowser", "mediaPosition", "isPlaying", "playWhenReady", "seek", "play",
                             "playerEvents", "hasPlayerEvent",
                             "addChromeScrollListener", "removeChromeScrollListener", "chromeScrollState", "chromeScrolled",
-                            "chromeOverlayTouch",
                         ),
                         fields = setOf(
-                            "listenerFragment", "playerEventFlags", "chromeScrollListeners", "chromeOverlayFragment",
+                            "listenerFragment", "playerEventFlags", "chromeScrollListeners",
                             "nativeAdapter", "translationSelected", "pronunciationSelected",
                         ),
                     ),
@@ -147,19 +146,11 @@ internal class AppleMusicLyricsComponentTarget(
                     onMain { playerEventsChanged(param) }
                 }
             }, scope)) { "Native player event hook was rejected" }
-            check(ModernXposedRuntime.hookMethod(playback.chromeOverlayTouch, object : ModernMethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val fragment = playback.chromeOverlayFragment.get(param.thisObject) ?: return
-                    val session = sessions[fragment] ?: return
-                    val handled = session.dispatchOverlayTouch(param.args[0] as View, param.args[1] as MotionEvent)
-                    if (handled) param.result = true
-                }
-            }, scope)) { "Native lyric touch overlay hook was rejected" }
             check(ModernXposedRuntime.hookMethod(
                 ViewGroup::class.java.getDeclaredMethod("dispatchTouchEvent", MotionEvent::class.java),
                 object : ModernMethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        // The native chrome overlay replays drags directly into its lyric list.
+                        // Forward only gestures that the native overlay sends to its lyric list.
                         val session = replayTargets[param.thisObject as View] ?: return
                         param.result = session.dispatchReplayedTouch(param.args[0] as MotionEvent)
                     }
@@ -323,8 +314,6 @@ internal class AppleMusicLyricsComponentTarget(
         val chromeScrollState = members.method("chromeScrollState")
         val chromeScrolled = members.method("chromeScrolled")
         val chromeScrollListeners = members.field("chromeScrollListeners")
-        val chromeOverlayTouch = members.method("chromeOverlayTouch")
-        val chromeOverlayFragment = members.field("chromeOverlayFragment")
         val nativeAdapter = members.field("nativeAdapter")
         val translationSelected = members.field("translationSelected")
         val pronunciationSelected = members.field("pronunciationSelected")
@@ -342,7 +331,6 @@ internal class AppleMusicLyricsComponentTarget(
         private val handler = Handler(Looper.getMainLooper())
         private var typefaceObservation: AutoCloseable? = null
         private var nativeVisibility = View.VISIBLE
-        private val controls = lifecycle.controls.invoke(fragment) as View
         private var closed = false
         private var mounted = false
         private var ownsDisplay = false
@@ -369,7 +357,6 @@ internal class AppleMusicLyricsComponentTarget(
         private val dispatchSeekAfterFrame = Runnable { handler.post(dispatchQueuedSeek) }
         private val sourceLocation = IntArray(2)
         private val componentLocation = IntArray(2)
-        private var overlayTouchOwned = false
         private var chromeScrollListener: Any? = null
         private var viewport: FragmentTabletDualPaneSession? = null
         private var viewportObservation: AutoCloseable? = null
@@ -436,7 +423,6 @@ internal class AppleMusicLyricsComponentTarget(
                 if (shouldTick()) schedule()
             }
             override fun onViewDetachedFromWindow(view: View) {
-                overlayTouchOwned = false
                 handler.removeCallbacks(refreshViewport)
                 stopWaitingForViewport()
                 stopClock()
@@ -788,7 +774,6 @@ internal class AppleMusicLyricsComponentTarget(
             cancelQueuedSeek()
             setDirectPresentation(null)
             replayTargets.remove(nativeList)
-            overlayTouchOwned = false
             if (ownsDisplay) {
                 ownsDisplay = false
                 if (nativeHoldSongId == null) {
@@ -816,41 +801,6 @@ internal class AppleMusicLyricsComponentTarget(
 
         fun dispatchReplayedTouch(event: MotionEvent): Boolean =
             component.dispatchTouchEvent(event) // Both lists use the same slot in the gradient frame.
-
-        fun dispatchOverlayTouch(overlay: View, event: MotionEvent): Boolean {
-            if (!ownsDisplay) return false
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    // The stock overlay reserves blank taps for showing hidden controls.
-                    overlayTouchOwned = controls.visibility != View.VISIBLE && overlay.isClickable &&
-                        dispatchFrom(overlay, event, seekableLyricOnly = true)
-                    return overlayTouchOwned
-                }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (!overlayTouchOwned) return false
-                    overlayTouchOwned = false
-                }
-                else -> if (!overlayTouchOwned) return false
-            }
-            dispatchFrom(overlay, event)
-            return true
-        }
-
-        private fun dispatchFrom(source: View, event: MotionEvent, seekableLyricOnly: Boolean = false): Boolean {
-            source.getLocationOnScreen(sourceLocation)
-            component.getLocationOnScreen(componentLocation)
-            val dx = sourceLocation[0] - componentLocation[0]
-            val dy = sourceLocation[1] - componentLocation[1]
-            if (seekableLyricOnly && !component.hasSeekableLyricAt(event.x + dx, event.y + dy)) return false
-            if (dx == 0 && dy == 0) return component.dispatchTouchEvent(event)
-            val translated = MotionEvent.obtain(event)
-            return try {
-                translated.offsetLocation(dx.toFloat(), dy.toFloat())
-                component.dispatchTouchEvent(translated)
-            } finally {
-                translated.recycle()
-            }
-        }
 
         private fun finishChromeScroll() {
             if (!userScrolling) return

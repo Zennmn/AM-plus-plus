@@ -141,15 +141,16 @@ internal class LyricSweepBand(
 }
 
 /** The independently composited AMLL bright mask and uniform resting copy. */
-internal class LyricSweepPalette(emphasis: Float, backing: Boolean) {
+internal class LyricSweepPalette(emphasis: Float, backing: Boolean, solid: Boolean = false) {
     private val voiceOpacity = if (backing) .4f else 1f
-    private val dimAmount = .2f * (1f - emphasis)
+    private val inkAmount = if (solid) 1f else emphasis
+    private val dimAmount = .2f * (1f - inkAmount)
     val dim = alpha(dimAmount)
-    val maskDark = alpha(.4f * emphasis)
-    val maskBright = alpha(emphasis)
+    val maskDark = alpha(if (solid) 1f else .4f * inkAmount)
+    val maskBright = alpha(inkAmount)
 
     // A non-swept block has overlapping, identical ink in both layers.
-    val bright = alpha(dimAmount + emphasis)
+    val bright = alpha(dimAmount + inkAmount)
 
     private fun alpha(active: Float): Int = (active * voiceOpacity * 255f + .5f).toInt()
 }

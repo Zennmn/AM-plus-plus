@@ -291,10 +291,12 @@ internal object AmllWordMotion {
         var index = 0
         while (index < text.length) {
             val codePoint = text.codePointAt(index)
-            val unifiedIdeograph = Character.isIdeographic(codePoint)
-            if (!unifiedIdeograph && codePoint !in 0x0800..0x9FFC) return false
+            if (!isAmllCjk(codePoint)) return false
             index += Character.charCount(codePoint)
         }
         return true
     }
+
+    fun isAmllCjk(codePoint: Int): Boolean =
+        Character.isIdeographic(codePoint) || codePoint in 0x0800..0x9FFC
 }

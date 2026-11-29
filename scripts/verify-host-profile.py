@@ -158,8 +158,8 @@ def verify_fragment_contracts(document, classes, failures):
             required = {
                 'methods': {'mediaBrowser', 'mediaPosition', 'isPlaying', 'playWhenReady', 'seek', 'play',
                             'playerEvents', 'hasPlayerEvent', 'addChromeScrollListener',
-                            'removeChromeScrollListener', 'chromeScrollState', 'chromeScrolled', 'chromeOverlayTouch'},
-                'fields': {'listenerFragment', 'playerEventFlags', 'chromeScrollListeners', 'chromeOverlayFragment',
+                            'removeChromeScrollListener', 'chromeScrollState', 'chromeScrolled'},
+                'fields': {'listenerFragment', 'playerEventFlags', 'chromeScrollListeners',
                            'nativeAdapter', 'translationSelected', 'pronunciationSelected'},
             }
             for group, roles in required.items():
