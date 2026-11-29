@@ -527,7 +527,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     val effectCount = listOf(
         settings.futureBlurEnabled,
         settings.lyricsLightweightMode && canShowLightweightLyricsMode(activity, settings),
-        settings.cjkKaraokeAnimationEnabled,
+        settings.cjkKaraokeAnimationEnabled && !settings.lyricEffectsOptimizationEnabled,
         settings.lyricEffectsOptimizationEnabled,
     ).count { it }
     val dpi = if (settings.appleMusicDpiOverrideDpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
@@ -589,8 +589,12 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             EmbeddedSettingsGroup {
                 Setting(ModuleText.BIDIRECTIONAL_LYRIC_BLUR, ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                     settings.futureBlurEnabled, EmbeddedSvgIcon.LyricsBlur) { value -> onEdit { it.copy(futureBlurEnabled = value) } }
-                Setting(ModuleText.CJK_KARAOKE_ANIMATION, ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
-                    settings.cjkKaraokeAnimationEnabled, EmbeddedSvgIcon.Karaoke) { value -> onEdit { it.copy(cjkKaraokeAnimationEnabled = value) } }
+                if (!settings.lyricEffectsOptimizationEnabled) {
+                    Setting(ModuleText.CJK_KARAOKE_ANIMATION, ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
+                        settings.cjkKaraokeAnimationEnabled, EmbeddedSvgIcon.Karaoke) { value ->
+                        onEdit { it.copy(cjkKaraokeAnimationEnabled = value) }
+                    }
+                }
                 Setting(ModuleText.LYRIC_EFFECTS_OPTIMIZATION, ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
                     settings.lyricEffectsOptimizationEnabled, EmbeddedSvgIcon.LyricEffects) { value -> onEdit { it.copy(lyricEffectsOptimizationEnabled = value) } }
                 if (canShowLightweightLyricsMode(activity, settings)) {
@@ -771,7 +775,8 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         )
         EmbeddedSettingsPage.LYRICS_EFFECTS -> listOfNotNull(
             ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
-            ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
+            (ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY)
+                .takeIf { !settings.lyricEffectsOptimizationEnabled },
             ModuleText.LYRIC_EFFECTS_OPTIMIZATION to ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
             (ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY)
                 .takeIf { canShowLightweightLyricsMode(activity, settings) },
