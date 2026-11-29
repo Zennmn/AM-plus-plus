@@ -110,14 +110,28 @@ object AppleMusicHostFactory {
             build = build,
             source = ApkTargetClassSource(application, classLoader),
         )
+        val typefaceSession = lyricsTypefaceSession as LyricsTypefaceSession
         val settings = config.settings()
         if (settings.lyricsPronunciationEnabled) LyricsPronunciationMatching.install(profile, classLoader)
+        val lyricsComponent = if (settings.lyricEffectsOptimizationEnabled && profile.productionEnabled &&
+            profile.document.has("lyricsComponent")
+        ) {
+            AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession)
+        } else null
+        val componentInstall by lazy { lyricsComponent?.install() }
         val customLyrics = AppleMusicCustomLyricsTarget(
             config = config,
             symbols = resolver,
             currentSong = currentSong,
             autoLyricsRuntime = autoLyricsRuntime,
             installMenu = { registration -> AppleMusicLyricsMenuTarget(profile, classLoader, onOpenLyricsMenu).install(registration) },
+            lyricsDocumentSink = lyricsComponent?.let { component ->
+                LyricsDocumentSink { fragment, id, pointer, ttml ->
+                    if (componentInstall is TargetCapabilityInstall.Active && component.ownsInstalledPointer(fragment, pointer)) {
+                        component.onInstalled(fragment, id, ttml)
+                    }
+                }
+            },
         )
         val karaokeAnimation = AppleMusicCjkKaraokeAnimationTarget(
             symbols = resolver,
@@ -127,7 +141,13 @@ object AppleMusicHostFactory {
                 ?.optInt("maxSpanGlowCharacters", 1) ?: 1,
         )
         val lyricRepairs by lazy {
+            val component = componentInstall
             val parser = customLyrics.installParserRepair()
+            val documentBridge = if (component is TargetCapabilityInstall.Active &&
+                !settings.customLyricsEnabled && !settings.llmLyricsTransliterationEnabled
+            ) {
+                customLyrics.installLyricsData()
+            } else null
             val alignment = installLineLyricAgentAlignment(profile, classLoader, application.resources) {
                 config.settings().lyricEffectsOptimizationEnabled
             }
@@ -136,7 +156,7 @@ object AppleMusicHostFactory {
             val splitGlow = karaokeAnimation.installSplitWordGlow(
                 profile.document.optJSONObject("cjk")?.optJSONObject("splitWordGlow"),
             )
-            val optionalRepairs = listOf(alignment, pronunciationAlignment, terminal, splitGlow)
+            val optionalRepairs = listOfNotNull(component, documentBridge, alignment, pronunciationAlignment, terminal, splitGlow)
             val repairs = listOf(parser) + optionalRepairs.filterNot { it is TargetCapabilityInstall.Unsupported }
             val message = (listOf(parser) + optionalRepairs).joinToString("; ") { it.message }
             when {
@@ -182,7 +202,7 @@ object AppleMusicHostFactory {
             ),
             lyricsTypeface = AppleMusicLyricsTypefaceTarget(
                 symbols = resolver,
-                session = lyricsTypefaceSession as LyricsTypefaceSession,
+                session = typefaceSession,
             ),
             customLyrics = customLyrics,
             lyricsParser = LyricsParserTarget { lyricRepairs },

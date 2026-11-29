@@ -192,4 +192,9 @@ internal object FragmentTabletDualPaneCoordinator {
         it.installed && failed[owner] != true && eligible(it.root.context)
     } == true
     fun coverReady(player: View?): Boolean = sessions.values.any { it.installed && it.player === player && failed[it.controller] != true && eligible(it.root.context) && it.nativeCoverReady() }
+
+    fun lyricsPane(view: View): FragmentTabletDualPaneSession? =
+        if ((view.parent as? View)?.id == FragmentDualPanePolicy.RIGHT_HOST_ID && eligible(view.context)) {
+            sessions.values.firstOrNull { failed[it.controller] != true && it.ownsLyricsView(view) }
+        } else null
 }

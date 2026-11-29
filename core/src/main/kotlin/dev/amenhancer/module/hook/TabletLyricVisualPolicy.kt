@@ -38,8 +38,12 @@ object TabletLyricVisualPolicy {
         isHighlighted: Boolean = false,
     ): Float = if (isHighlighted) 0f else max(focusBlurRadius, edgeBlurRadius)
     private const val EDGE_MAX_BLUR_PX = 5f
-    private fun textSizePx(viewportWidthPx: Float, viewportHeightPx: Float): Float = max(
+    fun textSizePx(
+        viewportWidthPx: Float,
+        viewportHeightPx: Float,
+        minFontPx: Float = MIN_FONT_PX,
+    ): Float = max(
         max(viewportHeightPx * FONT_HEIGHT_FRACTION, viewportWidthPx * FONT_WIDTH_FRACTION),
-        MIN_FONT_PX,
+        minFontPx,
     )
 }

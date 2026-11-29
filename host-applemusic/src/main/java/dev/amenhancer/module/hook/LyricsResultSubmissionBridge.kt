@@ -387,15 +387,41 @@ internal class LyricsResultSubmissionBridge private constructor(
     }
 
     /** A completed native install acknowledges delivery, not merely selection. */
-    fun onInstalled(fragment: Any, pointer: Any?) {
-        if (closed || pointer == null || Looper.myLooper() != Looper.getMainLooper()) return
+    fun onInstalled(
+        fragment: Any,
+        pointer: Any?,
+        onCurrentInstall: ((Long, Any?) -> Unit)? = null,
+    ) {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return
+        if (onCurrentInstall == null) {
+            if (pointer == null) return
+            runCatching {
+                if (attachedFragment.get() !== fragment ||
+                    contract.fragmentViewModelField.get(fragment) !== vmSnapshot() ||
+                    fragmentSongId(fragment) != requestIdSnapshot() || !matchesRequest(pointer)) return
+                synchronized(lock) {
+                    if (pointer === selectedPointer) installationPending = false
+                }
+            }.onFailure { report("lyric result installation acknowledgement failed", it) }
+            return
+        }
         runCatching {
             if (attachedFragment.get() !== fragment ||
                 contract.fragmentViewModelField.get(fragment) !== vmSnapshot() ||
-                fragmentSongId(fragment) != requestIdSnapshot() || !matchesRequest(pointer)) return
+                fragmentSongId(fragment) != requestIdSnapshot() ||
+                verifiedCurrentId() != requestIdSnapshot() || !currentRequest()) return
+            if (pointer == null) {
+                // The current panel installed its genuine null fallback.
+                onCurrentInstall?.invoke(requestIdSnapshot(), null)
+                return
+            }
+            // A late non-null pointer from an older request cannot clear the
+            // current component view; only the current request can replace it.
+            if (!matchesRequest(pointer)) return
             synchronized(lock) {
                 if (pointer === selectedPointer) installationPending = false
             }
+            onCurrentInstall.invoke(requestIdSnapshot(), pointer)
         }.onFailure { report("lyric result installation acknowledgement failed", it) }
     }
 

@@ -77,6 +77,7 @@
 | `settings` / `chrome` | 设置模型、入口、导航、播放器资源及旧族成员；`settings.members` 保存变化后的完整偏好列表和 Compose 方法契约 |
 | `layoutVariants` / `cjk` | binding、渐变变体、逐字音译配对布局、前景文本、`maxSpanGlowCharacters` 与可选 `terminalGradient` / `splitWordGlow` 契约 |
 | `lyricResultSubmission` / `lyricBlur` / `lyricWrapSweep` / `lyricBackgroundHighlight` | 歌词结果、显示模糊、跨行扫光及活动行背景高亮优化的独立角色与契约 |
+| `lyricsComponent` | 独立视图使用的媒体控制器、播放时钟、跳转、控件手势及原生注解状态契约。生命周期复用 `fragmentLyricsRuntime` |
 | Fragment 专用区域 | `fragmentDualPane`、`fragmentLyricsRuntime`、`fragmentKaraokeWidth`、`fragmentTabletVideoHandoff`、`fragmentChrome`、`playerRecovery` |
 | `startupPagePrewarm` / `artistComposeProfile` | 独立预热、Compose 艺人表面的成员、构造器与语义参数 |
 | `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy`、已审核的 `legacyFirstMatchExceptions` |
@@ -174,6 +175,7 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 | 功能域 | profile / 主要接缝 | 人工场景 |
 |---|---|---|
 | [共用歌词结果提交](#lyrics-result-submission) | `indexed`、`lyricResultSubmission`、原生安装与 item 更新 | [结果提交](feature-preservation.md#lyrics-result-submission) |
+| [独立歌词视图](#lyrics-component) | Fragment 内容区、最终歌词交付、媒体时钟及回退 | [接入清单](host-adaptation-checklist.md#lyrics-component-checks) |
 | [歌词来源与歌词菜单](#lyrics-sources)、[简体替换和声修复](#simplified-replacement-backgrounds)、[LLM 翻译与音译](#llm-lyrics-fallback) | 原生 TTML 观察、共享歌词效果优化门禁的单解析器修复、指针/歌曲身份、选中文档、来源缓存、精确菜单接缝及共用结果通道 | [来源](feature-preservation.md#lyrics-sources)、[LLM](feature-preservation.md#llm-lyrics-fallback) |
 | [模糊](#lyrics-blur)、[CJK](#cjk-animation)、[字体](#lyrics-typeface) | 各自契约、显示状态、绑定与资源 | [模糊](feature-preservation.md#lyrics-blur)、[CJK](feature-preservation.md#cjk-animation)、[字体](feature-preservation.md#lyrics-typeface) |
 | [歌词效果优化](#lyric-background-highlight)：[简体替换和声修复](#simplified-replacement-backgrounds)、[逐行双声部对齐](#line-lyric-agent-alignment)、[逐字音译居中](#word-pronunciation-pair-alignment)、[CJK 末词补偿与英语拆词辉光](#cjk-animation)、[跨行扫光](#lyric-wrap-sweep)与活动行高亮 | 共享设置门禁；`lyricRepairs` 保留各项诊断并按 parser 与已声明可选项汇总状态，各能力分别核对接缝、降级和失败 | [逐字音译](host-adaptation-checklist.md#word-pronunciation-pair-alignment-checks)、[辉光与末词](feature-preservation.md#cjk-animation)、[跨行](feature-preservation.md#lyric-wrap-sweep)、[活动行](feature-preservation.md#lyric-background-highlight) |
@@ -597,6 +599,28 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 显示时优先采用原生 `matchToSystemLyricsScript`；未匹配时从已有轨道选 `Latn`。仅 `zh`/`yue`/`ja`/`ko` 界面在缺少 `Latn` 时回退到首个非空轨道，并在当前曲目确有发音数据时放宽同语言短路。保持原调用线程和 `SongInfo` 原生身份约束，复用 `setPronunciation`、菜单和渲染，保留翻译选择及用户偏好。未声明或契约解析/安装失败时保留原逻辑；不生成发音或改写 TTML。
 
 [人工场景](feature-preservation.md#lyrics-typeface)
+
+<a id="lyrics-component"></a>
+
+#### 5.7.1 独立歌词视图
+
+独立视图由“歌词效果优化”在启动时启用，宿主须提供 `lyricsComponent` 精确契约。宿主能力缺失、还没有可用歌词文档或解析失败时，继续显示现有歌词。
+
+- **内容区与生命周期。** 从歌词 Fragment 的 binding 取得原生列表，在同一歌词内容区挂载组件。确认渐隐容器的尺寸由外部约束给出，组件占用原生列表的布局位置。组件准备好后，将原生列表设为 `GONE` 以退出布局和视图绑定。保留原 binding、adapter、歌词菜单、播放器控件和双栏布局。回退时恢复宿主的列表可见性；销毁 View 时取消采样和解析，结束该实例的会话。
+- **文档交付。** 从成功安装的文档取得当前曲目身份和 TTML，沿用共用歌词结果通道的最终词源、LLM 文档及用户偏移。安装函数可正常返回却跳过实际提交，需核对 Fragment 已安装的指针。原生输入观察应覆盖关闭自定义歌词的场景。在后台解析文档并用 `NativeLyricsView.prepareSong` 准备声部对齐、行和时间线。切歌清空旧文档，异步结果须同时匹配当前曲目、View 会话和文档。主线程安装已准备的文档，同曲修改词源或偏移使用 `replacePreparedSong`。
+- **播放时钟。** 向组件交付真实媒体位置（毫秒）与播放状态，跳转和循环按宿主位置突变同步。点句先安排组件的预览帧，宿主在该帧之后于主线程提交跳转，同帧只提交最后一次点句。按实际落点确认，确认命中已有预览时直接校准时钟。确认跳转时消费对应的不连续事件，后续常规样本接续已确认时钟。避免把原生歌词动画的补偿时钟交给组件。
+- **控件手势。** 组件接管时，把用户滚动交给原生控件显隐监听，遮罩重放的触摸投递到可见列表。控件隐藏时，若按下命中可跳转歌词，该列表处理整次手势。空白点击交给原生遮罩。回退时把监听接回原生列表。
+- **页面布局。** 将组件挂在原生渐隐容器中，由宿主根据尺寸、控件状态和动画裁绘。组件关闭自带的视口渐隐。在实际安装的独立右栏，首次接管使用已量好的歌词容器和播放器视口，将响应式排版和原生封面中心一起交给 `setViewport`。首次几何尚未就绪时保留原生歌词，收到布局通知再尝试接管。几何更新由布局、封面变化和播放器收展的落稳事件触发，同帧通知合并。退出双栏时恢复组件默认排版和焦点。适配新构建时核对渐隐参数来源、显隐动画和封面尺寸的更新路径。
+- **注解菜单。** 沿用原生菜单和注解可用性。核对译文和音译各自的选择状态、应用内音译设置及原生列表更新入口。将当前歌词的注解状态传给组件，覆盖初次挂载、暂停时切换及歌词替换。
+- **字体与效果。** 独立视图通过 `LyricInkTheme` 使用现有字体加载会话。字体异步就绪后重新测量当前歌词。独立视图应用模糊开关及半径偏移。原生字体、辉光、模糊及扫光 Hook 服务原生列表及回退。
+
+歌词行在呈现期间持有已生成的正文纹理，辉光按自己的动画生命周期释放。行隐藏、脱离列表或重新排版时归还纹理给有上限的复用缓存。适配时核对宿主传入的可见性和排版更新事件，尤其是有多声部和音译的长行。
+
+定位点句掉帧时，从工作树运行 `pwsh -File .\scripts\capture-lyrics-jank.ps1`，在同一首歌中间隔至少三秒点一次普通句、一次带辉光的句子，再点回同一句观察缓存复用。需要核对冷开时，在开始采集后手动打开 Apple Music、播放器和歌词页。脚本在 `build/diagnostics/lyrics-jank` 保存系统轨迹和本次探针日志，结束后还原设备日志级别。
+
+用日志的 `bootNs` 与系统轨迹对照。先看点句后约 120 毫秒的窗口帧预算和布局、绘制、同步、GPU 耗时，再沿 `Fantastic.lyrics.seek.tap` 对照预览帧、字形或辉光栅格、`AM++/lyrics/native-seek`、原生播放器事件和跳转确认。`AM++/lyrics/hide-native-list` 和 `AM++/lyrics/restore-native-list` 标出原生列表的交接。观察暂停或恢复时，用 `AM++/player/isPlaying` 对齐实际播放状态与主线程动画、重组和渲染。看双栏冷开时，对照原生展开、预热、歌词安装及双栏预绘制。系统 FrameTimeline 和完整应用跟踪区段以 Android 12 及以上为准。探针日志只记录事件和时间数据，常规使用时无需启用。
+
+[组件接口](../lyrics/README.md) · [证据清单](host-adaptation-checklist.md#lyrics-component-checks)
 
 <a id="chrome-glass"></a>
 

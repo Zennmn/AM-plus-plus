@@ -203,7 +203,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
         "开启「显示发音」功能，重启 Apple Music 后生效",
     ),
     LYRIC_EFFECTS_OPTIMIZATION("Lyric effects optimization", "歌词效果优化"),
-    LYRIC_EFFECTS_OPTIMIZATION_SUMMARY("Optimize Apple Music lyric effects", "对Applemusic歌词效果优化"),
+    LYRIC_EFFECTS_OPTIMIZATION_SUMMARY("Enhance lyric rendering. Restart Apple Music to apply.", "优化歌词显示，重启 Apple Music 后生效"),
     TITLE_CORRECTION("Song title correction", "歌曲名显示修正"),
     VALUE_RESTART_REQUIRED("%1\$s · Restart Apple Music to apply", "%1\$s · 重开 Apple Music 后生效"),
     TITLE_CORRECTION_SUMMARY("Off follows your Apple Music account · On uses the selected region", "关闭时跟随 Apple Music 账号 · 开启后选择修正地区"),

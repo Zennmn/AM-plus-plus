@@ -150,6 +150,23 @@ def verify_fragment_contracts(document, classes, failures):
     sections = {name: document.get(name) for name in (
         'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff')}
     sections['fragmentChrome.members'] = (document.get('fragmentChrome') or {}).get('members')
+    lyrics_component = document.get('lyricsComponent')
+    if lyrics_component is not None:
+        if not isinstance(lyrics_component, dict) or lyrics_component.get('contractVersion') != 4:
+            failures.append('lyricsComponent: missing versioned contract')
+        else:
+            required = {
+                'methods': {'mediaBrowser', 'mediaPosition', 'isPlaying', 'playWhenReady', 'seek', 'play',
+                            'playerEvents', 'hasPlayerEvent', 'addChromeScrollListener',
+                            'removeChromeScrollListener', 'chromeScrollState', 'chromeScrolled', 'chromeOverlayTouch'},
+                'fields': {'listenerFragment', 'playerEventFlags', 'chromeScrollListeners', 'chromeOverlayFragment',
+                           'nativeAdapter', 'translationSelected', 'pronunciationSelected'},
+            }
+            for group, roles in required.items():
+                entries = lyrics_component.get(group)
+                for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
+                    failures.append(f'lyricsComponent.{group}.{role}: missing required role')
+            sections['lyricsComponent'] = lyrics_component
     pronunciation = document.get('lyricPronunciation')
     if pronunciation is not None:
         sections['lyricPronunciation'] = pronunciation

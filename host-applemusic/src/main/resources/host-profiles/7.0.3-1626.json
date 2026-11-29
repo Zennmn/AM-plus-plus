@@ -5287,6 +5287,139 @@
       "scroll": "setScrollState/getScrollState and observed native touch methods; child h(p), p.d/p.b"
     }
   },
+  "lyricsComponent": {
+    "contractVersion": 4,
+    "methods": {
+      "mediaBrowser": {
+        "owner": "ia.a$c",
+        "name": "getMediaBrowser",
+        "parameters": [],
+        "returns": "J4.x",
+        "static": false
+      },
+      "mediaPosition": {
+        "owner": "J4.B",
+        "name": "getCurrentPosition",
+        "parameters": [],
+        "returns": "long",
+        "static": false
+      },
+      "isPlaying": {
+        "owner": "J4.B",
+        "name": "isPlaying",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
+      "playWhenReady": {
+        "owner": "J4.B",
+        "name": "getPlayWhenReady",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
+      "seek": {
+        "owner": "J4.B",
+        "name": "seekTo",
+        "parameters": ["long"],
+        "returns": "void",
+        "static": false
+      },
+      "play": {
+        "owner": "J4.B",
+        "name": "play",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "playerEvents": {
+        "owner": "com.apple.android.music.player.fragment.e$d",
+        "name": "onEvents",
+        "parameters": ["z3.F", "z3.F$b"],
+        "returns": "void",
+        "static": false
+      },
+      "hasPlayerEvent": {
+        "owner": "z3.q",
+        "name": "a",
+        "parameters": ["[I"],
+        "returns": "boolean",
+        "static": false
+      },
+      "addChromeScrollListener": {
+        "owner": "androidx.recyclerview.widget.RecyclerView",
+        "name": "j",
+        "parameters": ["androidx.recyclerview.widget.RecyclerView$s"],
+        "returns": "void",
+        "static": false
+      },
+      "removeChromeScrollListener": {
+        "owner": "androidx.recyclerview.widget.RecyclerView",
+        "name": "l0",
+        "parameters": ["androidx.recyclerview.widget.RecyclerView$s"],
+        "returns": "void",
+        "static": false
+      },
+      "chromeScrollState": {
+        "owner": "com.apple.android.music.player.fragment.a",
+        "name": "a",
+        "parameters": ["androidx.recyclerview.widget.RecyclerView", "int"],
+        "returns": "void",
+        "static": false
+      },
+      "chromeScrolled": {
+        "owner": "com.apple.android.music.player.fragment.a",
+        "name": "c",
+        "parameters": ["androidx.recyclerview.widget.RecyclerView", "int", "int"],
+        "returns": "void",
+        "static": false
+      },
+      "chromeOverlayTouch": {
+        "owner": "com.apple.android.music.player.fragment.c",
+        "name": "onTouch",
+        "parameters": ["android.view.View", "android.view.MotionEvent"],
+        "returns": "boolean",
+        "static": false
+      }
+    },
+    "fields": {
+      "listenerFragment": {
+        "owner": "com.apple.android.music.player.fragment.e$d",
+        "name": "b",
+        "type": "com.apple.android.music.player.fragment.e"
+      },
+      "playerEventFlags": {
+        "owner": "z3.F$b",
+        "name": "a",
+        "type": "z3.q"
+      },
+      "chromeScrollListeners": {
+        "owner": "androidx.recyclerview.widget.RecyclerView",
+        "name": "M0",
+        "type": "java.util.ArrayList"
+      },
+      "chromeOverlayFragment": {
+        "owner": "com.apple.android.music.player.fragment.c",
+        "name": "h",
+        "type": "com.apple.android.music.player.fragment.e"
+      },
+      "nativeAdapter": {
+        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
+        "name": "n0",
+        "type": "com.apple.android.music.player.i1"
+      },
+      "translationSelected": {
+        "owner": "com.apple.android.music.player.i1",
+        "name": "d",
+        "type": "boolean"
+      },
+      "pronunciationSelected": {
+        "owner": "com.apple.android.music.player.i1",
+        "name": "e",
+        "type": "boolean"
+      }
+    }
+  },
   "lyricWrapSweep": {
     "contractVersion": 1,
     "methods": {
