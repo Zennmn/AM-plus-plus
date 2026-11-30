@@ -530,9 +530,15 @@ internal class LyricInkView(
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val width = MeasureSpec.getSize(widthMeasureSpec)
         if (width > 0 && builtWidth != width) traced("Fantastic.lyrics.rowLayout") { build(width) }
-        // A departing lower harmony keeps drawing against its expanded geometry, without occupying a row slot.
-        val contentHeight = if (backgroundVisible && !backingOverflows) expandedContentHeight else collapsedContentHeight
-        setMeasuredDimension(width, resolveSize(contentHeight, heightMeasureSpec))
+        val reveal = if (backgroundAbove) currentBackingReveal(SystemClock.uptimeMillis()) else 1f
+        setMeasuredDimension(width, resolveSize(contentHeight(reveal), heightMeasureSpec))
+    }
+
+    private fun contentHeight(backingReveal: Float): Int = when {
+        !backgroundVisible || backingOverflows -> collapsedContentHeight
+        backgroundAbove -> collapsedContentHeight +
+            ((expandedContentHeight - collapsedContentHeight) * backingReveal).roundToInt()
+        else -> expandedContentHeight
     }
 
     fun setLinePresentation(
@@ -1230,9 +1236,13 @@ internal class LyricInkView(
         foregroundPivotX = 0f
         foregroundPivotY = 0f
         val model = line
-        val defaultEdgeDp = if (isStatic && model != null) 16f else LyricMotion.karaokeContentInsetDp
-        var leftInset = dp(typography.leftContentInsetDp ?: defaultEdgeDp).coerceAtLeast(0f)
-        var rightInset = dp(typography.rightContentInsetDp ?: defaultEdgeDp).coerceAtLeast(0f)
+        val defaultEdgePx = when {
+            model == null -> dp(32f)
+            isStatic -> dp(16f)
+            else -> timedLyricInsetPx(typography.timedMainTextPx(resources.displayMetrics))
+        }
+        var leftInset = typography.leftContentInsetDp?.let(::dp) ?: defaultEdgePx
+        var rightInset = typography.rightContentInsetDp?.let(::dp) ?: defaultEdgePx
         val availableWidth = width.toFloat().coerceAtLeast(1f)
         val requestedInsets = leftInset + rightInset
         if (requestedInsets > availableWidth - 1f) {
@@ -1253,8 +1263,9 @@ internal class LyricInkView(
         val rowMargin = dp(KARAOKE_ROW_MARGIN_DP)
         val frameLeft = x - (leftInset - rowMargin)
         val frameRight = x + available + (rightInset - rowMargin)
-        var y = if (isStatic && model != null) 0f else dp(2f)
-        val renderBackgroundAbove = backgroundAbove && hasBackground && backgroundVisible && model != null && !interlude
+        var y = if (isStatic && model != null) 0f else dp(LyricMotion.karaokeRowTopPaddingDp)
+        val hasLeadingBackground = backgroundAbove && hasBackground && !interlude
+        val renderBackgroundAbove = hasLeadingBackground && backgroundVisible && model != null
         backgroundAboveHeightPx = 0f
         backgroundContentHeightPx = 0f
 
@@ -1338,9 +1349,17 @@ internal class LyricInkView(
 
         if (renderBackgroundAbove) {
             val topBeforeBackground = y
+            val padding = sp(resolvedMainTextSize(backing = true)) * .2f
+            y += padding
             addVoice(model.background, backing = true)
-            backgroundContentHeightPx = (y - topBeforeBackground).coerceAtLeast(0f)
-            backgroundAboveHeightPx = backgroundContentHeightPx
+            y += padding
+            backingWrapperPivotY = y
+            backgroundAboveHeightPx = y - topBeforeBackground
+            backgroundContentHeightPx = backgroundAboveHeightPx
+        }
+        if (hasLeadingBackground && model != null) {
+            // The leading harmony stays in the flex column when its own height collapses.
+            y += sp(resolvedMainTextSize(backing = false)) * .3f
         }
         val foregroundTop = y
         when {
@@ -1361,7 +1380,7 @@ internal class LyricInkView(
             foregroundPivotX = if (mainRightAligned) frameRight else frameLeft
             foregroundPivotY = (foregroundTop + y) / 2f
         }
-        val bottomPadding = dp(if (isStatic && model != null) 11f else 10f)
+        val bottomPadding = dp(if (isStatic && model != null) 11f else LyricMotion.karaokeRowBottomPaddingDp)
         val mainBottom = y
         collapsedContentHeight = (mainBottom + bottomPadding - backgroundAboveHeightPx).roundToInt()
         expandedContentHeight = if (!interlude && model != null && hasBackground && backgroundVisible &&
@@ -1381,9 +1400,11 @@ internal class LyricInkView(
         for (block in blocks) {
             for (band in block.bands) {
                 for (glyph in band.glyphs) {
+                    val emphasis = glyph.emphasis ?: continue
                     if (!glyph.ink.hasHalo) continue
-                    if (block.backing) backingGlowStart = minOf(backingGlowStart, glyph.liftStart)
-                    else mainGlowStart = minOf(mainGlowStart, glyph.liftStart)
+                    val start = emphasis.timing.delayForCharacter(glyph.index)
+                    if (block.backing) backingGlowStart = minOf(backingGlowStart, start)
+                    else mainGlowStart = minOf(mainGlowStart, start)
                 }
             }
         }
@@ -1618,16 +1639,11 @@ internal class LyricInkView(
             val origin = if (cell.sharesColumn) (cell.columnLeft - main.x) / main.scaleX else bounds.left
             val bandWidth = bounds.width * main.scaleX
             band.sweep = LyricSweepBand(origin, distanceBefore, feather, main.scaleX)
-            for (glyph in band.glyphs) {
-                val emphasis = glyph.emphasis
-                if (emphasis == null && !inlineCjk) continue
-                val distance = distanceBefore + (glyph.x - origin) * main.scaleX
-                if (emphasis != null) {
-                    // Overlapping source spans are serialized by LyricSweepTrack. Delay the
-                    // glow until the shared mask reaches this glyph, then run it from frame 0.
-                    val rawStart = maxOf(glyph.liftStart, emphasis.timing.delayForCharacter(glyph.index))
-                    glyph.liftStart = maxOf(rawStart, track.firstTimeAt(distance, feather) ?: rawStart)
-                } else if (inlineCjk) {
+            if (inlineCjk) {
+                for (glyph in band.glyphs) {
+                    // Only the ordinary float follows the mask. Emphasis has its own word timing.
+                    if (glyph.emphasis != null) continue
+                    val distance = distanceBefore + (glyph.x - origin) * main.scaleX
                     glyph.liftDuration /= characterCount
                     glyph.liftStart = track.firstTimeAt(distance, feather) ?: glyph.liftStart
                 }
@@ -1748,6 +1764,11 @@ internal class LyricInkView(
         val expandingBacking = backgroundVisible && (!backingTargetVisible || backgroundSlide.moving())
         val backingAlpha = currentBackingAlpha(now)
         val reveal = currentBackingReveal(now)
+        // Match the leading harmony's visual reveal to the space it takes in the list.
+        if (backgroundAbove && backgroundVisible && contentHeight(reveal) != measuredHeight) {
+            onContentLayoutChanged()
+            requestLayout()
+        }
         val backingWrapperScale = .8f + .2f * reveal
         val backingScale = backingLineScale.current(now)
         val backingSlide = backgroundSlide.current(now)
@@ -1892,11 +1913,12 @@ internal class LyricInkView(
             val glyph = band.glyphs[glyphIndex]
             val emphasis = glyph.emphasis
             val animationEnabled = glyph.animated && animated
-            val emphasisFrame = if (emphasis != null && animationEnabled && ordinaryTime > glyph.liftStart) {
-                val elapsed = emphasisTime - glyph.liftStart
-                if (retirement != null && elapsed < emphasis.timing.floatDurationMs) hasRetiringMotion = true
-                val timeline = emphasis.timing.delayForCharacter(glyph.index) + elapsed
-                AmllWordMotion.emphasis(timeline, emphasis.timing, glyph.index, emphasis.count, block.backing)
+            val emphasisStart = emphasis?.timing?.delayForCharacter(glyph.index) ?: Double.POSITIVE_INFINITY
+            val emphasisFrame = if (emphasis != null && animationEnabled && ordinaryTime > emphasisStart) {
+                if (retirement != null && emphasisTime - emphasisStart < emphasis.timing.floatDurationMs) {
+                    hasRetiringMotion = true
+                }
+                AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count, block.backing)
             } else null
             val lift = if (emphasis == null && animationEnabled) {
                 // Only the animation named float-word is reversed by the AMLL line on disable.

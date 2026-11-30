@@ -4,7 +4,6 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.util.TypedValue
 import android.view.View
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -32,12 +31,7 @@ internal class LyricInterludeView(context: Context) : View(context) {
     private var pivotX = 0f
     private var typography = LyricTypography()
 
-    private val lyricFontPx: Float
-        get() = TypedValue.applyDimension(
-            TypedValue.COMPLEX_UNIT_SP,
-            (typography.mainTextSizeSp ?: LyricMotion.karaokeMainSp).coerceAtLeast(1f),
-            resources.displayMetrics,
-        )
+    private val lyricFontPx: Float get() = typography.timedMainTextPx(resources.displayMetrics)
 
     /** Applies host-measured typography without restarting the interlude animation. */
     fun setTypography(value: LyricTypography) {
@@ -155,12 +149,8 @@ internal class LyricInterludeView(context: Context) : View(context) {
     }
 
     private fun updateGeometry() {
-        val insetDp = if (rightAligned) {
-            typography.rightContentInsetDp ?: LyricMotion.karaokeContentInsetDp
-        } else {
-            typography.leftContentInsetDp ?: LyricMotion.karaokeContentInsetDp
-        }
-        val insetPx = insetDp.coerceAtLeast(0f) * resources.displayMetrics.density
+        val insetDp = if (rightAligned) typography.rightContentInsetDp else typography.leftContentInsetDp
+        val insetPx = insetDp?.let { it * resources.displayMetrics.density } ?: timedLyricInsetPx(lyricFontPx)
         val geometry = interludeDotsGeometry(
             widthPx = width.toFloat(),
             viewportHeightPx = viewportHeightPx,

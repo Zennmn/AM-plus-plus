@@ -16,6 +16,7 @@ import org.robolectric.annotation.Config
 import java.time.Duration
 import kotlin.math.ceil
 import kotlin.math.exp
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 @RunWith(RobolectricTestRunner::class)
@@ -91,6 +92,28 @@ class NativeLyricsViewTest {
     }
 
     @Test
+    fun creditsBlurDuringLyricsAndClearAtTheEnd() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(view)
+            view.setSong(song("").copy(credits = listOf("Writer")), 1_500L)
+            view.layoutForTest()
+            fun creditsRenderEffect(): Any? {
+                val credits = checkNotNull(view.findViewHolderForAdapterPosition(1)).itemView
+                return credits.javaClass.getDeclaredField("rowRenderEffect")
+                    .apply { isAccessible = true }.get(credits)
+            }
+
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+            assertTrue(creditsRenderEffect() != null)
+
+            view.syncPlayback(2_200L, playing = false)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+            assertEquals(null, creditsRenderEffect())
+        }
+    }
+
+    @Test
     fun portraitAnchorsInterludeDotsRatherThanTheNextLyric() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
@@ -101,12 +124,13 @@ class NativeLyricsViewTest {
             val dots = checkNotNull(view.findViewHolderForAdapterPosition(0)).itemView
             assertTrue(dots is LyricInterludeView)
             assertEquals(view.height * .1f, dots.top.toFloat(), 1f)
-            assertEquals(dots.bottom, checkNotNull(view.findViewHolderForAdapterPosition(1)).itemView.top)
+            assertEquals(view.interludeMargin(LyricMotion.karaokeRowTopPaddingDp),
+                checkNotNull(view.findViewHolderForAdapterPosition(1)).itemView.top - dots.bottom)
         }
     }
 
     @Test
-    fun interludeReplacesTheRegularSpacingBetweenLyrics() {
+    fun interludeBalancesAdjacentSpacingAndKeepsFocusUntilTheAuthoredBoundary() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
             host.get().setContentView(view)
@@ -124,14 +148,25 @@ class NativeLyricsViewTest {
             view.layoutForTest()
             val dots = item(1)
             assertTrue(dots is LyricInterludeView)
-            assertEquals(item(0).bottom, dots.top)
-            assertEquals(dots.bottom, item(2).top)
+            assertEquals(view.interludeMargin(LyricMotion.karaokeRowBottomPaddingDp), dots.top - item(0).bottom)
+            assertEquals(view.interludeMargin(LyricMotion.karaokeRowTopPaddingDp), item(2).top - dots.bottom)
 
-            view.syncPlayback(1_000L, playing = false, discontinuity = true)
+            view.syncPlayback(11_800L, playing = false)
+            view.layoutForTest()
+            assertEquals(1, view.focusedAdapterPositionForTest())
+            assertTrue(item(1) is LyricInterludeView)
+
+            view.syncPlayback(12_000L, playing = false)
             view.layoutForTest()
             assertTrue(item(1) is LyricInkView)
             assertEquals(lineSpacing, item(1).top - item(0).bottom)
         }
+    }
+
+    private fun NativeLyricsView.interludeMargin(bodyPaddingDp: Float): Int {
+        val metrics = resources.displayMetrics
+        val padding = (LyricTypography().timedMainTextPx(metrics) * .4f).roundToInt()
+        return padding - (bodyPaddingDp * metrics.density).roundToInt()
     }
 
     @Test
@@ -156,7 +191,7 @@ class NativeLyricsViewTest {
             assertTrue(dots is LyricInterludeView)
             assertEquals(0f, dots.translationY, 0.001f)
             assertEquals(2f * maxOf(view.height, view.rootView.height), next.top + next.translationY, 0.5f)
-            assertEquals(dots.bottom, next.top)
+            assertEquals(view.interludeMargin(LyricMotion.karaokeRowTopPaddingDp), next.top - dots.bottom)
 
             view.syncPlayback(10_000L, playing = false)
             view.layoutForTest()

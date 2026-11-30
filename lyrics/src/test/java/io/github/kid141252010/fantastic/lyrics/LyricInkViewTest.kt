@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.SystemClock
+import android.util.TypedValue
 import android.view.View.MeasureSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -171,6 +172,39 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun leadingHarmonyChangesRowHeightDuringItsSlide() {
+        val view = row(line.copy(background = LyricVoice("harmony")), backgroundAbove = true)
+        fun remeasure(): Int {
+            view.measure(MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            return view.measuredHeight
+        }
+
+        val collapsed = view.measuredHeight
+        val fontPx = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP, LyricMotion.karaokeMainSp, view.resources.displayMetrics)
+        assertEquals(.3f * fontPx, (collapsed - row().measuredHeight).toFloat(), 1f)
+        view.setLinePresentation(emphasized = true, snap = false, SystemClock.uptimeMillis())
+        remeasure()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        view.frame(1_100L)
+        assertTrue(view.isLayoutRequested)
+        val opening = remeasure()
+
+        view.setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
+        val expanded = remeasure()
+        assertTrue(opening > collapsed && opening < expanded)
+
+        view.setLinePresentation(emphasized = false, snap = false, SystemClock.uptimeMillis())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+        view.frame(1_200L)
+        assertTrue(view.isLayoutRequested)
+        val closing = remeasure()
+        assertTrue(closing > collapsed && closing < expanded)
+    }
+
+    @Test
     fun harmonySlideFollowsItsExistingVelocityUntilTheQueuedStagger() {
         val row = row(line.copy(background = LyricVoice("harmony")))
         fun reveal(at: Long): Float = row.javaClass
@@ -188,13 +222,14 @@ class LyricInkViewTest {
         assertTrue(reveal(500L) < atHandoff)
     }
 
-    private fun row(model: LyricLine = line) = LyricInkView(RuntimeEnvironment.getApplication()).apply {
-        bind(model, timing = "Word", credits = "", attribution = "", interlude = false,
-            translation = false, pronunciation = false, fontWeight = 0)
-        measure(MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
-        layout(0, 0, measuredWidth, measuredHeight)
-    }
+    private fun row(model: LyricLine = line, backgroundAbove: Boolean = false) =
+        LyricInkView(RuntimeEnvironment.getApplication()).apply {
+            bind(model, timing = "Word", credits = "", attribution = "", interlude = false,
+                translation = false, pronunciation = false, fontWeight = 0, backgroundAbove = backgroundAbove)
+            measure(MeasureSpec.makeMeasureSpec(400, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
+            layout(0, 0, measuredWidth, measuredHeight)
+        }
 
     private fun LyricInkView.frame(time: Long): Bitmap {
         position = time

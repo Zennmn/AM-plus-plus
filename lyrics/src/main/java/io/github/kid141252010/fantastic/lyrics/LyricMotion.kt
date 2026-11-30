@@ -4,7 +4,8 @@ package io.github.kid141252010.fantastic.lyrics
 internal object LyricMotion {
     const val legacyMainSp = 20f // Lyrics_body / Title3Emphasized
     const val karaokeMainSp = 34f // lyrics_line_text_size
-    const val karaokeContentInsetDp = 32f
+    const val karaokeRowTopPaddingDp = 2f
+    const val karaokeRowBottomPaddingDp = 10f
     const val backgroundSp = 22f // lyrics_line_secondary_text_size
     const val karaokePronunciationSp = 20f // lyrics_word_pronunciation / Title3Emphasized
     const val backgroundPronunciationSp = 14f // lyrics_word_pronunciation_bg / SubheadBoldShort

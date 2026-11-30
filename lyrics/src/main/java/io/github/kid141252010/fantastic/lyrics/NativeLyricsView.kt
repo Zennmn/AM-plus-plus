@@ -14,7 +14,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
 import android.util.LongSparseArray
-import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -672,13 +671,9 @@ open class NativeLyricsView @JvmOverloads constructor(
         })
         if (old != null) ink.notifyItemRemoved(old.nextLineIndex)
         if (gap != null) ink.notifyItemInserted(gap.nextLineIndex)
-        if (old?.nextLineIndex != gap?.nextLineIndex) {
-            if (old != null && old.nextLineIndex > 0) {
-                ink.notifyItemChanged(adapterPosition(old.nextLineIndex - 1), InterludeSpacingChange)
-            }
-            if (gap != null && gap.nextLineIndex > 0) {
-                ink.notifyItemChanged(adapterPosition(gap.nextLineIndex - 1), InterludeSpacingChange)
-            }
+        for (nextLine in listOfNotNull(old?.nextLineIndex, gap?.nextLineIndex)) {
+            if (nextLine > 0) ink.notifyItemChanged(adapterPosition(nextLine - 1), InterludeSpacingChange)
+            ink.notifyItemChanged(adapterPosition(nextLine), InterludeSpacingChange)
         }
         if (anchor != null) layout.scrollToPositionWithOffset(adapterPosition(anchor.line), anchor.top - paddingTop)
     }
@@ -842,23 +837,25 @@ open class NativeLyricsView @JvmOverloads constructor(
         frameWork?.let { it.focusUpdates++ }
         if (engine.lines.isEmpty()) return
         val gap = showingGap
-        val inGap = next.isFocusOnInterlude && gap != null
+        // Keep one layout handoff at the authored end, even when the next line pre-enters.
+        val inGap = gap != null
         val line = (next.activeInterlude?.nextLineIndex
             ?.takeIf { next.isFocusOnInterlude && !inGap } ?: next.scrollToIndex)
             .coerceIn(0, engine.lines.lastIndex)
-        val target = if (inGap) gap!!.nextLineIndex else adapterPosition(line)
+        val target = gap?.nextLineIndex ?: adapterPosition(line)
         val id = rows.getOrNull(target)?.id ?: return
         val focusChanged = id != installedFocus
         val interval = if (line > 0) engine.lines[line].entryAt - engine.lines[line - 1].entryAt else null
         val spring = LyricSpring.scroll(
-            resetFocus || next.isTimeJumped || inGap || (gapChanged && !focusChanged),
+            resetFocus || next.isTimeJumped || next.activeInterlude != null,
             interval,
             next.isEndOfSong,
         )
         // Refresh the AMLL parameters even when the active row does not need to scroll.
         scrollParameters = spring
         if (browsing && !resetFocus) {
-            val entered = next.enteredLineIndices.isNotEmpty() || previous?.isFocusOnInterlude == true && !inGap
+            val entered = !inGap && (next.enteredLineIndices.isNotEmpty() ||
+                previous?.activeInterlude != null && next.activeInterlude == null)
             if (!entered || touched || scrollState != SCROLL_STATE_IDLE || now - idleSince < 500L || !visible(target)) return
             browsing = false
         }
@@ -893,7 +890,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                     captureLayout(now, delta ?: 0f, interludeSlotPixels())
                 } else captureLayout(now, delta)
             }
-            move = Move(spring, !seeking && !inGap && !sameFocus, fallback,
+            move = Move(spring, !seeking && !sameFocus, fallback,
                 restartFromBelow = move?.restartFromBelow == true,
                 seeking = seeking && !useIntro, layoutSpace = layoutSpace)
         } else finishMoves()
@@ -906,8 +903,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun interludeSlotPixels(): Float {
         val metrics = resources.displayMetrics
-        val lyricSize = (typography.mainTextSizeSp ?: LyricMotion.karaokeMainSp).coerceAtLeast(1f)
-        val fontPx = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, lyricSize, metrics)
+        val fontPx = typography.timedMainTextPx(metrics)
         val viewportHeight = rootView.height.takeIf { it > 0 } ?: metrics.heightPixels
         return interludeSlotHeight(fontPx, viewportHeight.toFloat())
     }
@@ -1077,6 +1073,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         var delay = 0.0
         var baseDelay = 50.0
         val focus = focusAdapterPosition()
+        val staggerFocus = if (rows.getOrNull(focus)?.gap != null) focus - 1 else focus
         val layoutShifts = ArrayList<Float>(childCount)
         for (i in 0 until childCount) {
             val child = getChildAt(i)
@@ -1122,9 +1119,9 @@ open class NativeLyricsView @JvmOverloads constructor(
             if (holder.spring == null) child.translationY = 0f
             else anyMoving = true
             holder.layoutTop = child.top
-            if (child.bottom >= 0) {
+            if (child !is LyricInterludeView && child.bottom >= 0) {
                 delay += baseDelay
-                if (getChildAdapterPosition(child) >= focus) baseDelay /= 1.05
+                if (getChildAdapterPosition(child) >= staggerFocus) baseDelay /= 1.05
             }
         }
         captured.clear()
@@ -1407,7 +1404,8 @@ open class NativeLyricsView @JvmOverloads constructor(
             // Match AMLL's layout instructions. A spring crossing a viewport edge
             // does not change where the row is going or restart its blur transition.
             val inViewport = isInViewport(view, ignoreTranslation = true, bottom = visibleBottom)
-            updateBlur(holder, row, current, foregroundActive || inActiveRange, inViewport, now)
+            val creditsAtEnd = line == null && current?.isEndOfSong == true
+            updateBlur(holder, row, current, foregroundActive || inActiveRange || creditsAtEnd, inViewport, now)
         }
     }
 
@@ -1421,7 +1419,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         snap: Boolean = false,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
-        val line = row.line ?: return
+        // AMLL measures the footer's distance from the focus as the row after the last lyric.
+        val line = row.line ?: displayLines.size
         val latest = current?.latestHighlightedIndex ?: current?.scrollToIndex ?: line
         val density = resources.displayMetrics.density
         val target = when {
@@ -1543,10 +1542,10 @@ open class NativeLyricsView @JvmOverloads constructor(
         override fun onBindViewHolder(holder: InkHolder, position: Int, payloads: MutableList<Any>) {
             when {
                 payloads.isEmpty() -> onBindViewHolder(holder, position)
-                payloads.all { it === InterludeSpacingChange || it === TypographyChange } -> {
+                payloads.all { it === TypographyChange || it === InterludeSpacingChange } -> {
                     applyRowTypography(holder.itemView, position)
                 }
-                payloads.all { it === FontWeightChange || it === InterludeSpacingChange || it === TypographyChange } -> {
+                payloads.all { it === FontWeightChange || it === TypographyChange || it === InterludeSpacingChange } -> {
                     bind(holder, position, keepMotion = true)
                 }
                 else -> onBindViewHolder(holder, position)
@@ -1581,10 +1580,20 @@ open class NativeLyricsView @JvmOverloads constructor(
 
         private fun updateSpacing(view: View, position: Int, timing: String) {
             val params = view.layoutParams as LayoutParams
-            val topMargin = if (timing == "None" && position == 0) dp(30f) else 0
-            // The interlude slot includes the space on both sides of the dots.
+            val afterInterlude = rows.getOrNull(position - 1)?.gap != null
+            val beforeInterlude = rows.getOrNull(position + 1)?.gap != null
+            // The Android row already draws some of the reference .4em on each side.
+            val gapPadding = if (beforeInterlude || afterInterlude) {
+                (typography.timedMainTextPx(resources.displayMetrics) * .4f).roundToInt()
+            } else 0
+            val topMargin = when {
+                afterInterlude -> gapPadding - dp(LyricMotion.karaokeRowTopPaddingDp)
+                timing == "None" && position == 0 -> dp(30f)
+                else -> 0
+            }
             val bottomMargin = when {
-                position == itemCount - 1 || rows[position + 1].gap != null -> 0
+                position == itemCount - 1 -> 0
+                beforeInterlude -> gapPadding - dp(LyricMotion.karaokeRowBottomPaddingDp)
                 else -> dp(typography.lineSpacingDp ?: if (timing == "None") 40f else 20f)
             }
             if (params.topMargin != topMargin || params.bottomMargin != bottomMargin) {
