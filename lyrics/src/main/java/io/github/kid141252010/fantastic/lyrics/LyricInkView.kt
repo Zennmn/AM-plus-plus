@@ -274,6 +274,7 @@ internal class LyricInkView(
     private val glowPaint = Paint(texturePaint)
     private val mask = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val glyphPath = Path()
+    private val glyphLineClip = Path()
     private val glyphBounds = RectF()
     private val blocks = ArrayList<Block>(6)
     private var keepGlyphTextures = false
@@ -1236,11 +1237,7 @@ internal class LyricInkView(
         foregroundPivotX = 0f
         foregroundPivotY = 0f
         val model = line
-        val defaultEdgePx = when {
-            model == null -> dp(32f)
-            isStatic -> dp(16f)
-            else -> timedLyricInsetPx(typography.timedMainTextPx(resources.displayMetrics))
-        }
+        val defaultEdgePx = dp(if (isStatic && model != null) 16f else LyricMotion.karaokeContentInsetDp)
         var leftInset = typography.leftContentInsetDp?.let(::dp) ?: defaultEdgePx
         var rightInset = typography.rightContentInsetDp?.let(::dp) ?: defaultEdgePx
         val availableWidth = width.toFloat().coerceAtLeast(1f)
@@ -1467,6 +1464,14 @@ internal class LyricInkView(
                     if (boundary > at) minOf(boundary, runEnd) else runEnd
                 }
                 layout.getSelectionPath(at, end, glyphPath)
+                if (row + 1 < layout.lineCount && end == layout.getLineStart(row + 1)) {
+                    // A soft-wrap selection also covers the blank edges of both lines.
+                    glyphLineClip.rewind()
+                    glyphLineClip.addRect(
+                        layout.getLineLeft(row), band.top, layout.getLineRight(row), band.bottom, Path.Direction.CW,
+                    )
+                    glyphPath.op(glyphLineClip, Path.Op.INTERSECT)
+                }
                 glyphPath.computeBounds(glyphBounds, true)
                 val animated = token.isTimed && floating
                 val shadowRadius = (emphasis?.timing?.blur ?: 0f) * .3f * block.paint.textSize

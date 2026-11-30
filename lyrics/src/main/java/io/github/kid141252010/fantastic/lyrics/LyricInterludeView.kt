@@ -150,7 +150,7 @@ internal class LyricInterludeView(context: Context) : View(context) {
 
     private fun updateGeometry() {
         val insetDp = if (rightAligned) typography.rightContentInsetDp else typography.leftContentInsetDp
-        val insetPx = insetDp?.let { it * resources.displayMetrics.density } ?: timedLyricInsetPx(lyricFontPx)
+        val insetPx = (insetDp ?: LyricMotion.karaokeContentInsetDp) * resources.displayMetrics.density
         val geometry = interludeDotsGeometry(
             widthPx = width.toFloat(),
             viewportHeightPx = viewportHeightPx,
