@@ -2,7 +2,7 @@
 
 Gradle 模块 `:lyrics` 提供原生 `NativeLyricsView`、Apple Music TTML 解析器和 `LyricSong` 数据模型。组件接收歌词和播放器时钟，负责逐字扫光、焦点、滚动、对唱、和声、间奏及译文和音译。宿主负责提供数据、挂载 View 和执行播放跳转。
 
-本目录从 Fantastic-Android 的 `lyrics/` 模块按 2026-11-29 工作区源码引入。AM++ 版使用 AGP 9 内置 Kotlin，以普通 Kotlin 数据类提供歌词模型，并保留距离模糊、触摸命中和字体刷新等宿主扩展。许可证见 [LICENSE](LICENSE)。
+本目录从 Fantastic-Android 的 `lyrics/` 模块按 2026-11-29 工作区源码引入。AM++ 版使用 AGP 9 内置 Kotlin，以普通 Kotlin 数据类提供歌词模型，并保留距离模糊、触摸命中和字体刷新等宿主扩展。Fantastic-Android 原有的 Apache 2.0 许可见 [LICENSE](LICENSE)。AMLL Core 和 `bezier-easing` 的移植来源及许可见[第三方声明](../THIRD_PARTY_NOTICES.md#fantastic-android-lyrics-renderer)。
 
 ## 添加依赖
 

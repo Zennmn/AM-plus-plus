@@ -57,6 +57,7 @@ public data class LyricToken(
     public val isTimed: Boolean get() = begin != 0L || end != 0L
 }
 
+/** A Ruby annotation fragment with optional timing in audio-timeline milliseconds. */
 public data class LyricRuby(
     val text: String,
     val begin: Long? = null,

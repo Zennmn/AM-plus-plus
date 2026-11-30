@@ -63,6 +63,49 @@ AMLL license is GNU Affero General Public License, version 3; its full text is
 packaged as `assets/licenses/AMLL.txt`. Native Apple Music artwork, transport
 glyphs, and state bindings remain supplied by the host application.
 
+## Fantastic-Android lyrics renderer
+
+AM++ imports the `:lyrics` module from the 2026-11-29 working-tree snapshot of
+[Fantastic-Android](https://github.com/kid141252010/Fantastic-Android). The
+original Fantastic-Android Apache 2.0 license is retained in
+[lyrics/LICENSE](lyrics/LICENSE).
+
+The renderer adapts [Apple Music-like Lyrics (AMLL) Core](https://github.com/amll-dev/applemusic-like-lyrics)
+from the 0.6.0 snapshot bundled in [MusicPlus](https://github.com/Zennmn/MuiscPlus/tree/main/vendor/amll).
+The Kotlin/Android port includes word lift and emphasis, interlude dots, spring
+scrolling, lyric entry and highlighting, and line-breaking rules. AMLL Core is
+licensed under AGPL-3.0-only. The full license is available in
+[host-applemusic/src/main/assets/licenses/AMLL.txt](host-applemusic/src/main/assets/licenses/AMLL.txt).
+
+`AmllWordMotion.kt` adapts the cubic Bézier inverse solver from
+[bezier-easing 3.2.0](https://github.com/gre/bezier-easing/tree/6b423c61f5d7c4464061afc724cd951b7c22cae2)
+under the MIT License.
+
+```text
+Copyright (c) 2014 Gaëtan Renaudeau
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ## AMLyricBlur
 
 This project includes code adapted from `a23bc/amlyricblur`, commit
