@@ -193,6 +193,11 @@ def verify_fragment_contracts(document, classes, failures):
                 entries = direct_entry.get(group)
                 for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
                     failures.append(f'lyricsDirectEntry.{group}.{role}: missing required role')
+            if 'songLyricsClickActionId' in direct_entry:
+                action = direct_entry.get('fields', {}).get('songLyricsClickAction', {})
+                if (type(direct_entry['songLyricsClickActionId']) is not int or
+                        action.get('type') != 'int' or action.get('owner') != click_class):
+                    failures.append('lyricsDirectEntry.songLyricsClickAction: missing exact action field')
             sections['lyricsDirectEntry'] = direct_entry
     component_presentation = document.get('lyricsComponentPresentation')
     if component_presentation is not None:
@@ -487,10 +492,14 @@ def verify_artist_compose_contract(document, classes, failures):
     return checks
 
 
+def uses_legacy_lyrics(document):
+    return document.get('family') == 'legacy-activity' or 'beta' in document['versionName'].lower()
+
+
 def verify_lyric_blur_contract(document, classes, failures):
     """Independent blur inventory for both host families; run only when the verifier is requested."""
     data = document.get('lyricBlur')
-    if data is None and not document.get('productionEnabled'):
+    if not uses_legacy_lyrics(document) or not document.get('productionEnabled'):
         return 0
     if not isinstance(data, dict) or data.get('contractVersion') != 1:
         failures.append('lyricBlur: missing versioned production contract')
@@ -547,7 +556,7 @@ def verify_lyric_result_submission(document, classes, failures):
         failures.append('lyricResultSubmission: invalid versioned contract')
         return 0
     script = data.get('methods', {}).get('pointerScript', {})
-    if script.get('returns') != 'boolean':
+    if uses_legacy_lyrics(document) and script.get('returns') != 'boolean':
         failures.append('lyricResultSubmission.pointerScript: setScript returns boolean')
     primitive = {'void': 'V', 'int': 'I', 'long': 'J', 'boolean': 'Z'}
     def descriptor(name):
@@ -559,6 +568,8 @@ def verify_lyric_result_submission(document, classes, failures):
                     'pointerGet', 'pointerAdamId', 'pointerScript', 'clear'},
         'fields': {'fragmentViewModel', 'lyricsResult'},
     }
+    if not uses_legacy_lyrics(document):
+        required['methods'] -= {'systemLyricsLanguage', 'pointerScript'}
     for group in ('methods', 'fields'):
         entries = data.get(group)
         if not isinstance(entries, dict) or not entries:

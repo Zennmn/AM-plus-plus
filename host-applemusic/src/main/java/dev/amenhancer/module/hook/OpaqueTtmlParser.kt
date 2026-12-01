@@ -11,6 +11,7 @@ import java.util.Locale
 /** Only this adapter can turn an opaque lyric payload into an Apple Music pointer. */
 internal class OpaqueTtmlParser(
     private val native: TtmlNativeParser,
+    private val allowNativeSubmission: Boolean = true,
     private val executor: java.util.concurrent.Executor,
     private val onSubmissionReady: (Long) -> Unit,
     private val logger: (String) -> Unit,
@@ -127,7 +128,10 @@ internal class OpaqueTtmlParser(
             ?: (wrap(handleRawPointer(payload)) as? Handle)
             ?: return false
         if (handle.logicalAdamId?.let { it != id } == true) return false
-        if (handle.pointer != null && !native.bindAdamId(handle.pointer, id)) return false
+        if (handle.pointer != null) {
+            if (!allowNativeSubmission) return adamIdOf(handle) == id
+            if (!native.bindAdamId(handle.pointer, id)) return false
+        }
         handle.logicalAdamId = id
         if (handle.pointer != null) handle.boundNativeId = id
         return true
@@ -143,7 +147,7 @@ internal class OpaqueTtmlParser(
         logicalAdamId: Long,
         nativeAdamId: Long,
     ): Any? {
-        if (logicalAdamId <= 0L || nativeAdamId <= 0L) return null
+        if (!allowNativeSubmission || logicalAdamId <= 0L || nativeAdamId <= 0L) return null
         val handle = handleFor(payload) ?: return null
         if (handle.logicalAdamId == null) {
             val pointer = handle.pointer ?: return null

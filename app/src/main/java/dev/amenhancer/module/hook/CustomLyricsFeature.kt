@@ -15,7 +15,15 @@ internal class CustomLyricsFeature : FeatureHook {
     }
 }
 
-/** Native lyric repairs and split-word glow share lyric effects optimization. */
+/** Installs the replacement view and its document feed where the host supports them. */
+internal class LyricsComponentFeature : FeatureHook {
+    override val key: String = ModuleConstants.FEATURE_LYRICS_COMPONENT
+
+    override fun install(context: HookContext): FeatureInstallResult =
+        context.target.lyricsComponent.install().toFeatureInstallResult()
+}
+
+/** Native parser repairs for the legacy and Beta lyrics paths. */
 internal class LyricsParserFeature : FeatureHook {
     override val key: String = ModuleConstants.FEATURE_LYRICS_PARSER
 

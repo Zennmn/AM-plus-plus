@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.model.LyricsTypographyOverrides
 import io.github.kid141252010.fantastic.lyrics.DefaultLyricInkTheme
 import io.github.kid141252010.fantastic.lyrics.LyricInkTheme
 import io.github.kid141252010.fantastic.lyrics.LyricTypography
@@ -94,7 +95,7 @@ internal class AppleMusicLyricsComponentTarget(
             check(playbackNames.getInt("contractVersion") == 4)
             lifecycle = FragmentLyricsRuntimeContract(
                 profile,
-                FragmentProfileMembers(loader, lifecycleNames, "fragmentLyricsRuntime", FragmentDualPaneInventory.lyrics),
+                FragmentProfileMembers(loader, lifecycleNames, "fragmentLyricsRuntime", FragmentDualPaneInventory.lyrics(profile.usesLegacyLyrics)),
             )
             playback = PlaybackContract(
                 FragmentProfileMembers(
@@ -368,6 +369,7 @@ internal class AppleMusicLyricsComponentTarget(
         private var viewportObservation: AutoCloseable? = null
         private var typographyMetrics: TabletTypographyMetrics? = null
         private var appliedViewport = HANDSET_VIEWPORT
+        private var typographyOverrides = LyricsTypographyOverrides()
         private var waitingForViewport: ViewTreeObserver? = null
         private val viewportLayout = ViewTreeObserver.OnGlobalLayoutListener { scheduleViewportRefresh() }
         private val refreshViewport = Runnable {
@@ -851,8 +853,10 @@ internal class AppleMusicLyricsComponentTarget(
         private fun applyConfiguration() {
             val settings = TargetConfigClient.currentSettings()
             syncNativeAnnotations()
-            component.setLightweightMode(settings.lyricEffectsOptimizationEnabled && settings.lyricsLightweightMode)
+            component.setLightweightMode(settings.lyricsLightweightMode)
             component.setDistanceBlur(settings.futureBlurEnabled, settings.lyricBlurRadiusOffsetPx)
+            typographyOverrides = settings.lyricsTypography
+            component.setFontWeight(typographyOverrides.fontWeight)
         }
 
         private fun syncNativeAnnotations() {
@@ -934,8 +938,20 @@ internal class AppleMusicLyricsComponentTarget(
         }
 
         private fun applyViewport(next: LyricViewport) {
-            if (appliedViewport == next) return
-            component.setViewport(next.focusCenter, next.typography)
+            val base = next.typography
+            val overrides = typographyOverrides
+            component.setViewport(next.focusCenter, base.copy(
+                mainTextSizeSp = overrides.mainSizeSp.takeIf { it > 0 }?.toFloat() ?: base.mainTextSizeSp,
+                backgroundTextSizeSp = overrides.backgroundSizeSp.takeIf { it > 0 }?.toFloat() ?: base.backgroundTextSizeSp,
+                translationTextSizeSp = overrides.translationSizeSp.takeIf { it > 0 }?.toFloat() ?: base.translationTextSizeSp,
+                pronunciationTextSizeSp = overrides.pronunciationSizeSp.takeIf { it > 0 }?.toFloat() ?: base.pronunciationTextSizeSp,
+                backgroundTranslationTextSizeSp = overrides.backgroundTranslationSizeSp.takeIf { it > 0 }?.toFloat()
+                    ?: base.backgroundTranslationTextSizeSp,
+                backgroundPronunciationTextSizeSp = overrides.backgroundPronunciationSizeSp.takeIf { it > 0 }?.toFloat()
+                    ?: base.backgroundPronunciationTextSizeSp,
+                lineSpacingDp = overrides.lineSpacingDp.takeIf { it >= 0 }?.toFloat() ?: base.lineSpacingDp,
+                inheritBackgroundAnnotationSizes = false,
+            ))
             appliedViewport = next
         }
 

@@ -152,7 +152,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         val nativeObserver = target.substringAfter("fun installLyricsData()")
             .substringAfter(observerStart).substringBefore("val parserResult = installParserRepair()")
         val customInstaller = target.substringAfter("private fun installOnce(): TargetCapabilityInstall {")
-        val observerEnd = "registration.onClose { parserObserver = null }"
+        val observerEnd = "registration.onClose { parserObserver = previousObserver }"
         assertTrue(nativeObserver.contains("timingObservations.record("))
         assertTrue(customInstaller.contains(observerStart))
         assertTrue(customInstaller.contains(observerEnd))

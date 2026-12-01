@@ -56,6 +56,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.ref.WeakReference
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -524,12 +525,17 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     val lyricsCount = remember(revision) { runCatching { controller.lyricsEntries().size }.getOrDefault(0) }
     val font = remember(revision) { runCatching { controller.currentSettings().fontManifest }.getOrDefault(settings.fontManifest) }
     val fontName = if (font.enabled) font.displayName else localizedText(ModuleText.ORIGINAL_FONT)
+    val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
+    val hasLyricsComponent = nativeBridge.supportsLyricsComponent(activity)
     val effectCount = listOf(
         settings.futureBlurEnabled,
-        settings.lyricsLightweightMode && canShowLightweightLyricsMode(activity, settings),
-        settings.cjkKaraokeAnimationEnabled && !settings.lyricEffectsOptimizationEnabled,
-        settings.lyricEffectsOptimizationEnabled,
+        hasLyricsComponent && settings.lyricsLightweightMode,
+        usesLegacyLyrics && settings.cjkKaraokeAnimationEnabled,
+        usesLegacyLyrics && settings.lyricEffectsOptimizationEnabled,
     ).count { it }
+    val lyricsEffectsSummary = if (usesLegacyLyrics || hasLyricsComponent) {
+        localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontName)
+    } else localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE)
     val dpi = if (settings.appleMusicDpiOverrideDpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
         localizedText(ModuleText.SUMMARY_DPI_SYSTEM)
     } else settings.appleMusicDpiOverrideDpi.toString()
@@ -544,7 +550,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
         ) { onOpen(EmbeddedSettingsPage.CUSTOM_LYRICS) }
         EmbeddedSettingLink(
             localizedText(ModuleText.CATEGORY_LYRICS_EFFECTS),
-            localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontName),
+            lyricsEffectsSummary,
             EmbeddedSvgIcon.LyricEffects,
         ) { onOpen(EmbeddedSettingsPage.LYRICS_EFFECTS) }
         EmbeddedSettingLink(
@@ -586,18 +592,25 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
 ) {
     when (page) {
         EmbeddedSettingsPage.LYRICS_EFFECTS -> {
+            val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
+            if (!usesLegacyLyrics && !nativeBridge.supportsLyricsComponent(activity)) {
+                EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE))
+                return
+            }
             EmbeddedSettingsGroup {
-                Setting(ModuleText.BIDIRECTIONAL_LYRIC_BLUR, ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
+                val blurSummary = if (usesLegacyLyrics) ModuleText.NATIVE_LYRIC_BLUR_SUMMARY else ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY
+                Setting(ModuleText.BIDIRECTIONAL_LYRIC_BLUR, blurSummary,
                     settings.futureBlurEnabled, EmbeddedSvgIcon.LyricsBlur) { value -> onEdit { it.copy(futureBlurEnabled = value) } }
-                if (!settings.lyricEffectsOptimizationEnabled) {
+                if (usesLegacyLyrics) {
                     Setting(ModuleText.CJK_KARAOKE_ANIMATION, ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
                         settings.cjkKaraokeAnimationEnabled, EmbeddedSvgIcon.Karaoke) { value ->
                         onEdit { it.copy(cjkKaraokeAnimationEnabled = value) }
                     }
-                }
-                Setting(ModuleText.LYRIC_EFFECTS_OPTIMIZATION, ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
-                    settings.lyricEffectsOptimizationEnabled, EmbeddedSvgIcon.LyricEffects) { value -> onEdit { it.copy(lyricEffectsOptimizationEnabled = value) } }
-                if (canShowLightweightLyricsMode(activity, settings)) {
+                    Setting(ModuleText.LYRIC_EFFECTS_OPTIMIZATION, ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
+                        settings.lyricEffectsOptimizationEnabled, EmbeddedSvgIcon.LyricEffects) { value ->
+                        onEdit { it.copy(lyricEffectsOptimizationEnabled = value) }
+                    }
+                } else {
                     Setting(ModuleText.LYRICS_LIGHTWEIGHT_MODE, ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
                         settings.lyricsLightweightMode, EmbeddedSvgIcon.LyricEffects) { value ->
                         onEdit { it.copy(lyricsLightweightMode = value) }
@@ -609,6 +622,11 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                     range = ModuleSettings.MIN_LYRIC_BLUR_RADIUS_OFFSET_PX..ModuleSettings.MAX_LYRIC_BLUR_RADIUS_OFFSET_PX,
                     unit = " px",
                 ) { value -> onEdit { it.copy(lyricBlurRadiusOffsetPx = value) } }
+            }
+            if (!usesLegacyLyrics) {
+                EmbeddedLyricsTypographySettings(settings.lyricsTypography) { change ->
+                    onEdit { it.copy(lyricsTypography = change(it.lyricsTypography)) }
+                }
             }
             val font = remember(revision) { runCatching { controller.currentSettings().fontManifest }.getOrDefault(settings.fontManifest) }
             EmbeddedSettingsSection(
@@ -749,8 +767,56 @@ private fun EmbeddedSettingsHost.showEmbeddedDpiDialog(activity: Activity, curre
     }
 }
 
-private fun EmbeddedSettingsHost.canShowLightweightLyricsMode(activity: Activity, settings: ModuleSettings): Boolean =
-    settings.lyricEffectsOptimizationEnabled && nativeBridge.supportsLyricsComponent(activity)
+@Composable
+private fun EmbeddedSettingsHost.EmbeddedLyricsTypographySettings(
+    typography: LyricsTypographyOverrides,
+    onChanged: ((LyricsTypographyOverrides) -> LyricsTypographyOverrides) -> Unit,
+) {
+    val defaultLabel = localizedText(ModuleText.LYRICS_TYPOGRAPHY_DEFAULT)
+
+    @Composable
+    fun TextSize(title: ModuleText, value: Int, update: LyricsTypographyOverrides.(Int) -> LyricsTypographyOverrides) {
+        EmbeddedSettingRange(
+            title = localizedText(title),
+            value = value,
+            range = LyricsTypographyOverrides.TEXT_SIZE_RANGE,
+            unit = " sp",
+            defaultValue = 0,
+            defaultValueLabel = defaultLabel,
+        ) { size -> onChanged { it.update(size) } }
+    }
+
+    EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_TYPOGRAPHY), localizedText(ModuleText.LYRICS_TYPOGRAPHY_SUMMARY))
+    EmbeddedSettingsGroup {
+        TextSize(ModuleText.LYRICS_MAIN_SIZE, typography.mainSizeSp) { copy(mainSizeSp = it) }
+        TextSize(ModuleText.LYRICS_BACKGROUND_SIZE, typography.backgroundSizeSp) { copy(backgroundSizeSp = it) }
+        TextSize(ModuleText.LYRICS_TRANSLATION_SIZE, typography.translationSizeSp) { copy(translationSizeSp = it) }
+        TextSize(ModuleText.LYRICS_PRONUNCIATION_SIZE, typography.pronunciationSizeSp) { copy(pronunciationSizeSp = it) }
+        TextSize(ModuleText.LYRICS_BACKGROUND_TRANSLATION_SIZE, typography.backgroundTranslationSizeSp) {
+            copy(backgroundTranslationSizeSp = it)
+        }
+        TextSize(ModuleText.LYRICS_BACKGROUND_PRONUNCIATION_SIZE, typography.backgroundPronunciationSizeSp) {
+            copy(backgroundPronunciationSizeSp = it)
+        }
+        EmbeddedSettingRange(
+            title = localizedText(ModuleText.LYRICS_LINE_SPACING),
+            value = typography.lineSpacingDp,
+            range = LyricsTypographyOverrides.LINE_SPACING_RANGE,
+            unit = " dp",
+            defaultValue = LyricsTypographyOverrides.DEFAULT_LINE_SPACING,
+            defaultValueLabel = defaultLabel,
+        ) { spacing -> onChanged { it.copy(lineSpacingDp = spacing) } }
+        EmbeddedSettingRange(
+            title = localizedText(ModuleText.LYRICS_FONT_WEIGHT),
+            value = typography.fontWeight,
+            range = LyricsTypographyOverrides.FONT_WEIGHT_RANGE,
+            unit = "",
+            defaultValue = 0,
+            defaultValueLabel = defaultLabel,
+            steps = 9,
+        ) { weight -> onChanged { it.copy(fontWeight = weight) } }
+    }
+}
 
 private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
     activity: Activity,
@@ -773,15 +839,21 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             ModuleText.LYRICS_CACHE_SEARCH to ModuleText.LYRICS_CACHE_SEARCH_SUMMARY,
             ModuleText.LYRICS_CACHE_DELETE_ALL to ModuleText.LYRICS_CACHE_DELETE_ALL_SUMMARY,
         )
-        EmbeddedSettingsPage.LYRICS_EFFECTS -> listOfNotNull(
-            ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
-            (ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY)
-                .takeIf { !settings.lyricEffectsOptimizationEnabled },
-            ModuleText.LYRIC_EFFECTS_OPTIMIZATION to ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
-            (ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY)
-                .takeIf { canShowLightweightLyricsMode(activity, settings) },
-            ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
-        )
+        EmbeddedSettingsPage.LYRICS_EFFECTS -> when {
+            nativeBridge.usesLegacyLyrics(activity) -> listOf(
+                ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.NATIVE_LYRIC_BLUR_SUMMARY,
+                ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
+                ModuleText.LYRIC_EFFECTS_OPTIMIZATION to ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
+                ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
+            )
+            nativeBridge.supportsLyricsComponent(activity) -> listOf(
+                ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
+                ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
+                ModuleText.LYRICS_TYPOGRAPHY to ModuleText.LYRICS_TYPOGRAPHY_SUMMARY,
+                ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
+            )
+            else -> emptyList()
+        }
         EmbeddedSettingsPage.INTERFACE -> listOf(
             ModuleText.TABLET_DUAL_PANE to ModuleText.TABLET_DUAL_PANE_SUMMARY,
             ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR to ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR_SUMMARY,

@@ -6,7 +6,8 @@ import android.util.TypedValue
 /**
  * Optional host dimensions for [NativeLyricsView]. Null values use the built-in layout
  * for the current lyric type. Font sizes are in sp. Spacing and physical left/right
- * insets are in dp. Set annotation sizes for both voices, or override the backing voice.
+ * insets are in dp. The backing voice inherits explicit annotation sizes unless
+ * [inheritBackgroundAnnotationSizes] is disabled or the backing size is set.
  */
 public data class LyricTypography(
     val mainTextSizeSp: Float? = null,
@@ -18,6 +19,7 @@ public data class LyricTypography(
     val rightContentInsetDp: Float? = null,
     val backgroundTranslationTextSizeSp: Float? = null,
     val backgroundPronunciationTextSizeSp: Float? = null,
+    val inheritBackgroundAnnotationSizes: Boolean = true,
 ) {
     init {
         require(listOfNotNull(mainTextSizeSp, backgroundTextSizeSp, translationTextSizeSp,

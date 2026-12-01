@@ -17,6 +17,7 @@ interface SettingsViewBridge {
     fun supportsGlassScrollCollapse(activity: Activity): Boolean = false
     fun supportsStartupPagePrewarm(activity: Activity): Boolean = false
     fun supportsLyricsComponent(activity: Activity): Boolean = false
+    fun usesLegacyLyrics(activity: Activity): Boolean = false
     fun fragmentView(fragment: Any): ViewGroup?
     fun findSettingsListOverlayContainer(root: View): ViewGroup?
     fun injectNativeSettingsPreference(fragment: Any, activity: Activity): Boolean

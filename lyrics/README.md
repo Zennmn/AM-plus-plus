@@ -130,6 +130,7 @@ lyricsView.setTypography(
 | `translationTextSizeSp` | sp | 译文，定时歌词 20，纯文本 15。显式设置时也作为和声译文字号。 |
 | `pronunciationTextSizeSp` | sp | 行内和整行音译，主歌词默认 20。显式设置时也作为和声音译字号。 |
 | `backgroundTranslationTextSizeSp`、`backgroundPronunciationTextSizeSp` | sp | 可选的和声注解独立字号。定时歌词默认均为 14，纯文本和声译文默认为 15。 |
+| `inheritBackgroundAnnotationSizes` | 布尔值 | 默认为 `true`。设为 `false` 后，和声注解未指定独立字号时使用自身默认字号。 |
 | `lineSpacingDp` | dp | 歌词行之间的额外间距，定时歌词 20，纯文本 40。折行的行高由字号决定，间奏占位自带间距。 |
 | `leftContentInsetDp`、`rightContentInsetDp` | dp | 物理左、右两侧独立的内容边距，定时歌词各 32，纯文本各 16。 |
 

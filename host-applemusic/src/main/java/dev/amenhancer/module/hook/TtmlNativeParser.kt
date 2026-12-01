@@ -28,6 +28,7 @@ internal class TtmlNativeParser private constructor(
     private val ptrClass: Class<*>,
     private val nativeClass: Class<*>,
     private val aliveCheck: (Any) -> Boolean,
+    allowNativeSubmission: Boolean,
 ) {
     private val parser: Any by lazy {
         parserClass.getDeclaredConstructor().newInstance()
@@ -37,7 +38,9 @@ internal class TtmlNativeParser private constructor(
     private val sectionsMethod: Method = nativeClass.getMethod("getSections")
     private val sectionsSizeMethod: Method = sectionsMethod.returnType.getMethod("size")
     private val adamIdGet: Method = nativeClass.getMethod("getAdamId")
-    private val adamIdSet: Method = nativeClass.getMethod("setAdamId", Long::class.javaPrimitiveType)
+    private val adamIdSet = if (allowNativeSubmission) {
+        nativeClass.getMethod("setAdamId", Long::class.javaPrimitiveType)
+    } else null
 
     /** True while the JavaCPP wrapper still owns a native address. */
     fun isAlive(ptr: Any?): Boolean = runCatching {
@@ -73,7 +76,8 @@ internal class TtmlNativeParser private constructor(
     fun bindAdamId(ptr: Any, adamId: Long): Boolean = runCatching {
         if (!isAlive(ptr)) return@runCatching false
         val native = ptrGet.invoke(ptr) ?: return@runCatching false
-        adamIdSet.invoke(native, adamId)
+        val setter = adamIdSet ?: return@runCatching false
+        setter.invoke(native, adamId)
         (adamIdGet.invoke(native) as? Number)?.toLong() == adamId
     }.getOrDefault(false)
 
@@ -91,6 +95,7 @@ internal class TtmlNativeParser private constructor(
             parseMethod: Method,
             ptrClass: Class<*>,
             nativeClass: Class<*>,
+            allowNativeSubmission: Boolean = true,
         ): TtmlNativeParser? = runCatching {
             val pointerBase = generateSequence(ptrClass as Class<*>) { type -> type.superclass }
                 .firstOrNull { type -> type.name == JAVACPP_POINTER_NAME }
@@ -113,6 +118,7 @@ internal class TtmlNativeParser private constructor(
                 ptrClass = ptrClass,
                 nativeClass = nativeClass,
                 aliveCheck = aliveCheck,
+                allowNativeSubmission = allowNativeSubmission,
             )
         }.getOrNull()
     }

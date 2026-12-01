@@ -58,10 +58,8 @@ data class ModuleSettings(
     val phoneLiquidGlassMiniSinkBounceDp: Int = EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
     val futureBlurEnabled: Boolean = true,
     val lyricsLightweightMode: Boolean = false,
-    /** Enables the native rush-gradient adaptation for CJK karaoke lyrics. */
+    val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
     val cjkKaraokeAnimationEnabled: Boolean = true,
-    /** Enables native pronunciation requests and matching at host startup. */
-    /** Enables corrections for wrapped sweeps and main lyric highlighting at host startup. */
     val lyricEffectsOptimizationEnabled: Boolean = true,
     val navigationCompensationEnabled: Boolean = false,
     /** Restores native Data settings and the app's cellular availability predicate. */
@@ -199,6 +197,25 @@ data class ModuleSettings(
                 MIN_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
                 MAX_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
             )
+    }
+}
+
+/** Zero follows the view's defaults for sizes and weight. A negative spacing follows the layout. */
+data class LyricsTypographyOverrides(
+    val mainSizeSp: Int = 0,
+    val backgroundSizeSp: Int = 0,
+    val translationSizeSp: Int = 0,
+    val pronunciationSizeSp: Int = 0,
+    val backgroundTranslationSizeSp: Int = 0,
+    val backgroundPronunciationSizeSp: Int = 0,
+    val lineSpacingDp: Int = DEFAULT_LINE_SPACING,
+    val fontWeight: Int = 0,
+) {
+    companion object {
+        const val DEFAULT_LINE_SPACING = -1
+        val TEXT_SIZE_RANGE = 0..96
+        val LINE_SPACING_RANGE = DEFAULT_LINE_SPACING..80
+        val FONT_WEIGHT_RANGE = 0..1000
     }
 }
 

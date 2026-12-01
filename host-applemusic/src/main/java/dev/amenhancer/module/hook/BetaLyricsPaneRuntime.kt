@@ -11,7 +11,8 @@ import kotlin.math.abs
 
 /** Scoped to the independent right fragment. Phone/fullscreen lyrics keep their native controls. */
 internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
-    private val karaoke: FragmentKaraokeWidthContract, private val native: FragmentLyricsRuntimeContract) {
+    private val karaoke: FragmentKaraokeWidthContract, private val native: FragmentLyricsRuntimeContract,
+    private val legacyLyrics: Boolean) {
     private val sessions = WeakHashMap<Any, Session>()
     private val create = native.createView
     private val resume = native.resume
@@ -114,19 +115,21 @@ internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
             val root = rootRef.get() ?: return
             if (TabletModeQualifier.isEligible(root.context)) RightLyricsPaneLayout.apply(root)
             container.addOnLayoutChangeListener(layout)
-            recycler.addOnLayoutChangeListener(rowLayout)
-            val listenerClass = native.listener
-            val proxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass)) { proxy, method, args ->
-                when (method.name) {
-                    native.attachMethod -> { (args?.firstOrNull() as? View)?.let(::applyRow); null }
-                    "equals" -> proxy === args?.firstOrNull()
-                    "hashCode" -> System.identityHashCode(proxy)
-                    "toString" -> "AM++FragmentLyricRows"
-                    else -> null
+            if (legacyLyrics) {
+                recycler.addOnLayoutChangeListener(rowLayout)
+                val listenerClass = native.listener
+                val proxy = Proxy.newProxyInstance(listenerClass.classLoader, arrayOf(listenerClass)) { proxy, method, args ->
+                    when (method.name) {
+                        native.attachMethod -> { (args?.firstOrNull() as? View)?.let(::applyRow); null }
+                        "equals" -> proxy === args?.firstOrNull()
+                        "hashCode" -> System.identityHashCode(proxy)
+                        "toString" -> "AM++FragmentLyricRows"
+                        else -> null
+                    }
                 }
+                native.registerListener.invoke(recycler, proxy)
+                listener = proxy
             }
-            native.registerListener.invoke(recycler, proxy)
-            listener = proxy
             schedule()
         }
 
@@ -139,7 +142,7 @@ internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
         fun refresh() {
             if (closed || !TabletModeQualifier.isEligible(container.context)) return
             rootRef.get()?.let(::hideChrome)
-            applyRows()
+            if (legacyLyrics) applyRows()
             fragmentRef.get()?.let { metrics.isAccessible = true; metrics.invoke(it) }
             RightLyricsPaneLayout.reapplyVerticalGradientEdges(gradients)
         }
@@ -158,9 +161,11 @@ internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
             if (closed || !TabletModeQualifier.isEligible(container.context) || container.height <= 0) return
             val fragment = fragmentRef.get() ?: return
             val controls = runCatching { native.controls.invoke(fragment) as? View }.getOrNull()
-            val sync = checkNotNull(native.synchronizedMetrics.first().get(fragment))
-            val offset = native.metricOffset
-            offset.setInt(sync, TabletLyricAnchorPolicy.highlightOffset(offset.getInt(sync), container.height))
+            if (legacyLyrics) {
+                val sync = checkNotNull(native.synchronizedMetrics.first().get(fragment))
+                val offset = native.metricOffset
+                offset.setInt(sync, TabletLyricAnchorPolicy.highlightOffset(offset.getInt(sync), container.height))
+            }
             native.synchronizedMetrics.forEach { field ->
                 val bounds = checkNotNull(field.get(fragment))
                 val end = native.metricEnd
@@ -204,10 +209,12 @@ internal class BetaLyricsPaneRuntime(private val lyricsClass: Class<*>,
             closed = true
             container.removeCallbacks(update)
             container.removeOnLayoutChangeListener(layout)
-            recycler.removeOnLayoutChangeListener(rowLayout)
-            // Remove only our identity from the exact profile's native listener list.
-            (native.listenerList.get(recycler) as? MutableList<*>)?.remove(listener)
-            listener = null
+            if (legacyLyrics) {
+                recycler.removeOnLayoutChangeListener(rowLayout)
+                // Remove only our identity from the exact profile's native listener list.
+                (native.listenerList.get(recycler) as? MutableList<*>)?.remove(listener)
+                listener = null
+            }
         }
     }
 

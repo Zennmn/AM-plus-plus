@@ -48,8 +48,9 @@ internal object FragmentSettingsNativeFactory {
             override fun supportsLyricsComponent(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 val profile = AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)
-                return profile?.productionEnabled == true && profile.document.has("lyricsComponent")
+                return profile?.supportsLyricsComponent == true
             }
+            override fun usesLegacyLyrics(activity: Activity): Boolean = AppleMusicHostFactory.usesLegacyLyrics(activity)
             override fun supportsGlassScrollCollapse(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 return android.os.Build.VERSION.SDK_INT >= 33 &&

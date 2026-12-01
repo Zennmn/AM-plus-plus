@@ -31,6 +31,7 @@ internal class AppleMusicCustomLyricsTarget(
     private val symbols: TargetSymbolResolver,
     private val currentSong: CurrentSongIdentityCache,
     private val autoLyricsRuntime: AutoLyricsRuntime? = null,
+    private val legacyLyrics: Boolean,
     private val installMenu: ((HookRegistrationScope) -> TargetCapabilityInstall)? = null,
     private val lyricsDocumentSink: LyricsDocumentSink? = null,
     private val installDirectEntry: ((HookRegistrationScope, (Any) -> Boolean, (() -> Unit) -> Unit) -> TargetCapabilityInstall)? = null,
@@ -61,7 +62,7 @@ internal class AppleMusicCustomLyricsTarget(
                     val ttml = param.args.getOrNull(0) as? String ?: return
                     runCatching {
                         // Custom lyrics may still need this hook for observation while repair is off.
-                        if (!config.settings().lyricEffectsOptimizationEnabled ||
+                        if (!legacyLyrics || !config.settings().lyricEffectsOptimizationEnabled ||
                             !isSimplifiedLyricsLocale(Locale.getDefault())
                         ) return@runCatching
                         val repaired = AmllTtmlFormatConverter.repairSimplifiedReplacementBackgrounds(ttml)
@@ -100,10 +101,6 @@ internal class AppleMusicCustomLyricsTarget(
     @Synchronized fun installLyricsData(): TargetCapabilityInstall {
         val sink = lyricsDocumentSink
             ?: return TargetCapabilityInstall.Unsupported("No lyrics document consumer is active")
-        val settings = config.settings()
-        if (settings.customLyricsEnabled || settings.llmLyricsTransliterationEnabled) {
-            return TargetCapabilityInstall.Unsupported("Custom lyric bridge owns document observation")
-        }
         installedLyricsDataResult?.let { return it }
 
         val installResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
@@ -199,6 +196,9 @@ internal class AppleMusicCustomLyricsTarget(
     }
 
     private fun installOnce(): TargetCapabilityInstall {
+        if (!legacyLyrics && lyricsDocumentSink?.supportsDirect() != true) {
+            return TargetCapabilityInstall.Unsupported("Custom lyrics require direct component delivery")
+        }
         val installMethodResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
         val installMethod = installMethodResolution.valueOrNull()
             ?: return TargetCapabilityInstall.Degraded(installMethodResolution.summary)
@@ -233,6 +233,7 @@ internal class AppleMusicCustomLyricsTarget(
             parseMethod = parseMethod,
             ptrClass = ptrClass,
             nativeClass = nativeClass,
+            allowNativeSubmission = legacyLyrics,
         ) ?: return TargetCapabilityInstall.Degraded(
             "TTML native parser surface was unavailable; " +
                 listOf(
@@ -255,6 +256,7 @@ internal class AppleMusicCustomLyricsTarget(
         )
         val parser = OpaqueTtmlParser(
             native = nativeParser,
+            allowNativeSubmission = legacyLyrics,
             executor = preparationExecutor,
             onSubmissionReady = { id ->
                 mainHandler.post {
@@ -277,8 +279,11 @@ internal class AppleMusicCustomLyricsTarget(
             }
         } else null
         val useDirect = directEntryActive && menu is TargetCapabilityInstall.Active
-        val prepareLyrics = if (useDirect) parser::prepareDocument else parser::parse
         registration.onClose { preparationExecutor.shutdownNow() }
+        if (!useDirect && !legacyLyrics) {
+            return TargetCapabilityInstall.Unsupported("Direct lyrics entry or menu is unavailable")
+        }
+        val prepareLyrics = if (useDirect) parser::prepareDocument else parser::parse
         val fileReader = CustomLyricsFileReader { fileId ->
             config.openFile(fileId)?.let { input ->
                 runCatching {
@@ -505,6 +510,7 @@ internal class AppleMusicCustomLyricsTarget(
             nativeFragmentSongId = seam::currentItemAdamIdOf,
             itemSongId = { seam.canonicalAdamIdOf(it, currentSong.current()) },
             selectDocument = selectDocument,
+            allowNativeSubmission = legacyLyrics,
             forNativeSubmission = parser::forSubmission,
             isSubmissionPending = parser::isSubmissionPending,
             holdNative = { fragment, id -> lyricsDocumentSink?.holdNative(fragment, id) },
@@ -560,6 +566,7 @@ internal class AppleMusicCustomLyricsTarget(
 
         val parserHooked = installParserRepair() is TargetCapabilityInstall.Active
         if (parserHooked) {
+            val previousObserver = parserObserver
             parserObserver = { ttml, pointer ->
                 if (registration.isActive) {
                     runCatching {
@@ -586,7 +593,7 @@ internal class AppleMusicCustomLyricsTarget(
                     }
                 }
             }
-            registration.onClose { parserObserver = null }
+            registration.onClose { parserObserver = previousObserver }
         }
         // Attach the exact host ViewModel and guard an empty native fallback.
         // Selection and recovery still publish through the upstream result channel.
@@ -708,7 +715,7 @@ internal class AppleMusicCustomLyricsTarget(
                 listOf(
                     installMethodResolution.summary,
                     availabilityResolution.summary,
-                    if (useDirect) "delivery=Fantastic with ViewModel fallback" else "delivery=ViewModel-result",
+                    if (useDirect) "delivery=Fantastic" else "delivery=ViewModel-result",
                     ptrResolution.summary,
                     nativeResolution.summary,
                     parserResolution.summary,

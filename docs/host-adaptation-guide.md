@@ -24,7 +24,7 @@
 生产准入、能力可用和人工通过分别判断：
 
 1. 精确 `versionName`+`versionCode` 组合已登记且生产入口启用，才允许模块接入。
-2. 功能按当前 profile 的能力位、独立契约、设置、Android API 和设备形态共同判断。`capabilities` 不是全部功能的目录；例如简体替换和声修复与跨行扫光虽由“歌词效果优化”设置门禁，仍依赖各自的精确接缝，LLM 翻译与音译则复用已有歌词来源、原生匹配、解析观察和结果提交通道。
+2. 功能按当前 profile 的能力位、独立契约、设置、Android API 和设备形态共同判断。组件只在声明精确契约的生产构建安装，启用与否以安装结果及实际挂载为准。
 3. 成员解析与 Hook 安装成功只说明该阶段就绪，不能代替页面完成、显示结果或人工验收。`productionEnabled` 与 `runtimeVerified` 各自依据实际证据维护，局部反馈不扩展为整个构建通过。
 
 页面族按实际入口、生命周期和布局识别：`legacy-activity` 与 `fragment-content` 分别使用自己的接入。相邻构建、版本号大小和主版本号均不能代替该判断；新页面族先建立有证据的能力工厂。
@@ -77,7 +77,7 @@
 | `hookTargets` / `catalogQueryRenames` | HLE 入口、签名/调用方约束、`runtimeMemberNames`、目录查询映射 |
 | `settings` / `chrome` | 设置模型、入口、导航、播放器资源及旧族成员；`settings.members` 保存变化后的完整偏好列表和 Compose 方法契约 |
 | `layoutVariants` / `cjk` | binding、渐变变体、逐字音译配对布局、前景文本、`maxSpanGlowCharacters` 与可选 `terminalGradient` / `splitWordGlow` 契约 |
-| `lyricResultSubmission` / `lyricBlur` / `lyricWrapSweep` / `lyricBackgroundHighlight` | 歌词结果、显示模糊、跨行扫光及活动行背景高亮优化的独立角色与契约 |
+| `lyricResultSubmission` | 观察原生歌词结果、验证当前请求并处理直供组件的交接与回退 |
 | `lyricsComponent` / `lyricsComponentLocalClock` | 独立视图使用的媒体控制器、跳转、控件手势及原生注解状态，后者声明可选的本机精确时钟。生命周期复用 `fragmentLyricsRuntime` |
 | `lyricsComponentPresentation` / `lyricsDirectEntry` | 直供歌词的注解状态、空态、加载层、播放器按钮和歌词栏可用性 |
 | Fragment 专用区域 | `fragmentDualPane`、`fragmentLyricsRuntime`、`fragmentKaraokeWidth`、`fragmentTabletVideoHandoff`、`fragmentChrome`、`playerRecovery` |
@@ -92,7 +92,7 @@ JSON 保存宿主事实，参数变换、线程、回退和生命周期策略由
 |---|---|---|
 | 索引符号 | [IndexedTargetSymbolResolver](../host-applemusic/src/main/java/dev/amenhancer/module/hook/TargetSymbols.kt) 缓存成功、缺失及歧义；显式精确描述符不匹配即缺失 | 稳定名/结构回退由符号策略决定，不能用相似符号补齐必需成员 |
 | HLE 兼容候选 | [AppleMusicHookProfiles](../host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/AppleMusicHookProfiles.kt) 将 JSON 转为旧引擎候选 | Fragment 使用严格候选；旧 Activity 保留既有内部匹配和已审核回退顺序，外层生产门禁仍精确 |
-| 独立区域契约 | [FragmentProfileMembers](../host-applemusic/src/main/java/dev/amenhancer/module/hook/FragmentProfileMembers.kt) 解析完整方法/字段/构造器，能力 Contract 再校验类型关系 | 用于结果提交、模糊、跨行、预热、Fragment 等；名字中的 Fragment 不限制其只能用于该页面族 |
+| 独立区域契约 | [FragmentProfileMembers](../host-applemusic/src/main/java/dev/amenhancer/module/hook/FragmentProfileMembers.kt) 解析完整方法/字段/构造器，能力 Contract 再校验类型关系 | 用于歌词结果、预热、Fragment 等；名字中的 Fragment 不限制其只能用于该页面族 |
 
 独立契约的必需角色由代码 Inventory / requirements 维护，JSON 少写角色会导致预检失败，不能把漏项解释为可选。各能力分别解析和报告，双栏预检成功不代表 chrome、恢复或歌词能力完整。歌词菜单只使用当前构建声明的精确接缝，不能由发音、翻译或结果提交能力推定。
 
@@ -178,9 +178,6 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 |---|---|---|
 | [共用歌词结果提交](#lyrics-result-submission) | `indexed`、`lyricResultSubmission`、原生安装与 item 更新 | [结果提交](feature-preservation.md#lyrics-result-submission) |
 | [独立歌词视图](#lyrics-component) | Fragment 内容区、最终歌词交付、媒体时钟及回退 | [接入清单](host-adaptation-checklist.md#lyrics-component-checks) |
-| [歌词来源与歌词菜单](#lyrics-sources)、[简体替换和声修复](#simplified-replacement-backgrounds)、[LLM 翻译与音译](#llm-lyrics-fallback) | 原生 TTML 观察、共享歌词效果优化门禁的单解析器修复、指针/歌曲身份、选中文档、来源缓存、精确菜单接缝及共用结果通道 | [来源](feature-preservation.md#lyrics-sources)、[LLM](feature-preservation.md#llm-lyrics-fallback) |
-| [模糊](#lyrics-blur)、[CJK](#cjk-animation)、[字体](#lyrics-typeface) | 各自契约、显示状态、绑定与资源 | [模糊](feature-preservation.md#lyrics-blur)、[CJK](feature-preservation.md#cjk-animation)、[字体](feature-preservation.md#lyrics-typeface) |
-| [歌词效果优化](#lyric-background-highlight)：[简体替换和声修复](#simplified-replacement-backgrounds)、[逐行双声部对齐](#line-lyric-agent-alignment)、[逐字音译居中](#word-pronunciation-pair-alignment)、[CJK 末词补偿与英语拆词辉光](#cjk-animation)、[跨行扫光](#lyric-wrap-sweep)与活动行高亮 | 共享设置门禁；按 [安装组规则](#lyric-repairs) 汇总状态，各能力分别核对接缝、降级和失败 | [逐字音译](host-adaptation-checklist.md#word-pronunciation-pair-alignment-checks)、[辉光与末词](feature-preservation.md#cjk-animation)、[跨行](feature-preservation.md#lyric-wrap-sweep)、[活动行](feature-preservation.md#lyric-background-highlight) |
 | [玻璃导航](#chrome-glass)、[收缩](#glass-collapse-rendering) | `chrome` / `fragmentChrome`、独立能力位、滚动与 sheet 端口 | [玻璃](feature-preservation.md#chrome-glass)、[收缩](feature-preservation.md#glass-collapse-rendering) |
 | [启动预热](#startup-page-prewarm) | 独立能力、`startupPagePrewarm` 与形态导航资源 | [预热](feature-preservation.md#startup-page-prewarm) |
 | [平板布局、视频与恢复](#tablet-layout) | 双栏、binding、资源、视频/恢复与布局变体 | [平板](feature-preservation.md#tablet-layout) |
@@ -268,9 +265,9 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 
 ### 5.2 歌词来源、菜单与候选准备
 
-**宿主接缝。** 当前歌曲身份由 `CurrentItemIdentitySeam` 读取精确 item、公开 ID 与可选 persistentId；配置身份仅按当前发布快照的精确关系归一，原生提交仍绑定实际 item ID。自定义歌词的原生 parser、SongInfoPtr、文档身份与可用性谓词由 `AppleMusicCustomLyricsTarget` 接入。手动、自动、刷新、显式换源及 LLM 只准备候选，最终均通过[共用结果通道](#lyrics-result-submission)。原生显示继续使用宿主的字体、效果与注解接缝，[独立歌词视图](#lyrics-component)自行渲染并同步宿主显示偏好。
+**宿主接缝。** `CurrentItemIdentitySeam` 读取精确 item、公开 ID 与可选 persistentId。适配时保持配置使用的歌曲 ID 与 Apple Music 实际请求 ID 的对应。源选择和外部 TTML 解析由 AM++ 完成，正式版成功后直供[独立歌词视图](#lyrics-component)，原生解析只观察输入与指针。旧版与 Beta 使用[原生歌词路径](#legacy-native-lyrics)和原有结果提交。
 
-适配可用性谓词时，要核对换歌时的首次判定是否控制标题更新和原生歌词加载，以及延迟复查是否会补跑被跳过的步骤。原生判定无歌词时，可凭传入 item 的歌曲 ID 和已载入的来源索引，让符合显式来源或自动策略的启用缓存进入原生加载。该判定允许早于播放器身份更新，仅检查索引快照。正文读取、指针准备和提交仍走既有后台会话与原生结果通道。当前播放中已判定无候选的自动请求退出缓存资格，清除或停用的缓存随索引和来源设置生效。
+适配可用性谓词时，要核对换歌时的首次判定是否控制标题更新和原生歌词加载，以及延迟复查是否会补跑被跳过的步骤。原生判定无歌词时，可凭传入 item 的歌曲 ID 和已载入的来源索引，让符合显式来源或自动策略的启用缓存进入原生加载。该判定允许早于播放器身份更新，仅检查索引快照。正文读取和文档准备仍走既有后台会话。当前播放中已判定无候选的自动请求退出缓存资格，清除或停用的缓存随索引和来源设置生效。
 
 首次在线补全使用 `lyricResultSubmission.methods.unavailableFallback` 的精确声明。适配时核对 item-update 内的可用性判断、原生加载和复查失败后的回退，确认回退方法属于歌词 Fragment、无参数且会重查当前歌曲可用性。只允许已经打开的歌词页在换到已确认的当前 item 时等待有效的自动查找。在线命中继续用原生加载产生的结果通道；查找结束且没有可用文档时，经原回退方法重新判断。等待与同一歌曲、Fragment、ViewModel 和可见 View 绑定，切歌、离开页面或销毁会话后不回退旧页面。未声明该角色的档案沿用现有可用性处理。
 
@@ -317,46 +314,17 @@ TTML 文件有界读取、输入合法性、原生指针存活/ID 检查和来�
 
 单来源歌曲在条目上直接提供清除。多来源歌曲点击进入独立来源面板，可逐来源清除或清除本曲全部来源。页首概览提供全部清除，各操作分别标明范围并确认。单来源按歌曲与来源定位，整首清除在同一索引事务中移除该歌曲的全部第三方来源条目。用共享写锁内的当前索引确定删除范围，来源索引或保护共享正文所需的手动索引不可读时停止局部清除。全部清除复用现有 runtime 的全量清理。索引提交后只回收没有其他歌曲、来源或手动条目引用的正文。删除成功推进来源缓存代次，使删除前发起的候选准备和刷新失效。当前显示可保留，后续播放按来源策略重新获取。清除确认须说明缓存可再次下载。
 
-时间偏移按歌曲与来源分别保存，每次从原始 TTML 生成显示副本，0 ms 恢复原文。Apple 歌词方言的时钟格式和 AMLL 来源的裸秒均为文档绝对时间，正文、逐字、和声和独立计时的辅助轨同步平移，每层只加一次偏移。AMLL 延后时，若新结束时间越过原 `body dur`，只在副本中把该声明延长至最后一个结束点。带 `s`/`ms`/`m`/`h` 的嵌套计时和其他来源的嵌套裸秒仍需明确的时间基准。基准不明、时间区间被压到零长、缺少原始 TTML 或原生无法解析副本时，保留原歌词并提示不可用。应用副本沿用共用结果 Bridge。
+时间偏移按歌曲与来源分别保存，每次从原始 TTML 生成显示副本，0 ms 恢复原文。Apple 歌词方言的时钟格式和 AMLL 来源的裸秒均为文档绝对时间，正文、逐字、和声和独立计时的辅助轨同步平移，每层只加一次偏移。AMLL 延后时，若新结束时间越过原 `body dur`，只在副本中把该声明延长至最后一个结束点。带 `s`/`ms`/`m`/`h` 的嵌套计时和其他来源的嵌套裸秒仍需明确的时间基准。基准不明、时间区间被压到零长、缺少原始 TTML 或组件无法解析副本时，保留原歌词并提示不可用。应用副本沿用共用结果 Bridge。
 
 AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点须显式绑定 TTML 默认命名空间和 `ttm` 元数据命名空间。`iTunesMetadata`、轨道及 `text` 属于 Apple 命名空间，内部 `x-bg` 的 `span` 属于 TTML，不能让它继承 Apple 默认命名空间；维护 Kotlin 与 CLI 时同步这项输出约定。
 
 仅原生成员变化时更新精确档案；若原生质量/可用性含义、TTML 时间轴或生命周期变化，再调整对应宿主接缝或业务策略。[来源人工场景](feature-preservation.md#lyrics-sources)负责行为要求。
 
-<a id="simplified-replacement-backgrounds"></a>
-
-#### 5.2.1 简体系统语言下的替换和声修复
-
-**安装与单一解析接缝。** `FeatureInstallation` 始终登记 `LyricsParserFeature`，由现有 `ModuleSettings.lyricEffectsOptimizationEnabled`（配置键 `lyric_effects_optimization_enabled`）控制生效。缺键默认开启，沿用已保存的设置值，更改后重启宿主。关闭时该 Feature 返回 `DISABLED`，且不调用 `LyricsParserTarget.install()`。开启时由 `LyricsParserTarget.install()` 启动 `lyricRepairs`，组内通过 `AppleMusicCustomLyricsTarget.installParserRepair()` 安装共用解析 Hook。宿主解析器不可用时，普通原生显示沿用宿主路径。
-
-<a id="lyric-repairs"></a>
-
-**共享安装组。** `lyricRepairs` 汇总解析修复和适用的可选项，包括独立歌词视图、原生文档观察、逐行双声部对齐、原生逐字音译居中、末词补偿与英语拆词辉光。独立视图已启用且自定义歌词和 LLM 音译均关闭时，尝试安装只观察原生文档的入口。汇总时始终计入解析修复，可选项的 `Unsupported` 只保留诊断。参与汇总的结果全部为 `Active` 时整体为 `Active`，全部为 `Unsupported` 时为 `Unsupported`，其余为 `Degraded`。
-
-`CustomLyricsFeature` 开启时也可调用同一 `installParserRepair()`，以便自定义替换、自动来源或 LLM 取得原生元数据和修复前 TTML。两个入口复用同一目标实例及同一个解析 Hook；重复调用返回已安装结果，不产生第二 Hook。before 阶段先检查共享设置，再按语言和修复契约处理 `String` 参数；共享设置关闭时直接跳过输入改写。after 阶段的观察者仍接收修复前的原始 TTML，自定义歌词不另装解析 Hook。
-
-**完整签名。** `TtmlSongInfoFromTtml` 必须解析到实例方法 `TTMLParser$TTMLParserNative#songInfoFromTTML(String): SongInfo$SongInfoPtr`：owner 为解析器类，非静态，唯一参数为 `String`，返回 `SongInfo$SongInfoPtr`。模块解析器的 `TtmlParserNative` 与这个既有符号必须指向同一宿主入口。完整签名不可验证或 Hook 安装失败时报告本能力降级并保留原生解析；不得用相似签名或原生内存位移补齐。
-
-**语言与开关门禁。** 修复只在“歌词效果优化”开启且用户所选的系统语言命中时执行，不另增设置；开启后不要求自定义歌词替换已启用，自定义歌词开关也不能替代共享设置或语言门禁。locale 的语言必须为 `zh`：脚本显式标为 `Hans` 时命中；脚本缺省且地区为 `CN` 或 `SG` 时命中。`zh-Hant`、`zh-TW`、`zh-HK`、`zh-MO`、缺省脚本但地区不是 `CN`/`SG` 的 locale，以及非中文 locale 都直接返回原文。原生 `replacement` 轨是否存在、是否会被 Apple 的原生资格路径采用，不能替代这两道门禁，也不能放宽门禁。
-
-**修复契约。** 专项处理入口为 `AmllTtmlFormatConverter.repairSimplifiedReplacementBackgrounds`；它不做通用 XML/TTML 转换，只按下列关系从唯一、明确标注 `type="replacement"` 与 `xml:lang="zh-Hans"` 的替换轨取得背景词文本：
-
-1. 以唯一的正文 `itunes:key` 对应唯一的 `<text for="该 key">`。
-2. 在每条 `text` 内按 `x-bg` 分组顺序对应正文与替换轨；两侧均声明的组起止时间必须数值等价。
-3. 每组的背景词数量相同，所有词必须具备完整、有效且唯一的 `begin`/`end`，以数值等价的起止时间匹配词文本。
-4. 仅替换正文既有 `x-bg` 内对应词 span 的文本内容。正文行与 span 的 begin/end、层次、属性和其他标签，主唱前景文本，以及翻译、音译等其他轨道全部保留。
-
-修复仅接受默认 TTML 根及规范的 `ttm`、`itunes` 绑定；替换轨容器和 `text` 属于 Apple 命名空间，其中每个 `x-bg` 必须显式切回 TTML。其他前缀或重绑定无法可靠解释时保留原文。输入超过既有 TTML 大小/标签数上限、轨道不唯一或 key 重复时整份透传；缺少对应内容、分组/词数/时间不兼容时整行保持原文，该行不部分写入，其他可对应行仍可修复。修复异常不能阻断原生解析。
-
-**原文与观察。** 发生修复时，before 阶段另外保留未经修改的原始 String；after 阶段向 `TtmlTimingObservationRegistry` 和 LLM 输入登记该原文及解析结果身份，不能把修复后的宿主入参当作原生原文。共享设置关闭时不写回任何文本，after 阶段仍可把原样的宿主输入交给观察者，因此自定义歌词开启时原生元数据与 raw-TTML 观察继续工作。`OpaqueTtmlParser.isModuleParse()` 继续排除模块解析的原生来源归属。普通原生歌词与模块生成的文档都经过同一个设置及语言门禁；设置开启时，普通原生歌词不依赖自定义歌词开关即可修复。
-
-人工复核至少覆盖：共享设置关闭时普通原生歌词与自定义歌词输入都不发生改写，且开启自定义歌词时观察仍可用；设置开启后，`zh-Hans`、`zh-CN`、`zh-SG` 下普通原生歌词在自定义歌词关闭时修复成功；`zh-Hant`、`zh-TW` 与非中文 locale 保持原文；模块生成文档走同一门禁；修复后正文时间、标签、主唱前景与其他辅助轨不变；缺 key、重复 key、时间或分组冲突时原歌词仍能正常解析和显示。
-
 <a id="llm-lyrics-fallback"></a>
 
 ### 5.3 LLM 歌词翻译与音译
 
-**生效与接缝。** 翻译和音译是使用同一套 API、模型和思考参数的独立功能开关，复用既有歌词来源选择、原生 TTML 观察、原生匹配与共用结果提交，不另建宿主成员映射或歌词匹配 Hook。观察精确 `TtmlSongInfoFromTtml` 的真实调用，以原生结果指针弱身份关联有界原文快照；`OpaqueTtmlParser` 标记并排除模块自己的解析，防止生成歌词回流为原生输入。当前歌曲与原文的对应关系须可验证，不能使用“最近的 TTML”或视图文字补猜。继续复用现有原生匹配 Hook 和精确成员；不得为 LLM 另增混淆名、翻倍观察入口或猜测式映射。
+**生效与接缝。** 翻译与音译有独立开关，共用 API 配置与组件直供。观察精确的 `TtmlSongInfoFromTtml`，按原生指针弱身份记录有界 TTML 快照并校验当前歌曲。生成的候选由组件解析，不经过 Apple Music 的 TTML 解析器。
 
 #### 通用维护：输入与输出
 
@@ -422,9 +390,19 @@ AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点�
 
 [证据清单](host-adaptation-checklist.md#llm-lyrics-fallback-checks) · [人工场景](feature-preservation.md#llm-lyrics-fallback)
 
+<a id="legacy-native-lyrics"></a>
+
+### 5.4 旧版和 Beta 原生歌词
+
+`legacy-activity`（6.5.x）以及 7.0.0 Beta 1606、1607、1609、1613 走原生路径。根据每份精确档案安装原有能力，保留原生歌词设置与自定义 TTML 的原生结果提交。原生解析修补继续遵循原有设置、语言和契约门禁。正式版组件、直供及组件专用排版设置在这一路径不可用。
+
+<a id="lyric-repairs"></a>
+
+**共享安装组。** 旧版的 `lyricRepairs` 始终计入解析修补的结果。可选修补缺少精确契约时报不支持，其余已安装项继续独立工作。正式版通过 `LyricsComponentFeature` 安装组件和只读原生歌词观察，使用独立诊断。
+
 <a id="lyrics-blur"></a>
 
-### 5.4 歌词模糊
+#### 旧版歌词模糊
 
 **生效与接缝。** Android 12 起，两类页面族均由独立 `lyricBlur` 契约接入，不依赖双栏开关或预检。[AppleMusicLyricBlurContract](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicLyricBlurContract.kt) 定义完整角色和关系；HostPort 只读已应用显示，Runtime 跟踪活动 root，`LyricBlurViewSession` 管理每 root 的绑定和帧驱动，Renderer / EffectOwner 管理动画及效果所有权。
 
@@ -464,9 +442,9 @@ Native vector/pointer 在 Hook 当次同步解码，只把复制数值送主线�
 
 <a id="cjk-animation"></a>
 
-### 5.5 歌词辉光与末词补偿
+#### 旧版歌词辉光与末词补偿
 
-**生效与接缝。** `cjkKaraokeAnimationEnabled` 只控制 CJK 辉光，按原安装方式重启宿主生效，关闭时不安装 CJK 辉光。末词羽化补偿和英语拆词辉光由“歌词效果优化”的 `ModuleSettings.lyricEffectsOptimizationEnabled`（配置键 `lyric_effects_optimization_enabled`）门禁并重启生效。[AppleMusicHostFactory](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicHostFactory.kt) 在 `LyricsParserFeature` 门禁下通过 [共享安装组](#lyric-repairs) 分别安装末词补偿与英语拆词辉光，保留各项诊断。`cjk.terminalGradient` 只登记补偿契约，与 CJK 辉光设置独立。CJK 辉光资格由 profile 的 `cjk.maxSpanGlowCharacters` 限定：缺省 `1`，只放行单个未合并 CJK 词；精确 profile 显式启用多字资格时，另放行 2～3 字的单个原始未合并 CJK span。前景绑定与结束清理、`cjk.foregroundTextField` 和 bindingOwners 独立核对。`terminalGradient` 的角色仍由 Contract 解析，以代码为准，描述符只维护在精确 profile。`cjk.splitWordGlow` 是可选精确 profile 对象，只登记英语拆词资格所需的原生 binding-builder 与 trim 契约；它与 `cjkKaraokeAnimationEnabled`、`cjk.maxSpanGlowCharacters` 及 CJK 资格相互独立，不新增功能或设置。
+**生效与接缝。** `cjkKaraokeAnimationEnabled` 只控制 CJK 辉光，按原安装方式重启宿主生效，关闭时不安装 CJK 辉光。末词羽化补偿和英语拆词辉光由“歌词效果优化”的 `ModuleSettings.lyricEffectsOptimizationEnabled`（配置键 `lyric_effects_optimization_enabled`）门禁并重启生效。[AppleMusicHostFactory](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicHostFactory.kt) 在 `LyricsParserFeature` 门禁下通过 旧版共享安装组 分别安装末词补偿与英语拆词辉光，保留各项诊断。`cjk.terminalGradient` 只登记补偿契约，与 CJK 辉光设置独立。CJK 辉光资格由 profile 的 `cjk.maxSpanGlowCharacters` 限定：缺省 `1`，只放行单个未合并 CJK 词；精确 profile 显式启用多字资格时，另放行 2～3 字的单个原始未合并 CJK span。前景绑定与结束清理、`cjk.foregroundTextField` 和 bindingOwners 独立核对。`terminalGradient` 的角色仍由 Contract 解析，以代码为准，描述符只维护在精确 profile。`cjk.splitWordGlow` 是可选精确 profile 对象，只登记英语拆词资格所需的原生 binding-builder 与 trim 契约；它与 `cjkKaraokeAnimationEnabled`、`cjk.maxSpanGlowCharacters` 及 CJK 资格相互独立，不新增功能或设置。
 
 CJK 辉光使用 `trim` 原文去除 Unicode 标点 `\p{P}` 后的副本判断脚本、正文字数及平均时长；纯标点、混入 Latin/数字/emoji/内部空白的正文不放行。正文码点仍须属于既有六个 CJK 区块。分类改写仅作用于已验证的 `a0` 候选作用域，不全局改写 `j0`/`k0` 集合，不替代 Apple 原生触发，也不推广到英语拆词或末字渐变。原文、显示标点、native duration、分组和长度 `g` 保持原值。
 
@@ -491,15 +469,15 @@ CJK 辉光使用 `trim` 原文去除 Unicode 标点 `\p{P}` 后的副本判断�
 
 有效补偿后从原生返回动画列表移除 `KARAOKE_SPLIT_ON_CHARS_LANGUAGES_RUSH_GRADIENT_TAG` 延迟补亮，其他动画、时长、分组、滚动及位移保留；未补偿时原列表不变。它不承担换绑保护或跨行遮罩修复；[跨行能力](#lyric-wrap-sweep)与末词补偿均由“歌词效果优化”门禁，CJK 辉光开关只控制辉光，不控制它们。
 
-**变更与降级。** CJK 辉光、英语拆词辉光与末词补偿分别安装、分别报告，任一失败不撤销其他项。`CjkKaraokeAnimationFeature` 只负责 CJK 辉光的安装和状态；末词契约缺失、解析或注册失败只使补偿不支持或降级。整体状态按 [共享安装组](#lyric-repairs) 的规则汇总。`cjk.splitWordGlow` 对象缺失只使英语拆词辉光 `Unsupported`；对象存在但 binding-builder、trim 或成员解析失败使本项降级并保持原生，不能影响 CJK 辉光或末词补偿。子项失败或不可用不撤销其他已安装项。新增宿主构建须独立确认原生 span 元数据、前后景绑定、native binding-builder、trim 及 transition/return 语义后，才能在精确 profile 写入英语对象；默认值不继承前版本。时间、分组、标签或原生特殊分支语义变化时重新分析；若新宿主复用同一reader并原地改写词数据，须补相应缓存失效入口，不能只复制成员名。
+**变更与降级。** CJK 辉光、英语拆词辉光与末词补偿分别安装、分别报告，任一失败不撤销其他项。`CjkKaraokeAnimationFeature` 只负责 CJK 辉光的安装和状态；末词契约缺失、解析或注册失败只使补偿不支持或降级。整体状态按 旧版共享安装组 的规则汇总。`cjk.splitWordGlow` 对象缺失只使英语拆词辉光 `Unsupported`；对象存在但 binding-builder、trim 或成员解析失败使本项降级并保持原生，不能影响 CJK 辉光或末词补偿。子项失败或不可用不撤销其他已安装项。新增宿主构建须独立确认原生 span 元数据、前后景绑定、native binding-builder、trim 及 transition/return 语义后，才能在精确 profile 写入英语对象；默认值不继承前版本。时间、分组、标签或原生特殊分支语义变化时重新分析；若新宿主复用同一reader并原地改写词数据，须补相应缓存失效入口，不能只复制成员名。
 
 [证据清单](host-adaptation-checklist.md#cjk-animation-checks) · [人工场景](feature-preservation.md#cjk-animation)
 
 <a id="lyric-wrap-sweep"></a>
 
-### 5.6 跨行歌词扫光
+#### 旧版跨行歌词扫光
 
-**生效与接缝。** 设置 `ModuleSettings.lyricEffectsOptimizationEnabled`（配置键 `lyric_effects_optimization_enabled`）是歌词效果优化的共用开关。缺键默认开启，沿用已保存的设置值，更改后重启宿主生效。关闭时 `LyricsParserFeature`、`LyricWrapSweepFeature` 与 `LyricBackgroundHighlightFeature` 都返回 `DISABLED`，不启动 `lyricRepairs`；自定义歌词开启时仍可安装同一解析 Hook 供观察，但 before 不执行修复。开启后，`lyricRepairs` 按 [共享安装组](#lyric-repairs) 的规则汇总状态；跨行扫光与活动行高亮仍分别按精确 profile 的 `lyricWrapSweep` 与 `lyricBackgroundHighlight` 契约安装和核对，各自报告支持、降级或失败。任一子项不可用不阻止其他子项或撤销其安装。跨行扫光的 `LyricWrapSweepTarget` 使用能力键 `FEATURE_LYRIC_WRAP_SWEEP`，不新增独立设置。CJK 辉光开关只控制 CJK 辉光。
+**生效与接缝。** 设置 `ModuleSettings.lyricEffectsOptimizationEnabled`（配置键 `lyric_effects_optimization_enabled`）是歌词效果优化的共用开关。缺键默认开启，沿用已保存的设置值，更改后重启宿主生效。关闭时 `LyricsParserFeature`、`LyricWrapSweepFeature` 与 `LyricBackgroundHighlightFeature` 都返回 `DISABLED`，不启动 `lyricRepairs`；自定义歌词开启时仍可安装同一解析 Hook 供观察，但 before 不执行修复。开启后，`lyricRepairs` 按 旧版共享安装组 的规则汇总状态；跨行扫光与活动行高亮仍分别按精确 profile 的 `lyricWrapSweep` 与 `lyricBackgroundHighlight` 契约安装和核对，各自报告支持、降级或失败。任一子项不可用不阻止其他子项或撤销其安装。跨行扫光的 `LyricWrapSweepTarget` 使用能力键 `FEATURE_LYRIC_WRAP_SWEEP`，不新增独立设置。CJK 辉光开关只控制 CJK 辉光。
 
 入口为 [LyricWrapSweepContract](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricWrapSweepContract.kt)、[Geometry](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricWrapSweepGeometry.kt)、[AppleMusicLyricWrapSweepTarget](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicLyricWrapSweepTarget.kt) 和 core 的 [LyricWrapSweepPolicy](../core/src/main/kotlin/dev/amenhancer/module/hook/LyricWrapSweepPolicy.kt)。Contract 的必需清单与关系校验是协议依据，不另写混淆名或支持版本表。
 
@@ -592,32 +570,16 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 
 整行音译不使用该容器；方向相反时，原生在测量后把词对拆成两轨分别排列。移植时核对资源回调、两层容器及分片结构，以及扫光是否在布局后读取视图位置。未确认前不继承声明。
 
-<a id="lyrics-typeface"></a>
-
-### 5.7 歌词字体与显示协作
-
-**宿主接缝。** `AppleMusicLyricsTypefaceTarget` 与 `LyricsTypefaceSession` 复用同一资源/安装会话，核对普通行、逐字行、资源行与重建后的绑定。Credits 与三点语义由 `LyricCreditsRowResourceHook` 接入，Fragment 右栏宽度和度量走该页面族歌词 runtime，不借用模糊成功状态。
-
-**通用维护。** TTF/OTF 后台加载、暂时失败重试、行词一致及原字体恢复保持既有字体业务；区分 Hook 安装与字体真正就绪。字体、翻译、发音、模糊、CJK 和跨行均沿原生订阅与绑定协作，布局/字体变化触发对应几何失效，关闭仅释放仍拥有属性。
-
-**歌词发音。** 声明 `lyricPronunciation` 的精确生产 profile 在宿主启动时安装发音请求与轨道匹配。该能力独立于“歌词效果优化”。歌词页的“显示发音”沿用 Apple Music 的用户偏好。
-
-若声明了 `requestLyrics`，所有界面语言均在原生在线歌词请求的 `l[script]` 中去重追加 `en-Latn`，保留原脚本顺序、`l[lyrics]` 和离线路径；实际返回的轨道以服务响应为准。
-
-显示时优先采用原生 `matchToSystemLyricsScript`；未匹配时从已有轨道选 `Latn`。仅 `zh`/`yue`/`ja`/`ko` 界面在缺少 `Latn` 时回退到首个非空轨道，并在当前曲目确有发音数据时放宽同语言短路。保持原调用线程和 `SongInfo` 原生身份约束，复用 `setPronunciation`、菜单和渲染，保留翻译选择及用户偏好。未声明或契约解析/安装失败时保留原逻辑；不生成发音或改写 TTML。
-
-[人工场景](feature-preservation.md#lyrics-typeface)
-
 <a id="lyrics-component"></a>
 
-#### 5.7.1 独立歌词视图
+### 5.7 正式版独立歌词视图
 
-独立视图在开启“歌词效果优化”的精确生产构建中随宿主启动启用，挂载依赖 `lyricsComponent` 和对应的生命周期、布局角色。直供自定义 TTML 还要求 `lyricsComponentPresentation`、`lyricsDirectEntry` 和歌词菜单接缝安装成功。直供能力缺失时可继续从原生安装取得文档供组件显示，组件无法挂载时沿用原生列表。
+7.0 正式版的精确档案声明 `lyricsComponent` 时，宿主启动默认安装独立视图。已登记的构建是 1614、1622、1624、1626。挂载依赖其生命周期与布局角色。自定义歌词还要求 `lyricsComponentPresentation`、`lyricsDirectEntry` 和歌词菜单安装成功。正式版缺少组件支持、挂载或直供失败时，由 Apple Music 提供原始歌词和显示效果。
 
-适配 `lyricsComponentPresentation` 时，核对注解可用性、宿主持久偏好和空态的读写。`finishLoading` 须结束当前 Fragment 的加载并取消已排队的显示消息，`showLoading` 与 `loadingFragment` 须能识别迟到回调的实际 Fragment。适配 `lyricsDirectEntry` 时，分别核对播放器按钮绑定与刷新、歌词栏可用性和当前歌曲归属。成员与类型须命中当前构建，证据按[清单](host-adaptation-checklist.md#lyrics-component-checks)登记。
+适配 `lyricsComponentPresentation` 时，核对注解可用性、宿主持久偏好和空态的读写。`finishLoading` 须结束当前 Fragment 的加载并取消已排队的显示消息，`showLoading` 与 `loadingFragment` 须能识别迟到回调的实际 Fragment。适配 `lyricsDirectEntry` 时，分别核对播放器按钮绑定与刷新、歌词栏可用性和当前歌曲归属。若点击类复用多个动作，例如 1614 的 `ab.e`，档案须声明整数分支字段及歌词动作值。成员与类型须命中当前构建，证据按[清单](host-adaptation-checklist.md#lyrics-component-checks)登记。
 
 - **内容区与生命周期。** 从歌词 Fragment 的 binding 取得原生列表，在同一歌词内容区挂载组件。确认渐隐容器的尺寸由外部约束给出，组件占用原生列表的布局位置。组件准备好后，将原生列表设为 `GONE` 以跳过原生列表的测量和布局。保留原 binding、adapter、歌词菜单、播放器控件和双栏布局。回退时恢复宿主的列表可见性；销毁 View 时取消采样和解析，结束该实例的会话。
-- **文档交付。** 共用词源选择应先决定当前曲目的最终 TTML，包含 LLM 更新及用户偏移，再交给负责显示的一方。组件接收经曲目、请求和页面归属验证的自定义 TTML。当前候选有资格优先于 Apple 时，缓存准备与在线查找期间暂缓原生列表安装，保留宿主结果和错误信息供查找结束后回退。原生纯文本或逐行歌词沿用非逐字的词源资格。就绪的直供 TTML 由组件接管，准备挂载期间保持原生列表隐藏。原生回退和其他使用原生结果的页面需要 Apple Music 指针时，由已有后台准备流程创建，再用当前宿主实际 item ID 提交。原生交付完成后，按已安装的 `SongInfoPtr` 查找解析阶段记录的 TTML 或模块候选文档。关闭自定义歌词时仍须观察原生解析与安装。组件在后台用 `NativeLyricsView.prepareSong` 准备声部、行和时间线，主线程安装。切歌清空旧文档，异步结果须匹配当前曲目、View 会话和文档。同曲更新沿用 `replacePreparedSong`。
+- **文档交付。** 原生文档观察以实际安装的 `SongInfoPtr` 查找解析阶段记录的原始 TTML。手动歌词、自动词源、LLM 更新和偏移形成最终 TTML 后直供组件。待选自定义词源可暂缓原生列表显示，查找失败或直供不可用时恢复同一请求的原生结果。后台准备文档，主线程按歌曲、页面和请求身份安装。同曲更新沿用 `replacePreparedSong`。
 - **TTML 语言与文本。** 原生文档和直供文档都以宿主进程当前 Locale 选择译文及音译。同一语言的地区和脚本参与匹配，简繁地区标签可推断脚本。没有匹配的注解时可保留词源自带轨道，带语言标签的正文替换须匹配语言及已知脚本。CDATA 按普通 XML 字符数据处理，正文、注解与词间空格沿用对应文本提取规则。
 - **播放时钟。** 宿主常规采样提供播放状态和位置突变检测。播放时，AM++ 通过 `playbackPositionReader` 在每帧读取播放器位置，换句和逐字扫光使用同一读数。位置停住或暂时读不到时保留当前歌词时间。可选精确契约须复核宿主的本机路由条件、时钟归属及微秒转换。为当前歌词所属曲目接入新的本机精确位置供应者时，以 500 毫秒的控制器位置差验证；同一供应者已验证后，按其实际位置推进。远程播放或无法验证精确时钟时直接读取控制器位置。宿主播放状态变化时立即采样，位置突变和跳转确认用控制器的落点重新对齐。点句先安排组件的预览帧，宿主在该帧之后于主线程提交跳转，同帧只提交最后一次点句。确认命中已有预览时直接校准时钟并消费对应的位置突变。避免把原生歌词动画的补偿时钟交给组件。
 - **控件手势。** 由宿主决定控件和歌词的触摸归属。隐藏控件的可点击遮罩接收轻点以唤出控件，原生确认要交给歌词列表的手势转发到当前可见的组件。组件把用户滚动交给原生控件显隐监听。回退时把监听接回原生列表。歌词长按分享由 Apple Music 的原生列表提供。
@@ -631,8 +593,9 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 - **间奏布局。** 用前面歌词的最晚原始结束时间与下一句原始开唱时间判断 7 秒门槛。间奏到原始开唱时刻撤位并交接滚动焦点。三点区域与前后的歌词行框各相隔主歌词字号的 0.4 倍。定时歌词与三点默认各侧留白 32dp，宿主指定边距时使用宿主值。前后行的自然过渡沿用错峰，插拔时用稳定 ID 保留可见行的位置和速度。手动浏览时沿用可见歌词锚点。
 - **TTML Ruby。** 解析时分别保留正文、上置注音及注音片段的时间。Ruby 位于对应正文上方，行内音译（`x-roman`）开关只控制音译。逐字歌词中，正文与 Ruby 沿用该声部的扫光游标。有独立注音时码时按片段推进并在间隔保持原位置，缺少独立时码的 Ruby 随有时码正文整词扫光。
 - **和声展开与收起。** XBG 位移随歌词滚动节奏选用同一档弹簧。快速反向时取消待执行的旧位移，透明度从当前值按新方向的时长过渡。下方和声收起时先释放布局占位，文字继续淡出。前置和声上下各使用和声字号的 0.2 倍内边距，主唱与和声的组内间隔为主唱字号的 0.3 倍。前置和声用同一弹簧进度更新主唱位移和实测行高，邻行随行高展开与收起。焦点重叠时保持中间歌词组的和声展开，该组实际高亮时启动扫光。
-- **字体与效果。** 独立视图通过 `LyricInkTheme` 使用现有字体加载会话。字体异步就绪后重新测量当前歌词。独立视图应用模糊开关及半径偏移，创作者与归属作为末句之后的内容参与距离模糊。长音上浮与辉光按词起点和字符错峰启动，普通逐字音译上浮沿用扫光位置。原生字体、辉光、模糊及扫光 Hook 服务原生列表及回退。开启“歌词效果优化”时，模块设置隐藏“CJK 长尾歌词动画”及其说明，首页效果计数也略去此项。关闭优化后显示已保存的 CJK 开关值，原生辉光安装仍读取该值。
-- **歌词轻量模式。** 支持独立歌词组件且开启歌词效果优化时显示该设置，默认关闭。关闭歌词效果优化会隐藏并停用轻量模式，保留已保存的轻量设置。宿主在挂载组件及歌词页面恢复时通过 `setLightweightMode` 同步设置。开启后关闭距离模糊、滚动弹簧、和声收放动画与字形辉光，保留逐字扫光、点句和注解。词源、解析器选择及播放器背景由各自的入口控制。
+- **字体与效果。** `LyricInkTheme` 使用已导入的字体，异步就绪后重新测量当前歌词。模糊、模糊半径、和声与辉光均由组件处理。
+- **歌词排版。** 将各声部的正文、译文与音译字号以及行距覆盖到当前 `setViewport` 的基础排版中。默认值由手机或双栏布局决定。通过 `setFontWeight` 调整粗细。挂载及恢复歌词页时读取设置。
+- **歌词轻量模式。** 在支持组件的构建显示，默认关闭。通过 `setLightweightMode` 同步设置。开启后减轻动画，保留逐字扫光、点句及注解。
 
 歌词行在呈现期间持有已生成的正文纹理，辉光按自己的动画生命周期释放。行隐藏、脱离列表或重新排版时归还纹理给有上限的复用缓存。适配时核对宿主传入的可见性和排版更新事件，尤其是有多声部和音译的长行。
 

@@ -777,7 +777,8 @@ internal class LyricInkView(
 
     private fun resolvedTranslationTextSize(backing: Boolean): Float =
         if (backing) {
-            typography.backgroundTranslationTextSizeSp ?: typography.translationTextSizeSp ?:
+            typography.backgroundTranslationTextSizeSp ?:
+                typography.translationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
                 if (isStatic) LyricMotion.legacyTranslationSp else LyricMotion.backgroundTranslationSp
         } else {
             typography.translationTextSizeSp ?:
@@ -786,7 +787,8 @@ internal class LyricInkView(
 
     private fun resolvedPronunciationTextSize(backing: Boolean): Float =
         if (backing) {
-            typography.backgroundPronunciationTextSizeSp ?: typography.pronunciationTextSizeSp ?:
+            typography.backgroundPronunciationTextSizeSp ?:
+                typography.pronunciationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
                 LyricMotion.backgroundPronunciationSp
         } else {
             typography.pronunciationTextSizeSp ?: LyricMotion.karaokePronunciationSp

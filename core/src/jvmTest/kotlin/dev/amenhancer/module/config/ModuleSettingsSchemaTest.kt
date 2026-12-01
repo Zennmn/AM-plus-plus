@@ -72,8 +72,6 @@ class ModuleSettingsSchemaTest {
                 disableEditorialVideoOnTablet = true,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = true,
-                cjkKaraokeAnimationEnabled = true,
-                lyricEffectsOptimizationEnabled = true,
                 navigationCompensationEnabled = false,
                 lyricBlurRadiusOffsetPx = 0,
                 titleCorrectionEnabled = false,
@@ -113,6 +111,14 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
+                "lyrics_typography_main_size_sp" to 0,
+                "lyrics_typography_background_size_sp" to 0,
+                "lyrics_typography_translation_size_sp" to 0,
+                "lyrics_typography_pronunciation_size_sp" to 0,
+                "lyrics_typography_background_translation_size_sp" to 0,
+                "lyrics_typography_background_pronunciation_size_sp" to 0,
+                "lyrics_typography_line_spacing_dp" to -1,
+                "lyrics_typography_font_weight" to 0,
                 "cjk_karaoke_animation_enabled" to true,
                 "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,
@@ -174,6 +180,14 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to true,
                 "lyrics_lightweight_mode" to false,
+                "lyrics_typography_main_size_sp" to 0,
+                "lyrics_typography_background_size_sp" to 0,
+                "lyrics_typography_translation_size_sp" to 0,
+                "lyrics_typography_pronunciation_size_sp" to 0,
+                "lyrics_typography_background_translation_size_sp" to 0,
+                "lyrics_typography_background_pronunciation_size_sp" to 0,
+                "lyrics_typography_line_spacing_dp" to -1,
+                "lyrics_typography_font_weight" to 0,
                 "cjk_karaoke_animation_enabled" to true,
                 "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,
@@ -264,7 +278,7 @@ class ModuleSettingsSchemaTest {
     }
 
     @Test
-    fun `schema 18 upgrade preserves the lyrics opt out and saved LLM configuration`() {
+    fun `schema 18 upgrade preserves the legacy lyrics opt out and saved LLM configuration`() {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to 18,
@@ -360,7 +374,6 @@ class ModuleSettingsSchemaTest {
                 disableEditorialVideoOnTablet = false,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = false,
-                cjkKaraokeAnimationEnabled = true,
                 navigationCompensationEnabled = false,
                 lyricBlurRadiusOffsetPx = 0,
                 titleCorrectionEnabled = false,
@@ -631,29 +644,6 @@ class ModuleSettingsSchemaTest {
         assertEquals(
             true,
             ModuleSettingsSchema.decode(encoded).navigationCompensationEnabled,
-        )
-    }
-
-    @Test
-    fun `cjk karaoke animation defaults on and round trips`() {
-        assertEquals(
-            true,
-            ModuleSettingsSchema.decode(emptyMap<String, Any?>()).cjkKaraokeAnimationEnabled,
-        )
-        assertEquals(
-            true,
-            ModuleSettingsSchema.decode(
-                mapOf("cjk_karaoke_animation_enabled" to "not-a-boolean"),
-            ).cjkKaraokeAnimationEnabled,
-        )
-
-        val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
-            ModuleSettings(cjkKaraokeAnimationEnabled = false),
-        )
-        assertEquals(false, encoded["cjk_karaoke_animation_enabled"])
-        assertEquals(
-            false,
-            ModuleSettingsSchema.decode(encoded).cjkKaraokeAnimationEnabled,
         )
     }
 

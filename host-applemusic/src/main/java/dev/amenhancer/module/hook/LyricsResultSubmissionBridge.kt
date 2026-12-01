@@ -18,6 +18,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val nativeFragmentSongId: (Any?) -> Long?,
     private val itemSongId: (Any) -> Long?,
     private val selectDocument: (Long, Any?) -> LyricsDocumentSelection,
+    private val allowNativeSubmission: Boolean,
     private val forNativeSubmission: (Any?, Long, Long) -> Any?,
     private val isSubmissionPending: (Any?) -> Boolean,
     private val holdNative: (Any, Long) -> Unit,
@@ -236,6 +237,12 @@ internal class LyricsResultSubmissionBridge private constructor(
                     return@runCatching
                 }
                 val direct = owner != null && deliverDirect(owner, id, document?.let(directDocumentOf))
+                if (!allowNativeSubmission) {
+                    if (direct) synchronized(lock) { nativeInstallDeferred = true }
+                    rememberSelection(native)
+                    shareInstallDecision(param, false)
+                    return@runCatching
+                }
                 val submission = if (direct) null else forNativeSubmission(document, id, nativeId)
                 if (!direct && submission == null && isSubmissionPending(document)) {
                     rememberSelection(native)
@@ -278,7 +285,7 @@ internal class LyricsResultSubmissionBridge private constructor(
             val instance = param.thisObject ?: return
             if (instance !== vmSnapshot() || closed) return
             runCatching {
-                if (publishing.get() != true) {
+                if (allowNativeSubmission && publishing.get() != true) {
                     val original = param.args.firstOrNull()
                     if (recoverRequestBinding(original)) {
                         if (original == null) containerSnapshot()?.let(::hydrateStoredResult)
@@ -451,7 +458,8 @@ internal class LyricsResultSubmissionBridge private constructor(
                     // already owns the selected document and ignores the native echo.
                     return@runCatching false
                 }
-                forNativeSubmission(document, id, nativeId) ?: return@runCatching false
+                (if (allowNativeSubmission) forNativeSubmission(document, id, nativeId) else original)
+                    ?: return@runCatching false
             }
             if (!isAlive(retained) || pointerId(retained) != nativeId) return@runCatching false
             synchronized(lock) {
@@ -669,13 +677,15 @@ internal class LyricsResultSubmissionBridge private constructor(
         }
         val submission = runCatching { forNativeSubmission(document, appleMusicId, nativeId) }.getOrNull()
         if (deferred && submission == null && isSubmissionPending(document)) return
-        val chosen = submission ?: currentDocument()?.takeIf { retryInstallation }
+        val chosen = if (allowNativeSubmission) {
+            submission ?: currentDocument()?.takeIf { retryInstallation }
+        } else original.takeIf { retryInstallation }
         if (chosen != null && (!isAlive(chosen) || pointerId(chosen) != nativeId)) return
         if (chosen == null && !deferred) {
             trace("no prepared replacement")
             return
         }
-        val effective = canonical(chosen)
+        val effective = if (allowNativeSubmission) canonical(chosen) else chosen
         val target = containerSnapshot() ?: return
         val storedResult = runCatching { contract.resultValueMethod.invoke(target) }
             .getOrElse { report("lyric saved result read failed", it); return }
@@ -834,7 +844,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     }.getOrNull()
 
     private fun prepareContext(instance: Any, pointer: Any?) {
-        if (pointer == null || documentOf(pointer) == null) return
+        if (!allowNativeSubmission || pointer == null || documentOf(pointer) == null) return
         val native = contract.pointerGetMethod.invoke(pointer) ?: return
         synchronized(lock) { invalidateIndexLocked() }
         contract.pointerScriptMethod.invoke(native, contract.systemLyricsLanguageMethod.invoke(instance))
@@ -1051,6 +1061,7 @@ internal class LyricsResultSubmissionBridge private constructor(
             nativeFragmentSongId: (Any?) -> Long?,
             itemSongId: (Any) -> Long?,
             selectDocument: (Long, Any?) -> LyricsDocumentSelection,
+            allowNativeSubmission: Boolean,
             forNativeSubmission: (Any?, Long, Long) -> Any?,
             isSubmissionPending: (Any?) -> Boolean,
             holdNative: (Any, Long) -> Unit,
@@ -1078,6 +1089,7 @@ internal class LyricsResultSubmissionBridge private constructor(
                 nativeFragmentSongId = nativeFragmentSongId,
                 itemSongId = itemSongId,
                 selectDocument = selectDocument,
+                allowNativeSubmission = allowNativeSubmission,
                 forNativeSubmission = forNativeSubmission,
                 isSubmissionPending = isSubmissionPending,
                 holdNative = holdNative,

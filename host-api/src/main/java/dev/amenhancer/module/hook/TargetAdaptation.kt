@@ -50,6 +50,9 @@ data class TargetAdaptation(
     val lyricsParser: LyricsParserTarget = LyricsParserTarget {
         TargetCapabilityInstall.Unsupported("Native lyric parser repair has no exact host contract")
     },
+    val lyricsComponent: LyricsComponentTarget = LyricsComponentTarget {
+        TargetCapabilityInstall.Unsupported("Lyrics component has no exact host contract")
+    },
 ) {
 }
 
@@ -86,6 +89,10 @@ fun interface CustomLyricsTarget {
 }
 
 fun interface LyricsParserTarget {
+    fun install(): TargetCapabilityInstall
+}
+
+fun interface LyricsComponentTarget {
     fun install(): TargetCapabilityInstall
 }
 

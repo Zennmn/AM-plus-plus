@@ -5,9 +5,11 @@ internal object LyricCreditsRowResourceHook {
     fun install() {
         CreditsRowIdentity.layoutNames.forEach { layoutName ->
             LayoutInflationRegistry.register(layoutName) { root ->
-                CreditsRowIdentity.mark(root)
+                if (AppleMusicHostFactory.usesLegacyLyrics(root.context)) CreditsRowIdentity.mark(root)
             }
         }
-        LayoutInflationRegistry.register("lyrics_line_instrumental") { root -> InstrumentalRowIdentity.mark(root) }
+        LayoutInflationRegistry.register("lyrics_line_instrumental") { root ->
+            if (AppleMusicHostFactory.usesLegacyLyrics(root.context)) InstrumentalRowIdentity.mark(root)
+        }
     }
 }

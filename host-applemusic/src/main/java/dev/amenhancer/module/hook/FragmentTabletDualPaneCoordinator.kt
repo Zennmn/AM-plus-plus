@@ -32,7 +32,7 @@ internal object FragmentTabletDualPaneCoordinator {
         videoContract = bindings.video
         songLayoutRuntime = native.songLayout?.let(::FragmentTabletSongLayoutRuntime)
         val lyricsClass = native.lyrics
-        val visual = BetaLyricsPaneRuntime(lyricsClass, bindings.karaoke, bindings.lyrics)
+        val visual = BetaLyricsPaneRuntime(lyricsClass, bindings.karaoke, bindings.lyrics, profile.usesLegacyLyrics)
         visual.validate()
         songLayoutRuntime?.install(registration)
         FragmentTabletVideoHandoff(bindings.video).install(registration)

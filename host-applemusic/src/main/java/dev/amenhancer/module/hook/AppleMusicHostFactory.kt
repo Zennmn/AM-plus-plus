@@ -28,6 +28,12 @@ object AppleMusicHostFactory {
             build.packageName, build.versionName, build.versionCode,
         )?.family == "fragment-content"
     }
+    internal fun usesLegacyLyrics(context: android.content.Context): Boolean {
+        val build = targetBuild(context)
+        return dev.amenhancer.host.applemusic.AppleMusicHostProfiles.find(
+            build.packageName, build.versionName, build.versionCode,
+        )?.let { it.productionEnabled && it.usesLegacyLyrics } == true
+    }
     fun preservesNativeEditorialVideo(context: android.content.Context): Boolean = fragmentFamily(context)
     fun settingsActivityMatcher(context: android.content.Context, playerClass: Class<*>?): SettingsActivityMatcher =
         if (fragmentFamily(context)) FragmentSettingsNativeFactory.activityMatcher(context)
@@ -112,10 +118,9 @@ object AppleMusicHostFactory {
         )
         val typefaceSession = lyricsTypefaceSession as LyricsTypefaceSession
         val settings = config.settings()
-        LyricsPronunciationMatching.install(profile, classLoader)
-        val lyricsComponent = if (settings.lyricEffectsOptimizationEnabled && profile.productionEnabled &&
-            profile.document.has("lyricsComponent")
-        ) {
+        val legacyLyrics = profile.usesLegacyLyrics
+        if (legacyLyrics) LyricsPronunciationMatching.install(profile, classLoader)
+        val lyricsComponent = if (profile.supportsLyricsComponent) {
             AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession)
         } else null
         val componentInstall by lazy { lyricsComponent?.install() }
@@ -124,6 +129,7 @@ object AppleMusicHostFactory {
             symbols = resolver,
             currentSong = currentSong,
             autoLyricsRuntime = autoLyricsRuntime,
+            legacyLyrics = legacyLyrics,
             installMenu = { registration ->
                 AppleMusicLyricsMenuTarget(
                     profile, classLoader, onOpenLyricsMenu,
@@ -166,13 +172,7 @@ object AppleMusicHostFactory {
                 ?.optInt("maxSpanGlowCharacters", 1) ?: 1,
         )
         val lyricRepairs by lazy {
-            val component = componentInstall
             val parser = customLyrics.installParserRepair()
-            val documentBridge = if (component is TargetCapabilityInstall.Active &&
-                !settings.customLyricsEnabled && !settings.llmLyricsTransliterationEnabled
-            ) {
-                customLyrics.installLyricsData()
-            } else null
             val alignment = installLineLyricAgentAlignment(profile, classLoader, application.resources) {
                 config.settings().lyricEffectsOptimizationEnabled
             }
@@ -181,7 +181,7 @@ object AppleMusicHostFactory {
             val splitGlow = karaokeAnimation.installSplitWordGlow(
                 profile.document.optJSONObject("cjk")?.optJSONObject("splitWordGlow"),
             )
-            val optionalRepairs = listOfNotNull(component, documentBridge, alignment, pronunciationAlignment, terminal, splitGlow)
+            val optionalRepairs = listOf(alignment, pronunciationAlignment, terminal, splitGlow)
             val repairs = listOf(parser) + optionalRepairs.filterNot { it is TargetCapabilityInstall.Unsupported }
             val message = (listOf(parser) + optionalRepairs).joinToString("; ") { it.message }
             when {
@@ -190,6 +190,13 @@ object AppleMusicHostFactory {
                 else -> TargetCapabilityInstall.Degraded(message)
             }
         }
+        val componentWithDocumentFeed by lazy {
+            val component = componentInstall
+                ?: return@lazy TargetCapabilityInstall.Unsupported("Lyrics component has no exact host contract")
+            if (component !is TargetCapabilityInstall.Active) return@lazy component
+            customLyrics.installLyricsData()
+        }
+        val nativeOnly = TargetCapabilityInstall.Unsupported("Native lyric effects are limited to the legacy and Beta hosts")
         return TargetAdaptation(
             identity = build.displayName,
             build = build,
@@ -218,21 +225,29 @@ object AppleMusicHostFactory {
                 build = build,
                 enabled = { config.settings().forceCellularDataEntryEnabled },
             ),
-            bidirectionalLyricBlur = AppleMusicBidirectionalLyricBlurTarget(profile, classLoader),
-            cjkKaraokeAnimation = karaokeAnimation,
-            lyricWrapSweep = AppleMusicLyricWrapSweepTarget(profile, classLoader),
-            lyricBackgroundHighlight = AppleMusicLyricBackgroundHighlightTarget(profile, classLoader,
-                onFailure = { message -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
-                    dev.amenhancer.module.ModuleConstants.FEATURE_LYRIC_BACKGROUND_HIGHLIGHT,
-                    dev.amenhancer.module.model.FeatureState.DEGRADED, message, build.displayName,
-                )) },
-            ),
-            lyricsTypeface = AppleMusicLyricsTypefaceTarget(
-                symbols = resolver,
-                session = typefaceSession,
-            ),
+            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
+                if (legacyLyrics) AppleMusicBidirectionalLyricBlurTarget(profile, classLoader).install() else nativeOnly
+            },
+            cjkKaraokeAnimation = CjkKaraokeAnimationTarget {
+                if (legacyLyrics) karaokeAnimation.install() else nativeOnly
+            },
+            lyricWrapSweep = LyricWrapSweepTarget {
+                if (legacyLyrics) AppleMusicLyricWrapSweepTarget(profile, classLoader).install() else nativeOnly
+            },
+            lyricBackgroundHighlight = LyricBackgroundHighlightTarget {
+                if (legacyLyrics) AppleMusicLyricBackgroundHighlightTarget(profile, classLoader,
+                    onFailure = { message -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
+                        ModuleConstants.FEATURE_LYRIC_BACKGROUND_HIGHLIGHT,
+                        dev.amenhancer.module.model.FeatureState.DEGRADED, message, build.displayName,
+                    )) },
+                ).install() else nativeOnly
+            },
+            lyricsTypeface = LyricsTypefaceTarget {
+                if (legacyLyrics) AppleMusicLyricsTypefaceTarget(resolver, typefaceSession).install() else nativeOnly
+            },
             customLyrics = customLyrics,
-            lyricsParser = LyricsParserTarget { lyricRepairs },
+            lyricsParser = LyricsParserTarget { if (legacyLyrics) lyricRepairs else nativeOnly },
+            lyricsComponent = LyricsComponentTarget { componentWithDocumentFeed },
             currentSongIdentity = AppleMusicCurrentSongIdentityTarget(
                 resolver,
                 currentSong,

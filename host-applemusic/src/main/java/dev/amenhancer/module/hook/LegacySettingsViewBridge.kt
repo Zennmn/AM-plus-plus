@@ -22,6 +22,7 @@ private data class NativePreferenceGroupAccessors(
 )
 
 internal class LegacySettingsViewBridge(context: Context, private val onOpen: (Activity)->Unit) : SettingsViewBridge {
+    override fun usesLegacyLyrics(activity: Activity): Boolean = AppleMusicHostFactory.usesLegacyLyrics(activity)
     private val mainHandler = Handler(Looper.getMainLooper())
     private val build = targetBuild(context)
     private val names = checkNotNull(AppleMusicHostProfiles.find(build.packageName,build.versionName,build.versionCode))

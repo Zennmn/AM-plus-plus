@@ -45,6 +45,14 @@ internal fun installDirectLyricsEntry(
         val controlLyricsButton = members.field("controlLyricsButton")
         val controlLyricsClick = members.field("controlLyricsClick")
         val songLyricsClickClass = members.type(section.getString("songLyricsClickClass"))
+        val songLyricsClickAction = if (section.has("songLyricsClickActionId")) {
+            members.field("songLyricsClickAction").also {
+                check(it.declaringClass == songLyricsClickClass && it.type == Int::class.javaPrimitiveType)
+            }
+        } else null
+        val songLyricsClickActionId = section.optInt("songLyricsClickActionId")
+        fun isSongLyricsClick(listener: Any?): Boolean = songLyricsClickClass.isInstance(listener) &&
+            (songLyricsClickAction == null || songLyricsClickAction.getInt(listener) == songLyricsClickActionId)
         val songBindings = WeakHashMap<Any, Boolean>()
         val resolvedItem = symbols.resolve(AppleMusicSymbols.LyricsCurrentItemField)
         check(resolvedItem is TargetResolution.Found && resolvedItem.match == SymbolMatch.VERSION_PROFILE &&
@@ -59,7 +67,7 @@ internal fun installDirectLyricsEntry(
             override fun afterHookedMethod(param: MethodHookParam) {
                 if (param.throwable != null) return
                 val binding = param.thisObject ?: return
-                if (!songLyricsClickClass.isInstance(controlLyricsClick.get(binding))) {
+                if (!isSongLyricsClick(controlLyricsClick.get(binding))) {
                     songBindings.remove(binding)
                     return
                 }
@@ -80,7 +88,7 @@ internal fun installDirectLyricsEntry(
         onRefreshAvailable {
             runCatching {
                 for ((binding, ready) in songBindings.toList()) {
-                    if (!songLyricsClickClass.isInstance(controlLyricsClick.get(binding))) continue
+                    if (!isSongLyricsClick(controlLyricsClick.get(binding))) continue
                     val item = controlItem.get(binding) ?: continue
                     if (directLyricsReady(item) != ready) notifyPlaybackItem.invoke(binding, item)
                 }

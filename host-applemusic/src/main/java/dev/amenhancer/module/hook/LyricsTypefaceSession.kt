@@ -100,6 +100,7 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
         }
         LyricsTypefaceLayoutContract.layoutNames.forEach { layoutName ->
             LayoutInflationRegistry.register(layoutName) { root ->
+                if (!AppleMusicHostFactory.usesLegacyLyrics(root.context)) return@register
                 applyToLyricsLayout(root)
                 installRowLayoutChangeObserver(root)
             }
