@@ -11,10 +11,13 @@ internal class AppleMusicLyricsLocalClock private constructor(
     private val positionSupplier: Field,
     private val positionUs: Method,
 ) {
-    fun positionMs(controller: Any): Long? = runCatching {
+    fun supplierFor(controller: Any): Any? = runCatching {
         val extras = routeExtras.invoke(controller) as? Bundle ?: return null
         if (extras.containsKey(REMOTE_PLAYBACK)) return null
-        val supplier = positionSupplier.get(null) ?: return null
+        positionSupplier.get(null)
+    }.getOrNull()
+
+    fun positionMs(supplier: Any): Long? = runCatching {
         val position = positionUs.invoke(supplier) as? Long ?: return null
         position.takeIf { it >= 0L }?.div(1_000L)
     }.getOrNull()

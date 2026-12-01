@@ -351,6 +351,7 @@ internal class AppleMusicLyricsComponentTarget(
         private var lastPosition = NO_POSITION
         private var lastSampleAt = 0L
         private var lastPlaying = false
+        private var nativePositionSupplier: Any? = null
         private var forceDiscontinuity = false
         private var pendingSeek: PendingSeek? = null
         private var queuedSeek: Long? = null
@@ -658,14 +659,11 @@ internal class AppleMusicLyricsComponentTarget(
                     setDirectPresentation(document.annotations)
                     if (!mounted) LyricsJankProbe.start(hostContainer, "lyrics-mount")
                     trace("AM++/lyrics/first-mount") { mount(document.song, sample, initialViewport) }
-                } else {
-                    prepared = null
-                    setDirectPresentation(document.annotations)
-                    component.replacePreparedSong(document.song)
-                    component.syncPlayback(sample.positionMs, sample.playing)
-                    remember(sample)
+                    return
                 }
-                return
+                prepared = null
+                setDirectPresentation(document.annotations)
+                component.replacePreparedSong(document.song)
             }
             if (!mounted || !ownsDisplay) {
                 remember(sample)
@@ -673,16 +671,33 @@ internal class AppleMusicLyricsComponentTarget(
             }
             val discontinuity = forceDiscontinuity || externalJump(sample)
             forceDiscontinuity = false
-            val playingDisplayedSong = sample.playing && documentId != null &&
-                documentId == currentSong.current()?.details?.appleMusicId
-            val position = if (playingDisplayedSong && !discontinuity) {
-                // The native supplier is process-wide and may still hold an older playback item.
-                localClock?.positionMs(sample.player)
-                    ?.takeIf { abs(it - sample.positionMs) <= MAX_LOCAL_CLOCK_SKEW_MS }
-                    ?: sample.positionMs
-            } else sample.positionMs
-            component.syncPlayback(position, sample.playing, discontinuity)
+            if (discontinuity) nativePositionSupplier = null
+            val position = updatePositionSource(sample)
+            component.syncPlayback(if (discontinuity) sample.positionMs else position, sample.playing, discontinuity)
             remember(sample)
+        }
+
+        private fun updatePositionSource(sample: Sample): Long {
+            val clock = localClock ?: return sample.positionMs
+            val supplier = clock.takeIf { documentId != null && documentId == currentSong.current()?.details?.appleMusicId }
+                ?.supplierFor(sample.player)
+            val position = supplier?.let { clock.positionMs(it) }
+            // The supplier is process-wide. Check each new supplier against the
+            // controller before using it for this document.
+            if (supplier !== nativePositionSupplier) {
+                nativePositionSupplier = supplier?.takeIf {
+                    position != null && abs(position - sample.positionMs) <= MAX_LOCAL_CLOCK_SKEW_MS
+                }
+            }
+            return if (nativePositionSupplier != null && position != null) position else sample.positionMs
+        }
+
+        private fun readFramePosition(): Long? {
+            if (closed || !ownsDisplay || forceDiscontinuity || queuedSeek != null || pendingSeek != null) return null
+            val supplier = nativePositionSupplier
+            if (supplier != null) return localClock?.positionMs(supplier)
+            val player = lastPlayer?.get() ?: return null
+            return readControllerPosition(player)
         }
 
         private fun mount(document: NativeLyricsView.PreparedSong, sample: Sample, initialViewport: LyricViewport) {
@@ -703,9 +718,12 @@ internal class AppleMusicLyricsComponentTarget(
                 chromeScrollListener = listener
                 component.addOnScrollListener(chromeScrollRelay)
             }
-            component.setPreparedSong(document, sample.positionMs, sample.playing)
-            component.visibility = View.VISIBLE
             documentId = delivery?.appleMusicId
+            nativePositionSupplier = null
+            forceDiscontinuity = false
+            component.playbackPositionReader = ::readFramePosition
+            component.setPreparedSong(document, updatePositionSource(sample), sample.playing)
+            component.visibility = View.VISIBLE
             if (nativeHoldSongId == null) nativeVisibility = nativeList.visibility
             ownsDisplay = true
             nativeHoldSongId = null
@@ -727,6 +745,7 @@ internal class AppleMusicLyricsComponentTarget(
 
         private fun performSeek(targetMs: Long) = trace("AM++/lyrics/native-seek") {
             val sample = readSample() ?: return@trace
+            nativePositionSupplier = null
             val playWhenReady = runCatching {
                 playback.playWhenReady.invoke(sample.player) as Boolean
             }.getOrDefault(false)
@@ -745,6 +764,7 @@ internal class AppleMusicLyricsComponentTarget(
 
         private fun confirmSeek(sample: Sample, requestedPositionMs: Long? = null) =
             trace("AM++/lyrics/seek-confirmation") {
+                updatePositionSource(sample)
                 component.confirmSeek(sample.positionMs, sample.playing, requestedPositionMs = requestedPositionMs)
             }
 
@@ -752,13 +772,15 @@ internal class AppleMusicLyricsComponentTarget(
             if (closed) return null
             val fragment = fragmentRef.get() ?: return null
             val player = runCatching { playback.mediaBrowser.invoke(fragment) }.getOrNull() ?: return null
-            val position = runCatching { playback.mediaPosition.invoke(player) as Long }.getOrNull() ?: return null
-            if (position < 0L) return null
+            val position = readControllerPosition(player) ?: return null
             val playing = runCatching { playback.isPlaying.invoke(player) as Boolean }.getOrDefault(false)
             if (lastPlayer?.get() !== player) forceDiscontinuity = true
             lastPlayer = WeakReference(player)
             return Sample(player, position, playing)
         }
+
+        private fun readControllerPosition(player: Any): Long? =
+            runCatching { playback.mediaPosition.invoke(player) as Long }.getOrNull()?.takeIf { it >= 0L }
 
         private fun remember(sample: Sample) {
             lastPosition = sample.positionMs
@@ -787,6 +809,7 @@ internal class AppleMusicLyricsComponentTarget(
         private fun restoreNative() {
             stopWaitingForViewport()
             cancelQueuedSeek()
+            nativePositionSupplier = null
             setDirectPresentation(null)
             replayTargets.remove(nativeList)
             if (ownsDisplay) {
@@ -804,6 +827,7 @@ internal class AppleMusicLyricsComponentTarget(
             }
             component.visibility = View.INVISIBLE
             component.onSeek = null
+            component.playbackPositionReader = null
             if (mounted) {
                 component.setSong(null)
                 component.removeOnLayoutChangeListener(layout)
