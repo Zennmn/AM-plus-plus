@@ -15,6 +15,13 @@ object ModuleSettingsSchema {
     val obsoleteKeys: Set<String> = setOf(
         KEY_TITLE_CORRECTION_TARGET_LANGUAGE,
         KEY_AUTOMATIC_LYRICS_PREFER_NATIVE,
+        KEY_LYRICS_MAIN_SIZE,
+        KEY_LYRICS_BACKGROUND_SIZE,
+        KEY_LYRICS_TRANSLATION_SIZE,
+        KEY_LYRICS_PRONUNCIATION_SIZE,
+        KEY_LYRICS_BACKGROUND_TRANSLATION_SIZE,
+        KEY_LYRICS_BACKGROUND_PRONUNCIATION_SIZE,
+        KEY_LYRICS_LINE_SPACING,
     )
 
     fun decode(values: Map<String, *>): ModuleSettings = decode(values, values.customLyricsManifest())
@@ -202,14 +209,15 @@ object ModuleSettingsSchema {
         )
         values.putAll(encodeAutomaticLyricsSourceOrder(settings.automaticLyricsSourceOrder))
         with(settings.lyricsTypography) {
-            values[KEY_LYRICS_MAIN_SIZE] = mainSizeSp
-            values[KEY_LYRICS_BACKGROUND_SIZE] = backgroundSizeSp
-            values[KEY_LYRICS_TRANSLATION_SIZE] = translationSizeSp
-            values[KEY_LYRICS_PRONUNCIATION_SIZE] = pronunciationSizeSp
-            values[KEY_LYRICS_BACKGROUND_TRANSLATION_SIZE] = backgroundTranslationSizeSp
-            values[KEY_LYRICS_BACKGROUND_PRONUNCIATION_SIZE] = backgroundPronunciationSizeSp
-            values[KEY_LYRICS_LINE_SPACING] = lineSpacingDp
-            values[KEY_LYRICS_FONT_WEIGHT] = fontWeight
+            values[KEY_LYRICS_TEXT_SIZE_OFFSET] = textSizeOffsetSp.coerceIn(
+                LyricsTypographyOverrides.TEXT_SIZE_OFFSET_RANGE,
+            )
+            values[KEY_LYRICS_LINE_SPACING_OFFSET] = lineSpacingOffsetDp.coerceIn(
+                LyricsTypographyOverrides.LINE_SPACING_OFFSET_RANGE,
+            )
+            values[KEY_LYRICS_FONT_WEIGHT] = fontWeight.coerceIn(
+                LyricsTypographyOverrides.FONT_WEIGHT_RANGE,
+            )
         }
         return values
     }
@@ -403,20 +411,14 @@ object ModuleSettingsSchema {
 
     private fun Map<String, *>.number(key: String): Int? = (this[key] as? Number)?.toInt()
 
-    private fun Map<String, *>.lyricsTypography(): LyricsTypographyOverrides {
-        fun size(key: String): Int = number(key)?.coerceIn(LyricsTypographyOverrides.TEXT_SIZE_RANGE) ?: 0
-        return LyricsTypographyOverrides(
-            mainSizeSp = size(KEY_LYRICS_MAIN_SIZE),
-            backgroundSizeSp = size(KEY_LYRICS_BACKGROUND_SIZE),
-            translationSizeSp = size(KEY_LYRICS_TRANSLATION_SIZE),
-            pronunciationSizeSp = size(KEY_LYRICS_PRONUNCIATION_SIZE),
-            backgroundTranslationSizeSp = size(KEY_LYRICS_BACKGROUND_TRANSLATION_SIZE),
-            backgroundPronunciationSizeSp = size(KEY_LYRICS_BACKGROUND_PRONUNCIATION_SIZE),
-            lineSpacingDp = number(KEY_LYRICS_LINE_SPACING)?.coerceIn(LyricsTypographyOverrides.LINE_SPACING_RANGE)
-                ?: LyricsTypographyOverrides.DEFAULT_LINE_SPACING,
-            fontWeight = number(KEY_LYRICS_FONT_WEIGHT)?.coerceIn(LyricsTypographyOverrides.FONT_WEIGHT_RANGE) ?: 0,
-        )
-    }
+    private fun Map<String, *>.lyricsTypography(): LyricsTypographyOverrides = LyricsTypographyOverrides(
+        textSizeOffsetSp = number(KEY_LYRICS_TEXT_SIZE_OFFSET)
+            ?.coerceIn(LyricsTypographyOverrides.TEXT_SIZE_OFFSET_RANGE) ?: 0,
+        lineSpacingOffsetDp = number(KEY_LYRICS_LINE_SPACING_OFFSET)
+            ?.coerceIn(LyricsTypographyOverrides.LINE_SPACING_OFFSET_RANGE) ?: 0,
+        fontWeight = number(KEY_LYRICS_FONT_WEIGHT)
+            ?.coerceIn(LyricsTypographyOverrides.FONT_WEIGHT_RANGE) ?: 0,
+    )
 
     private fun Map<String, *>.hasSettingValue(): Boolean = settingKeys.any(::containsKey)
 
@@ -438,13 +440,8 @@ object ModuleSettingsSchema {
         KEY_LYRICS_LIGHTWEIGHT_MODE,
         KEY_CJK_KARAOKE_ANIMATION_ENABLED,
         KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED,
-        KEY_LYRICS_MAIN_SIZE,
-        KEY_LYRICS_BACKGROUND_SIZE,
-        KEY_LYRICS_TRANSLATION_SIZE,
-        KEY_LYRICS_PRONUNCIATION_SIZE,
-        KEY_LYRICS_BACKGROUND_TRANSLATION_SIZE,
-        KEY_LYRICS_BACKGROUND_PRONUNCIATION_SIZE,
-        KEY_LYRICS_LINE_SPACING,
+        KEY_LYRICS_TEXT_SIZE_OFFSET,
+        KEY_LYRICS_LINE_SPACING_OFFSET,
         KEY_LYRICS_FONT_WEIGHT,
         KEY_NAVIGATION_COMPENSATION,
         KEY_FORCE_CELLULAR_DATA_ENTRY,
@@ -503,6 +500,8 @@ object ModuleSettingsSchema {
         "phone_liquid_glass_mini_sink_bounce_dp"
     private const val KEY_FUTURE_BLUR = "future_blur_enabled"
     private const val KEY_LYRICS_LIGHTWEIGHT_MODE = "lyrics_lightweight_mode"
+    private const val KEY_LYRICS_TEXT_SIZE_OFFSET = "lyrics_typography_text_size_offset_sp"
+    private const val KEY_LYRICS_LINE_SPACING_OFFSET = "lyrics_typography_line_spacing_offset_dp"
     private const val KEY_LYRICS_MAIN_SIZE = "lyrics_typography_main_size_sp"
     private const val KEY_LYRICS_BACKGROUND_SIZE = "lyrics_typography_background_size_sp"
     private const val KEY_LYRICS_TRANSLATION_SIZE = "lyrics_typography_translation_size_sp"

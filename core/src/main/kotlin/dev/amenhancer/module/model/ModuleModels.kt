@@ -200,21 +200,18 @@ data class ModuleSettings(
     }
 }
 
-/** Zero follows the view's defaults for sizes and weight. A negative spacing follows the layout. */
+/** Zero follows the current layout's default size, spacing, and weight. */
 data class LyricsTypographyOverrides(
-    val mainSizeSp: Int = 0,
-    val backgroundSizeSp: Int = 0,
-    val translationSizeSp: Int = 0,
-    val pronunciationSizeSp: Int = 0,
-    val backgroundTranslationSizeSp: Int = 0,
-    val backgroundPronunciationSizeSp: Int = 0,
-    val lineSpacingDp: Int = DEFAULT_LINE_SPACING,
+    val textSizeOffsetSp: Int = 0,
+    val lineSpacingOffsetDp: Int = 0,
     val fontWeight: Int = 0,
 ) {
+    val isDefault: Boolean
+        get() = textSizeOffsetSp == 0 && lineSpacingOffsetDp == 0 && fontWeight == 0
+
     companion object {
-        const val DEFAULT_LINE_SPACING = -1
-        val TEXT_SIZE_RANGE = 0..96
-        val LINE_SPACING_RANGE = DEFAULT_LINE_SPACING..80
+        val TEXT_SIZE_OFFSET_RANGE = -10..16
+        val LINE_SPACING_OFFSET_RANGE = -12..24
         val FONT_WEIGHT_RANGE = 0..1000
     }
 }

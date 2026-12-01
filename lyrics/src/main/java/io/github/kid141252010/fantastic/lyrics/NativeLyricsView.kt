@@ -1608,7 +1608,8 @@ open class NativeLyricsView @JvmOverloads constructor(
             val bottomMargin = when {
                 position == itemCount - 1 -> 0
                 beforeInterlude -> gapPadding - dp(LyricMotion.karaokeRowBottomPaddingDp)
-                else -> dp(typography.lineSpacingDp ?: if (timing == "None") 40f else 20f)
+                else -> dp(((typography.lineSpacingDp ?: if (timing == "None") 40f else 20f) +
+                    typography.lineSpacingOffsetDp).coerceAtLeast(0f))
             }
             if (params.topMargin != topMargin || params.bottomMargin != bottomMargin) {
                 params.topMargin = topMargin

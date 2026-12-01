@@ -37,6 +37,7 @@ internal class LyricInterludeView(context: Context) : View(context) {
     fun setTypography(value: LyricTypography) {
         if (typography == value) return
         val layoutChanged = typography.mainTextSizeSp != value.mainTextSizeSp ||
+            typography.textSizeOffsetSp != value.textSizeOffsetSp ||
             typography.leftContentInsetDp != value.leftContentInsetDp ||
             typography.rightContentInsetDp != value.rightContentInsetDp
         typography = value

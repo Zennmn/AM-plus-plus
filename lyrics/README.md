@@ -133,8 +133,10 @@ lyricsView.setTypography(
 | `inheritBackgroundAnnotationSizes` | 布尔值 | 默认为 `true`。设为 `false` 后，和声注解未指定独立字号时使用自身默认字号。 |
 | `lineSpacingDp` | dp | 歌词行之间的额外间距，定时歌词 20，纯文本 40。折行的行高由字号决定，间奏占位自带间距。 |
 | `leftContentInsetDp`、`rightContentInsetDp` | dp | 物理左、右两侧独立的内容边距，定时歌词各 32，纯文本各 16。 |
+| `textSizeOffsetSp` | sp | 默认 0。对主唱基准字号施加偏移，所得比例用于各声部的正文及注解，比例最低为 0.5，计算所得字号最低为 1 sp。间奏按定时主唱字号缩放。 |
+| `lineSpacingOffsetDp` | dp | 默认 0。对普通歌词行之间的额外间距施加偏移，结果最低为 0 dp。间奏沿用独立的间距规则。 |
 
-每项省略或传 `null` 都沿用默认值。字号须为有限正数，间距和边距须为有限非负数。已经在显示的歌词会重新测量、换行，并按当前播放位置绘制新的扫光。手动浏览时保留可见歌词的滚动锚点。切回默认时调用 `lyricsView.setTypography(LyricTypography())`。
+可空尺寸省略或传 `null` 时使用默认值。字号须为有限正数，基础行距和边距须为有限非负数，两个偏移接受有限的正负值。已经在显示的歌词会重新测量、换行，并按当前播放位置绘制新的扫光。手动浏览时保留可见歌词的滚动锚点。切回默认时调用 `lyricsView.setTypography(LyricTypography())`。
 
 `LyricInkTheme.typeface()` 仍在歌词行构建文字布局时读取。宿主在后台字体就绪或替换后调用 `refreshTypeface()`，以当前字号重建 TextPaint，不重装文档或重置播放和滚动状态。
 

@@ -56,7 +56,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.i18n.ModuleText
-import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.ref.WeakReference
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -591,59 +590,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     onOpenAnimationSettings: () -> Unit,
 ) {
     when (page) {
-        EmbeddedSettingsPage.LYRICS_EFFECTS -> {
-            val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
-            if (!usesLegacyLyrics && !nativeBridge.supportsLyricsComponent(activity)) {
-                EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE))
-                return
-            }
-            EmbeddedSettingsGroup {
-                val blurSummary = if (usesLegacyLyrics) ModuleText.NATIVE_LYRIC_BLUR_SUMMARY else ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY
-                Setting(ModuleText.BIDIRECTIONAL_LYRIC_BLUR, blurSummary,
-                    settings.futureBlurEnabled, EmbeddedSvgIcon.LyricsBlur) { value -> onEdit { it.copy(futureBlurEnabled = value) } }
-                if (usesLegacyLyrics) {
-                    Setting(ModuleText.CJK_KARAOKE_ANIMATION, ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
-                        settings.cjkKaraokeAnimationEnabled, EmbeddedSvgIcon.Karaoke) { value ->
-                        onEdit { it.copy(cjkKaraokeAnimationEnabled = value) }
-                    }
-                    Setting(ModuleText.LYRIC_EFFECTS_OPTIMIZATION, ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
-                        settings.lyricEffectsOptimizationEnabled, EmbeddedSvgIcon.LyricEffects) { value ->
-                        onEdit { it.copy(lyricEffectsOptimizationEnabled = value) }
-                    }
-                } else {
-                    Setting(ModuleText.LYRICS_LIGHTWEIGHT_MODE, ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
-                        settings.lyricsLightweightMode, EmbeddedSvgIcon.LyricEffects) { value ->
-                        onEdit { it.copy(lyricsLightweightMode = value) }
-                    }
-                }
-                EmbeddedSettingRange(
-                    title = localizedText(ModuleText.LYRIC_BLUR_OFFSET),
-                    value = settings.lyricBlurRadiusOffsetPx,
-                    range = ModuleSettings.MIN_LYRIC_BLUR_RADIUS_OFFSET_PX..ModuleSettings.MAX_LYRIC_BLUR_RADIUS_OFFSET_PX,
-                    unit = " px",
-                ) { value -> onEdit { it.copy(lyricBlurRadiusOffsetPx = value) } }
-            }
-            if (!usesLegacyLyrics) {
-                EmbeddedLyricsTypographySettings(settings.lyricsTypography) { change ->
-                    onEdit { it.copy(lyricsTypography = change(it.lyricsTypography)) }
-                }
-            }
-            val font = remember(revision) { runCatching { controller.currentSettings().fontManifest }.getOrDefault(settings.fontManifest) }
-            EmbeddedSettingsSection(
-                localizedText(ModuleText.LYRICS_FONT),
-                localizedText(if (font.enabled) ModuleText.LYRICS_FONT_ENABLED_SUMMARY else ModuleText.LYRICS_FONT_IMPORT_SUMMARY),
-            )
-            EmbeddedSettingsGroup {
-                EmbeddedSettingLink(localizedText(ModuleText.CHOOSE_FONT),
-                    if (font.enabled) font.displayName else localizedText(ModuleText.ORIGINAL_FONT), EmbeddedSvgIcon.Document) {
-                    launchSafPicker(activity, EmbeddedSafOperation.Font, "*/*", EMBEDDED_FONT_MIME_TYPES)
-                }
-                EmbeddedSettingLink(localizedText(ModuleText.RESTORE_FONT), icon = EmbeddedSvgIcon.RestoreDefault,
-                    enabled = font.enabled) {
-                    runAsync(activity, controller::clearFont)
-                }
-            }
-        }
+        EmbeddedSettingsPage.LYRICS_EFFECTS ->
+            EmbeddedLyricsEffectsPage(activity, settings, revision, onEdit)
         EmbeddedSettingsPage.INTERFACE -> {
             EmbeddedSettingsGroup {
                 Setting(ModuleText.TABLET_DUAL_PANE, ModuleText.TABLET_DUAL_PANE_SUMMARY,
@@ -764,57 +712,6 @@ private fun EmbeddedSettingsHost.showEmbeddedDpiDialog(activity: Activity, curre
                 dismiss()
             }
         }
-    }
-}
-
-@Composable
-private fun EmbeddedSettingsHost.EmbeddedLyricsTypographySettings(
-    typography: LyricsTypographyOverrides,
-    onChanged: ((LyricsTypographyOverrides) -> LyricsTypographyOverrides) -> Unit,
-) {
-    val defaultLabel = localizedText(ModuleText.LYRICS_TYPOGRAPHY_DEFAULT)
-
-    @Composable
-    fun TextSize(title: ModuleText, value: Int, update: LyricsTypographyOverrides.(Int) -> LyricsTypographyOverrides) {
-        EmbeddedSettingRange(
-            title = localizedText(title),
-            value = value,
-            range = LyricsTypographyOverrides.TEXT_SIZE_RANGE,
-            unit = " sp",
-            defaultValue = 0,
-            defaultValueLabel = defaultLabel,
-        ) { size -> onChanged { it.update(size) } }
-    }
-
-    EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_TYPOGRAPHY), localizedText(ModuleText.LYRICS_TYPOGRAPHY_SUMMARY))
-    EmbeddedSettingsGroup {
-        TextSize(ModuleText.LYRICS_MAIN_SIZE, typography.mainSizeSp) { copy(mainSizeSp = it) }
-        TextSize(ModuleText.LYRICS_BACKGROUND_SIZE, typography.backgroundSizeSp) { copy(backgroundSizeSp = it) }
-        TextSize(ModuleText.LYRICS_TRANSLATION_SIZE, typography.translationSizeSp) { copy(translationSizeSp = it) }
-        TextSize(ModuleText.LYRICS_PRONUNCIATION_SIZE, typography.pronunciationSizeSp) { copy(pronunciationSizeSp = it) }
-        TextSize(ModuleText.LYRICS_BACKGROUND_TRANSLATION_SIZE, typography.backgroundTranslationSizeSp) {
-            copy(backgroundTranslationSizeSp = it)
-        }
-        TextSize(ModuleText.LYRICS_BACKGROUND_PRONUNCIATION_SIZE, typography.backgroundPronunciationSizeSp) {
-            copy(backgroundPronunciationSizeSp = it)
-        }
-        EmbeddedSettingRange(
-            title = localizedText(ModuleText.LYRICS_LINE_SPACING),
-            value = typography.lineSpacingDp,
-            range = LyricsTypographyOverrides.LINE_SPACING_RANGE,
-            unit = " dp",
-            defaultValue = LyricsTypographyOverrides.DEFAULT_LINE_SPACING,
-            defaultValueLabel = defaultLabel,
-        ) { spacing -> onChanged { it.copy(lineSpacingDp = spacing) } }
-        EmbeddedSettingRange(
-            title = localizedText(ModuleText.LYRICS_FONT_WEIGHT),
-            value = typography.fontWeight,
-            range = LyricsTypographyOverrides.FONT_WEIGHT_RANGE,
-            unit = "",
-            defaultValue = 0,
-            defaultValueLabel = defaultLabel,
-            steps = 9,
-        ) { weight -> onChanged { it.copy(fontWeight = weight) } }
     }
 }
 

@@ -2,6 +2,7 @@ package dev.amenhancer.module.ui
 
 import dev.amenhancer.module.i18n.ModuleText
 
+import android.graphics.Typeface
 import android.net.Uri
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.lyrics.CustomLyricsDraft
@@ -42,6 +43,7 @@ internal interface EmbeddedSettingsController {
         EmbeddedActionResult.Failed(ModuleText.LYRICS_MANAGER_UNAVAILABLE.text())
     fun importFont(uri: Uri): EmbeddedActionResult = EmbeddedActionResult.Failed(ModuleText.FONT_IMPORT_UNAVAILABLE.text())
     fun clearFont(): EmbeddedActionResult = EmbeddedActionResult.Failed(ModuleText.FONT_MANAGER_UNAVAILABLE.text())
+    fun loadCustomFontTypeface(): Typeface? = null
     fun importTtml(
         uri: Uri,
         appleMusicId: Long,

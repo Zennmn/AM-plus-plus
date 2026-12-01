@@ -2806,6 +2806,23 @@
       "fields": {}
     }
   },
+  "lyricPronunciation": {
+    "methods": {
+      "requestLyrics": {
+        "owner": "com.apple.android.music.ttml.e",
+        "name": "e",
+        "parameters": [
+          "long",
+          "[Ljava.lang.String;",
+          "long",
+          "[Ljava.lang.String;",
+          "hi.c"
+        ],
+        "returns": "java.io.Serializable",
+        "static": false
+      }
+    }
+  },
   "lyricsMenu": {
     "contractVersion": 2,
     "resources": {

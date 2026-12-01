@@ -216,9 +216,11 @@ def verify_fragment_contracts(document, classes, failures):
                     failures.append(f'lyricsComponentPresentation.{group}.{role}: missing required role')
             sections['lyricsComponentPresentation'] = component_presentation
     pronunciation = document.get('lyricPronunciation')
-    if pronunciation is not None:
+    if pronunciation is None and lyrics_component is not None:
+        failures.append('lyricPronunciation.methods.requestLyrics: missing official pronunciation request')
+    elif pronunciation is not None:
         sections['lyricPronunciation'] = pronunciation
-        required_methods = {
+        required_methods = {'requestLyrics'} if 'beta' not in document['versionName'].lower() else {
             'evaluate', 'match', 'songInfo', 'address', 'songLanguage', 'setTranslation',
             'pronunciationLanguages', 'vectorSize', 'vectorGet',
         }

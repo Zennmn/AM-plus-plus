@@ -444,6 +444,7 @@ internal class LyricInkView(
             typography.pronunciationTextSizeSp != value.pronunciationTextSizeSp ||
             typography.backgroundTranslationTextSizeSp != value.backgroundTranslationTextSizeSp ||
             typography.backgroundPronunciationTextSizeSp != value.backgroundPronunciationTextSizeSp ||
+            typography.textSizeOffsetSp != value.textSizeOffsetSp ||
             typography.leftContentInsetDp != value.leftContentInsetDp ||
             typography.rightContentInsetDp != value.rightContentInsetDp
         typography = value
@@ -766,17 +767,24 @@ internal class LyricInkView(
         }
     }
 
-    private fun resolvedMainTextSize(backing: Boolean): Float =
-        if (backing) {
+    private fun textScale(): Float {
+        val baseMain = typography.mainTextSizeSp ?: if (isStatic) LyricMotion.legacyMainSp else LyricMotion.karaokeMainSp
+        return typography.textScale(baseMain)
+    }
+
+    private fun resolvedMainTextSize(backing: Boolean): Float {
+        val base = if (backing) {
             typography.backgroundTextSizeSp ?:
                 if (isStatic) LyricMotion.legacyMainSp else LyricMotion.backgroundSp
         } else {
             typography.mainTextSizeSp ?:
                 if (isStatic) LyricMotion.legacyMainSp else LyricMotion.karaokeMainSp
         }
+        return (base * textScale()).coerceAtLeast(1f)
+    }
 
-    private fun resolvedTranslationTextSize(backing: Boolean): Float =
-        if (backing) {
+    private fun resolvedTranslationTextSize(backing: Boolean): Float {
+        val base = if (backing) {
             typography.backgroundTranslationTextSizeSp ?:
                 typography.translationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
                 if (isStatic) LyricMotion.legacyTranslationSp else LyricMotion.backgroundTranslationSp
@@ -784,15 +792,19 @@ internal class LyricInkView(
             typography.translationTextSizeSp ?:
                 if (isStatic) LyricMotion.legacyTranslationSp else LyricMotion.karaokeTranslationSp
         }
+        return (base * textScale()).coerceAtLeast(1f)
+    }
 
-    private fun resolvedPronunciationTextSize(backing: Boolean): Float =
-        if (backing) {
+    private fun resolvedPronunciationTextSize(backing: Boolean): Float {
+        val base = if (backing) {
             typography.backgroundPronunciationTextSizeSp ?:
                 typography.pronunciationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
                 LyricMotion.backgroundPronunciationSp
         } else {
             typography.pronunciationTextSizeSp ?: LyricMotion.karaokePronunciationSp
         }
+        return (base * textScale()).coerceAtLeast(1f)
+    }
 
     private fun textLayout(
         text: CharSequence,
@@ -827,7 +839,7 @@ internal class LyricInkView(
         if (staticLineHeight && Build.VERSION.SDK_INT >= 28) {
             val metrics = paint.fontMetricsInt
             val naturalHeight = metrics.descent - metrics.ascent
-            val configuredMainSp = typography.mainTextSizeSp ?: LyricMotion.legacyMainSp
+            val configuredMainSp = resolvedMainTextSize(backing = false)
             val lineHeightSp = maxOf(
                 LEGACY_STATIC_LINE_HEIGHT_SP,
                 configuredMainSp * LEGACY_STATIC_LINE_HEIGHT_SP / LyricMotion.legacyMainSp,

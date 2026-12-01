@@ -119,7 +119,7 @@ object AppleMusicHostFactory {
         val typefaceSession = lyricsTypefaceSession as LyricsTypefaceSession
         val settings = config.settings()
         val legacyLyrics = profile.usesLegacyLyrics
-        if (legacyLyrics) LyricsPronunciationMatching.install(profile, classLoader)
+        LyricsPronunciationMatching.install(profile, classLoader)
         fun installLyricsMenu(
             registration: HookRegistrationScope,
             presentation: LyricsComponentPresentation?,

@@ -34,8 +34,13 @@ def main():
         if legacy_lyrics:
             assert component_sections.isdisjoint(profile), f'legacy lyrics cannot enable the component: {filename}'
         elif profile['productionEnabled']:
-            assert {'lyricBlur', 'lyricWrapSweep', 'lyricBackgroundHighlight', 'cjk',
-                    'lyricPronunciation'}.isdisjoint(profile), f'old lyric effects in a stable profile: {filename}'
+            assert {'lyricBlur', 'lyricWrapSweep', 'lyricBackgroundHighlight',
+                    'cjk'}.isdisjoint(profile), f'old lyric effects in a stable profile: {filename}'
+            if 'lyricsComponent' in profile or 'lyricPronunciation' in profile:
+                pronunciation = profile.get('lyricPronunciation', {})
+                assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
+                    f'stable pronunciation profile must declare only the official request: {filename}'
+                )
         if 'lyricWrapSweep' in profile:
             wrap = profile['lyricWrapSweep']
             assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'

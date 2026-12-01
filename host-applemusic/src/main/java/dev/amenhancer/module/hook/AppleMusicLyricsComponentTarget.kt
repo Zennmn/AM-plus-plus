@@ -955,15 +955,8 @@ internal class AppleMusicLyricsComponentTarget(
             val base = next.typography
             val overrides = typographyOverrides
             component.setViewport(next.focusCenter, base.copy(
-                mainTextSizeSp = overrides.mainSizeSp.takeIf { it > 0 }?.toFloat() ?: base.mainTextSizeSp,
-                backgroundTextSizeSp = overrides.backgroundSizeSp.takeIf { it > 0 }?.toFloat() ?: base.backgroundTextSizeSp,
-                translationTextSizeSp = overrides.translationSizeSp.takeIf { it > 0 }?.toFloat() ?: base.translationTextSizeSp,
-                pronunciationTextSizeSp = overrides.pronunciationSizeSp.takeIf { it > 0 }?.toFloat() ?: base.pronunciationTextSizeSp,
-                backgroundTranslationTextSizeSp = overrides.backgroundTranslationSizeSp.takeIf { it > 0 }?.toFloat()
-                    ?: base.backgroundTranslationTextSizeSp,
-                backgroundPronunciationTextSizeSp = overrides.backgroundPronunciationSizeSp.takeIf { it > 0 }?.toFloat()
-                    ?: base.backgroundPronunciationTextSizeSp,
-                lineSpacingDp = overrides.lineSpacingDp.takeIf { it >= 0 }?.toFloat() ?: base.lineSpacingDp,
+                textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),
+                lineSpacingOffsetDp = overrides.lineSpacingOffsetDp.toFloat(),
                 inheritBackgroundAnnotationSizes = false,
             ))
             appliedViewport = next
