@@ -6,7 +6,7 @@ import dev.amenhancer.module.config.TargetConfigClient
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 
-/** Keeps the native player chrome in sync while a direct TTML document is displayed. */
+/** Presents the displayed component document's annotations in Apple Music's menu. */
 internal class LyricsComponentPresentation private constructor(
     private val members: FragmentProfileMembers,
     private val menu: FragmentProfileMembers,
@@ -14,6 +14,7 @@ internal class LyricsComponentPresentation private constructor(
     data class Annotations(val translation: Boolean, val pronunciation: Boolean)
 
     private data class Presentation(
+        val direct: Boolean,
         var annotations: Annotations,
         var nativeTranslation: Boolean?,
         var nativePronunciation: Boolean?,
@@ -52,14 +53,16 @@ internal class LyricsComponentPresentation private constructor(
         setPronunciationPreference.invoke(null, pronunciationSelected(fragment) != true)
     }
 
-    fun apply(fragment: Any, translation: Boolean, pronunciation: Boolean) {
+    fun apply(fragment: Any, annotations: Annotations, direct: Boolean) {
+        val previous = displayed[fragment]
+        if (previous != null && previous.direct != direct) restore(fragment)
         val vm = viewModel.get(fragment) ?: return
         val views = binding.get(fragment) ?: return
         val anchor = menuAnchor.get(views) as View
         val empty = emptyLabel.get(views) as View
-        val annotations = Annotations(translation, pronunciation)
         val state = displayed.getOrPut(fragment) {
             Presentation(
+                direct,
                 annotations,
                 value(translationAvailable.invoke(vm)),
                 value(pronunciationAvailable.invoke(vm)),
@@ -68,20 +71,31 @@ internal class LyricsComponentPresentation private constructor(
             )
         }
         state.annotations = annotations
-        updateAnnotations(vm, anchor, state)
-        empty.visibility = View.GONE
-        // The direct document bypasses the native installer's loading completion.
-        finishLoading.invoke(fragment)
+        refresh(fragment)
+    }
+
+    fun refresh(fragment: Any) {
+        val state = displayed[fragment] ?: return
+        val vm = viewModel.get(fragment) ?: return
+        val views = binding.get(fragment) ?: return
+        updateAnnotations(vm, menuAnchor.get(views) as View, state)
+        if (state.direct) {
+            (emptyLabel.get(views) as View).visibility = View.GONE
+            // A direct document can bypass the native installer's loading completion.
+            finishLoading.invoke(fragment)
+        }
     }
 
     fun restore(fragment: Any) {
         val state = displayed.remove(fragment) ?: return
         val vm = viewModel.get(fragment) ?: return
-        publish(translationAvailable.invoke(vm), state.nativeTranslation)
-        publish(pronunciationAvailable.invoke(vm), state.nativePronunciation)
+        if (state.direct) {
+            publish(translationAvailable.invoke(vm), state.nativeTranslation)
+            publish(pronunciationAvailable.invoke(vm), state.nativePronunciation)
+        }
         val views = binding.get(fragment) ?: return
         (menuAnchor.get(views) as View).visibility = state.nativeAnchorVisibility
-        (emptyLabel.get(views) as View).visibility = state.nativeEmptyVisibility
+        if (state.direct) (emptyLabel.get(views) as View).visibility = state.nativeEmptyVisibility
     }
 
     private fun selected(fragment: Any, preference: Method): Boolean? =
@@ -95,26 +109,29 @@ internal class LyricsComponentPresentation private constructor(
 
     private fun updateAnnotations(vm: Any, anchor: View, state: Presentation) {
         val (translation, pronunciation) = state.annotations
-        publish(translationAvailable.invoke(vm), translation)
-        publish(pronunciationAvailable.invoke(vm), pronunciation)
-        anchor.visibility = when {
-            translation || pronunciation -> View.VISIBLE
-            TargetConfigClient.currentSettings().customLyricsEnabled -> state.nativeAnchorVisibility
-            else -> View.GONE
+        if (state.direct) {
+            publish(translationAvailable.invoke(vm), translation)
+            publish(pronunciationAvailable.invoke(vm), pronunciation)
         }
+        anchor.visibility = if (translation || pronunciation || TargetConfigClient.currentSettings().customLyricsEnabled) {
+            View.VISIBLE
+        } else View.GONE
     }
 
     private fun nativeAnnotationsChanged(fragment: Any, state: Presentation) {
         val vm = viewModel.get(fragment) ?: return
         val views = binding.get(fragment) ?: return
         val anchor = menuAnchor.get(views) as View
-        state.nativeTranslation = value(translationAvailable.invoke(vm))
-        state.nativePronunciation = value(pronunciationAvailable.invoke(vm))
+        if (state.direct) {
+            state.nativeTranslation = value(translationAvailable.invoke(vm))
+            state.nativePronunciation = value(pronunciationAvailable.invoke(vm))
+        }
         state.nativeAnchorVisibility = anchor.visibility
         updateAnnotations(vm, anchor, state)
     }
 
     private fun nativeEmptyChanged(fragment: Any, state: Presentation) {
+        if (!state.direct) return
         val views = binding.get(fragment) ?: return
         val empty = emptyLabel.get(views) as View
         state.nativeEmptyVisibility = empty.visibility
@@ -140,7 +157,7 @@ internal class LyricsComponentPresentation private constructor(
         check(ModernXposedRuntime.hookMethod(members.method("showLoading"), object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
                 val fragment = param.thisObject?.let(loadingFragment::get) ?: return
-                if (displayed.containsKey(fragment)) param.result = null
+                if (displayed[fragment]?.direct == true) param.result = null
             }
         }, scope)) { "Native lyric loading hook was rejected" }
     }

@@ -22,7 +22,7 @@ internal class AppleMusicLyricsMenuTarget(
     private val profile: AppleMusicHostProfile,
     private val loader: ClassLoader,
     private val onOpen: (Activity) -> Unit,
-    private val directPresentation: () -> LyricsComponentPresentation? = { null },
+    private val presentation: LyricsComponentPresentation?,
     private val showCustomEntry: () -> Boolean = { true },
 ) {
     private val rowTag = Any()
@@ -103,6 +103,7 @@ internal class AppleMusicLyricsMenuTarget(
                         override fun afterHookedMethod(param: MethodHookParam) {
                             if (!enabled || param.throwable != null) return
                             val fragment = param.thisObject ?: return
+                            if (presentation?.annotations(fragment) != null) return
                             runCatching { ensureVisible(fragment, members) }.onFailure { error ->
                                 ModernXposedRuntime.log("Lyrics menu anchor evaluation failed", error)
                             }
@@ -184,7 +185,6 @@ internal class AppleMusicLyricsMenuTarget(
         if (container.orientation != LinearLayout.VERTICAL) return
         if (container.findViewWithTag<View>(rowTag) != null) return
 
-        val presentation = directPresentation()
         val annotations = presentation?.annotations(fragment)
         if (presentation != null && annotations != null) {
             replaceAnnotationRows(container, nativePopup, fragment, presentation, annotations)
@@ -227,7 +227,8 @@ internal class AppleMusicLyricsMenuTarget(
     }
 
     private fun ensureVisible(fragment: Any, members: FragmentProfileMembers) {
-        if (!showCustomEntry()) return
+        val annotations = presentation?.annotations(fragment)
+        if (!showCustomEntry() && annotations?.translation != true && annotations?.pronunciation != true) return
         val binding = members.field("fragmentBinding").get(fragment) ?: return
         val anchor = members.field("menuAnchor").get(binding) as? View ?: return
         anchor.visibility = View.VISIBLE
@@ -240,7 +241,7 @@ internal class AppleMusicLyricsMenuTarget(
         presentation: LyricsComponentPresentation,
         annotations: LyricsComponentPresentation.Annotations,
     ) {
-        // The 1626 popup builder adds only its two SongInfoPtr-derived rows at this seam.
+        // The native popup builder adds only its two SongInfoPtr-derived rows at this seam.
         val rows = ArrayList<TextView>(2)
         if (annotations.pronunciation) {
             val row = annotationRow(

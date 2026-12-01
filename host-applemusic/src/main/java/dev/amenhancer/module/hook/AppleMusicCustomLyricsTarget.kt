@@ -266,22 +266,21 @@ internal class AppleMusicCustomLyricsTarget(
             logger = ModernXposedRuntime::log,
         )
         var refreshDirectEntry: () -> Unit = {}
-        val directEntryActive = if (lyricsDocumentSink?.supportsDirect() == true) {
+        val useDirect = if (lyricsDocumentSink?.supportsDirect() == true) {
             val entry = installDirectEntry?.invoke(registration, ::isDirectLyricsReady) { refreshDirectEntry = it }
             if (entry != null && entry !is TargetCapabilityInstall.Active) {
                 ModernXposedRuntime.log("Direct lyrics entry unavailable: ${entry.message}")
             }
             entry is TargetCapabilityInstall.Active
         } else false
-        val menu = if (config.settings().customLyricsEnabled || directEntryActive) {
+        if (config.settings().customLyricsEnabled) {
             installMenu?.invoke(registration)?.also {
                 if (it !is TargetCapabilityInstall.Active) ModernXposedRuntime.log("Lyric menu unavailable: ${it.message}")
             }
-        } else null
-        val useDirect = directEntryActive && menu is TargetCapabilityInstall.Active
+        }
         registration.onClose { preparationExecutor.shutdownNow() }
         if (!useDirect && !legacyLyrics) {
-            return TargetCapabilityInstall.Unsupported("Direct lyrics entry or menu is unavailable")
+            return TargetCapabilityInstall.Unsupported("Direct lyrics entry is unavailable")
         }
         val prepareLyrics = if (useDirect) parser::prepareDocument else parser::parse
         val fileReader = CustomLyricsFileReader { fileId ->

@@ -120,8 +120,16 @@ object AppleMusicHostFactory {
         val settings = config.settings()
         val legacyLyrics = profile.usesLegacyLyrics
         if (legacyLyrics) LyricsPronunciationMatching.install(profile, classLoader)
+        fun installLyricsMenu(
+            registration: HookRegistrationScope,
+            presentation: LyricsComponentPresentation?,
+        ): TargetCapabilityInstall =
+            AppleMusicLyricsMenuTarget(
+                profile, classLoader, onOpenLyricsMenu, presentation,
+                { config.settings().customLyricsEnabled },
+            ).install(registration)
         val lyricsComponent = if (profile.supportsLyricsComponent) {
-            AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession)
+            AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, ::installLyricsMenu)
         } else null
         val componentInstall by lazy { lyricsComponent?.install() }
         val customLyrics = AppleMusicCustomLyricsTarget(
@@ -130,13 +138,7 @@ object AppleMusicHostFactory {
             currentSong = currentSong,
             autoLyricsRuntime = autoLyricsRuntime,
             legacyLyrics = legacyLyrics,
-            installMenu = { registration ->
-                AppleMusicLyricsMenuTarget(
-                    profile, classLoader, onOpenLyricsMenu,
-                    { lyricsComponent?.directPresentationForMenu() },
-                    { config.settings().customLyricsEnabled },
-                ).install(registration)
-            },
+            installMenu = if (legacyLyrics) { registration -> installLyricsMenu(registration, null) } else null,
             installDirectEntry = { registration, ready, onRefreshAvailable ->
                 installDirectLyricsEntry(profile, classLoader, resolver, registration, ready, onRefreshAvailable)
             },
