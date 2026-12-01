@@ -8,6 +8,28 @@ plugins {
 }
 
 subprojects {
+    // Match the @Config SDKs used by each Robolectric suite.
+    val robolectricSdkVersion = when (name) {
+        "host-applemusic" -> "13-robolectric-9030017-i7"
+        "lyrics" -> "15-robolectric-13954326-i7"
+        else -> null
+    }
+    if (robolectricSdkVersion != null) {
+        val robolectricSdk = configurations.detachedConfiguration(
+            dependencies.create("org.robolectric:android-all-instrumented:$robolectricSdkVersion"),
+        ).apply { isTransitive = false }
+        val sdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
+        val prepareRobolectricSdk = tasks.register<Sync>("prepareRobolectricSdk") {
+            from(robolectricSdk)
+            into(sdkDirectory)
+        }
+        tasks.withType<Test>().configureEach {
+            dependsOn(prepareRobolectricSdk)
+            inputs.dir(sdkDirectory).withPropertyName("robolectricSdk").withPathSensitivity(PathSensitivity.RELATIVE)
+            systemProperty("robolectric.dependency.dir", sdkDirectory.get().asFile.absolutePath)
+        }
+    }
+
     tasks.withType<Test>().configureEach {
         if (project.name == "app" || project.name == "host-applemusic") {
             // Structural regressions read source text directly, including other modules.

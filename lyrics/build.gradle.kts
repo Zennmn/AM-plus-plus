@@ -17,10 +17,6 @@ android {
 
     testOptions {
         unitTests.isIncludeAndroidResources = true
-        unitTests.all {
-            // Robolectric resolves its Android SDK separately from Gradle.
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
-        }
     }
 }
 
