@@ -79,18 +79,23 @@ class NativeLyricsViewTest {
             var sourcePosition: Long? = 1_520L
             view.playbackPositionReader = { sourcePosition }
             view.setSong(song("first"), 1_520L)
-            view.syncPlayback(1_520L, playing = true)
             view.layoutForTest()
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+
+            // Drive frames explicitly while playback keeps posting animation callbacks.
+            view.syncPlayback(1_520L, playing = true)
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+            view.runSingleFrameForTest()
             assertEquals(1_520L, view.row().position)
 
             sourcePosition = 1_610L
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            view.runSingleFrameForTest()
             assertEquals(1_610L, view.row().position)
 
             sourcePosition = null
             view.syncPlayback(1_800L, playing = true)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(100))
+            org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            view.runSingleFrameForTest()
             assertEquals(1_610L, view.row().position)
         }
     }
