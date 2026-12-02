@@ -15,6 +15,43 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TtmlLyricsParserTest {
     @Test
+    fun mixedTextKeepsLiteralWordsAndOriginalSpanTimes() = runBlocking {
+        val parsed = parseNativeTtml("""
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+              <body><div>
+                <p begin="1" end="3">Hello <span>world</span>!</p>
+                <p begin="4" end="7">I <span begin="4" end="5">sing</span> with <span begin="6" end="7">you</span>.<span ttm:role="x-bg">Oh <span begin="5" end="6">yeah</span></span></p>
+              </div></body>
+            </tt>
+        """.trimIndent(), "en", qrcBackgroundTiming = true)
+        val (first, second) = parsed.toLyricSong().lines
+        assertEquals(listOf(LyricToken(0, 0, "Hello "), LyricToken(0, 0, "world"), LyricToken(0, 0, "!")), first.main.tokens)
+        assertEquals(listOf(
+            LyricToken(0, 0, "I "), LyricToken(4000, 5000, "sing "), LyricToken(0, 0, "with "),
+            LyricToken(6000, 7000, "you"), LyricToken(0, 0, "."),
+        ), second.main.tokens)
+        assertEquals(listOf(LyricToken(0, 0, "Oh "), LyricToken(5000, 6000, "yeah")), second.background.tokens)
+        assertEquals(5000L, parsed.lines.last().background.qrcBegin)
+        assertEquals(6000L, parsed.lines.last().background.qrcEnd)
+    }
+
+    @Test
+    fun literalTextWithoutLyricSpansKeepsItsTimingMode() = runBlocking {
+        for ((bounds, timing) in listOf("" to "None", "begin=\"1\" end=\"3\"" to "Line")) {
+            val song = TtmlLyricsParser.parse("""
+                <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">
+                  <body><div><p $bounds>Hello<span ttm:role="x-translation">你好</span><span> </span></p></div></body>
+                </tt>
+            """.trimIndent())
+            val voice = song.lines.single().main
+            assertEquals(timing, song.timing)
+            assertEquals("Hello", voice.text)
+            assertEquals(emptyList<LyricToken>(), voice.tokens)
+            assertEquals("你好", voice.translation)
+        }
+    }
+
+    @Test
     fun plainTtmlMarksTheFirstLineOfEachSubsequentNonemptyDivision() = runBlocking {
         val song = TtmlLyricsParser.parse("""
             <tt xmlns="http://www.w3.org/ns/ttml" xmlns:i="http://music.apple.com/lyric-ttml-internal" i:timing="None">

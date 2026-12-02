@@ -214,22 +214,22 @@ private fun TtmlElement?.textWithoutRoles(): String {
 private fun TtmlElement?.wordSpans(): List<ParsedToken> {
     if (this == null) return emptyList()
     val tokens = ArrayList<ParsedToken>(children.size)
+    var hasLyricSpan = false
     for (child in children) when (child) {
-        is TtmlChild.Text -> if (child.value.isNotEmpty() && child.value.isLyricBlank()) {
-            tokens.add(ParsedToken(0, 0, child.value, whitespace = true))
-        } else Unit
+        is TtmlChild.Text -> tokens.add(ParsedToken(0, 0, child.value, child.value.isLyricBlank()))
         is TtmlElement -> if (child.name == "span" && child.role.isEmpty() && !child.isRubyAnnotation) {
             val ruby = child.rubyContainer()
-            if (ruby != null) {
-                val token = child.rubyToken(ruby)
-                if (!token.whitespace) tokens.add(token)
+            val token = if (ruby != null) {
+                child.rubyToken(ruby).takeUnless { it.whitespace } ?: continue
             } else {
                 val text = child.textContent()
-                tokens.add(ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank()))
+                ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank())
             }
+            tokens.add(token)
+            if (!token.whitespace) hasLyricSpan = true
         } else Unit
     }
-    return tokens
+    return if (hasLyricSpan) tokens else emptyList()
 }
 
 private fun TtmlElement.rubyContainer(): TtmlElement? {
@@ -327,7 +327,7 @@ private fun ParsedVoice.setQrcBounds(node: TtmlElement, fallbackBegin: Long, fal
     }
     var minimum = Long.MAX_VALUE
     var maximum = Long.MIN_VALUE
-    for (token in tokens) if (!token.whitespace && token.begin in 0..MAX_SAFE_LYRIC_INTEGER && token.end in token.begin..MAX_SAFE_LYRIC_INTEGER) {
+    for (token in tokens) if (token.isTimed && !token.whitespace && token.begin in 0..MAX_SAFE_LYRIC_INTEGER && token.end in token.begin..MAX_SAFE_LYRIC_INTEGER) {
         minimum = minOf(minimum, token.begin)
         maximum = maxOf(maximum, token.end)
     }
