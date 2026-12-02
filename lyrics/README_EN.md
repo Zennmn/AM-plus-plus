@@ -107,7 +107,7 @@ Source entry points: [NativeLyricsView](src/main/java/io/github/zennmn/lyrickt/N
 
 Inline TTML Ruby annotations are parsed into `LyricToken.ruby`. When constructing `LyricSong` manually, each `LyricRuby` accepts optional `begin` and `end` timestamps in milliseconds. Plain romanization uses `pronunciation`.
 
-Word-timed groups follow the earliest vocal onset. When backing vocals start first, the group opens early with the backing text above the lead. Each voice follows its own word timestamps. A voice without word timing uses its own time range or falls back to the line timing.
+Word-timed groups follow the earliest vocal onset. When backing vocals start first, the group opens early with the backing text above the lead. Each voice follows its own word timestamps. Any overlap in vocal timing, including a backing-vocal tail, can highlight adjacent word-timed groups together. A finished group stays highlighted until another group enters, an interlude takes focus, or the lyrics end. When one ends exactly as the next begins, the highlight passes directly to the next group. A voice without word timing uses its own time range or falls back to the line timing.
 
 ## Custom Typography
 

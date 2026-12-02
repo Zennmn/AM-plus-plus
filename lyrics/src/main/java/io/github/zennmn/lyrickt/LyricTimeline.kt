@@ -428,7 +428,10 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
             }
             cleanUnintentionalOverlaps(drafts)
             advanceVisualEntries(drafts)
-            val playback = drafts.map { it.line.copy(entryAt = it.entryAt, activeEnd = it.activeEnd) }
+            val playback = drafts.map { draft ->
+                val activeEnd = if (song.timing == "Word") draft.originalEnd else draft.activeEnd
+                draft.line.copy(entryAt = draft.entryAt, activeEnd = activeEnd)
+            }
             return Compiled(if (usePlaybackOrder) playback else playback.sortedBy { it.songIndex },
                 playback, calculateInterludes(drafts))
         }
