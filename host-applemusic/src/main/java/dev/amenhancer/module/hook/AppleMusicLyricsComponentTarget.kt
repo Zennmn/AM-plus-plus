@@ -61,6 +61,7 @@ internal class AppleMusicLyricsComponentTarget(
         val song: NativeLyricsView.PreparedSong,
         val annotations: LyricsComponentPresentation.Annotations,
         val direct: Boolean,
+        val plainText: Boolean,
     )
     private data class Sample(val player: Any, val positionMs: Long, val playing: Boolean)
     private data class PendingSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long)
@@ -384,6 +385,7 @@ internal class AppleMusicLyricsComponentTarget(
         private var viewportObservation: AutoCloseable? = null
         private var typographyMetrics: TabletTypographyMetrics? = null
         private var appliedViewport = HANDSET_VIEWPORT
+        private var showingPlainText = false
         private var typographyOverrides = LyricsTypographyOverrides()
         private var waitingForViewport: ViewTreeObserver? = null
         private val viewportLayout = ViewTreeObserver.OnGlobalLayoutListener { scheduleViewportRefresh() }
@@ -557,6 +559,7 @@ internal class AppleMusicLyricsComponentTarget(
                             NativeLyricsView.prepareSong(song),
                             LyricsComponentPresentation.Annotations(translation, pronunciation),
                             direct = next.direct != null,
+                            plainText = song.timing == "None",
                         )
                     }
                 }.getOrElse { error ->
@@ -673,11 +676,12 @@ internal class AppleMusicLyricsComponentTarget(
                     prepared = null
                     setPresentation(document)
                     if (!mounted) LyricsJankProbe.start(hostContainer, "lyrics-mount")
-                    trace("AM++/lyrics/first-mount") { mount(document.song, sample, initialViewport) }
+                    trace("AM++/lyrics/first-mount") { mount(document, sample, initialViewport) }
                     return
                 }
                 prepared = null
                 setPresentation(document)
+                if (showingPlainText != document.plainText) applyViewport(appliedViewport, document.plainText)
                 component.replacePreparedSong(document.song)
             }
             if (!mounted || !ownsDisplay) {
@@ -715,10 +719,10 @@ internal class AppleMusicLyricsComponentTarget(
             return readControllerPosition(player)
         }
 
-        private fun mount(document: NativeLyricsView.PreparedSong, sample: Sample, initialViewport: LyricViewport) {
+        private fun mount(document: Prepared, sample: Sample, initialViewport: LyricViewport) {
             if (closed) return
             applyConfiguration()
-            applyViewport(initialViewport)
+            applyViewport(initialViewport, document.plainText)
             if (!mounted) {
                 val listeners = playback.chromeScrollListeners.get(nativeList) as? List<*>
                 val listener = checkNotNull(listeners?.firstOrNull(playback.chromeScrollState.declaringClass::isInstance)) {
@@ -737,7 +741,7 @@ internal class AppleMusicLyricsComponentTarget(
             nativePositionSupplier = null
             forceDiscontinuity = false
             component.playbackPositionReader = ::readFramePosition
-            component.setPreparedSong(document, updatePositionSource(sample), sample.playing)
+            component.setPreparedSong(document.song, updatePositionSource(sample), sample.playing)
             component.visibility = View.VISIBLE
             if (nativeHoldSongId == null) nativeVisibility = nativeList.visibility
             ownsDisplay = true
@@ -953,8 +957,12 @@ internal class AppleMusicLyricsComponentTarget(
             return LyricViewport(focusCenter, typography)
         }
 
-        private fun applyViewport(next: LyricViewport) {
-            val base = next.typography
+        private fun applyViewport(next: LyricViewport, plainText: Boolean = showingPlainText) {
+            showingPlainText = plainText
+            val base = if (plainText) LyricTypography(
+                leftContentInsetDp = next.typography.leftContentInsetDp,
+                rightContentInsetDp = next.typography.rightContentInsetDp,
+            ) else next.typography
             val overrides = typographyOverrides
             component.setViewport(next.focusCenter, base.copy(
                 textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),

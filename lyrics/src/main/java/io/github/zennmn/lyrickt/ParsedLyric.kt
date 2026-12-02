@@ -37,6 +37,10 @@ internal data class QrcReadingClock(
     val targetEnd: Long,
 )
 
+internal fun ParsedVoice.hasLyricContent(): Boolean =
+    !text.isLyricBlank() || !translation.isLyricBlank() || !pronunciation.isLyricBlank() ||
+        tokens.any { !it.text.isLyricBlank() } || pronunciationTokens.any { !it.text.isLyricBlank() }
+
 internal class ParsedLine(
     val begin: Long,
     var end: Long,
@@ -46,6 +50,7 @@ internal class ParsedLine(
     val paragraphEnd: Long? = null,
     val key: String = "",
     val agent: String = "",
+    val sectionBreakBefore: Boolean = false,
 )
 
 internal class ParsedSection(val begin: Long, val end: Long, val type: String, val lines: List<ParsedLine>)
@@ -127,6 +132,7 @@ internal suspend fun ParsedSong.toLyricSong(): LyricSong {
                 paragraphEnd = line.paragraphEnd,
                 key = line.key.ifEmpty { null },
                 agent = line.agent.ifEmpty { null },
+                sectionBreakBefore = line.sectionBreakBefore,
             )
         },
         credits = credits,

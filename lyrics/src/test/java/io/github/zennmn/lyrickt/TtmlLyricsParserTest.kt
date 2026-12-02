@@ -15,6 +15,23 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TtmlLyricsParserTest {
     @Test
+    fun plainTtmlMarksTheFirstLineOfEachSubsequentNonemptyDivision() = runBlocking {
+        val song = TtmlLyricsParser.parse("""
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:i="http://music.apple.com/lyric-ttml-internal" i:timing="None">
+              <body><div/><div><p> </p></div><div><p>A</p><p>B</p></div><div/>
+                <div><p>C</p><p>D</p></div><div><p> </p><p>E</p></div></body>
+            </tt>
+        """.trimIndent())
+        assertEquals("None", song.timing)
+        assertEquals(listOf(false, false, false, true, false, true, false), song.lines.map { it.sectionBreakBefore })
+        val displayed = NativeLyricsView.prepareSong(song).document
+        assertEquals(listOf(false, false, true, false, true), displayed.lines.map { it.sectionBreakBefore })
+        assertEquals(song, Json.decodeFromString<LyricSong>(Json.encodeToString(song)))
+        val cached = Json.decodeFromString<LyricLine>("""{"begin":0,"end":0,"main":{"text":"A"}}""")
+        assertEquals(false, cached.sectionBreakBefore)
+    }
+
+    @Test
     fun parsesOriginalTimingVoicesAndIdentity() = runBlocking {
         val song = TtmlLyricsParser.parse(FIXTURE, "en-Latn")
 

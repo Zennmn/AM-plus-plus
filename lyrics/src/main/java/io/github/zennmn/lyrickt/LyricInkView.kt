@@ -396,7 +396,10 @@ internal class LyricInkView(
         showPronunciation = hasPronunciation && pronunciation
         lyricFontWeight = fontWeight
         this.backgroundAbove = backgroundAbove
-        hasBackground = line?.background?.let { it.text.isNotBlank() || it.tokens.any { token -> token.text.isNotBlank() } } == true
+        hasBackground = line?.background?.let { voice ->
+            voice.text.isNotBlank() || voice.tokens.any { it.text.isNotBlank() } ||
+                isStatic && (voice.translation.isNotBlank() || voice.pronunciation.isNotBlank())
+        } == true
         if (!sameLine) {
             removeCallbacks(finishBackingExit)
             releaseGlyphTextures()
@@ -765,12 +768,18 @@ internal class LyricInkView(
     }
 
     private fun baseMainTextSize(): Float =
-        typography.mainTextSizeSp ?: if (isStatic) LyricMotion.legacyMainSp else LyricMotion.karaokeMainSp
+        typography.mainTextSizeSp ?: if (isStatic) LyricMotion.staticMainSp else LyricMotion.karaokeMainSp
+
+    private fun mainWeight(backing: Boolean): Int = when {
+        !isStatic -> 700
+        backing -> 500
+        else -> 600
+    }
 
     private fun resolvedMainTextSize(backing: Boolean): Float {
         val baseMain = baseMainTextSize()
         val size = if (backing) {
-            typography.backgroundTextSizeSp ?: if (isStatic) LyricMotion.legacyMainSp else LyricMotion.backgroundSp
+            typography.backgroundTextSizeSp ?: if (isStatic) LyricMotion.staticBackgroundSp else LyricMotion.backgroundSp
         } else baseMain
         return typography.scaleTextSize(size, baseMain)
     }
@@ -779,10 +788,10 @@ internal class LyricInkView(
         val size = if (backing) {
             typography.backgroundTranslationTextSizeSp ?:
                 typography.translationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
-                if (isStatic) LyricMotion.legacyTranslationSp else LyricMotion.backgroundTranslationSp
+                if (isStatic) LyricMotion.staticBackgroundAnnotationSp else LyricMotion.backgroundTranslationSp
         } else {
             typography.translationTextSizeSp ?:
-                if (isStatic) LyricMotion.legacyTranslationSp else LyricMotion.karaokeTranslationSp
+                if (isStatic) LyricMotion.staticAnnotationSp else LyricMotion.karaokeTranslationSp
         }
         return typography.scaleTextSize(size, baseMainTextSize())
     }
@@ -791,9 +800,10 @@ internal class LyricInkView(
         val size = if (backing) {
             typography.backgroundPronunciationTextSizeSp ?:
                 typography.pronunciationTextSizeSp.takeIf { typography.inheritBackgroundAnnotationSizes } ?:
-                LyricMotion.backgroundPronunciationSp
+                if (isStatic) LyricMotion.staticBackgroundAnnotationSp else LyricMotion.backgroundPronunciationSp
         } else {
-            typography.pronunciationTextSizeSp ?: LyricMotion.karaokePronunciationSp
+            typography.pronunciationTextSizeSp ?:
+                if (isStatic) LyricMotion.staticAnnotationSp else LyricMotion.karaokePronunciationSp
         }
         return typography.scaleTextSize(size, baseMainTextSize())
     }
@@ -832,10 +842,7 @@ internal class LyricInkView(
             val metrics = paint.fontMetricsInt
             val naturalHeight = metrics.descent - metrics.ascent
             val configuredMainSp = resolvedMainTextSize(backing = false)
-            val lineHeightSp = maxOf(
-                LEGACY_STATIC_LINE_HEIGHT_SP,
-                configuredMainSp * LEGACY_STATIC_LINE_HEIGHT_SP / LyricMotion.legacyMainSp,
-            )
+            val lineHeightSp = configuredMainSp * STATIC_LINE_HEIGHT_SP / LyricMotion.staticMainSp
             builder.setLineSpacing((sp(lineHeightSp) - naturalHeight).coerceAtLeast(0f), 1f)
         }
         return builder.build()
@@ -996,12 +1003,12 @@ internal class LyricInkView(
     ): Float {
         val tokens = amllAnimationTokens(sourceTokens, paired)
         val alignToColumnStart = paired && typography.inlinePronunciationLayout == InlinePronunciationLayout.AMLL
-        val mainPaint = lyricPaint(size, 700)
+        val mainPaint = lyricPaint(size, mainWeight(backing))
         val readingPaint = lyricPaint(resolvedPronunciationTextSize(backing), 700).apply {
             letterSpacing = if (backing) LyricMotion.backgroundAnnotationTrackingEm else LyricMotion.mainAnnotationTrackingEm
         }
         val readingPadding = readingPaint.textSize * INLINE_READING_PADDING_EM
-        val rubyPaint = if (tokens.any { it.ruby.isNotEmpty() }) lyricPaint(size * .5f, 700) else null
+        val rubyPaint = if (tokens.any { it.ruby.isNotEmpty() }) lyricPaint(size * .5f, mainWeight(backing)) else null
         val rawSource = tokens.asText()
         val spacedSource = LyricTextAutospace.apply(rawSource)
         val source = spacedSource.text
@@ -1274,7 +1281,7 @@ internal class LyricInkView(
         foregroundPivotX = 0f
         foregroundPivotY = 0f
         val model = line
-        val defaultEdgePx = dp(if (isStatic && model != null) 16f else LyricMotion.karaokeContentInsetDp)
+        val defaultEdgePx = dp(if (isStatic) 24f else LyricMotion.karaokeContentInsetDp)
         var leftInset = typography.leftContentInsetDp?.let(::dp) ?: defaultEdgePx
         var rightInset = typography.rightContentInsetDp?.let(::dp) ?: defaultEdgePx
         val availableWidth = width.toFloat().coerceAtLeast(1f)
@@ -1297,7 +1304,7 @@ internal class LyricInkView(
         val rowMargin = dp(KARAOKE_ROW_MARGIN_DP)
         val frameLeft = x - (leftInset - rowMargin)
         val frameRight = x + available + (rightInset - rowMargin)
-        var y = if (isStatic && model != null) 0f else dp(LyricMotion.karaokeRowTopPaddingDp)
+        var y = if (isStatic) 0f else dp(LyricMotion.karaokeRowTopPaddingDp)
         val hasLeadingBackground = backgroundAbove && hasBackground && !interlude
         val renderBackgroundAbove = hasLeadingBackground && backgroundVisible && model != null
         backgroundAboveHeightPx = 0f
@@ -1312,19 +1319,18 @@ internal class LyricInkView(
             if (text.isBlank()) return
             val paint = lyricPaint(size, weight, customize = !writerCredit && !attribution).apply {
                 if (translation || pronunciation) letterSpacing = when {
-                    translation && isStatic -> LyricMotion.legacyTranslationTrackingEm
+                    isStatic -> LyricMotion.staticAnnotationTrackingEm
                     backing -> LyricMotion.backgroundAnnotationTrackingEm
                     else -> LyricMotion.mainAnnotationTrackingEm
                 }
-                if (translation && isStatic) color = LyricMotion.legacyTranslationColor
             }
-            val isLegacyMain = isStatic && line != null && !translation && !pronunciation && !backing
+            val staticMain = isStatic && line != null && !translation && !pronunciation && !backing
             val badgeWidth = if (attribution) dp(18f).roundToInt() else 0
             val textWidth = (available - badgeWidth).coerceAtLeast(1)
             val layoutText = if (balance) balancePlainLyric(text, paint, textWidth)
                 else LyricTextAutospace.apply(text).layoutText()
             val layout = textLayout(layoutText, paint, textWidth,
-                rightAligned = duetRightAligned, staticLineHeight = isLegacyMain)
+                rightAligned = duetRightAligned, staticLineHeight = staticMain)
             val textX = x + if (attribution && layoutDirection != LAYOUT_DIRECTION_RTL) badgeWidth else 0
             val block = Block(layoutText.toString(), paint, layout, textX, y, rightAligned = rightAligned).apply {
                 this.backing = backing
@@ -1353,23 +1359,27 @@ internal class LyricInkView(
             if (timed || tokens.any { it.ruby.isNotEmpty() }) {
                 y = addWordVoice(tokens, mainSize, backing, duetRightAligned, x, y, available, paired, timed)
             } else {
-                addText(tokens.asText().ifBlank { plain }, mainSize, backing,
+                addText(tokens.asText().ifBlank { plain }, mainSize, backing, mainWeight(backing),
                     rightAligned = rightAligned, balance = !isStatic)
             }
+            val staticAnnotationMargin = if (backing) LyricMotion.staticBackgroundAnnotationMarginDp
+                else LyricMotion.staticAnnotationMarginDp
+            val annotationWeight = if (isStatic) 500 else 700
             if (showTranslation && voice.translation.isNotBlank() && !voice.translation.equals(plain, true)) {
                 val size = resolvedTranslationTextSize(backing)
                 val margin = when {
-                    isStatic -> LyricMotion.legacyTranslationMarginDp
+                    isStatic -> staticAnnotationMargin
                     backing -> LyricMotion.backgroundTranslationMarginDp
                     else -> LyricMotion.karaokeTranslationMarginDp
                 }
                 y += dp(margin)
                 addText(voice.translation, size, backing,
-                    if (isStatic) 500 else 700, translation = true, rightAligned = rightAligned)
+                    annotationWeight, translation = true, rightAligned = rightAligned)
             }
             if (!paired && showPronunciation && voice.pronunciation.isNotBlank()) {
                 val size = resolvedPronunciationTextSize(backing)
-                addText(voice.pronunciation, size, backing, pronunciation = true, rightAligned = rightAligned)
+                if (isStatic) y += dp(staticAnnotationMargin)
+                addText(voice.pronunciation, size, backing, annotationWeight, pronunciation = true, rightAligned = rightAligned)
                 if (isWord) y += dp(LyricMotion.pronunciationRowPaddingDp)
             }
             if (backing) {
@@ -1400,7 +1410,8 @@ internal class LyricInkView(
             interlude -> y += dp(36f)
             model != null -> addVoice(model.main, backing = false)
             else -> {
-                y += addWriterCredits(credits, 22f, available, x, y)
+                val size = if (isStatic) typography.scaleTextSize(LyricMotion.staticCreditsSp, baseMainTextSize()) else 22f
+                y += addWriterCredits(credits, size, available, x, y)
                 if (!isStatic && creditsAttribution.isNotBlank()) {
                     if (credits.isNotBlank()) y += sp(22f)
                     addText(creditsAttribution, 15f, backing = false,
@@ -1414,20 +1425,22 @@ internal class LyricInkView(
             foregroundPivotX = if (mainRightAligned) frameRight else frameLeft
             foregroundPivotY = (foregroundTop + y) / 2f
         }
-        val bottomPadding = dp(if (isStatic && model != null) 11f else LyricMotion.karaokeRowBottomPaddingDp)
+        val bottomPadding = dp(if (isStatic) 4f else LyricMotion.karaokeRowBottomPaddingDp)
         val mainBottom = y
         collapsedContentHeight = (mainBottom + bottomPadding - backgroundAboveHeightPx).roundToInt()
         expandedContentHeight = if (!interlude && model != null && hasBackground && backgroundVisible &&
             !renderBackgroundAbove) {
-            y += dp(22f)
+            val mainBlockCount = blocks.size
+            if (!isStatic || mainBlockCount > 0) y += dp(if (isStatic) 8f else 22f)
             addVoice(model.background, backing = true)
-            (y + bottomPadding).roundToInt()
+            if (isStatic && blocks.size == mainBlockCount) collapsedContentHeight else (y + bottomPadding).roundToInt()
         } else if (renderBackgroundAbove) {
             (y + bottomPadding).roundToInt()
         } else collapsedContentHeight
         if (!renderBackgroundAbove && expandedContentHeight != collapsedContentHeight) {
             backgroundContentHeightPx = (expandedContentHeight - collapsedContentHeight).toFloat()
         }
+        if (isStatic) applyStaticColors()
         effectInkOutset = blocks.maxOfOrNull { it.paint.textSize * INK_OVERFLOW_EM } ?: 0f
         mainGlowStart = Double.POSITIVE_INFINITY
         backingGlowStart = Double.POSITIVE_INFINITY
@@ -1445,6 +1458,21 @@ internal class LyricInkView(
         applyRowEffectProperties()
         updateContentDescription()
 
+    }
+
+    private fun applyStaticColors() {
+        for (block in blocks) {
+            if (block.translation || block.pronunciation) {
+                block.paint.color = if (block.backing) LyricMotion.staticBackgroundAnnotationColor
+                    else LyricMotion.staticAnnotationColor
+            } else {
+                block.paint.alpha = when {
+                    block.writerCredit -> LyricMotion.secondaryTextAlpha
+                    block.backing -> LyricMotion.staticBackgroundAlpha
+                    else -> LyricMotion.staticMainAlpha
+                }
+            }
+        }
     }
 
     private fun addWriterCredits(text: String, size: Float, available: Int, x: Float, y: Float): Int {
@@ -1868,14 +1896,14 @@ internal class LyricInkView(
             }
             canvas.translate(block.x, block.y)
             if (block.scaleX != 1f) canvas.scale(block.scaleX, 1f)
-            if (block.bands.isEmpty()) {
+            if (isStatic) {
+                block.layout.draw(canvas)
+            } else if (block.bands.isEmpty()) {
                 val baseAlpha = when {
                     block.writerCredit -> LyricMotion.secondaryTextAlpha
                     block.attribution -> LyricMotion.secondaryTextAlpha
-                    block.translation && isStatic -> LyricMotion.legacyTranslationAlpha
                     block.translation || block.pronunciation ->
                         if (block.backing) (255 * .3f * .4f).roundToInt() else (255 * .3f).roundToInt()
-                    isStatic -> 204
                     block.backing -> backingPalette.bright
                     else -> mainPalette.bright
                 }
@@ -2026,7 +2054,7 @@ internal class LyricInkView(
     private companion object {
         const val KARAOKE_ROW_MARGIN_DP = 20f
         const val INK_OVERFLOW_EM = .5f
-        const val LEGACY_STATIC_LINE_HEIGHT_SP = 26f
+        const val STATIC_LINE_HEIGHT_SP = 26f
         const val WORD_FADE_WIDTH = .5f
         const val INLINE_READING_PADDING_EM = .15f
         // MusicPlus AMLL's edge punctuation for inline pronunciation.

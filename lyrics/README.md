@@ -134,15 +134,19 @@ lyricsView.setTypography(
 | 参数 | 单位 | 默认值与说明 |
 | --- | --- | --- |
 | `mainTextSizeSp` | sp | 主歌词字号，定时歌词 34，纯文本 20。间奏点随主歌词字号缩放。 |
-| `backgroundTextSizeSp` | sp | 和声字号，定时歌词 22，纯文本 20。 |
+| `backgroundTextSizeSp` | sp | 和声字号，定时歌词 22，纯文本 16。 |
 | `translationTextSizeSp` | sp | 主唱译文字号，定时歌词 20，纯文本 15。 |
-| `pronunciationTextSizeSp` | sp | 主唱的行内和整行音译字号，默认 20。 |
-| `backgroundTranslationTextSizeSp`、`backgroundPronunciationTextSizeSp` | sp | 和声注解独立字号。定时歌词默认均为 14，纯文本和声译文默认 15。 |
+| `pronunciationTextSizeSp` | sp | 主唱音译字号，定时歌词 20，纯文本整行音译 15。 |
+| `backgroundTranslationTextSizeSp`、`backgroundPronunciationTextSizeSp` | sp | 和声译文和音译字号，定时歌词默认均为 14，纯文本默认均为 13。 |
 | `inheritBackgroundAnnotationSizes` | 布尔值 | 默认 `true`。未指定和声注解字号时，继承显式设置的主唱注解字号。 |
 | `textSizeOffsetSp` | sp | 默认 0。按主唱字号的变化比例缩放各声部、注解及间奏点。 |
-| `lineSpacingDp` | dp | 歌词行之间的额外间距，定时歌词 20，纯文本 40。 |
+| `lineSpacingDp` | dp | 歌词行之间的额外间距，定时歌词 20，纯文本 14。纯文本行内另有 4 dp 底部留白，默认段内行距合计约 18 dp。 |
 | `lineSpacingOffsetDp` | dp | 默认 0。加到歌词行间距上，结果最低为 0。 |
-| `leftContentInsetDp`、`rightContentInsetDp` | dp | 左右内容边距，定时歌词各 32，纯文本各 16。 |
+| `leftContentInsetDp`、`rightContentInsetDp` | dp | 左右内容边距，定时歌词各 32，纯文本正文和创作者行各 24。 |
 | `inlinePronunciationLayout` | 枚举 | 逐字内联音译列内对齐方式，默认 `CENTERED`（居中）；`AMLL` 向列起点对齐并与音译共享同一条竖直扫字线。 |
 
 省略或传 `null` 的字段沿用默认值。字号须为有限正数，基础间距和边距须为有限非负数。两个偏移接受有限的正负数。更新后会立即重新测量和换行，手动浏览时保留当前可见锚点。传 `LyricTypography()` 可恢复默认排版。
+
+纯文本（`timing == "None"`）按输入顺序阅读。将 `LyricLine.sectionBreakBefore` 设为 `true` 可另起一段，默认值为 `false`。TTML 解析器会标记后续非空 `<div>` 的首行。显示时，首尾空行会被丢弃，两条歌词之间的连续空行合并为一次分段。只要主唱或和声含有正文、词元文字、译文或音译，就会保留该行。段首额外留出 18 dp，默认段间距约 36 dp。创作者行使用 14 sp 字号，与上一行之间也有段间距。
+
+新安装的纯文本歌词从顶部开始。首行上方至少留出 24 dp，启用边缘渐隐时避开顶部 10% 的渐隐区，双栏也使用顶部渐隐。末行下方在宿主遮挡区域之外另留 32 dp。纯文本行支持滚动阅读，点击和长按均不会触发歌词回调。

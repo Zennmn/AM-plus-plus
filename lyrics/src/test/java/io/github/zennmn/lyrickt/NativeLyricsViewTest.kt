@@ -5,6 +5,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.LinearLayoutManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -297,6 +298,42 @@ class NativeLyricsViewTest {
             right.performClick()
             left.performClick()
             assertEquals(listOf(619L, 646L), requested)
+        }
+    }
+
+    @Test
+    fun installingPlainTextWithAPlayingClockStartsAtTheTopAndKeepsTheClockForReplacement() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            // Drive layout and the clock explicitly so scheduled frames cannot run to the end of the song.
+            view.setLightweightMode(true)
+            val timed = longSong()
+            val plain = timed.copy(timing = "None", lines = List(80) { LyricLine(0, 0, LyricVoice("plain $it")) })
+            view.onSeek = { error("plain text dispatched a seek") }
+            view.onLyricLongPress = { error("plain text dispatched a long press") }
+
+            for (prepared in listOf(false, true)) {
+                view.setSong(timed, 16_500L)
+                view.layoutForTest()
+                val layout = view.layoutManager as LinearLayoutManager
+                assertTrue(layout.findFirstVisibleItemPosition() > 0)
+                val anchorTime = SystemClock.uptimeMillis()
+                if (prepared) view.setPreparedSong(NativeLyricsView.prepareSong(plain), 8_500L, playing = true)
+                else view.setSong(plain, 8_500L, playing = true)
+                view.layoutForTest()
+                assertEquals(0, layout.findFirstVisibleItemPosition())
+                assertEquals(view.paddingTop, view.row().top)
+                assertTrue(!view.row().performClick())
+                assertTrue(!view.row().performLongClick())
+
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(200))
+                view.replaceSong(timed)
+                view.layoutForTest()
+                view.runSingleFrameForTest()
+                assertEquals(4, view.focusedAdapterPositionForTest())
+                val focused = checkNotNull(layout.findViewByPosition(4)) as LyricInkView
+                assertEquals(8_500L + SystemClock.uptimeMillis() - anchorTime, focused.position)
+            }
         }
     }
 

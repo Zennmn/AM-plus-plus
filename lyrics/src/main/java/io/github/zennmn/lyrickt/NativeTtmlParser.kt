@@ -396,6 +396,7 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     }
 
     val lines = ArrayList<ParsedLine>()
+    var hasLyricSection = false
     val sections = body.elements("div").mapIndexed { sectionIndex, section ->
         val sectionBegin = parseTime(section.attr("begin", fallback = "0"))
         val sectionEnd = parseTime(section.attr("end", fallback = "0"))
@@ -444,8 +445,12 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
                 }
             }
             ParsedLine(begin, end, main, background, begin.takeIf { hasParagraphTiming },
-                end.takeIf { hasParagraphTiming }, sourceKey, paragraph.attr("agent", META_NS))
+                end.takeIf { hasParagraphTiming }, sourceKey, paragraph.attr("agent", META_NS),
+                sectionBreakBefore = hasLyricSection && lineIndex == 0)
                 .also(lines::add)
+        }
+        if (!hasLyricSection) {
+            hasLyricSection = sectionLines.any { it.main.hasLyricContent() || it.background.hasLyricContent() }
         }
         ParsedSection(sectionBegin, sectionEnd, section.attr("songPart", APPLE_NS, "Verse").lowercase(), sectionLines)
     }

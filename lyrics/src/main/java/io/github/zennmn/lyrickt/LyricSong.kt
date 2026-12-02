@@ -37,7 +37,25 @@ public data class LyricLine(
     val key: String? = null,
     /** Apple TTML agent identity such as a singer or group id. */
     val agent: String? = null,
-)
+    /** Starts a new paragraph in the static reader. */
+    val sectionBreakBefore: Boolean = false,
+) {
+    // Keep the constructor and copy signatures used by Java and already-compiled Kotlin hosts.
+    public constructor(
+        begin: Long, end: Long, main: LyricVoice, background: LyricVoice = LyricVoice(),
+        duetRightAligned: Boolean? = null, narrow: Boolean = false, paragraphBegin: Long? = null,
+        paragraphEnd: Long? = null, key: String? = null, agent: String? = null,
+    ) : this(begin, end, main, background, duetRightAligned, narrow, paragraphBegin, paragraphEnd,
+        key, agent, sectionBreakBefore = false)
+
+    public fun copy(
+        begin: Long = this.begin, end: Long = this.end, main: LyricVoice = this.main,
+        background: LyricVoice = this.background, duetRightAligned: Boolean? = this.duetRightAligned,
+        narrow: Boolean = this.narrow, paragraphBegin: Long? = this.paragraphBegin,
+        paragraphEnd: Long? = this.paragraphEnd, key: String? = this.key, agent: String? = this.agent,
+    ): LyricLine = copy(begin, end, main, background, duetRightAligned, narrow, paragraphBegin,
+        paragraphEnd, key, agent, sectionBreakBefore)
+}
 
 @Serializable
 public data class LyricVoice(
