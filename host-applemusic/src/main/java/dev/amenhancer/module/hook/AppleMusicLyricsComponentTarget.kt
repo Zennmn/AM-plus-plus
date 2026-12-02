@@ -16,12 +16,14 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
-import io.github.kid141252010.fantastic.lyrics.DefaultLyricInkTheme
-import io.github.kid141252010.fantastic.lyrics.LyricInkTheme
-import io.github.kid141252010.fantastic.lyrics.LyricTypography
-import io.github.kid141252010.fantastic.lyrics.NativeLyricsView
-import io.github.kid141252010.fantastic.lyrics.TtmlLyricsParser
+import io.github.zennmn.lyrickt.DefaultLyricInkTheme
+import io.github.zennmn.lyrickt.InlinePronunciationLayout
+import io.github.zennmn.lyrickt.LyricInkTheme
+import io.github.zennmn.lyrickt.LyricTypography
+import io.github.zennmn.lyrickt.NativeLyricsView
+import io.github.zennmn.lyrickt.TtmlLyricsParser
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -958,6 +960,10 @@ internal class AppleMusicLyricsComponentTarget(
                 textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),
                 lineSpacingOffsetDp = overrides.lineSpacingOffsetDp.toFloat(),
                 inheritBackgroundAnnotationSizes = false,
+                inlinePronunciationLayout = when (overrides.inlinePronunciationAlignment) {
+                    LyricsInlinePronunciationAlignment.CENTERED -> InlinePronunciationLayout.CENTERED
+                    LyricsInlinePronunciationAlignment.ALIGNED -> InlinePronunciationLayout.AMLL
+                },
             ))
             appliedViewport = next
         }

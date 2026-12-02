@@ -5,6 +5,7 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsFontManifest
+import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
@@ -218,6 +219,7 @@ object ModuleSettingsSchema {
             values[KEY_LYRICS_FONT_WEIGHT] = fontWeight.coerceIn(
                 LyricsTypographyOverrides.FONT_WEIGHT_RANGE,
             )
+            values[KEY_LYRICS_INLINE_PRONUNCIATION_ALIGNMENT] = inlinePronunciationAlignment.storageValue
         }
         return values
     }
@@ -418,6 +420,9 @@ object ModuleSettingsSchema {
             ?.coerceIn(LyricsTypographyOverrides.LINE_SPACING_OFFSET_RANGE) ?: 0,
         fontWeight = number(KEY_LYRICS_FONT_WEIGHT)
             ?.coerceIn(LyricsTypographyOverrides.FONT_WEIGHT_RANGE) ?: 0,
+        inlinePronunciationAlignment = LyricsInlinePronunciationAlignment.decode(
+            string(KEY_LYRICS_INLINE_PRONUNCIATION_ALIGNMENT),
+        ),
     )
 
     private fun Map<String, *>.hasSettingValue(): Boolean = settingKeys.any(::containsKey)
@@ -443,6 +448,7 @@ object ModuleSettingsSchema {
         KEY_LYRICS_TEXT_SIZE_OFFSET,
         KEY_LYRICS_LINE_SPACING_OFFSET,
         KEY_LYRICS_FONT_WEIGHT,
+        KEY_LYRICS_INLINE_PRONUNCIATION_ALIGNMENT,
         KEY_NAVIGATION_COMPENSATION,
         KEY_FORCE_CELLULAR_DATA_ENTRY,
         KEY_STARTUP_PAGE_PREWARM,
@@ -510,6 +516,8 @@ object ModuleSettingsSchema {
     private const val KEY_LYRICS_BACKGROUND_PRONUNCIATION_SIZE = "lyrics_typography_background_pronunciation_size_sp"
     private const val KEY_LYRICS_LINE_SPACING = "lyrics_typography_line_spacing_dp"
     private const val KEY_LYRICS_FONT_WEIGHT = "lyrics_typography_font_weight"
+    private const val KEY_LYRICS_INLINE_PRONUNCIATION_ALIGNMENT =
+        "lyrics_typography_inline_pronunciation_alignment"
     private const val KEY_STARTUP_PAGE_PREWARM = "startup_page_prewarm_enabled"
     private const val KEY_CJK_KARAOKE_ANIMATION_ENABLED = "cjk_karaoke_animation_enabled"
     private const val KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED = "lyric_effects_optimization_enabled"

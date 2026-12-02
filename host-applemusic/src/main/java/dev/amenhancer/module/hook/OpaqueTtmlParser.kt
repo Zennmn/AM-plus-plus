@@ -3,8 +3,8 @@ package dev.amenhancer.module.hook
 import android.os.Build
 import android.os.Trace
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
-import io.github.kid141252010.fantastic.lyrics.LyricSong
-import io.github.kid141252010.fantastic.lyrics.TtmlLyricsParser
+import io.github.zennmn.lyrickt.LyricSong
+import io.github.zennmn.lyrickt.TtmlLyricsParser
 import kotlinx.coroutines.runBlocking
 import java.util.Locale
 

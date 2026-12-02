@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.LyricsFontManifest
+import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.ModuleSettings
 import kotlin.math.roundToInt
@@ -191,7 +192,10 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
     }
 
     if (!usesLegacyLyrics) {
-        val typographyModified = sizeOffsetPreview != 0 || spacingOffsetPreview != 0 || typography.fontWeight != 0
+        val typographyModified = sizeOffsetPreview != 0 ||
+            spacingOffsetPreview != 0 ||
+            typography.fontWeight != 0 ||
+            typography.inlinePronunciationAlignment != LyricsInlinePronunciationAlignment.CENTERED
         EmbeddedSettingsSection(
             title = localizedText(ModuleText.LYRICS_TYPOGRAPHY),
             endAction = {
@@ -248,6 +252,19 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
                 customTypeface = customTypeface,
                 onSelected = { selectedWeight ->
                     onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(fontWeight = selectedWeight)) }
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            LyricsInlinePronunciationAlignmentRow(
+                alignment = typography.inlinePronunciationAlignment,
+                onSelected = { selectedAlignment ->
+                    onEdit {
+                        it.copy(
+                            lyricsTypography = it.lyricsTypography.copy(
+                                inlinePronunciationAlignment = selectedAlignment,
+                            ),
+                        )
+                    }
                 },
             )
         }
@@ -666,6 +683,87 @@ private fun EmbeddedSettingsHost.LyricsFontWeightRow(
                         },
                         style = MiuixTheme.textStyles.footnote1,
                         color = chipCaptionColor,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EmbeddedSettingsHost.LyricsInlinePronunciationAlignmentRow(
+    alignment: LyricsInlinePronunciationAlignment,
+    onSelected: (LyricsInlinePronunciationAlignment) -> Unit,
+) {
+    val options = listOf(
+        LyricsInlinePronunciationAlignment.CENTERED to ModuleText.LYRICS_INLINE_PRONUNCIATION_CENTERED,
+        LyricsInlinePronunciationAlignment.ALIGNED to ModuleText.LYRICS_INLINE_PRONUNCIATION_ALIGNED,
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = localizedText(ModuleText.LYRICS_INLINE_PRONUNCIATION_ALIGNMENT),
+                style = MiuixTheme.textStyles.headline1,
+                color = MiuixTheme.colorScheme.onSurface,
+            )
+            Text(
+                text = localizedText(ModuleText.LYRICS_INLINE_PRONUNCIATION_ALIGNMENT_SUMMARY),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .height(32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MiuixTheme.colorScheme.secondaryContainer)
+                .padding(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            options.forEach { (option, label) ->
+                val isSelected = alignment == option
+                val segmentBackground by animateColorAsState(
+                    targetValue = if (isSelected) MiuixTheme.colorScheme.primary else Color.Transparent,
+                    animationSpec = tween(160),
+                )
+                val segmentTextColor by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MiuixTheme.colorScheme.onPrimary
+                    } else {
+                        MiuixTheme.colorScheme.onSurface
+                    },
+                    animationSpec = tween(160),
+                )
+                Box(
+                    modifier = Modifier
+                        .widthIn(min = 50.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(segmentBackground)
+                        .semantics {
+                            selected = isSelected
+                            role = Role.RadioButton
+                        }
+                        .clickable { if (!isSelected) onSelected(option) }
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = localizedText(label),
+                        style = MiuixTheme.textStyles.body2.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = segmentTextColor,
                     )
                 }
             }

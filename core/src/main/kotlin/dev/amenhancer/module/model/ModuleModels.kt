@@ -200,14 +200,30 @@ data class ModuleSettings(
     }
 }
 
+/** Horizontal placement of timed inline pronunciation within a word column. */
+enum class LyricsInlinePronunciationAlignment(val storageValue: String) {
+    CENTERED("centered"),
+    ALIGNED("aligned");
+
+    companion object {
+        fun decode(value: String?): LyricsInlinePronunciationAlignment =
+            values().firstOrNull { it.storageValue == value } ?: CENTERED
+    }
+}
+
 /** Zero follows the current layout's default size, spacing, and weight. */
 data class LyricsTypographyOverrides(
     val textSizeOffsetSp: Int = 0,
     val lineSpacingOffsetDp: Int = 0,
     val fontWeight: Int = 0,
+    val inlinePronunciationAlignment: LyricsInlinePronunciationAlignment =
+        LyricsInlinePronunciationAlignment.CENTERED,
 ) {
     val isDefault: Boolean
-        get() = textSizeOffsetSp == 0 && lineSpacingOffsetDp == 0 && fontWeight == 0
+        get() = textSizeOffsetSp == 0 &&
+            lineSpacingOffsetDp == 0 &&
+            fontWeight == 0 &&
+            inlinePronunciationAlignment == LyricsInlinePronunciationAlignment.CENTERED
 
     companion object {
         val TEXT_SIZE_OFFSET_RANGE = -10..16
