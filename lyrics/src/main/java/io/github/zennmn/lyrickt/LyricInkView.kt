@@ -1105,11 +1105,16 @@ internal class LyricInkView(
             for (i in groupStart..groupEnd) columns[i].wrapped = keepTogether
             groupStart = groupEnd + 1
         }
+        val hardBreaksAfter = if ('\n' in rawSource) IntArray(columns.size) { index ->
+            val column = columns[index]
+            (column.sourceWordEnd until column.sourceEnd).count { rawSource[it] == '\n' }
+        } else null
         val rowEnds = balanceLyricRows(
             FloatArray(columns.size) { columns[it].width },
             FloatArray(columns.size) { columns[it].gap },
             BooleanArray(columns.size) { !columns[it].grouped || !columns[it].wrapped },
             available.toFloat(),
+            hardBreaksAfter,
         ) {
             // AMLL scores both sides of a literal space.
             val offsets = IntArray(columns.size * 2)
@@ -1120,7 +1125,8 @@ internal class LyricInkView(
             val weights = LyricWordBreaks(rawSource).weightsAfter(offsets)
             DoubleArray(columns.size) { minOf(weights[it * 2], weights[it * 2 + 1]) }
         }
-        var y = top
+        val leadingBreaks = if (hardBreaksAfter == null) 0 else rawSource.takeWhile(::isSpace).count { it == '\n' }
+        var y = top + leadingBreaks * mainPaint.fontSpacing
         var start = 0
         for (end in rowEnds) {
             var rowWidth = 0f
@@ -1193,6 +1199,8 @@ internal class LyricInkView(
             }
             y = mainTop + mainBaseline + mainDescent + readingBaseline + readingDescent +
                 (if (paired) dp(LyricMotion.pronunciationRowPaddingDp) else 0f)
+            val breaks = hardBreaksAfter?.get(end - 1) ?: 0
+            if (breaks > 0) y += (if (end == columns.size) breaks else breaks - 1) * mainPaint.fontSpacing
             start = end
         }
         val sweep = cells?.let { buildSweep(tokens, it) }

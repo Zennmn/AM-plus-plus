@@ -148,31 +148,48 @@ private fun normalizeContainerTokens(tokens: List<ParsedToken>, rightAligned: Bo
     if (tokens.isEmpty()) return emptyList()
     val normalized = ArrayList<ParsedToken>(tokens.size)
     var pending = false
+    var lineBreaks = 0
     for (token in tokens) {
         val value = token.text
         val first = value.indexOfFirst { !it.isLyricSpace() }
         if (first < 0) {
             pending = pending || value.isNotEmpty() || token.spaceAfter
+            lineBreaks += value.count { it == '\n' }
             continue
         }
         val end = value.indexOfLast { !it.isLyricSpace() } + 1
+        lineBreaks += (0 until first).count { value[it] == '\n' }
         val gap = pending || first != 0
         var text = value.substring(first, end)
-        if (gap && normalized.isNotEmpty()) {
-            if (rightAligned) text = " $text"
+        if (lineBreaks > 0 || gap && normalized.isNotEmpty()) {
+            val separator = if (lineBreaks > 0) "\n".repeat(lineBreaks) else " "
+            if (rightAligned || normalized.isEmpty()) text = separator + text
             else {
                 val previous = normalized.last()
-                normalized[normalized.lastIndex] = previous.copy(text = "${previous.text} ")
+                normalized[normalized.lastIndex] = previous.copy(text = previous.text + separator)
             }
         }
         normalized.add(if (text == value && !token.whitespace && !token.spaceAfter) token else
             token.copy(text = text, whitespace = false, spaceAfter = false))
         pending = end != value.length || token.spaceAfter
+        lineBreaks = (end until value.length).count { value[it] == '\n' }
+    }
+    if (lineBreaks > 0 && normalized.isNotEmpty()) {
+        val last = normalized.last()
+        normalized[normalized.lastIndex] = last.copy(text = last.text + "\n".repeat(lineBreaks))
     }
     return normalized
 }
 
 private fun readingText(tokens: List<ParsedToken>): String = tokens.joinToString("") { it.text }.trimLyricSpace()
+
+private fun String.wordBreakPositions(): List<Int> = buildList {
+    var words = 0
+    for ((index, character) in this@wordBreakPositions.withIndex()) {
+        if (character == '\n') add(words)
+        if (!character.isLyricSpace() && (index == 0 || this@wordBreakPositions[index - 1].isLyricSpace())) words++
+    }
+}
 
 internal fun isDuplicatePronunciation(original: String, reading: String, wordTimed: Boolean): Boolean {
     if (reading.isEmpty()) return false
@@ -241,6 +258,9 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
             timedReading.collapseLyricSpace() == distinctReading.collapseLyricSpace() ->
                 pairReadings(normalized, readings)
             else -> null
+        }?.takeIf { words ->
+            // Inline readings share the main text's rows. Keep independently broken readings below.
+            '\n' !in distinctReading || words.all { it.text.wordBreakPositions() == it.pronunciation.wordBreakPositions() }
         }
     } else null
     return LyricVoice(

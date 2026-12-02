@@ -97,12 +97,19 @@ internal fun balanceLyricRows(
     trailingGaps: FloatArray,
     canBreakAfter: BooleanArray,
     available: Float,
+    hardBreaksAfter: IntArray? = null,
     breakWeights: () -> DoubleArray,
 ): List<Int> {
     val count = widths.size
     if (count == 0) return emptyList()
     val fullWidth = widths.sum() + trailingGaps.sum() - trailingGaps.last()
-    if (fullWidth <= available) return listOf(count)
+    if (fullWidth <= available) {
+        if (hardBreaksAfter == null) return listOf(count)
+        return buildList {
+            for (i in 0 until count - 1) if (hardBreaksAfter[i] > 0) add(i + 1)
+            add(count)
+        }
+    }
 
     val weights = breakWeights()
     val widthSquared = available.toDouble() * available
@@ -110,25 +117,27 @@ internal fun balanceLyricRows(
     val next = IntArray(count)
     costs[count] = 0.0
     for (start in count - 1 downTo 0) {
-        if (start > 0 && !canBreakAfter[start - 1]) continue
+        if (start > 0 && !canBreakAfter[start - 1] && (hardBreaksAfter?.get(start - 1) ?: 0) == 0) continue
         var width = 0.0
         var reachedBreak = false
         for (i in start until count) {
             width += widths[i]
             if (i > start) width += trailingGaps[i - 1]
-            if (i < count - 1 && !canBreakAfter[i]) continue
+            val hardBreak = (hardBreaksAfter?.get(i) ?: 0) > 0
+            if (i < count - 1 && !canBreakAfter[i] && !hardBreak) continue
             // An indivisible unit wider than the viewport gets its own line.
             if (width > available && reachedBreak) break
             reachedBreak = true
             val end = i + 1
             val slack = available - width
             val overflowCost = if (slack < 0.0) 1_000.0 else 1.0
-            val breakCost = if (end < count) weights[i] * widthSquared else 0.0
+            val breakCost = if (end < count && !hardBreak) weights[i] * widthSquared else 0.0
             val candidate = slack * slack * overflowCost + breakCost + costs[end]
             if (candidate < costs[start]) {
                 costs[start] = candidate
                 next[start] = end
             }
+            if (hardBreak) break
         }
     }
     return buildList {

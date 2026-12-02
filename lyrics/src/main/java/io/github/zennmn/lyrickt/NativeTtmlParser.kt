@@ -19,7 +19,10 @@ private val script = Regex("[a-z]{4}")
 private val region = Regex("[a-z]{2}|[0-9]{3}")
 
 private sealed interface TtmlChild {
-    class Text(val value: String) : TtmlChild
+    class Text(val value: String) : TtmlChild {
+        // In flowing TTML text, source line feeds are whitespace. Only br forces a new row.
+        val inlineText get() = value.replace('\n', ' ')
+    }
 }
 
 private data class AttributeName(val namespace: String, val name: String)
@@ -37,6 +40,7 @@ private class TtmlElement(
         attributes[AttributeName(namespace, name)]?.ifEmpty { fallback } ?: fallback
 
     val role: String get() = attr("role", META_NS)
+    val isLineBreak: Boolean get() = name == "br" && (namespace.isEmpty() || namespace == "http://www.w3.org/ns/ttml")
     val rubyRole: String? = attributes[rubyAttribute]
     val isRubyAnnotation: Boolean get() = rubyRole == "text" || rubyRole == "textContainer" || rubyRole == "delimiter"
 
@@ -48,15 +52,19 @@ private class TtmlElement(
         (it as? TtmlElement)?.takeIf { element -> element.name == name }
     }
 
-    fun appendText(out: StringBuilder) {
+    fun appendText(out: StringBuilder, inline: Boolean = false) {
+        if (isLineBreak) {
+            out.append('\n')
+            return
+        }
         val rubyBases = rubyRole == "container" || rubyRole == "baseContainer"
         for (child in children) when (child) {
-            is TtmlChild.Text -> if (!rubyBases || !child.value.isLyricBlank()) out.append(child.value) else Unit
-            is TtmlElement -> if (!child.isRubyAnnotation) child.appendText(out)
+            is TtmlChild.Text -> if (!rubyBases || !child.value.isLyricBlank()) out.append(if (inline) child.inlineText else child.value) else Unit
+            is TtmlElement -> if (!child.isRubyAnnotation) child.appendText(out, inline)
         }
     }
 
-    fun textContent(): String = buildString { appendText(this) }
+    fun textContent(inline: Boolean = false): String = buildString { appendText(this, inline) }
 }
 
 private suspend fun readTtml(xml: String): TtmlElement {
@@ -201,14 +209,26 @@ private class LocalizedRecords(node: TtmlElement?) {
 private fun TtmlElement?.inlineRole(role: String, preferred: List<String>): TtmlElement? =
     chooseLanguage(this?.elements("span")?.filter { it.role == role }.orEmpty(), preferred)
 
+private fun String.collapseTtmlLines(): String =
+    if ('\n' in this) split('\n').joinToString("\n") { it.collapseLyricSpace() } else collapseLyricSpace()
+
+private fun TtmlElement.translationText(): String {
+    val raw = textContent()
+    if ('\n' in raw) {
+        val inline = textContent(inline = true)
+        if ('\n' in inline) return inline.collapseTtmlLines()
+    }
+    return raw.trimLyricSpace()
+}
+
 private fun TtmlElement?.textWithoutRoles(): String {
     if (this == null) return ""
     return buildString {
         for (child in children) when (child) {
-            is TtmlChild.Text -> append(child.value)
-            is TtmlElement -> if (child.role.isEmpty() && !child.isRubyAnnotation) child.appendText(this) else Unit
+            is TtmlChild.Text -> append(child.inlineText)
+            is TtmlElement -> if (child.role.isEmpty() && !child.isRubyAnnotation) child.appendText(this, inline = true) else Unit
         }
-    }.collapseLyricSpace()
+    }.collapseTtmlLines()
 }
 
 private fun TtmlElement?.wordSpans(): List<ParsedToken> {
@@ -216,13 +236,15 @@ private fun TtmlElement?.wordSpans(): List<ParsedToken> {
     val tokens = ArrayList<ParsedToken>(children.size)
     var hasLyricSpan = false
     for (child in children) when (child) {
-        is TtmlChild.Text -> tokens.add(ParsedToken(0, 0, child.value, child.value.isLyricBlank()))
-        is TtmlElement -> if (child.name == "span" && child.role.isEmpty() && !child.isRubyAnnotation) {
+        is TtmlChild.Text -> tokens.add(ParsedToken(0, 0, child.inlineText, child.value.isLyricBlank()))
+        is TtmlElement -> if (child.isLineBreak) {
+            tokens.add(ParsedToken(0, 0, "\n", whitespace = true))
+        } else if (child.name == "span" && child.role.isEmpty() && !child.isRubyAnnotation) {
             val ruby = child.rubyContainer()
             val token = if (ruby != null) {
                 child.rubyToken(ruby).takeUnless { it.whitespace } ?: continue
             } else {
-                val text = child.textContent()
+                val text = child.textContent(inline = true)
                 ParsedToken(parseTime(child.attr("begin", fallback = "0")), parseTime(child.attr("end", fallback = "0")), text, text.isLyricBlank())
             }
             tokens.add(token)
@@ -257,7 +279,7 @@ private fun TtmlElement.explicitRubyBounds(): Pair<Long, Long>? {
 }
 
 private fun TtmlElement.rubyToken(container: TtmlElement): ParsedToken {
-    val text = textContent()
+    val text = textContent(inline = true)
     val ruby = buildList {
         for (child in container.children) if (child is TtmlElement) addRubyText(child)
     }
@@ -346,7 +368,7 @@ private fun voice(
     return ParsedVoice(
         text = node.textWithoutRoles(),
         tokens = node.wordSpans(),
-        translation = translation?.textContent()?.trimLyricSpace().orEmpty(),
+        translation = translation?.translationText().orEmpty(),
         pronunciation = romanization.textWithoutRoles(),
         pronunciationTokens = romanization.wordSpans(),
         begin = node?.attr("begin")?.let(::optionalTime),

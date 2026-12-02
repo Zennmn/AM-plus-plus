@@ -15,6 +15,39 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TtmlLyricsParserTest {
     @Test
+    fun explicitBreaksSurviveInLyricsAndAnnotations() = runBlocking {
+        val song = TtmlLyricsParser.parse("""
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:m="http://www.w3.org/ns/ttml#metadata">
+              <body><div><p begin="1" end="3">Hello<br/>world<span m:role="x-translation">你<br/>好</span><span m:role="x-roman">he<br/>lo</span></p>
+                <p begin="3" end="4">Hello
+                  world</p></div></body>
+            </tt>
+        """.trimIndent())
+        assertEquals("Line", song.timing)
+        val (first, second) = song.lines
+        assertEquals("Hello\nworld", first.main.text)
+        assertEquals("你\n好", first.main.translation)
+        assertEquals("he\nlo", first.main.pronunciation)
+        assertEquals("Hello world", second.main.text)
+    }
+
+    @Test
+    fun breaksBetweenAndInsideTimedSpansKeepTheOriginalWordBounds() = runBlocking {
+        val song = TtmlLyricsParser.parse("""
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:m="http://www.w3.org/ns/ttml#metadata">
+              <body><div><p begin="1" end="3"><span begin="1" end="2">A</span>
+                <br/><br/> <span begin="2" end="3">B<br/>C</span><span m:role="x-bg">D<br/>E</span>
+                <span m:role="x-roman"><span begin="1" end="2">one</span><br/><span begin="2" end="3">two</span></span></p></div></body>
+            </tt>
+        """.trimIndent())
+        val line = song.lines.single()
+        assertEquals("A\n\nB\nC", line.main.text)
+        assertEquals(listOf(LyricToken(1000, 2000, "A\n\n"), LyricToken(2000, 3000, "B\nC")), line.main.tokens)
+        assertEquals("one\ntwo", line.main.pronunciation)
+        assertEquals("D\nE", line.background.text)
+    }
+
+    @Test
     fun mixedTextKeepsLiteralWordsAndOriginalSpanTimes() = runBlocking {
         val parsed = parseNativeTtml("""
             <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata">

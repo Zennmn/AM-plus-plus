@@ -37,6 +37,17 @@ class LyricInkViewTest {
     )
 
     @Test
+    fun timedWordsRespectExplicitBreaksEvenWhenTheyFitSideBySide() {
+        fun height(separator: String): Int {
+            val tokens = listOf(LyricToken(1000, 2000, "A" + separator), LyricToken(2000, 3000, "B"))
+            return row(line.copy(main = LyricVoice(tokens = tokens))).measuredHeight
+        }
+        val twoRows = height("\n")
+        assertTrue(twoRows > height(" "))
+        assertTrue(height("\n\n") > twoRows)
+    }
+
+    @Test
     fun canvasDrawsTheAmllRestingAndActiveLevelsAndHoldsThroughTheWordGap() {
         val row = row().apply { reduceMotion = true }
         val now = SystemClock.uptimeMillis()
