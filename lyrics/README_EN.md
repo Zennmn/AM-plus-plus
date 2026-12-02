@@ -107,6 +107,8 @@ Source entry points: [NativeLyricsView](src/main/java/io/github/zennmn/lyrickt/N
 
 Inline TTML Ruby annotations are parsed into `LyricToken.ruby`. When constructing `LyricSong` manually, each `LyricRuby` accepts optional `begin` and `end` timestamps in milliseconds. Plain romanization uses `pronunciation`.
 
+Word-timed groups follow the earliest vocal onset. When backing vocals start first, the group opens early with the backing text above the lead. Each voice follows its own word timestamps. A voice without word timing uses its own time range or falls back to the line timing.
+
 ## Custom Typography
 
 For rotation, split-screen, or wide two-pane layouts, compute sizes for the current viewport and call `setTypography` on the main thread:

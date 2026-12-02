@@ -108,10 +108,12 @@ open class NativeLyricsView @JvmOverloads constructor(
                 for (index in song.lines.indices) add(Row(line = index))
                 if (credits.isNotEmpty() || attribution.isNotEmpty()) add(Row())
             }
-            return PreparedSong(song, LyricTimeline(song), rows, credits, attribution)
+            val timed = song.timing != "None"
+            val timeline = LyricTimeline(song, usePlaybackOrder = timed)
+            val display = if (timed) song.copy(lines = timeline.lines.map { it.line }) else song
+            return PreparedSong(display, timeline, rows, credits, attribution)
         }
 
-        /** Apple Music optimizes timed lyric rows by their first sung word before display. */
         private fun displayedSong(song: LyricSong): LyricSong {
             val display = song.withoutDuplicatePronunciation()
             if (display.timing == "None") {
@@ -128,23 +130,12 @@ open class NativeLyricsView @JvmOverloads constructor(
                 }
                 return display.copy(lines = paragraphs)
             }
-            val aligned = alignLyricVoices(display)
-            val ordered = aligned.withIndex()
-                .sortedWith(compareBy<IndexedValue<LyricLine>> { (_, line) -> line.displayStart() }
-                    .thenBy { (index) -> index })
-                .map { it.value }
-            return display.copy(lines = ordered)
+            return display.copy(lines = alignLyricVoices(display))
         }
 
         private fun LyricVoice.isBlankForDisplay(): Boolean =
             text.isLyricBlank() && tokens.all { it.text.isLyricBlank() } &&
                 translation.isLyricBlank() && pronunciation.isLyricBlank()
-
-        private fun LyricLine.displayStart(): Long = main.tokens
-            .firstOrNull { it.isTimed && it.text.isNotBlank() }?.begin
-            ?: main.begin
-            ?: paragraphBegin
-            ?: begin
 
         private inline fun <T> traced(section: String, block: () -> T): T {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !Trace.isEnabled()) return block()
@@ -860,7 +851,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         frameWork?.let { it.focusUpdates++ }
         if (engine.lines.isEmpty()) return
         val gap = showingGap
-        // Keep one layout handoff at the authored end, even when the next line pre-enters.
+        // Keep one layout handoff when the dots yield to the next lyric group.
         val inGap = gap != null
         val line = (next.activeInterlude?.nextLineIndex
             ?.takeIf { next.isFocusOnInterlude && !inGap } ?: next.scrollToIndex)

@@ -32,6 +32,29 @@ class TtmlLyricsParserTest {
     }
 
     @Test
+    fun leadingBackgroundControlsDisplayOrderAndEntryWithoutRetimingWords() = runBlocking {
+        val song = TtmlLyricsParser.parse("""
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                xmlns:i="http://music.apple.com/lyric-ttml-internal" i:timing="Word">
+              <body><div>
+                <p begin="9.5" end="10.5"><span begin="9.5" end="10.5">Other</span></p>
+                <p begin="10" end="11"><span begin="10" end="11">Main</span><span ttm:role="x-bg"><span begin="9" end="9.3">(Oh)</span><span begin="11" end="12">(Ah)</span></span></p>
+              </div></body>
+            </tt>
+        """.trimIndent())
+        val prepared = NativeLyricsView.prepareSong(song)
+        assertEquals(listOf("Main", "Other"), prepared.document.lines.map { it.main.text })
+        val line = prepared.timeline.lines.first()
+        assertEquals(8_400L, line.entryAt)
+        assertEquals(8_400L, prepared.timeline.interludes.single().end)
+        assertEquals(setOf(0), prepared.timeline.sync(8_400L).expandedBackgroundLineIndices)
+        assertEquals(12_000L, line.originalEnd)
+        assertEquals(10_000L, line.line.begin)
+        assertEquals(10_000L, line.line.main.tokens.single().begin)
+        assertEquals(9_000L, line.line.background.tokens.first().begin)
+    }
+
+    @Test
     fun parsesOriginalTimingVoicesAndIdentity() = runBlocking {
         val song = TtmlLyricsParser.parse(FIXTURE, "en-Latn")
 

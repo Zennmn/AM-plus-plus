@@ -51,27 +51,26 @@ class LyricTimelineTest {
     fun shortOverlapClipsGroupButKeepsMainWordTailSeparate() {
         val timeline = LyricTimeline(song(line(0, 1_000), line(950, 2_000)))
 
-        assertEquals(915L, timeline.lines[1].entryAt)
+        assertEquals(950L, timeline.lines[1].entryAt)
         assertEquals(950L, timeline.lines[0].activeEnd)
         assertEquals(1_000L, timeline.lines[0].sweepTailEnd)
 
-        val overlap = timeline.sync(915)
-        assertEquals(setOf(0, 1), overlap.playingLineIndices)
-        assertEquals(setOf(0, 1), overlap.highlightedLineIndices)
-        assertEquals(0, overlap.scrollToIndex)
+        val before = timeline.sync(949)
+        assertEquals(setOf(0), before.playingLineIndices)
+        assertEquals(0, before.scrollToIndex)
 
         val clipped = timeline.sync(950)
         assertEquals(setOf(1), clipped.playingLineIndices)
-        assertEquals(setOf(0, 1), clipped.highlightedLineIndices)
+        assertEquals(setOf(1), clipped.highlightedLineIndices)
         assertEquals(setOf(0), clipped.sweepTailLineIndices)
         assertEquals(setOf(0, 1), clipped.renderLineIndices)
-        assertEquals(0, clipped.scrollToIndex)
+        assertEquals(1, clipped.scrollToIndex)
 
         val tailEnded = timeline.sync(1_000)
         assertEquals(emptySet<Int>(), tailEnded.sweepTailLineIndices)
         assertTrue(tailEnded.hasChanged)
-        assertEquals(setOf(0, 1), tailEnded.highlightedLineIndices)
-        assertEquals(0, tailEnded.scrollToIndex)
+        assertEquals(setOf(1), tailEnded.highlightedLineIndices)
+        assertEquals(1, tailEnded.scrollToIndex)
     }
 
     @Test
@@ -161,7 +160,7 @@ class LyricTimelineTest {
     }
 
     @Test
-    fun shortOverlapClipsAttachedXbgButKeepsFocusUntilTheNextEntry() {
+    fun shortOverlapHandsOffAttachedXbgAtTheClippedEnd() {
         val timeline = LyricTimeline(song(
             LyricLine(0, 2_300, voice(0, 1_000), voice(0, 2_300)),
             line(2_200, 4_000),
@@ -169,15 +168,15 @@ class LyricTimelineTest {
         ))
 
         assertEquals(2_200L, timeline.lines[0].activeEnd)
-        assertEquals(2_130L, timeline.lines[1].entryAt)
-        val earlyEntry = timeline.sync(2_130)
-        assertEquals(setOf(0, 1), earlyEntry.playingLineIndices)
-        assertEquals(0, earlyEntry.scrollToIndex)
+        assertEquals(2_200L, timeline.lines[1].entryAt)
+        val before = timeline.sync(2_199)
+        assertEquals(setOf(0), before.playingLineIndices)
+        assertEquals(0, before.scrollToIndex)
 
         val clipped = timeline.sync(2_200)
         assertEquals(setOf(1), clipped.playingLineIndices)
-        assertEquals(setOf(0, 1), clipped.highlightedLineIndices)
-        assertEquals(0, clipped.scrollToIndex)
+        assertEquals(setOf(1), clipped.highlightedLineIndices)
+        assertEquals(1, clipped.scrollToIndex)
 
         val nextGroupEnters = timeline.sync(5_400)
         assertEquals(setOf(2), nextGroupEnters.highlightedLineIndices)
@@ -226,7 +225,8 @@ class LyricTimelineTest {
     fun xbgEarlierVoiceRaisesGroupAndExtendsItsRawActiveWindow() {
         val main = voice(1_000, 2_500)
         val background = voice(800, 3_000)
-        val timeline = LyricTimeline(song(LyricLine(800, 3_000, main, background)))
+        val timeline = LyricTimeline(song(LyricLine(1_000, 2_500, main, background,
+            paragraphBegin = 1_000, paragraphEnd = 2_500)))
         val measured = timeline.lines.single()
 
         assertEquals(200L, measured.entryAt)
@@ -274,7 +274,7 @@ class LyricTimelineTest {
     }
 
     @Test
-    fun explicitSpanExpandsGroupButFirstSungTokenSetsXbgOrder() {
+    fun timedWordsTakePrecedenceOverWiderVoiceAndParagraphBounds() {
         val main = LyricVoice(
             text = "main",
             tokens = listOf(LyricToken(1_000, 1_500, "main")),
@@ -287,17 +287,18 @@ class LyricTimelineTest {
             begin = 600,
             end = 2_200,
         )
-        val measured = LyricTimeline(song(LyricLine(600, 2_200, main, background))).lines.single()
+        val measured = LyricTimeline(song(LyricLine(600, 2_200, main, background,
+            paragraphBegin = 600, paragraphEnd = 2_200))).lines.single()
 
-        assertEquals(600L, measured.originalBegin)
-        assertEquals(2_200L, measured.originalEnd)
+        assertEquals(1_000L, measured.originalBegin)
+        assertEquals(1_800L, measured.originalEnd)
         assertEquals(1_000L, measured.mainBegin)
         assertEquals(1_500L, measured.sweepTailEnd)
         assertFalse(measured.backgroundAbove)
     }
 
     @Test
-    fun clippedPreviousXbgStaysOpenUntilTheFollowingLineEnters() {
+    fun clippedPreviousXbgClosesWhenTheNextLineEnters() {
         val timeline = LyricTimeline(song(
             LyricLine(0, 1_000, voice(0, 1_000), voice(0, 1_000)),
             line(950, 2_000),
@@ -306,14 +307,14 @@ class LyricTimelineTest {
 
         val shared = timeline.sync(950)
         assertFalse(0 in shared.playingLineIndices)
-        assertTrue(0 in shared.highlightedLineIndices)
-        assertEquals(setOf(0), shared.expandedBackgroundLineIndices)
+        assertEquals(setOf(1), shared.highlightedLineIndices)
+        assertTrue(shared.expandedBackgroundLineIndices.isEmpty())
 
         val lingering = timeline.sync(1_000)
-        assertEquals(setOf(0), lingering.expandedBackgroundLineIndices)
+        assertTrue(lingering.expandedBackgroundLineIndices.isEmpty())
 
         val between = timeline.sync(2_000)
-        assertEquals(setOf(0), between.expandedBackgroundLineIndices)
+        assertTrue(between.expandedBackgroundLineIndices.isEmpty())
 
         val following = timeline.sync(2_400)
         assertEquals(setOf(2), following.playingLineIndices)
@@ -446,7 +447,7 @@ class LyricTimelineTest {
     }
 
     @Test
-    fun shortOverlapSeekKeepsLingeringTimelineFocusWhenSongIndicesAreUnsorted() {
+    fun shortOverlapSeekUsesTheEarliestActiveGroupWhenSongIndicesAreUnsorted() {
         val lyrics = song(
             line(0, 1_000),
             line(951, 2_200),
@@ -458,8 +459,8 @@ class LyricTimelineTest {
 
         val sought = timeline.sync(1_600, forceSeek = true)
         assertEquals(setOf(1, 2), sought.playingLineIndices)
-        assertEquals(setOf(0, 1, 2), sought.highlightedLineIndices)
-        assertEquals(0, sought.scrollToIndex)
+        assertEquals(setOf(1, 2), sought.highlightedLineIndices)
+        assertEquals(2, sought.scrollToIndex)
 
         val forward = LyricTimeline(lyrics)
         val boundaries = forward.lines.flatMap { listOf(it.entryAt, it.activeEnd) }

@@ -107,6 +107,8 @@ suspend fun FrameLayout.mountLyrics(
 
 TTML 中的行内 Ruby 注音会解析到 `LyricToken.ruby`。直接构造 `LyricSong` 时，每个 `LyricRuby` 可选填 `begin` 和 `end`（毫秒）。普通音译继续使用 `pronunciation` 字段。
 
+逐字歌词按主唱和和声的词时确定显示顺序。和声先唱时，整组提前展开，和声位于主唱上方。主唱与和声分别按各自的词时扫光。没有词时的声部使用声部时间，再回退到歌词行时间。
+
 ## 自定义排版
 
 旋转屏幕、分屏或宽屏双栏布局下，宿主可以按当前容器尺寸计算字号和边距并调用 `setTypography`：

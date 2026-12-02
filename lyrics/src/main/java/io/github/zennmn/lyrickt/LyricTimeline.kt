@@ -10,7 +10,7 @@ import java.util.TreeSet
  * an explicit seek rebuilding the same state as playback across that boundary.
  */
 internal class LyricTimeline private constructor(private val compiled: Compiled) {
-    constructor(song: LyricSong) : this(compile(song))
+    constructor(song: LyricSong, usePlaybackOrder: Boolean = false) : this(compile(song, usePlaybackOrder))
 
     /** Starts a separate playback state using the same compiled song. */
     internal fun newCursor(): LyricTimeline = LyricTimeline(compiled)
@@ -24,8 +24,6 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
         val backgroundEnd: Long,
         val originalBegin: Long,
         val originalEnd: Long,
-        val cueBegin: Long,
-        val cueEnd: Long,
         val entryAt: Long,
         val activeEnd: Long,
         val sweepTailEnd: Long,
@@ -423,89 +421,65 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
     private companion object {
         const val INTERLUDE_MINIMUM = 7_000L
 
-        fun compile(song: LyricSong): Compiled {
-            val built = song.lines.mapIndexed(::measureLine)
-            val drafts = built.sortedWith(compareBy<DraftLine> { it.originalBegin }.thenBy { it.songIndex })
+        fun compile(song: LyricSong, usePlaybackOrder: Boolean): Compiled {
+            val ordered = song.lines.mapIndexed(::measureLine).sortedBy { it.originalBegin }
+            val drafts = ordered.mapIndexed { index, line ->
+                DraftLine(if (usePlaybackOrder && index != line.songIndex) line.copy(songIndex = index) else line)
+            }
             cleanUnintentionalOverlaps(drafts)
             advanceVisualEntries(drafts)
-            val lines = built.map { draft -> draft.line.copy(entryAt = draft.entryAt, activeEnd = draft.activeEnd) }
-            return Compiled(lines, drafts.map { lines[it.songIndex] }, calculateInterludes(drafts))
+            val playback = drafts.map { it.line.copy(entryAt = it.entryAt, activeEnd = it.activeEnd) }
+            return Compiled(if (usePlaybackOrder) playback else playback.sortedBy { it.songIndex },
+                playback, calculateInterludes(drafts))
         }
 
-        private fun measureLine(index: Int, line: LyricLine): DraftLine {
-            val mainBounds = timedBounds(line.main.tokens)
-            val backgroundBounds = timedBounds(line.background.tokens)
-            val mainExplicit = explicitBounds(line.main)
-            val backgroundExplicit = explicitBounds(line.background)
+        private fun measureLine(index: Int, line: LyricLine): Line {
             val hasBackground = line.background.text.isNotBlank() || line.background.tokens.any { it.text.isNotBlank() }
+            var groupBegin = Long.MAX_VALUE
+            var groupEnd = Long.MIN_VALUE
 
-            val mainBegin = mainBounds?.first ?: mainExplicit?.first ?: line.begin
-            val mainEnd = mainBounds?.second ?: mainExplicit?.second ?: line.end
-            val backgroundBegin = if (hasBackground) {
-                backgroundBounds?.first ?: backgroundExplicit?.first ?: line.begin
-            } else {
-                mainBegin
+            fun voiceBounds(voice: LyricVoice): Pair<Long, Long> {
+                var first: LyricToken? = null
+                var last: LyricToken? = null
+                for (word in voice.tokens) {
+                    if (!word.isTimed || word.text.isBlank()) continue
+                    if (first == null) first = word
+                    last = word
+                    // Attached voices share the full word interval, even when their words overlap.
+                    if (hasBackground) {
+                        groupBegin = minOf(groupBegin, word.begin)
+                        groupEnd = maxOf(groupEnd, word.end)
+                    }
+                }
+                val bounds = if (first != null && last != null) {
+                    first.begin to last.end
+                } else {
+                    explicitBounds(voice.begin, voice.end) ?: explicitBounds(line.paragraphBegin, line.paragraphEnd)
+                        ?: (line.begin to line.end)
+                }
+                val begin = bounds.first.coerceAtLeast(0L)
+                val end = bounds.second.coerceAtLeast(begin)
+                groupBegin = minOf(groupBegin, begin)
+                groupEnd = maxOf(groupEnd, end)
+                return begin to end
             }
-            val backgroundEnd = if (hasBackground) {
-                backgroundBounds?.second ?: backgroundExplicit?.second ?: line.end
-            } else {
-                mainEnd
-            }
-            val mainUnionBegin = listOfNotNull(line.begin, mainBounds?.first, mainExplicit?.first).min()
-            val mainUnionEnd = listOfNotNull(line.end, mainBounds?.second, mainExplicit?.second).max()
-            val backgroundUnionBegin = if (hasBackground) {
-                listOfNotNull(line.begin, backgroundBounds?.first, backgroundExplicit?.first).min()
-            } else {
-                mainUnionBegin
-            }
-            val backgroundUnionEnd = if (hasBackground) {
-                listOfNotNull(line.end, backgroundBounds?.second, backgroundExplicit?.second).max()
-            } else {
-                mainUnionEnd
-            }
-            val wordBegin = minOf(mainUnionBegin, backgroundUnionBegin).coerceAtLeast(0L)
-            val wordEnd = maxOf(mainUnionEnd, backgroundUnionEnd, line.end).coerceAtLeast(wordBegin)
-            val paragraphTimed = line.paragraphBegin != null && line.paragraphEnd != null &&
-                line.paragraphEnd > line.paragraphBegin
-            val cueBegin = if (paragraphTimed) line.paragraphBegin!!.coerceAtLeast(0L) else wordBegin
-            val cueEnd = if (paragraphTimed) maxOf(line.paragraphEnd!!, wordEnd) else wordEnd
-            return DraftLine(
-                Line(
-                    songIndex = index,
-                    line = line,
-                    mainBegin = mainBegin.coerceAtLeast(0L),
-                    mainEnd = mainEnd.coerceAtLeast(mainBegin).coerceAtLeast(0L),
-                    backgroundBegin = backgroundBegin.coerceAtLeast(0L),
-                    backgroundEnd = backgroundEnd.coerceAtLeast(backgroundBegin).coerceAtLeast(0L),
-                    originalBegin = cueBegin,
-                    originalEnd = maxOf(cueEnd, cueBegin),
-                    cueBegin = cueBegin,
-                    cueEnd = maxOf(cueEnd, cueBegin),
-                    entryAt = cueBegin,
-                    activeEnd = maxOf(cueEnd, cueBegin),
-                    sweepTailEnd = mainEnd.coerceAtLeast(0L),
-                    hasBackground = hasBackground,
-                    backgroundAbove = hasBackground && backgroundBegin < mainBegin,
-                ),
+
+            val main = voiceBounds(line.main)
+            val background = if (hasBackground) voiceBounds(line.background) else main
+            val begin = groupBegin.coerceAtLeast(0L)
+            val end = groupEnd.coerceAtLeast(begin)
+            return Line(
+                songIndex = index, line = line,
+                mainBegin = main.first, mainEnd = main.second,
+                backgroundBegin = background.first, backgroundEnd = background.second,
+                originalBegin = begin, originalEnd = end, entryAt = begin, activeEnd = end,
+                sweepTailEnd = main.second, hasBackground = hasBackground,
+                backgroundAbove = hasBackground && background.first < main.first,
             )
         }
 
-        private fun timedBounds(tokens: List<LyricToken>): Pair<Long, Long>? {
-            var begin = Long.MAX_VALUE
-            var end = Long.MIN_VALUE
-            for (token in tokens) {
-                if (!token.isTimed || token.text.isBlank()) continue
-                begin = minOf(begin, token.begin)
-                end = maxOf(end, token.end)
-            }
-            return if (begin == Long.MAX_VALUE) null else begin to maxOf(begin, end)
-        }
-
-        private fun explicitBounds(voice: LyricVoice): Pair<Long, Long>? {
-            val begin = voice.begin ?: return null
-            val end = voice.end ?: return null
-            return if (begin >= 0L && end >= begin) begin to end else null
-        }
+        private fun explicitBounds(begin: Long?, end: Long?): Pair<Long, Long>? =
+            if (begin != null && end != null && begin >= 0L && end >= begin) begin to end else null
 
         private fun cleanUnintentionalOverlaps(drafts: List<DraftLine>) {
             for (position in 0 until drafts.lastIndex) {
@@ -550,15 +524,15 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
                 // A longer overlapping voice can extend the group past this line's start.
                 line.entryAt = maxOf(safeBoundary, line.originalBegin - advance).coerceIn(0L, line.originalBegin)
 
-                if (position > 0 && line.originalBegin < previousGroupEnd && line.originalEnd > previousGroupStart) {
+                if (position > 0 && line.originalBegin < previousGroupEnd && line.activeEnd > previousGroupStart) {
                     previousGroupStart = minOf(previousGroupStart, line.originalBegin)
-                    previousGroupEnd = maxOf(previousGroupEnd, line.originalEnd)
+                    previousGroupEnd = maxOf(previousGroupEnd, line.activeEnd)
                 } else {
                     previousGroupStart = line.originalBegin
-                    previousGroupEnd = line.originalEnd
+                    previousGroupEnd = line.activeEnd
                 }
                 previousStart = line.entryAt
-                previousEnd = line.originalEnd
+                previousEnd = line.activeEnd
             }
         }
 
@@ -570,7 +544,8 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
             for (line in drafts) {
                 val gap = line.originalBegin - coveredUntil
                 if (gap >= INTERLUDE_MINIMUM) {
-                    result += Interlude(previousIndex, line.songIndex, coveredUntil, line.originalBegin)
+                    val end = if (line.line.backgroundAbove) line.entryAt else line.originalBegin
+                    result += Interlude(previousIndex, line.songIndex, coveredUntil, end)
                 }
                 coveredUntil = maxOf(coveredUntil, line.originalEnd)
                 previousIndex = line.songIndex
