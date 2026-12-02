@@ -120,6 +120,7 @@ class OrdinarySettingsWritePolicyTest {
                 "lyrics_typography_text_size_offset_sp" to 0,
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,
+                "lyrics_typography_inline_pronunciation_alignment" to "centered",
                 "cjk_karaoke_animation_enabled" to true,
                 "lyric_effects_optimization_enabled" to true,
                 "navigation_compensation_enabled" to false,

@@ -1,5 +1,6 @@
 package io.github.zennmn.lyrickt
 
+import android.os.SystemClock
 import android.view.View.MeasureSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -9,6 +10,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -38,20 +41,23 @@ class XbgCollapseTest {
     fun backgroundAboveRetainsItsHeightUntilItsInkAndSlideFinish() {
         val row = createRow(backgroundAbove = true)
         val collapsedHeight = row.measuredHeight
-        val start = 10_000L
-        val exit = start + 2_000L
-        row.setLinePresentation(emphasized = true, snap = false, now = start)
+        row.setLinePresentation(emphasized = true, snap = false, now = SystemClock.uptimeMillis())
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
         row.measureAndLayout()
         val expandedHeight = row.measuredHeight
         assertTrue(expandedHeight > collapsedHeight)
 
-        row.setLinePresentation(emphasized = false, snap = false, now = exit, animationDelayMs = 500L)
-        row.updateBackingMotionAt(exit + 301L)
-        assertEquals(0f, row.backingAlphaAt(exit + 301L), 0f)
+        row.setLinePresentation(emphasized = false, snap = false, now = SystemClock.uptimeMillis(),
+            animationDelayMs = 500L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(301))
+        val fadeEnd = SystemClock.uptimeMillis()
+        row.updateBackingMotionAt(fadeEnd)
+        assertEquals(0f, row.backingAlphaAt(fadeEnd), 0f)
         assertFalse(row.isLayoutRequested)
         assertEquals(expandedHeight, row.measuredHeight)
 
-        row.updateBackingMotionAt(exit + 5_000L)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        row.updateBackingMotionAt(SystemClock.uptimeMillis())
         assertTrue(row.isLayoutRequested)
         row.measureAndLayout()
         assertEquals(collapsedHeight, row.measuredHeight)

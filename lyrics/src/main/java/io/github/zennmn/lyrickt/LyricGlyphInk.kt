@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
@@ -70,7 +71,7 @@ internal class LyricGlyphInk private constructor(
             (x + halo.width / glyph.density) * scale + shiftX,
             (y + halo.height / glyph.density) * scale + shiftY)
         paint.alpha = (alpha * glowAlpha * fraction).roundToInt()
-        canvas.drawBitmap(halo, null, haloBounds, paint)
+        cache.drawTexture(canvas, halo, haloBounds, paint)
     }
 
     fun drawBody(
@@ -96,7 +97,7 @@ internal class LyricGlyphInk private constructor(
                     bodyBounds.right * scale + shiftX, bodyBounds.bottom * scale + shiftY)
             }
         }
-        canvas.drawBitmap(glyph.bitmap, null, bounds, paint)
+        cache.drawTexture(canvas, glyph.bitmap, bounds, paint)
     }
 
     fun releaseHalo() {
@@ -174,6 +175,36 @@ internal class LyricGlyphInk private constructor(
         // cache pressure until its row releases it, even if halo prewarm fills the LRU.
         private val retained = HashMap<TextureKey, Retained>()
         private val queuedHalos = HashSet<HaloKey>()
+        private val shaderToBand = Matrix()
+        private val shaderToBitmap = Matrix()
+
+        internal fun drawTexture(canvas: Canvas, bitmap: Bitmap, bounds: RectF, paint: Paint) {
+            val shader = paint.shader
+            if (shader == null || bitmap.config != Bitmap.Config.ALPHA_8) {
+                canvas.drawBitmap(bitmap, null, bounds, paint)
+                return
+            }
+
+            // Alpha masks sample their paint shader in bitmap space. Make the bitmap
+            // placement explicit and undo it in the shader to keep the feather in band space.
+            val scaleX = bounds.width() / bitmap.width
+            val scaleY = bounds.height() / bitmap.height
+            val hasShaderMatrix = shader.getLocalMatrix(shaderToBand)
+            shaderToBitmap.setScale(1f / scaleX, 1f / scaleY)
+            shaderToBitmap.preTranslate(-bounds.left, -bounds.top)
+            if (hasShaderMatrix) shaderToBitmap.preConcat(shaderToBand)
+
+            val saved = canvas.save()
+            try {
+                canvas.translate(bounds.left, bounds.top)
+                canvas.scale(scaleX, scaleY)
+                shader.setLocalMatrix(shaderToBitmap)
+                canvas.drawBitmap(bitmap, 0f, 0f, paint)
+            } finally {
+                shader.setLocalMatrix(if (hasShaderMatrix) shaderToBand else null)
+                canvas.restoreToCount(saved)
+            }
+        }
 
         fun get(
             text: String,
