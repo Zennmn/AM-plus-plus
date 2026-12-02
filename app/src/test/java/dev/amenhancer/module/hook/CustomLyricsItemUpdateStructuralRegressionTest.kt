@@ -12,8 +12,9 @@ import org.junit.Test
  * ledger: every source (configured mappings, automatic fallback, cache
  * refresh and LLM translation) submits its replacement through the exact-profile
  * LyricsResultSubmissionBridge, which owns the host result/index contract.
- * Selection and recovery publish upstream, and the Fragment install hook
- * observes the owner, guards empty fallback and acknowledges installation.
+ * The bridge selects the document before direct delivery or native submission.
+ * The Fragment install hook observes the owner, guards deferred or empty
+ * native loads and acknowledges installation.
  * Installer hooks do not write arguments. The shared parser hook may repair
  * input TTML; hooks and their parser observer perform no IO or native parsing.
  */
@@ -54,10 +55,13 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
 
         assertTrue(installHook.contains("resultBridge.attach("))
         assertTrue(installHook.contains("param.thisObject"))
-        assertTrue(installHook.contains("resultBridge.onInstalled(fragment, param.args.getOrNull(0))"))
-        assertTrue(installHook.contains("param.throwable == null"))
+        assertTrue(installHook.contains("val pointer = param.args.getOrNull(0)"))
+        assertTrue(installHook.contains("resultBridge.deferNativeInstall(fragment, pointer)"))
+        assertTrue(installHook.contains("resultBridge.suppressEmptyInstall(fragment)"))
+        assertTrue(installHook.contains("param.throwable != null || param.extras[SUPPRESSED_EMPTY_INSTALL] == true"))
+        assertTrue(installHook.contains("resultBridge.onInstalled(fragment, pointer)"))
         assertFalse(Regex("""param\.args\[0\]\s*=(?!=)""").containsMatchIn(installHook))
-        assertFalse(installHook.contains("param.extras"))
+        assertTrue(installHook.contains("param.extras[SUPPRESSED_EMPTY_INSTALL] = true"))
         assertFalse(installHook.contains("mLyricsResult"))
         assertFalse(installHook.contains("loadLyrics"))
         assertFalse(installHook.contains("onResume"))
@@ -90,24 +94,36 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
     }
 
     @Test
-    fun `selection resolves the current document before publication and unwraps the pointer`() {
+    fun `selection resolves the current document before direct delivery or native submission`() {
         val target = projectFile(
             "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
         )
+        val bridge = projectFile(
+            "host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionBridge.kt",
+        )
 
-        assertTrue(target.contains("val selectReplacement: (Long, Long, Any?) -> Any?"))
-        assertTrue(target.contains("selectReplacement = selectReplacement,"))
+        assertTrue(target.contains("val selectDocument: (Long, Any?) -> LyricsDocumentSelection"))
+        assertTrue(target.contains("selectDocument = selectDocument,"))
+        assertTrue(target.contains("forNativeSubmission = parser::forSubmission,"))
         assertTrue(target.contains("session.replacementFor(id)"))
         assertTrue(target.contains("automaticLyricsLookupSources(settings, native != null, metadata)"))
-        assertTrue(target.contains("autoSession?.configureSources(id, sources)"))
-        assertTrue(target.contains("if (sources.isNotEmpty()) autoSession?.replacementFor(id) else null"))
+        assertTrue(target.contains("activeAutoSession.configureSources(id, sources)"))
+        assertTrue(target.contains("automatic = activeAutoSession.replacementFor(id)"))
         assertTrue(target.contains("playback?.select(id, native, nativeRaw, manual, manualRaw)"))
-        assertTrue(target.contains("val base = explicit?.payload ?: manual ?: automatic ?: native"))
-        assertTrue(target.contains("parser.forSubmission(adjusted, id, nativeId)"))
+        assertTrue(target.contains("val base = explicit?.payload ?: manual ?: automatic ?: native.takeUnless { waitingForSource }"))
+        assertTrue(target.contains("LyricsDocumentSelection(adjusted, waitingForSource)"))
         assertTrue(
-            target.indexOf("val selectReplacement:") <
+            target.indexOf("val selectDocument:") <
                 target.indexOf("LyricsResultSubmissionBridge.create("),
         )
+        val publication = bridge.substringAfter("private fun selectAndPublish(")
+        val selection = publication.indexOf("selectDocument(appleMusicId, original)")
+        val requestGuard = publication.indexOf("if (!currentRequest() || instance !== vmSnapshot() || synchronized(lock) { generation != stamp }) return")
+        val sourceGuard = publication.indexOf("if (selection.waitingForSource) return")
+        val direct = publication.indexOf("deliverDirect(fragment, appleMusicId, document?.let(directDocumentOf))")
+        val native = publication.indexOf("forNativeSubmission(document, appleMusicId, nativeId)")
+        assertTrue(selection >= 0 && selection < requestGuard && requestGuard < sourceGuard)
+        assertTrue(sourceGuard < direct && direct < native)
     }
 
     @Test
@@ -123,7 +139,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
     }
 
     @Test
-    fun `host hooks perform no io native parse or lyric state mutation`() {
+    fun `host hooks perform no io native parse or direct result writes`() {
         val target = projectFile(
             "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
         )
@@ -133,15 +149,19 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         assertTrue(target.contains(parseHookEnd))
         val parseHook = target.substringAfter(parseHookStart).substringBefore(parseHookEnd)
         val observerStart = "parserObserver = { ttml, pointer ->"
-        val observerEnd = "registration.onClose { parserObserver = null }"
-        assertTrue(target.contains(observerStart))
-        assertTrue(target.contains(observerEnd))
-        val parseObserver = target.substringAfter(observerStart).substringBefore(observerEnd)
-        val availabilityHook = target.substringAfter(
-            "hook(availabilityMethod, object : ModernMethodHook()",
-        )
+        val nativeObserver = target.substringAfter("fun installLyricsData()")
+            .substringAfter(observerStart).substringBefore("val parserResult = installParserRepair()")
+        val customInstaller = target.substringAfter("private fun installOnce(): TargetCapabilityInstall {")
+        val observerEnd = "registration.onClose { parserObserver = previousObserver }"
+        assertTrue(nativeObserver.contains("timingObservations.record("))
+        assertTrue(customInstaller.contains(observerStart))
+        assertTrue(customInstaller.contains(observerEnd))
+        val customObserver = customInstaller.substringAfter(observerStart).substringBefore(observerEnd)
+        val availabilityHookStart = "hook(availabilityMethod, object : ModernMethodHook()"
+        val availabilityHookEnd = "session.start()"
+        val availabilityHook = target.substringAfter(availabilityHookStart).substringBefore(availabilityHookEnd)
 
-        for (hookPath in listOf(parseHook, parseObserver, availabilityHook)) {
+        for (hookPath in listOf(parseHook, nativeObserver, customObserver, availabilityHook)) {
             assertFalse(hookPath.contains("openRemoteFile"))
             assertFalse(hookPath.contains("readTtml"))
             assertFalse(hookPath.contains("parseTtml"))
@@ -166,11 +186,9 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
                 "!session.isMapped(appleMusicId) && playback?.preferredSource(appleMusicId) == null",
             ),
         )
-        assertTrue(
-            target.contains(
-                "if (explicit == null && manual == null && automaticEnabled && playback?.preferredSource(id) == null)",
-            ),
-        )
+        val selector = target.substringAfter("val selectDocument:").substringBefore("resultBridge =")
+        assertTrue(selector.contains("val preferred = playback?.preferredSource(id)"))
+        assertTrue(selector.contains("if (explicit == null && manual == null && automaticEnabled && preferred == null"))
     }
 
     @Test

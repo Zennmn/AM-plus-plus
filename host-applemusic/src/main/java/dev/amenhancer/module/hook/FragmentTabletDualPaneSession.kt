@@ -7,6 +7,8 @@ import dev.amenhancer.module.hook.tabletmedia.TabletProgressContent
 import dev.amenhancer.module.hook.tabletmedia.TabletSongColumnLayout
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
 import android.graphics.Rect
+import android.os.Build
+import android.os.Trace
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -20,7 +22,8 @@ import android.util.Size
 /** Native fragments and media callbacks remain native; presentation composes around their layout. */
 internal class FragmentTabletDualPaneSession(val controller: Any, val root: ViewGroup,
     private val native: FragmentDualPaneContract, private val songRuntime: FragmentTabletSongLayoutRuntime?,
-    private val video: FragmentTabletVideoContract) : ViewTreeObserver.OnPreDrawListener {
+    private val video: FragmentTabletVideoContract,
+    directLyricsReady: (Any) -> Boolean) : ViewTreeObserver.OnPreDrawListener {
     private val ids = HashMap<String, Int>()
     private val progressContent = TabletProgressContent(::find)
     val player = find(root, "player_root") as ViewGroup
@@ -46,7 +49,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         id = 0x00a71606; clipChildren = false; clipToPadding = false; alpha = 0f
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
-    private val nativeLyricsAvailability = native.lyricsAvailability(controller, root.context)
+    private val lyricsAvailability = native.lyricsAvailability(controller, root.context, directLyricsReady)
     private val states = native.states
     private val fragmentAccessor = native.fragmentAccessor
     private val tagAccessor = native.tagAccessor
@@ -98,9 +101,12 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     private val rootLocation = IntArray(2)
     private var rightRoot: View? = null
     private var chrome: List<View> = emptyList()
+    private val viewportListeners = ArrayList<() -> Unit>()
+    private var viewportUpdatePosted = false
     private val artworkListener = View.OnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
         if (l != oldL || t != oldT || r != oldR || b != oldB) controlsDirty = true
         root.postInvalidateOnAnimation()
+        requestViewportUpdate()
     }
     var installed = false
         private set
@@ -112,20 +118,26 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
 
     fun prepare() {
         if (destroyed || installed) return
-        originalIndex = player.indexOfChild(songHost)
-        check(originalIndex >= 0)
-        player.removeView(songHost)
-        player.addView(wrapper, originalIndex, originalParams)
-        wrapper.addView(songHost, FrameLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT))
-        wrapper.addView(right, FrameLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.RIGHT))
-        installed = true
-        if (FragmentTabletDualPaneCoordinator.eligible(root.context)) suppressHostBottomDivider()
-        slide = currentSlide()
-        layoutPanes(player.width)
+        traceTabletStage("AM++.tablet.prepare") {
+            originalIndex = player.indexOfChild(songHost)
+            check(originalIndex >= 0)
+            player.removeView(songHost)
+            player.addView(wrapper, originalIndex, originalParams)
+            wrapper.addView(songHost, FrameLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT))
+            wrapper.addView(right, FrameLayout.LayoutParams(1, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.RIGHT))
+            installed = true
+            if (FragmentTabletDualPaneCoordinator.eligible(root.context)) suppressHostBottomDivider()
+            slide = currentSlide()
+            layoutPanes(player.width)
+        }
     }
 
     fun install() {
         if (destroyed || contentAttached || pending || closing || saved()) return
+        traceTabletStage("AM++.tablet.install", ::attachContent)
+    }
+
+    private fun attachContent() {
         prepare()
         contentAttached = true
         observer = root.viewTreeObserver.also { it.addOnPreDrawListener(this) }
@@ -148,7 +160,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
             val lyrics = fragmentAccessor.invoke(states.getValue("LYRICS"))!!
             native.replace.invoke(tx, right.id, lyrics, tag("LYRICS"))
         }
-        commit(tx) { native.refresh.invoke(controller) }
+        commit(tx) { traceTabletStage("AM++.tablet.refresh") { native.refresh.invoke(controller) } }
         root.invalidate()
         ModernXposedRuntime.log("7.0 tablet dual pane: native song/lyrics hosts attached")
     }
@@ -180,6 +192,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         // Android restores the saved right Fragment before the queued removal commits.
         // Keep a real viewport during that hand-off instead of collapsing it to 1px.
         setPaneLayout(right, FragmentDualPanePolicy.rightPaneWidth(width, dualPane, rightGap), rightGap, Gravity.RIGHT)
+        requestViewportUpdate()
     }
 
     private fun setPaneLayout(view: View, width: Int, gap: Int, gravity: Int) {
@@ -205,6 +218,8 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
 
     override fun onPreDraw(): Boolean {
         if (destroyed || !installed || closing) return true
+        val tracing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
+        if (tracing) Trace.beginSection("AM++.tablet.preDraw")
         try {
             if (!FragmentTabletDualPaneCoordinator.eligible(root.context)) {
                 songColumn?.fullscreen(false)
@@ -252,27 +267,47 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
                 root.postInvalidateOnAnimation()
                 return false
             }
-            applyPanePresentation()
+            val currentComponents = components
+            val lyricsAvailable = currentComponents?.lyricsAvailable()
+            applyPanePresentation(lyricsAvailable = lyricsAvailable)
             if (!componentsFailed) runCatching {
                 ensureComponents()
-                components?.update(slide, switchingField.getBoolean(controller) || transitionField.getBoolean(controller))
-                songColumn?.present(slide, switchingField.getBoolean(controller) || transitionField.getBoolean(controller),
-                    (paneField.get(controller) as? Enum<*>)?.name == "SONG",
-                    queueVisible = (paneField.get(controller) as? Enum<*>)?.name == "QUEUE")
+                val transitioning = switchingField.getBoolean(controller) || transitionField.getBoolean(controller)
+                val pane = (paneField.get(controller) as? Enum<*>)?.name
+                components?.let {
+                    it.update(slide, transitioning, if (it === currentComponents) lyricsAvailable else it.lyricsAvailable())
+                }
+                songColumn?.present(slide, transitioning, pane == "SONG", queueVisible = pane == "QUEUE")
             }.onFailure { error ->
                 disableComponents("Tablet media components failed; retaining native dual pane", error)
             }
-        } catch (error: Throwable) { FragmentTabletDualPaneCoordinator.fail(controller, error) }
+        } catch (error: Throwable) {
+            FragmentTabletDualPaneCoordinator.fail(controller, error)
+        } finally {
+            if (tracing) Trace.endSection()
+        }
         return true
+    }
+
+    private inline fun <T> traceTabletStage(name: String, block: () -> T): T {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || !Trace.isEnabled()) return block()
+        Trace.beginSection(name)
+        try {
+            return block()
+        } finally {
+            Trace.endSection()
+        }
     }
 
     fun onSlide(progress: Float) {
         if (!installed || closing || !progress.isFinite()) return
-        if (progress != slide && (progress <= .001f || progress >= .999f)) controlsDirty = true
+        val settled = progress != slide && (progress <= .001f || progress >= .999f)
+        if (settled) controlsDirty = true
         slide = progress.coerceIn(0f, 1f)
         songColumn?.fullscreenForProgress(slide)
         applyTransition()
         applyPanePresentation()
+        if (settled) requestViewportUpdate()
     }
 
     fun prepareNativeCoverFrame() {
@@ -282,11 +317,34 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         paneMotion.prepareNativeCoverFrame()
     }
 
-    /** Same current SONG/QUEUE cover that the native animator selects; measurement only. */
-    fun nativeCoverReady(): Boolean {
-        val artwork = nativeCoverGetter.invoke(null, controller) as? View ?: return false
-        return artwork.isAttachedToWindow && artwork.width > 0 && artwork.height > 0
+    fun observeViewport(listener: () -> Unit): AutoCloseable {
+        viewportListeners += listener
+        return AutoCloseable { viewportListeners -= listener }
     }
+
+    private fun requestViewportUpdate() {
+        if (destroyed || closing || viewportListeners.isEmpty() || viewportUpdatePosted) return
+        viewportUpdatePosted = true
+        root.postOnAnimation {
+            viewportUpdatePosted = false
+            if (destroyed || closing) return@postOnAnimation
+            viewportListeners.toList().forEach { listener ->
+                runCatching(listener).onFailure {
+                    ModernXposedRuntime.log("Tablet lyric viewport update failed", it)
+                }
+            }
+        }
+    }
+
+    fun ownsLyricsView(view: View): Boolean =
+        installed && contentAttached && !closing && !destroyed && view.parent === right
+
+    /** Same current SONG/QUEUE cover that the native animator selects; measurement only. */
+    fun measuredNativeCover(): View? = (nativeCoverGetter.invoke(null, controller) as? View)?.takeIf {
+        it.isAttachedToWindow && it.width > 0 && it.height > 0
+    }
+
+    fun nativeCoverReady(): Boolean = measuredNativeCover() != null
 
     private fun trackArtworkLayout(): View? {
         val artwork = nativeCoverGetter.invoke(null, controller) as? View ?: return null
@@ -299,6 +357,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
                 artworkContainer = null; songFragment = null
             }
             cover = artwork
+            requestViewportUpdate()
         }
         return artwork
     }
@@ -309,23 +368,22 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
 
     private fun toggleLyrics() {
-        if (components?.lyricsAvailable() == false) return
         if ((paneField.get(controller) as? Enum<*>)?.name == "SONG") lyricsExpanded = !lyricsExpanded
         else {
             lyricsExpanded = true
             native.selectPane.invoke(controller, states.getValue("SONG"), null)
         }
-        applyPanePresentation(animate = true)
+        applyPanePresentation(animate = true, lyricsAvailable = true)
         root.invalidate()
     }
 
-    private fun applyPanePresentation(animate: Boolean = false) {
+    private fun applyPanePresentation(animate: Boolean = false, lyricsAvailable: Boolean? = components?.lyricsAvailable()) {
         val pane = (paneField.get(controller) as? Enum<*>)?.name
         // SONG and QUEUE share this host, including their native shared-element transition.
         // Keep its presentation offset; the native artwork/child geometry stays native.
         paneMotion.apply(!lyricsExpanded, pane, slide,
             FragmentPlayerSurfaceMotion.tabletFrame(slide).expansion, animate,
-            available = components?.lyricsAvailable() != false)
+            available = lyricsAvailable != false)
     }
 
     private fun ensureComponents() {
@@ -340,8 +398,8 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         }
         if (components == null) components = TabletPlayerComponents(root, songHost, right,
             { (paneField.get(controller) as? Enum<*>)?.name == "SONG" },
-            { lyricsExpanded && components?.lyricsAvailable() != false }, ::toggleLyrics,
-            currentLyricsAvailability = { nativeLyricsAvailability.available() },
+            { lyricsExpanded }, ::toggleLyrics,
+            currentLyricsAvailability = lyricsAvailability::available,
             referenceControls = { songColumn?.readyForPane((paneField.get(controller) as? Enum<*>)?.name == "SONG") == true })
     }
 
@@ -403,6 +461,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         if (candidate !== songHost || !FragmentTabletDualPaneCoordinator.eligible(root.context)) return
         val group = view.parent as? View ?: view
         if (prepareComponents(group)) { root.requestLayout(); root.postInvalidateOnAnimation() }
+        requestViewportUpdate()
     }
 
     private fun prepareSongLayout() {
@@ -534,6 +593,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     private fun resetArtwork() {
         native.resetCover.invoke(nativeCallback)
         native.coverFrame.invoke(nativeCallback, slide)
+        requestViewportUpdate()
     }
 
     private fun canTransformSong(): Boolean = FragmentTabletArtworkPolicy.canTransformSong(
@@ -603,6 +663,8 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
     fun destroy() {
         destroyed = true; stopObserver()
+        viewportListeners.clear()
+        viewportUpdatePosted = false
         bottomDividerVisibility?.close()
         songColumn?.close(); songColumn = null
         components?.close(); components = null

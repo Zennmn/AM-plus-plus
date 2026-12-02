@@ -21,7 +21,8 @@ internal object FragmentTabletDualPaneCoordinator {
         val drawer = context.resources.getIdentifier("useNavigationDrawer", "bool", ModuleConstants.TARGET_PACKAGE)
         return c.screenWidthDp >= 600 && c.screenWidthDp > c.screenHeightDp && drawer != 0 && context.resources.getBoolean(drawer)
     }
-    fun install(loader: ClassLoader, build: TargetBuild, registration: HookRegistrationScope) {
+    fun install(loader: ClassLoader, build: TargetBuild, registration: HookRegistrationScope, directLyricsReady: (Any) -> Boolean) {
+        this.directLyricsReady = directLyricsReady
         this.registration = registration
         registration.onClose { sessions.values.toList().forEach { it.destroy() }; sessions.clear(); roots.clear(); failed.clear(); progressValues.clear() }
         val profile = checkNotNull(dev.amenhancer.host.applemusic.AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode))
@@ -31,7 +32,7 @@ internal object FragmentTabletDualPaneCoordinator {
         videoContract = bindings.video
         songLayoutRuntime = native.songLayout?.let(::FragmentTabletSongLayoutRuntime)
         val lyricsClass = native.lyrics
-        val visual = BetaLyricsPaneRuntime(lyricsClass, bindings.karaoke, bindings.lyrics)
+        val visual = BetaLyricsPaneRuntime(lyricsClass, bindings.karaoke, bindings.lyrics, profile.usesLegacyLyrics)
         visual.validate()
         songLayoutRuntime?.install(registration)
         FragmentTabletVideoHandoff(bindings.video).install(registration)
@@ -72,7 +73,7 @@ internal object FragmentTabletDualPaneCoordinator {
                 roots[owner] = root
                 // Saved right-pane fragments must find the same container before view restoration.
                 if (eligible(root.context) || param.args.getOrNull(2) != null) guarded(owner) {
-                    sessions.getOrPut(owner) { FragmentTabletDualPaneSession(owner, root, native, songLayoutRuntime, videoContract) }.prepare()
+                    sessions.getOrPut(owner) { newSession(owner, root) }.prepare()
                 }
                 root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
                     if (r - l != oldR - oldL || b - t != oldB - oldT) root.post { reconcile(owner) }
@@ -107,9 +108,14 @@ internal object FragmentTabletDualPaneCoordinator {
     }
 
     private lateinit var registration: HookRegistrationScope
+    private lateinit var directLyricsReady: (Any) -> Boolean
     private lateinit var contract: FragmentDualPaneContract
     private lateinit var videoContract: FragmentTabletVideoContract
     private var songLayoutRuntime: FragmentTabletSongLayoutRuntime? = null
+
+    private fun newSession(owner: Any, root: ViewGroup) =
+        FragmentTabletDualPaneSession(owner, root, contract, songLayoutRuntime, videoContract, directLyricsReady)
+
     private fun hook(method: java.lang.reflect.Method, callback: ModernMethodHook) {
         check(ModernXposedRuntime.hookMethod(method, callback, registration)) { "Reference dual-pane hook failed: $method" }
     }
@@ -155,7 +161,7 @@ internal object FragmentTabletDualPaneCoordinator {
             if (!eligible(root.context) || failed[owner] == true) {
                 sessions[owner]?.restore()
             } else {
-                val session = sessions.getOrPut(owner) { FragmentTabletDualPaneSession(owner, root, contract, songLayoutRuntime, videoContract) }
+                val session = sessions.getOrPut(owner) { newSession(owner, root) }
                 session.install()
             }
         }
@@ -192,4 +198,9 @@ internal object FragmentTabletDualPaneCoordinator {
         it.installed && failed[owner] != true && eligible(it.root.context)
     } == true
     fun coverReady(player: View?): Boolean = sessions.values.any { it.installed && it.player === player && failed[it.controller] != true && eligible(it.root.context) && it.nativeCoverReady() }
+
+    fun lyricsPane(view: View): FragmentTabletDualPaneSession? =
+        if ((view.parent as? View)?.id == FragmentDualPanePolicy.RIGHT_HOST_ID && eligible(view.context)) {
+            sessions.values.firstOrNull { failed[it.controller] != true && it.ownsLyricsView(view) }
+        } else null
 }

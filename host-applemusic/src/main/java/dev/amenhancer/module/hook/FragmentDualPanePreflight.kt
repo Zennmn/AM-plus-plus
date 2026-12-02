@@ -22,7 +22,7 @@ internal object FragmentDualPanePreflight {
                 .onFailure { errors += it.message ?: "$name: ${it.javaClass.simpleName}" }
         }
         section("fragmentDualPane", FragmentDualPaneInventory.main)
-        section("fragmentLyricsRuntime", FragmentDualPaneInventory.lyrics)
+        section("fragmentLyricsRuntime", FragmentDualPaneInventory.lyrics(profile.usesLegacyLyrics))
         section("fragmentKaraokeWidth", FragmentDualPaneInventory.karaoke)
         section("fragmentTabletVideoHandoff", FragmentDualPaneInventory.video)
         val mainNames = profile.document.optJSONObject("fragmentDualPane")

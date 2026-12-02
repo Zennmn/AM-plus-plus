@@ -1,7 +1,9 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
+import android.os.Trace
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -12,6 +14,10 @@ import java.util.IdentityHashMap
 
 /** Standalone install seam for the parent composition factory. Legacy chrome is independent. */
 object FragmentChromeFactory {
+    private const val SHEET_SETTLING = 2
+    private const val SHEET_EXPANDED = 3
+    private const val PLAYER_EXPAND_TRACE = "playerSheet.expandTrace"
+
     fun supports(build: TargetBuild): Boolean = AppleMusicHostProfiles.find(
         build.packageName, build.versionName, build.versionCode,
     )?.let { it.productionEnabled && it.capability("glass") && it.family == "fragment-content" && it.document.has("fragmentChrome") } == true
@@ -227,9 +233,23 @@ object FragmentChromeFactory {
                     val owner = param.thisObject ?: return
                     val sheet = param.args[0] as View
                     val target = param.args[1] as Int
+                    val tracing = target == SHEET_EXPANDED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
+                    val opening = target == SHEET_EXPANDED && (tracing || LyricsJankProbe.enabled) &&
+                        bindings.values.any { it.ownsSheet(sheet) } && runCatching {
+                            contract.behaviorState.getInt(owner).let { it != SHEET_EXPANDED && it != SHEET_SETTLING }
+                        }.getOrDefault(false)
+                    if (opening) runCatching { LyricsJankProbe.start(sheet, "player-open") }
                     runCatching {
                         bindings.values.forEach { it.phoneChrome?.prepareSheetSettle(owner, sheet, target) }
                     }.onFailure { observer.onFailure(null, it) }
+                    if (opening && tracing) {
+                        param.extras[PLAYER_EXPAND_TRACE] = true
+                        Trace.beginSection("AM++/player/native-expand")
+                    }
+                }
+
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.extras[PLAYER_EXPAND_TRACE] == true) Trace.endSection()
                 }
             })
             hook(contract.writePeek, object : ModernMethodHook() {

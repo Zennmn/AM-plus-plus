@@ -8,18 +8,28 @@ import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 
-/** Scoped ViewModel result submission. The native observer remains the only UI installer. */
+internal data class LyricsDocumentSelection(val document: Any?, val waitingForSource: Boolean)
+
+/** Selects the current document and submits a host result only for the native presentation. */
 internal class LyricsResultSubmissionBridge private constructor(
     private val contract: LyricsResultSubmissionContract,
     private val currentSong: CurrentSongIdentityCache,
     private val fragmentSongId: (Any?) -> Long?,
     private val nativeFragmentSongId: (Any?) -> Long?,
     private val itemSongId: (Any) -> Long?,
-    private val selectReplacement: (Long, Long, Any?) -> Any?,
+    private val selectDocument: (Long, Any?) -> LyricsDocumentSelection,
+    private val allowNativeSubmission: Boolean,
+    private val forNativeSubmission: (Any?, Long, Long) -> Any?,
+    private val isSubmissionPending: (Any?) -> Boolean,
+    private val holdNative: (Any, Long) -> Unit,
+    private val deliverDirect: (Any, Long, OpaqueTtmlParser.Document?) -> Boolean,
+    private val hasDirect: (Any, Long) -> Boolean,
+    private val refreshDirectEntry: () -> Unit,
     private val automaticLookupCanDeliver: (Long) -> Boolean,
     private val isAlive: (Any?) -> Boolean,
     private val isCurrentSubmission: (Any) -> Boolean,
     private val documentOf: (Any) -> String?,
+    private val directDocumentOf: (Any) -> OpaqueTtmlParser.Document?,
     private val logger: (String) -> Unit,
     private val mainHandler: Handler,
 ) {
@@ -44,6 +54,7 @@ internal class LyricsResultSubmissionBridge private constructor(
 
     /** Guards against rewriting the container write this bridge itself issues. */
     private val publishing = ThreadLocal<Boolean>()
+    private val sourceWaitDuringWrite = ThreadLocal<Boolean>()
     private val preparingIndex = ThreadLocal<Boolean>()
     private val itemUpdate = ThreadLocal<ModernMethodHook.MethodHookParam>()
     private var onlineLyricsWait: OnlineLyricsWait? = null
@@ -64,6 +75,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     private var selectedDocument: String? = null
     private var selectedNativeId: Long? = null
     private var installationPending = false
+    private var nativeInstallDeferred = false
     private var indexKnown = false
     private var indexedPointer: Any? = null
     private var skipNativeIndex = false
@@ -210,8 +222,35 @@ internal class LyricsResultSubmissionBridge private constructor(
                     return@runCatching
                 }
                 val nativeId = nativeIdForRequest() ?: return@runCatching
-                val chosen = selectReplacement(requestIdSnapshot(), nativeId, native) ?: native
-                val effective = canonical(chosen)
+                val id = requestIdSnapshot()
+                val selection = selectDocument(id, native)
+                if (!currentRequest() || synchronized(lock) { generation != stamp }) return@runCatching
+                val owner = attachedFragment.get()?.takeIf {
+                    fragmentSongId(it) == id && contract.fragmentViewModelField.get(it) === vmSnapshot()
+                }
+                val document = selection.document
+                if (selection.waitingForSource) {
+                    // Preserve the native result and its error in LiveData for a terminal fallback.
+                    // The Fragment's display hook makes the same decision at installation time.
+                    rememberSelection(native)
+                    shareInstallDecision(param, true)
+                    return@runCatching
+                }
+                val direct = owner != null && deliverDirect(owner, id, document?.let(directDocumentOf))
+                if (!allowNativeSubmission) {
+                    if (direct) synchronized(lock) { nativeInstallDeferred = true }
+                    rememberSelection(native)
+                    shareInstallDecision(param, false)
+                    return@runCatching
+                }
+                val submission = if (direct) null else forNativeSubmission(document, id, nativeId)
+                if (!direct && submission == null && isSubmissionPending(document)) {
+                    rememberSelection(native)
+                    shareInstallDecision(param, true)
+                    return@runCatching
+                }
+                if (direct) synchronized(lock) { nativeInstallDeferred = true }
+                val effective = if (direct) native else canonical(submission ?: native)
                 if (effective != null && !isAlive(effective)) return@runCatching
                 val instance = vmSnapshot() ?: return@runCatching
                 prepareContext(instance, effective)
@@ -221,12 +260,24 @@ internal class LyricsResultSubmissionBridge private constructor(
                 val pair = hostPair(effective, if (effective !== native) null else pairSecond(incoming)) ?: return@runCatching
                 rememberSelection(effective)
                 param.args[0] = pair
+                shareInstallDecision(param, false)
             }.onFailure {
                 synchronized(lock) { clearSelectionLocked() }
                 report("lyric result selection failed", it)
             }
 
         }
+
+        override fun afterHookedMethod(param: MethodHookParam) {
+            if (!param.extras.containsKey("lyricResult.previousSourceWait")) return
+            val previous = param.extras.remove("lyricResult.previousSourceWait") as? Boolean
+            if (previous == null) sourceWaitDuringWrite.remove() else sourceWaitDuringWrite.set(previous)
+        }
+    }
+
+    private fun shareInstallDecision(param: ModernMethodHook.MethodHookParam, waiting: Boolean) {
+        param.extras["lyricResult.previousSourceWait"] = sourceWaitDuringWrite.get()
+        sourceWaitDuringWrite.set(waiting)
     }
 
     private val buildIndexHook = object : ModernMethodHook() {
@@ -234,7 +285,7 @@ internal class LyricsResultSubmissionBridge private constructor(
             val instance = param.thisObject ?: return
             if (instance !== vmSnapshot() || closed) return
             runCatching {
-                if (publishing.get() != true) {
+                if (allowNativeSubmission && publishing.get() != true) {
                     val original = param.args.firstOrNull()
                     if (recoverRequestBinding(original)) {
                         if (original == null) containerSnapshot()?.let(::hydrateStoredResult)
@@ -350,6 +401,40 @@ internal class LyricsResultSubmissionBridge private constructor(
         }.onFailure { report("lyric result attachment failed", it) }
     }
 
+    /** Keeps both TTML and the host's null-pointer/embedded fallback out of the current panel. */
+    fun deferNativeInstall(fragment: Any, pointer: Any?): Boolean {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return false
+        if (publishing.get() == true || sourceWaitDuringWrite.get() == false) return false
+        return runCatching {
+            val instance = vmSnapshot() ?: return@runCatching false
+            val id = fragmentSongId(fragment) ?: return@runCatching false
+            if (attachedFragment.get() !== fragment || contract.fragmentViewModelField.get(fragment) !== instance ||
+                !currentRequest() || requestIdSnapshot() != id || (pointer != null && !matchesRequest(pointer))) {
+                return@runCatching false
+            }
+            val stamp = synchronized(lock) { generation }
+            val original = synchronized(lock) { nativeOriginal } ?: pointer
+            val waiting = sourceWaitDuringWrite.get() ?: run {
+                val selection = selectDocument(id, original)
+                if (!currentRequest() || synchronized(lock) { generation != stamp }) return@runCatching false
+                val direct = selection.document?.let(directDocumentOf)
+                if (!selection.waitingForSource && direct != null && deliverDirect(fragment, id, direct)) {
+                    synchronized(lock) { nativeInstallDeferred = true }
+                }
+                selection.waitingForSource
+            }
+            if (!currentRequest() || synchronized(lock) { generation != stamp }) return@runCatching false
+            if (!waiting) return@runCatching false
+            synchronized(lock) {
+                if (closed || generation != stamp) return@runCatching false
+                if (!nativeObserved || nativeOriginal == null && original != null) recordNativeOriginal(original)
+                nativeInstallDeferred = true
+            }
+            holdNative(fragment, id)
+            true
+        }.onFailure { report("lyric pending source installation guard failed", it) }.getOrDefault(false)
+    }
+
     /** Keep an unowned empty result from switching the current panel to embedded text. */
     fun suppressEmptyInstall(fragment: Any): Boolean {
         if (closed || Looper.myLooper() != Looper.getMainLooper()) return false
@@ -364,8 +449,18 @@ internal class LyricsResultSubmissionBridge private constructor(
             val stamp = synchronized(lock) { generation }
             val original = synchronized(lock) { nativeOriginal }
             val nativeId = nativeIdForRequest() ?: return@runCatching false
-            val retained = currentDocument() ?: selectReplacement(id, nativeId, original)
-                ?: return@runCatching false
+            val retained = currentDocument() ?: run {
+                val document = selectDocument(id, original).document
+                if (deliverDirect(fragment, id, document?.let(directDocumentOf))) {
+                    if (!nativeObserved) recordNativeOriginal(null)
+                    synchronized(lock) { nativeInstallDeferred = true }
+                    // The host can settle its own empty-result state. The component
+                    // already owns the selected document and ignores the native echo.
+                    return@runCatching false
+                }
+                (if (allowNativeSubmission) forNativeSubmission(document, id, nativeId) else original)
+                    ?: return@runCatching false
+            }
             if (!isAlive(retained) || pointerId(retained) != nativeId) return@runCatching false
             synchronized(lock) {
                 if (closed || vm !== instance || generation != stamp || requestId != id ||
@@ -387,15 +482,51 @@ internal class LyricsResultSubmissionBridge private constructor(
     }
 
     /** A completed native install acknowledges delivery, not merely selection. */
-    fun onInstalled(fragment: Any, pointer: Any?) {
-        if (closed || pointer == null || Looper.myLooper() != Looper.getMainLooper()) return
+    fun onInstalled(
+        fragment: Any,
+        pointer: Any?,
+        onCurrentInstall: ((Long, Any?) -> Unit)? = null,
+    ) {
+        if (closed || Looper.myLooper() != Looper.getMainLooper()) return
+        if (onCurrentInstall == null) {
+            runCatching {
+                if (attachedFragment.get() !== fragment ||
+                    contract.fragmentViewModelField.get(fragment) !== vmSnapshot() ||
+                    fragmentSongId(fragment) != requestIdSnapshot() ||
+                    (pointer != null && !matchesRequest(pointer))) return
+                synchronized(lock) {
+                    if (pointer === selectedPointer) installationPending = false
+                    nativeInstallDeferred = false
+                }
+            }.onFailure { report("lyric result installation acknowledgement failed", it) }
+            return
+        }
         runCatching {
             if (attachedFragment.get() !== fragment ||
                 contract.fragmentViewModelField.get(fragment) !== vmSnapshot() ||
-                fragmentSongId(fragment) != requestIdSnapshot() || !matchesRequest(pointer)) return
+                fragmentSongId(fragment) != requestIdSnapshot() ||
+                verifiedCurrentId() != requestIdSnapshot() || !currentRequest()) return
+            if (pointer == null) {
+                // The current panel installed its genuine null fallback.
+                val id = requestIdSnapshot()
+                if (!nativeObserved) {
+                    recordNativeOriginal(null)
+                    onReplacementPublished(id)
+                }
+                if (!hasDirect(fragment, id)) synchronized(lock) { nativeInstallDeferred = false }
+                onCurrentInstall.invoke(id, null)
+                return
+            }
+            // A late non-null pointer from an older request cannot clear the
+            // current component view; only the current request can replace it.
+            if (!matchesRequest(pointer)) return
+            val id = requestIdSnapshot()
+            val direct = hasDirect(fragment, id)
             synchronized(lock) {
                 if (pointer === selectedPointer) installationPending = false
+                if (!direct) nativeInstallDeferred = false
             }
+            onCurrentInstall.invoke(id, pointer)
         }.onFailure { report("lyric result installation acknowledgement failed", it) }
     }
 
@@ -414,6 +545,9 @@ internal class LyricsResultSubmissionBridge private constructor(
             }
         }
         if (appleMusicId != null) onReplacementPublished(appleMusicId)
+        else mainHandler.post {
+            if (!closed && currentSong.current() == null) refreshDirectEntry()
+        }
     }
 
     /**
@@ -427,6 +561,7 @@ internal class LyricsResultSubmissionBridge private constructor(
             // This is a wakeup, not a captured document. Re-read the current
             // identity and selector after recovery changes a request generation.
             if (closed || verifiedCurrentId() != appleMusicId) return@post
+            refreshDirectEntry()
             retryPendingAttachment(appleMusicId)
             if (!closed && verifiedCurrentId() == appleMusicId) {
                 selectAndPublish(appleMusicId)
@@ -439,7 +574,8 @@ internal class LyricsResultSubmissionBridge private constructor(
         val wait = synchronized(lock) { onlineLyricsWait?.takeIf { it.songId == appleMusicId } } ?: return
         runCatching {
             val active = isActiveOnlineLyricsPanel(wait)
-            val hasDocument = active && requestIdSnapshot() == appleMusicId && currentDocument() != null
+            val hasDocument = active && requestIdSnapshot() == appleMusicId &&
+                (currentDocument() != null || wait.fragment.get()?.let { hasDirect(it, appleMusicId) } == true)
             if (active && !hasDocument && automaticLookupCanDeliver(appleMusicId)) return
             synchronized(lock) {
                 if (closed || onlineLyricsWait !== wait) return
@@ -525,22 +661,39 @@ internal class LyricsResultSubmissionBridge private constructor(
         if (fragment != null && (fragmentSongId(fragment) != appleMusicId ||
                 contract.fragmentViewModelField.get(fragment) !== instance)) return
         val original = synchronized(lock) { nativeOriginal }
-        val retryInstallation = fragment != null && synchronized(lock) { installationPending }
+        val deferred = fragment != null && synchronized(lock) { nativeInstallDeferred }
+        val retryInstallation = deferred || fragment != null && synchronized(lock) { installationPending }
         val nativeId = nativeIdForRequest() ?: return
-        val chosen = runCatching { selectReplacement(appleMusicId, nativeId, original) }.getOrNull()
-            ?: currentDocument()?.takeIf { retryInstallation } ?: run {
+        val selection = runCatching { selectDocument(appleMusicId, original) }.getOrElse {
+            report("lyric document selection failed", it)
+            return
+        }
+        if (!currentRequest() || instance !== vmSnapshot() || synchronized(lock) { generation != stamp }) return
+        if (selection.waitingForSource) return
+        val document = selection.document
+        if (fragment != null && deliverDirect(fragment, appleMusicId, document?.let(directDocumentOf))) {
+            synchronized(lock) { nativeInstallDeferred = true }
+            return
+        }
+        val submission = runCatching { forNativeSubmission(document, appleMusicId, nativeId) }.getOrNull()
+        if (deferred && submission == null && isSubmissionPending(document)) return
+        val chosen = if (allowNativeSubmission) {
+            submission ?: currentDocument()?.takeIf { retryInstallation }
+        } else original.takeIf { retryInstallation }
+        if (chosen != null && (!isAlive(chosen) || pointerId(chosen) != nativeId)) return
+        if (chosen == null && !deferred) {
             trace("no prepared replacement")
             return
         }
-        if (!isAlive(chosen) || pointerId(chosen) != nativeId) return
-        val effective = canonical(chosen) ?: return
+        val effective = if (allowNativeSubmission) canonical(chosen) else chosen
         val target = containerSnapshot() ?: return
-        val storedPointer = runCatching { nativePointerOf(contract.resultValueMethod.invoke(target)) }
+        val storedResult = runCatching { contract.resultValueMethod.invoke(target) }
             .getOrElse { report("lyric saved result read failed", it); return }
+        val storedPointer = nativePointerOf(storedResult)
         if (effective === selectionSnapshot() && !retryInstallation && storedPointer === effective) {
             return
         }
-        val pair = hostPair(effective) ?: return
+        val pair = hostPair(effective, if (deferred && storedPointer === effective) pairSecond(storedResult) else null) ?: return
         if (!currentRequest() || instance !== vmSnapshot() ||
             synchronized(lock) { generation != stamp }) return
         publishing.set(true)
@@ -691,7 +844,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     }.getOrNull()
 
     private fun prepareContext(instance: Any, pointer: Any?) {
-        if (pointer == null || documentOf(pointer) == null) return
+        if (!allowNativeSubmission || pointer == null || documentOf(pointer) == null) return
         val native = contract.pointerGetMethod.invoke(pointer) ?: return
         synchronized(lock) { invalidateIndexLocked() }
         contract.pointerScriptMethod.invoke(native, contract.systemLyricsLanguageMethod.invoke(instance))
@@ -783,6 +936,7 @@ internal class LyricsResultSubmissionBridge private constructor(
         selectedDocument = null
         selectedNativeId = null
         installationPending = false
+        nativeInstallDeferred = false
         invalidateIndexLocked()
     }
 
@@ -906,11 +1060,19 @@ internal class LyricsResultSubmissionBridge private constructor(
             fragmentSongId: (Any?) -> Long?,
             nativeFragmentSongId: (Any?) -> Long?,
             itemSongId: (Any) -> Long?,
-            selectReplacement: (Long, Long, Any?) -> Any?,
+            selectDocument: (Long, Any?) -> LyricsDocumentSelection,
+            allowNativeSubmission: Boolean,
+            forNativeSubmission: (Any?, Long, Long) -> Any?,
+            isSubmissionPending: (Any?) -> Boolean,
+            holdNative: (Any, Long) -> Unit,
+            deliverDirect: (Any, Long, OpaqueTtmlParser.Document?) -> Boolean,
+            hasDirect: (Any, Long) -> Boolean,
+            refreshDirectEntry: () -> Unit,
             automaticLookupCanDeliver: (Long) -> Boolean,
             isAlive: (Any?) -> Boolean,
             isCurrentSubmission: (Any) -> Boolean,
             documentOf: (Any) -> String?,
+            directDocumentOf: (Any) -> OpaqueTtmlParser.Document?,
             logger: (String) -> Unit,
         ): LyricsResultSubmissionBridge? {
             val contract = LyricsResultSubmissionContract.create(symbols, logger) ?: return null
@@ -926,11 +1088,19 @@ internal class LyricsResultSubmissionBridge private constructor(
                 fragmentSongId = fragmentSongId,
                 nativeFragmentSongId = nativeFragmentSongId,
                 itemSongId = itemSongId,
-                selectReplacement = selectReplacement,
+                selectDocument = selectDocument,
+                allowNativeSubmission = allowNativeSubmission,
+                forNativeSubmission = forNativeSubmission,
+                isSubmissionPending = isSubmissionPending,
+                holdNative = holdNative,
+                deliverDirect = deliverDirect,
+                hasDirect = hasDirect,
+                refreshDirectEntry = refreshDirectEntry,
                 automaticLookupCanDeliver = automaticLookupCanDeliver,
                 isAlive = isAlive,
                 isCurrentSubmission = isCurrentSubmission,
                 documentOf = documentOf,
+                directDocumentOf = directDocumentOf,
                 logger = logger,
                 mainHandler = Handler(Looper.getMainLooper()),
             )

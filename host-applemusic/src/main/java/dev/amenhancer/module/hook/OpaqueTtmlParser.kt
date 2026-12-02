@@ -1,33 +1,68 @@
 package dev.amenhancer.module.hook
 
+import android.os.Build
+import android.os.Trace
+import dev.amenhancer.module.lyrics.TtmlInputPolicy
+import io.github.zennmn.lyrickt.LyricSong
+import io.github.zennmn.lyrickt.TtmlLyricsParser
+import kotlinx.coroutines.runBlocking
+import java.util.Locale
+
 /** Only this adapter can turn an opaque lyric payload into an Apple Music pointer. */
 internal class OpaqueTtmlParser(
     private val native: TtmlNativeParser,
+    private val allowNativeSubmission: Boolean = true,
     private val executor: java.util.concurrent.Executor,
     private val onSubmissionReady: (Long) -> Unit,
     private val logger: (String) -> Unit,
 ) {
-    private class Handle(val pointer: Any, var document: String? = null) : NativeLyricsHandle {
+    data class Document(val ttml: String, val song: LyricSong)
+
+    private class Handle(val pointer: Any?, val directDocument: Document? = null) : NativeLyricsHandle {
+        var nativeTtml: String? = null
+        val ttml: String? get() = directDocument?.ttml ?: nativeTtml
         var logicalAdamId: Long? = null
         var boundNativeId: Long? = null
         var submittedNativeId: Long? = null
         var submissionPointer: Any? = null
         var requestedNativeId: Long? = null
+        var failedNativeId: Long? = null
         var submissionPending = false
         val submissionPointers = mutableListOf<java.lang.ref.WeakReference<Any>>()
     }
     private val handles = mutableListOf<java.lang.ref.WeakReference<Handle>>()
     private val moduleParse = ThreadLocal<Boolean>()
-    // Preparation and independent refresh workers share one native parser.
-    @Synchronized fun parse(ttml: String): NativeLyricsHandle? {
-        return (wrap(parseNative(ttml)) as? Handle)?.also { it.document = ttml }
+    private val nativeParseLock = Any()
+
+    fun parse(ttml: String): NativeLyricsHandle? {
+        val pointer = parseNative(ttml)
+        return synchronized(this) {
+            (wrap(pointer) as? Handle)?.also { it.nativeTtml = ttml }
+        }
     }
 
-    private fun parseNative(ttml: String): Any? {
+    /** Runs on the source worker and keeps the parsed song for direct presentation. */
+    fun prepareDocument(ttml: String): NativeLyricsHandle? {
+        if (!TtmlInputPolicy.isAcceptable(ttml)) return null
+        val song = runCatching { runBlocking { TtmlLyricsParser.parse(ttml, Locale.getDefault().toLanguageTag()) } }
+            .getOrNull()?.takeIf { it.lines.isNotEmpty() } ?: return null
+        return synchronized(this) {
+            handles.removeAll { it.get() == null }
+            Handle(null, Document(ttml, song)).also { handles += java.lang.ref.WeakReference(it) }
+        }
+    }
+
+    // Keep the native parser serialized while lyric selection can read handles.
+    private fun parseNative(ttml: String): Any? = synchronized(nativeParseLock) {
+        val tracing = Build.VERSION.SDK_INT >= 29 && Trace.isEnabled()
+        if (tracing) Trace.beginSection("AM++/lyrics/native-replacement-parse")
         moduleParse.set(true)
-        return try {
+        try {
             native.parse(ttml)
-        } finally { moduleParse.remove() }
+        } finally {
+            moduleParse.remove()
+            if (tracing) Trace.endSection()
+        }
     }
 
     /** The parser hook must not treat a module-produced replacement as native input. */
@@ -35,7 +70,10 @@ internal class OpaqueTtmlParser(
 
     /** Content identity for submission deduplication; never shares mutable pointers across IDs. */
     @Synchronized fun documentOf(payload: Any): String? =
-        handleFor(payload)?.document
+        handleFor(payload)?.ttml
+
+    @Synchronized fun directDocumentOf(payload: Any): Document? =
+        handleFor(payload)?.directDocument
 
     @Synchronized fun wrap(pointer: Any?, logicalAdamId: Long? = null): NativeLyricsHandle? {
         val incoming = pointer ?: return null
@@ -54,21 +92,27 @@ internal class OpaqueTtmlParser(
     }
 
     @Synchronized fun unwrap(payload: Any?): Any? =
-        (payload as? Handle)?.let(::currentPointer) ?: payload
+        if (payload is Handle) currentPointer(payload) else payload
 
     /** Distinguishes the pointer currently eligible for submission from retired documents. */
     @Synchronized fun isCurrentSubmission(pointer: Any): Boolean =
         handleFor(pointer)?.let { handle -> currentPointer(handle) === pointer } == true
 
     @Synchronized fun isAlive(payload: Any?): Boolean =
-        native.isAlive(handleRawPointer(payload))
+        (payload is Handle && payload.pointer == null) || native.isAlive(handleRawPointer(payload))
 
     @Synchronized fun isValid(payload: Any?): Boolean =
-        native.isValid(handleRawPointer(payload))
+        (payload is Handle && payload.pointer == null) || native.isValid(handleRawPointer(payload))
 
     @Synchronized fun adamIdOf(payload: Any): Long? {
         if (!isAlive(payload)) return null
         val handle = handleFor(payload) ?: return native.adamIdOf(payload)
+        if (handle.pointer == null) {
+            return handle.logicalAdamId.takeIf {
+                payload === handle || (payload === handle.submissionPointer &&
+                    native.adamIdOf(payload) == handle.submittedNativeId)
+            }
+        }
         val logical = handle.logicalAdamId ?: return native.adamIdOf(handle.pointer)
         val bound = handle.boundNativeId ?: return null
         val actual = native.adamIdOf(handle.pointer) ?: return null
@@ -84,9 +128,12 @@ internal class OpaqueTtmlParser(
             ?: (wrap(handleRawPointer(payload)) as? Handle)
             ?: return false
         if (handle.logicalAdamId?.let { it != id } == true) return false
-        if (!native.bindAdamId(handle.pointer, id)) return false
+        if (handle.pointer != null) {
+            if (!allowNativeSubmission) return adamIdOf(handle) == id
+            if (!native.bindAdamId(handle.pointer, id)) return false
+        }
         handle.logicalAdamId = id
-        handle.boundNativeId = id
+        if (handle.pointer != null) handle.boundNativeId = id
         return true
     }
 
@@ -100,25 +147,30 @@ internal class OpaqueTtmlParser(
         logicalAdamId: Long,
         nativeAdamId: Long,
     ): Any? {
-        if (logicalAdamId <= 0L || nativeAdamId <= 0L) return null
+        if (!allowNativeSubmission || logicalAdamId <= 0L || nativeAdamId <= 0L) return null
         val handle = handleFor(payload) ?: return null
         if (handle.logicalAdamId == null) {
-            if (native.adamIdOf(handle.pointer) != logicalAdamId || !markLogicalId(handle, logicalAdamId)) return null
+            val pointer = handle.pointer ?: return null
+            if (native.adamIdOf(pointer) != logicalAdamId || !markLogicalId(handle, logicalAdamId)) return null
         }
         if (handle.logicalAdamId != logicalAdamId || adamIdOf(handle) != logicalAdamId) return null
         handle.requestedNativeId = nativeAdamId
         val current = currentPointer(handle)
         val bound = if (current === handle.pointer) handle.boundNativeId else handle.submittedNativeId
-        if (bound == nativeAdamId && native.adamIdOf(current) == bound) return current
+        if (current != null && bound == nativeAdamId && native.adamIdOf(current) == bound) return current
         if (handle.boundNativeId == nativeAdamId) {
             handle.submissionPointer = null
             handle.submittedNativeId = null
             return handle.pointer
         }
-        val document = handle.document ?: return null
+        val document = handle.ttml ?: return null
+        if (handle.failedNativeId == nativeAdamId) return null
         requestSubmission(handle, logicalAdamId, nativeAdamId, document)
         return null
     }
+
+    @Synchronized fun isSubmissionPending(payload: Any?): Boolean =
+        handleFor(payload)?.submissionPending == true
 
     /** Called under this adapter's monitor; one worker per handle coalesces ID changes. */
     private fun requestSubmission(handle: Handle, logicalId: Long, nativeId: Long, document: String) {
@@ -127,10 +179,11 @@ internal class OpaqueTtmlParser(
         try {
             executor.execute {
                 val replacement = runCatching {
-                    synchronized(this) {
-                        if (handle.requestedNativeId != nativeId || adamIdOf(handle) != logicalId) return@synchronized null
-                        parseNative(document)?.takeIf { native.isValid(it) && native.bindAdamId(it, nativeId) }
+                    val current = synchronized(this) {
+                        handle.requestedNativeId == nativeId && adamIdOf(handle) == logicalId
                     }
+                    if (!current) return@runCatching null
+                    parseNative(document)?.takeIf { native.isValid(it) && native.bindAdamId(it, nativeId) }
                 }.onFailure { logger("lyric native ID preparation failed id=$logicalId nativeId=$nativeId: $it") }.getOrNull()
                 val changed = synchronized(this) {
                     handle.submissionPending = false
@@ -141,14 +194,18 @@ internal class OpaqueTtmlParser(
                         handle.submissionPointer = replacement
                         handle.submittedNativeId = nativeId
                     }
+                    if (handle.pointer == null && !stale) {
+                        handle.failedNativeId = nativeId.takeIf { replacement == null }
+                    }
                     stale
                 }
-                // A stale completion only wakes the selector for its latest ID.
-                // Failed parsing does not self-schedule an endless retry loop.
-                if (replacement != null || changed) onSubmissionReady(logicalId)
+                // A standalone document has no native pointer to fall back to.
+                // After a terminal conversion failure, wake the original result's fallback.
+                if (replacement != null || changed || handle.pointer == null) onSubmissionReady(logicalId)
             }
         } catch (_: java.util.concurrent.RejectedExecutionException) {
             handle.submissionPending = false
+            if (handle.pointer == null) handle.failedNativeId = nativeId
             logger("lyric native ID preparation rejected id=$logicalId nativeId=$nativeId")
         }
     }
@@ -165,15 +222,15 @@ internal class OpaqueTtmlParser(
     }
 
     private fun handleRawPointer(payload: Any?): Any? =
-        (payload as? Handle)?.pointer ?: payload
+        if (payload is Handle) payload.pointer else payload
 
-    private fun currentPointer(handle: Handle): Any = handle.submissionPointer ?: handle.pointer
+    private fun currentPointer(handle: Handle): Any? = handle.submissionPointer ?: handle.pointer
 
     private fun markLogicalId(handle: Handle, logicalAdamId: Long?): Boolean {
         logicalAdamId ?: return true
         if (logicalAdamId <= 0L) return false
         if (handle.logicalAdamId != null) return adamIdOf(handle) == logicalAdamId
-        val actual = native.adamIdOf(handle.pointer) ?: return false
+        val actual = handle.pointer?.let(native::adamIdOf) ?: return false
         handle.logicalAdamId = logicalAdamId
         handle.boundNativeId = actual
         return true

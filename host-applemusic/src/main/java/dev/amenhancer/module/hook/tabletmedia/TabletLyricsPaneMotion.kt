@@ -55,10 +55,12 @@ internal class TabletLyricsPaneMotion(
         render()
     }
     private fun render() {
-        val span = contentSpan?.invoke()
-        val offset = TabletComponentGeometry.centeredOffset(parent.width,
-            left.left + (span?.first ?: 0), span?.second ?: left.width) ?: 0f
-        val centered = offset * fraction
+        val centered = if (fraction == 0f) 0f else {
+            val span = contentSpan?.invoke()
+            val offset = TabletComponentGeometry.centeredOffset(parent.width,
+                left.left + (span?.first ?: 0), span?.second ?: left.width) ?: 0f
+            offset * fraction
+        }
         left.translationX = leftX + centered
         right.translationX = rightX + right.width * .12f * fraction
         compensateCover(centered)

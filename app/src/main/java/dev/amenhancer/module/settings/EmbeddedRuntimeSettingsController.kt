@@ -123,6 +123,16 @@ internal class EmbeddedRuntimeSettingsController(
             EmbeddedActionResult.Failed(ModuleText.FONT_CLEAR_FAILED.text())
         }
 
+    override fun loadCustomFontTypeface(): Typeface? {
+        val manifest = content.fontManifest()
+        if (!manifest.enabled || manifest.fileId.isBlank()) return null
+        return runCatching {
+            session.openFileDescriptor(manifest.fileId)?.use { descriptor ->
+                Typeface.Builder(descriptor.fileDescriptor).build()
+            }
+        }.getOrNull()
+    }
+
     override fun importTtml(
         uri: Uri,
         appleMusicId: Long,

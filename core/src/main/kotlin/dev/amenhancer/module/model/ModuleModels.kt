@@ -57,12 +57,10 @@ data class ModuleSettings(
      */
     val phoneLiquidGlassMiniSinkBounceDp: Int = EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
     val futureBlurEnabled: Boolean = true,
-    /** Enables the native rush-gradient adaptation for CJK karaoke lyrics. */
+    val lyricsLightweightMode: Boolean = false,
+    val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
     val cjkKaraokeAnimationEnabled: Boolean = true,
-    /** Enables native pronunciation requests and matching at host startup. */
-    val lyricsPronunciationEnabled: Boolean = true,
-    /** Opt-in corrections for wrapped sweeps and main lyric highlighting; applied at host startup. */
-    val lyricEffectsOptimizationEnabled: Boolean = false,
+    val lyricEffectsOptimizationEnabled: Boolean = true,
     val navigationCompensationEnabled: Boolean = false,
     /** Restores native Data settings and the app's cellular availability predicate. */
     val forceCellularDataEntryEnabled: Boolean = false,
@@ -199,6 +197,38 @@ data class ModuleSettings(
                 MIN_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
                 MAX_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
             )
+    }
+}
+
+/** Horizontal placement of timed inline pronunciation within a word column. */
+enum class LyricsInlinePronunciationAlignment(val storageValue: String) {
+    CENTERED("centered"),
+    ALIGNED("aligned");
+
+    companion object {
+        fun decode(value: String?): LyricsInlinePronunciationAlignment =
+            values().firstOrNull { it.storageValue == value } ?: CENTERED
+    }
+}
+
+/** Zero follows the current layout's default size, spacing, and weight. */
+data class LyricsTypographyOverrides(
+    val textSizeOffsetSp: Int = 0,
+    val lineSpacingOffsetDp: Int = 0,
+    val fontWeight: Int = 0,
+    val inlinePronunciationAlignment: LyricsInlinePronunciationAlignment =
+        LyricsInlinePronunciationAlignment.CENTERED,
+) {
+    val isDefault: Boolean
+        get() = textSizeOffsetSp == 0 &&
+            lineSpacingOffsetDp == 0 &&
+            fontWeight == 0 &&
+            inlinePronunciationAlignment == LyricsInlinePronunciationAlignment.CENTERED
+
+    companion object {
+        val TEXT_SIZE_OFFSET_RANGE = -10..16
+        val LINE_SPACING_OFFSET_RANGE = -12..24
+        val FONT_WEIGHT_RANGE = 0..1000
     }
 }
 

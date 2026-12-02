@@ -1,8 +1,10 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.os.Trace
 import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
@@ -38,7 +40,15 @@ internal class StartupPagePrewarmSession(
     private var preparedCount = 0
     private val laidOut = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
     private val step = Runnable {
-        if (!closed) runCatching(::advance).onFailure { close(); onFailure(it) }
+        if (!closed) {
+            val tracing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
+            if (tracing) Trace.beginSection("AM++/startup/page-prewarm")
+            try {
+                runCatching(::advance).onFailure { close(); onFailure(it) }
+            } finally {
+                if (tracing) Trace.endSection()
+            }
+        }
     }
     // The deadline must still fire if the native transaction never invokes its callback.
     private val timeout = Runnable { finish("timeout waiting for $waitReason") }

@@ -110,7 +110,10 @@ internal class LyricsResultSubmissionContract private constructor(
             val vmClass = resolved.value
             val loader = vmClass.classLoader ?: ClassLoader.getSystemClassLoader()
             return runCatching {
-                val members = FragmentProfileMembers(loader, section, SECTION, requirements)
+                val required = if (profile.usesLegacyLyrics) requirements else requirements.copy(
+                    methods = requirements.methods - setOf("systemLyricsLanguage", "pointerScript"),
+                )
+                val members = FragmentProfileMembers(loader, section, SECTION, required)
                 val fallback = if (section.optJSONObject("methods")?.has("unavailableFallback") == true) {
                     members.method("unavailableFallback").also {
                         check(it.declaringClass == members.method("fragmentResume").declaringClass &&

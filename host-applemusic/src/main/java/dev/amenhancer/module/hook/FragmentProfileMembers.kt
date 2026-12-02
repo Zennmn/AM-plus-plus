@@ -41,7 +41,8 @@ internal class FragmentProfileMembers(
         }
         resolve("fields", required.fields) { role, c ->
             fields[role] = type(c.getString("owner")).getDeclaredField(c.getString("name")).apply {
-                check(type == type(c.getString("type")) && !Modifier.isStatic(modifiers)) { "descriptor mismatch: $this" }
+                check(type == type(c.getString("type")) &&
+                    Modifier.isStatic(modifiers) == c.optBoolean("static")) { "descriptor mismatch: $this" }
                 isAccessible = true
             }
         }
@@ -84,11 +85,15 @@ internal object FragmentDualPaneInventory {
         fields = setOf("callbackOwner", "pane", "entering", "transitioning", "paneLiveData", "callback", "behavior", "behaviorState", "currentItem", "bindingRoot"),
         constructors = setOf("transaction"),
     )
-    val lyrics = FragmentMemberRequirements(
+    private val legacyLyrics = FragmentMemberRequirements(
         methods = setOf("createView", "resume", "destroyView", "getView", "fragmentId", "registerListener", "listenerAttach",
             "listenerDetach", "refresh", "metrics", "chrome", "controls"),
         fields = setOf("binding", "container", "recycler", "gradients", "bindingContainer", "bindingControls",
             "listenerList", "syncFirst", "syncSecond", "metricOffset", "metricStart", "metricEnd"),
+    )
+    fun lyrics(legacy: Boolean): FragmentMemberRequirements = if (legacy) legacyLyrics else legacyLyrics.copy(
+        methods = legacyLyrics.methods - setOf("registerListener", "listenerAttach", "listenerDetach"),
+        fields = legacyLyrics.fields - setOf("bindingContainer", "bindingControls", "listenerList", "metricOffset", "metricStart"),
     )
     val karaoke = FragmentMemberRequirements(methods = setOf("bind"),
         fields = setOf("adapter", "width", "binding", "item", "flexbox"))

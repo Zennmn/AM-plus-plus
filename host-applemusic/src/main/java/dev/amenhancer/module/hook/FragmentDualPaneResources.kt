@@ -25,7 +25,8 @@ internal object FragmentDualPaneResources {
         // that first measurement, rather than changing text metrics only at RecyclerView attach.
         listOf("lyrics_line", "lyrics_word_karaoke").forEach { layout ->
             LayoutInflationRegistry.register(layout) { root ->
-                if (isFragmentRoot(root) && TabletModeQualifier.isEligible(root.context)) {
+                if (isFragmentRoot(root) && AppleMusicHostFactory.usesLegacyLyrics(root.context) &&
+                    TabletModeQualifier.isEligible(root.context)) {
                     TabletLyricTypography.applyToInflatedLayout(root)
                 }
             }

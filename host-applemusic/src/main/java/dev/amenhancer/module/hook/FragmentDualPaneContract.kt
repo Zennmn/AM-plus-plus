@@ -72,11 +72,12 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
         check(executeBinding.parameterTypes.isEmpty() && executeBinding.returnType == Void.TYPE)
     }
 
-    fun lyricsAvailability(controller: Any, context: Context) = FragmentTabletLyricsAvailability(
+    fun lyricsAvailability(controller: Any, context: Context, directLyricsReady: (Any) -> Boolean) = FragmentTabletLyricsAvailability(
         { currentItem.get(controller)?.takeIf(offlineLyrics.declaringClass::isInstance) },
         { supportsLyrics.invoke(null, it) == true },
         { online.invoke(null, context) == true },
         { offlineLyrics.invoke(it) == true },
+        directLyricsReady,
     )
 }
 
@@ -84,14 +85,14 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
 internal class FragmentLyricsRuntimeContract(profile: AppleMusicHostProfile, private val members: FragmentProfileMembers) {
     private val names = profile.document.getJSONObject("fragmentLyricsRuntime")
     val binding = members.type(names.getString("bindingClass"))
-    val auxiliary = names.getJSONArray("auxiliaryFields").let { a ->
+    val auxiliary = names.optJSONArray("auxiliaryFields")?.let { a ->
         List(a.length()) { members.field(a.getString(it)) }
-    }
-    val listener = members.type(names.getString("listenerClass"))
-    val registerListener = members.method("registerListener")
-    val listenerList = members.field("listenerList")
-    val attachMethod = names.getString("attachMethod")
-    val detachMethod = names.getString("detachMethod")
+    }.orEmpty()
+    val listener by lazy { members.type(names.getString("listenerClass")) }
+    val registerListener by lazy { members.method("registerListener") }
+    val listenerList by lazy { members.field("listenerList") }
+    val attachMethod by lazy { names.getString("attachMethod") }
+    val detachMethod by lazy { names.getString("detachMethod") }
     val refresh = members.method("refresh")
     val metrics = members.method("metrics")
     val chrome = members.method("chrome")
@@ -109,12 +110,11 @@ internal class FragmentLyricsRuntimeContract(profile: AppleMusicHostProfile, pri
     val recycler = members.field("recycler")
     val gradients = members.field("gradients")
     val synchronizedMetrics = listOf(members.field("syncFirst"), members.field("syncSecond"))
-    val metricOffset = members.field("metricOffset")
-    val metricStart = members.field("metricStart")
+    val metricOffset by lazy { members.field("metricOffset") }
+    val metricStart by lazy { members.field("metricStart") }
     val metricEnd = members.field("metricEnd")
 
     init {
-        check(listener.isInterface && registerListener.parameterTypes.contentEquals(arrayOf(listener)))
         check(bindingField.type == binding)
         installedPointer?.let { field ->
             val pointerClass = profile.document.getJSONObject("indexed").getJSONObject("classes").getString("SONG_INFO_PTR")
@@ -123,13 +123,17 @@ internal class FragmentLyricsRuntimeContract(profile: AppleMusicHostProfile, pri
         }
         listOf(container, recycler, gradients).forEach { check(it.declaringClass == binding) }
         auxiliary.forEach { check(it.declaringClass == binding) }
-        synchronizedMetrics.forEach { check(it.type == metricOffset.declaringClass) }
-        listOf(metricOffset, metricStart, metricEnd).forEach { check(it.type == Int::class.javaPrimitiveType) }
-        check(registerListener.declaringClass.isAssignableFrom(recycler.type) && listenerList.declaringClass.isAssignableFrom(recycler.type))
-        listOf("listenerAttach" to attachMethod, "listenerDetach" to detachMethod).forEach { (role, name) ->
-            val method = members.method(role)
-            check(method.declaringClass == listener && method.name == name &&
-                method.parameterTypes.contentEquals(arrayOf(View::class.java)) && method.returnType == Void.TYPE)
+        synchronizedMetrics.forEach { check(it.type == metricEnd.declaringClass) }
+        check(metricEnd.type == Int::class.javaPrimitiveType)
+        if (profile.usesLegacyLyrics) {
+            check(listener.isInterface && registerListener.parameterTypes.contentEquals(arrayOf(listener)))
+            listOf(metricOffset, metricStart).forEach { check(it.type == Int::class.javaPrimitiveType && it.declaringClass == metricEnd.declaringClass) }
+            check(registerListener.declaringClass.isAssignableFrom(recycler.type) && listenerList.declaringClass.isAssignableFrom(recycler.type))
+            listOf("listenerAttach" to attachMethod, "listenerDetach" to detachMethod).forEach { (role, name) ->
+                val method = members.method(role)
+                check(method.declaringClass == listener && method.name == name &&
+                    method.parameterTypes.contentEquals(arrayOf(View::class.java)) && method.returnType == Void.TYPE)
+            }
         }
     }
 }

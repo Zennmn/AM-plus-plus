@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
@@ -75,6 +76,8 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
     private val delayedApplyGate = DelayedApplyGate()
     private val styleTypefaceCache = HashMap<Int, Typeface>()
     private val failedTypefaceStyles = HashSet<Int>()
+    private val weightedTypefaceCache = HashMap<Int, Typeface>()
+    private val typefaceObservers = LinkedHashMap<Any, () -> Unit>()
 
     private var config: TargetConfigClient? = null
     private var resourcesRegistered = false
@@ -97,6 +100,7 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
         }
         LyricsTypefaceLayoutContract.layoutNames.forEach { layoutName ->
             LayoutInflationRegistry.register(layoutName) { root ->
+                if (!AppleMusicHostFactory.usesLegacyLyrics(root.context)) return@register
                 applyToLyricsLayout(root)
                 installRowLayoutChangeObserver(root)
             }
@@ -134,6 +138,33 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
         reportReadiness()
     }
 
+    /** Read-only access for a replacement lyric surface; never starts I/O. */
+    fun typeface(weight: Int): Typeface? = synchronized(lock) {
+        val importedBase = loadController.readyValue() ?: return@synchronized null
+        weightedTypeface(importedBase, weight)
+    }
+
+    /**
+     * Receives the already-verified Typeface once on the main thread. Calling
+     * this before the font feature installs starts the same background load so
+     * a degraded native lyric resolver cannot suppress the replacement font.
+     */
+    fun observeTypeface(listener: () -> Unit): AutoCloseable {
+        val token = Any()
+        val ready = synchronized(lock) {
+            typefaceObservers[token] = listener
+            loadController.readyValue()
+        }
+        if (ready != null) {
+            dispatchTypeface(token)
+        } else if (synchronized(lock) { config != null }) {
+            prepare()
+        }
+        return AutoCloseable {
+            synchronized(lock) { typefaceObservers.remove(token) }
+        }
+    }
+
     fun attachToFragment(fragment: Any, recyclerClass: Class<*>, recyclerGetter: java.lang.reflect.Method) {
         if (!active) return
         val recycler = runCatching {
@@ -159,6 +190,7 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
                         ModernXposedRuntime.log(
                             "Lyrics font ${manifest.displayName} loaded in attempt ${attempt + 1}",
                         )
+                        mainHandler.post { notifyTypefaceObservers() }
                         scheduleReapplyPendingRoots()
                         reportReadiness()
                         return@execute
@@ -341,16 +373,48 @@ internal class LyricsTypefaceSession : LyricsTypefaceResourceBinding {
     }
 
     /** One Typeface per style for the imported base; failures skip only that view. */
-    private fun styleTypeface(importedBase: Typeface, style: Int): Typeface? = synchronized(lock) {
-        styleTypefaceCache[style]?.let { return@synchronized it }
-        if (failedTypefaceStyles.contains(style)) return@synchronized null
+    private fun styleTypeface(importedBase: Typeface, style: Int): Typeface? =
+        synchronized(lock) { styleTypefaceLocked(importedBase, style) }
+
+    private fun styleTypefaceLocked(importedBase: Typeface, style: Int): Typeface? {
+        styleTypefaceCache[style]?.let { return it }
+        if (failedTypefaceStyles.contains(style)) return null
         val created = runCatching { Typeface.create(importedBase, style) }.getOrNull()
-        if (created == null) {
-            failedTypefaceStyles += style
-            null
-        } else {
-            styleTypefaceCache[style] = created
-            created
+        if (created == null) failedTypefaceStyles += style
+        else styleTypefaceCache[style] = created
+        return created
+    }
+
+    /** Weight variants share the same verified imported base and cache. */
+    private fun weightedTypeface(importedBase: Typeface, requestedWeight: Int): Typeface {
+        val weight = requestedWeight.coerceIn(1, 1000)
+        weightedTypefaceCache[weight]?.let { return it }
+        val created = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                Typeface.create(importedBase, weight, false)
+            } else {
+                styleTypefaceLocked(importedBase, if (weight >= 600) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }.getOrNull() ?: importedBase
+        weightedTypefaceCache[weight] = created
+        return created
+    }
+
+    private fun notifyTypefaceObservers() {
+        val entries = synchronized(lock) {
+            typefaceObservers.entries.toList().also { typefaceObservers.clear() }
+        }
+        entries.forEach { (_, observer) ->
+            runCatching { observer() }
+                .onFailure { ModernXposedRuntime.log("Lyrics font observer failed", it) }
+        }
+    }
+
+    private fun dispatchTypeface(token: Any) {
+        mainHandler.post {
+            val observer = synchronized(lock) { typefaceObservers.remove(token) } ?: return@post
+            runCatching { observer() }
+                .onFailure { ModernXposedRuntime.log("Lyrics font observer failed", it) }
         }
     }
 

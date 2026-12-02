@@ -89,8 +89,8 @@ internal class TabletPlayerComponents(
         visit(start)
         return found
     }
-    private fun controls(): ViewGroup? = groups(songHost).filter { it.isShown && it.height > 0 }
-        .maxByOrNull(::alpha)
+    private fun controls(nativeGroups: List<ViewGroup> = groups(songHost)): ViewGroup? =
+        nativeGroups.asSequence().filter { it.isShown && it.height > 0 }.maxByOrNull(::alpha)
     fun restingContentSpan(): Pair<Int, Int>? {
         val group = controls() ?: return null
         val progress = progressContent.resolve(group, requireShown = true) ?: return null
@@ -102,9 +102,10 @@ internal class TabletPlayerComponents(
         ?: controls()?.let { find(it, "player_lyrics")?.isEnabled }
 
     /** Prepare retained panes before sheet opening or native shared-element capture. */
-    fun prepare(start: View = songHost): Boolean {
+    fun prepare(start: View = songHost): Boolean = prepare(groups(start), hideActions = true)
+
+    private fun prepare(nativeGroups: List<ViewGroup>, hideActions: Boolean): Boolean {
         var changed = false
-        val nativeGroups = groups(start)
         nativeGroups.maxByOrNull(::alpha)?.let {
             actionStyle.bind(lyrics, find(it, "player_lyrics") as? ImageView)
             actionStyle.bind(queue, find(it, "player_queue") as? ImageView)
@@ -116,7 +117,7 @@ internal class TabletPlayerComponents(
                 root.getLocationInWindow(origin)
                 songFooterBottomGap = (root.height - location(it).second - it.height).coerceAtLeast(0)
             }
-            nativeActions(it).forEach(::hideSource)
+            if (hideActions) nativeActions(it).forEach(::hideSource)
             transportButtons(it).forEach(transportRipple::apply)
             if (prepareGroup(it)) changed = true
         }
@@ -127,8 +128,8 @@ internal class TabletPlayerComponents(
             "shareplay_badge", "router_name_textview").mapNotNull { find(group, it) }
     private fun transportButtons(group: ViewGroup) =
         listOf("play_pause", "previous_rewind", "next_fast_forward").mapNotNull { find(group, it) as? ImageView }
-    private fun suppressNativeActions() {
-        val retained = groups(songHost).flatMap(::nativeActions)
+    private fun suppressNativeActions(nativeGroups: List<ViewGroup>) {
+        val retained = nativeGroups.flatMap(::nativeActions)
         hidden.keys.toList().filter { it !in retained }.forEach(::restoreSource)
         retained.forEach(::hideSource)
     }
@@ -169,9 +170,19 @@ internal class TabletPlayerComponents(
         if (p.width != width || p.height != height || p.leftMargin != left || p.topMargin != top) {
             p.width = width; p.height = height; p.leftMargin = left; p.topMargin = top; view.layoutParams = p
         }
-        view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
-        view.layout(left, top, left + width, top + height); view.visibility = View.VISIBLE
+        layoutAt(view, left, top, width, height)
+        view.visibility = View.VISIBLE
     }
+
+    private fun layoutAt(view: View, left: Int, top: Int, width: Int, height: Int) {
+        val needsMeasure = view.isLayoutRequested || view.measuredWidth != width || view.measuredHeight != height
+        if (needsMeasure)
+            view.measure(View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
+        if (needsMeasure || view.left != left || view.top != top || view.width != width || view.height != height)
+            view.layout(left, top, left + width, top + height)
+    }
+
     private fun move(view: View, left: Int, top: Int) {
         val saved = translations.getOrPut(view) { view.translationX to view.translationY }
         val at = location(view)
@@ -184,7 +195,7 @@ internal class TabletPlayerComponents(
         translations.remove(view)?.let { (x, y) -> view.translationX = x; view.translationY = y }
     }
 
-    fun update(expansion: Float, transitioning: Boolean) {
+    fun update(expansion: Float, transitioning: Boolean, lyricsAvailable: Boolean?) {
         if (closed) return
         val visible = root.isShown && expansion > .001f
         if (referenceControls()) { volume.visibility = View.INVISIBLE; volume.setPageVisible(false) }
@@ -198,8 +209,9 @@ internal class TabletPlayerComponents(
         }
         // Both retained fragments can draw during a queue crossfade. Hide their
         // native actions before the transition fast path or any relayout return.
-        suppressNativeActions()
-        if (!transitioning) prepare()
+        val nativeGroups = groups(songHost)
+        suppressNativeActions(nativeGroups)
+        if (!transitioning) prepare(nativeGroups, hideActions = false)
         if (transitioning && placed) {
             overlay.alpha = expansion
             overlay.visibility = if (visible) View.VISIBLE else View.INVISIBLE
@@ -207,7 +219,7 @@ internal class TabletPlayerComponents(
             volume.setPageVisible(false)
             return
         }
-        val group = controls() ?: run { overlay.visibility = View.INVISIBLE; return }
+        val group = controls(nativeGroups) ?: run { overlay.visibility = View.INVISIBLE; return }
         val play = find(group, "play_pause") ?: return
         val previous = find(group, "previous_rewind") ?: return
         val next = find(group, "next_fast_forward") ?: return
@@ -229,9 +241,7 @@ internal class TabletPlayerComponents(
         val footerTop = if (referenceControls())
             root.height - (songFooterBottomGap ?: 0) - dp(12) - dp(44)
             else column.second + group.height - dp(12) - dp(44)
-        overlay.measure(View.MeasureSpec.makeMeasureSpec(root.width, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(root.height, View.MeasureSpec.EXACTLY))
-        overlay.layout(0, 0, root.width, root.height)
+        layoutAt(overlay, 0, 0, root.width, root.height)
         overlay.z = maxOf(songHost.z, rightHost.z) + dp(2)
         overlay.alpha = alpha(group)
         val size = dp(44)
@@ -246,11 +256,11 @@ internal class TabletPlayerComponents(
         val lyricsLeft = queueLeft - dp(8) - size
         val pairFits = lyricsLeft >= column.first + group.width + dp(16)
         lyricsSource = nativeLyrics; queueSource = nativeQueue
-        lyrics.isEnabled = lyricsAvailable() == true; queue.isEnabled = nativeQueue.isEnabled
+        lyrics.isEnabled = lyricsAvailable == true; queue.isEnabled = nativeQueue.isEnabled
         lyrics.contentDescription = nativeLyrics.contentDescription; queue.contentDescription = nativeQueue.contentDescription
         actionStyle.bind(lyrics, nativeLyrics as? ImageView)
         actionStyle.bind(queue, nativeQueue as? ImageView)
-        lyrics.isSelected = lyricsExpanded(); queue.isSelected = !songVisible()
+        lyrics.isSelected = lyricsExpanded() && lyricsAvailable != false; queue.isSelected = !songVisible()
         if (pairFits) {
             place(lyrics, lyricsLeft, footerTop, size, size); place(queue, queueLeft, footerTop, size, size)
         } else {
@@ -299,9 +309,9 @@ internal class TabletPlayerComponents(
         }
         translations.keys.toList().filter { it !== vocal && it !== limits }.forEach(::restoreTranslation)
         // Keep every retained pane prepared, including the collapsed sheet and outgoing queue.
-        val retained = groups(songHost).mapNotNull(::percentTarget)
+        val retained = nativeGroups.mapNotNull(::percentTarget)
         rows.retain(retained + listOfNotNull(gradients))
-        transportRipple.retain(groups(songHost).flatMap(::transportButtons))
+        transportRipple.retain(nativeGroups.flatMap(::transportButtons))
         overlay.visibility = if (visible) View.VISIBLE else View.INVISIBLE; placed = true
     }
     private fun restore() {

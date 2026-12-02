@@ -39,7 +39,7 @@ class TabletComponentStartupTest {
         val components = TabletPlayerComponents(root, song, right, { true }, { true }, {})
         try {
             assertEquals(3, root.childCount)
-            components.update(0f, false)
+            components.update(0f, false, lyricsAvailable = components.lyricsAvailable())
             assertEquals(android.view.View.INVISIBLE, root.getChildAt(2).visibility)
         } finally { components.close(); activity.finish() }
         assertEquals(2, root.childCount)
@@ -77,7 +77,7 @@ class TabletComponentStartupTest {
             components.javaClass.getDeclaredField("placed").apply { isAccessible = true }.setBoolean(components, true)
             // A late native media update can write alpha again during the crossfade.
             actions.forEach { it.alpha = .8f; it.visibility = View.VISIBLE; it.isPressed = true }
-            components.update(.5f, true)
+            components.update(.5f, true, lyricsAvailable = components.lyricsAvailable())
             actions.forEach {
                 assertEquals(0f, it.alpha, 0f); assertFalse(it.isClickable)
                 assertEquals(View.INVISIBLE, it.visibility); assertFalse(it.isPressed)
@@ -243,7 +243,7 @@ class TabletComponentStartupTest {
             root.measure(View.MeasureSpec.makeMeasureSpec(dp(1200), View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(dp(800), View.MeasureSpec.EXACTLY))
             root.layout(0, 0, dp(1200), dp(800))
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             val overlay = root.getChildAt(2) as FrameLayout
             assertEquals(3, overlay.childCount)
             val lyrics = overlay.getChildAt(0); val queue = overlay.getChildAt(1)
@@ -260,13 +260,13 @@ class TabletComponentStartupTest {
             nativeFooter.isEnabled = false
             // Reject a late native disable even before the next frame updates the proxy.
             lyrics.performClick(); assertEquals(1, lyricClicks)
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertEquals(false, components.lyricsAvailable()); assertFalse(lyrics.isEnabled)
             assertTrue(queue.isEnabled); assertFalse(nativeFooter.isEnabled)
             // Collapsing the right pane must not prevent detection of the next native enable.
             right.visibility = View.INVISIBLE
             nativeFooter.isEnabled = true
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertEquals(true, components.lyricsAvailable()); assertTrue(lyrics.isEnabled)
             lyrics.performClick(); assertEquals(2, lyricClicks)
             right.visibility = View.VISIBLE
@@ -276,7 +276,7 @@ class TabletComponentStartupTest {
                 root.measure(View.MeasureSpec.makeMeasureSpec(dp(1200), View.MeasureSpec.EXACTLY),
                     View.MeasureSpec.makeMeasureSpec(dp(800), View.MeasureSpec.EXACTLY))
                 root.layout(0, 0, dp(1200), dp(800))
-                components.update(1f, false)
+                components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
                 assertEquals(View.VISIBLE, volume.visibility)
                 assertEquals(song.left + track.left + track.paddingLeft, volume.left)
                 assertEquals(song.left + track.right - track.paddingRight, volume.right)
@@ -295,18 +295,18 @@ class TabletComponentStartupTest {
             assertEquals(queue.left - dp(8) - dp(44), lyrics.left)
             assertEquals(dp(60), nativeFooter.height)
             song.translationX = dp(300).toFloat()
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertEquals(song.left + dp(300) + track.left + track.paddingLeft, volume.left)
             assertEquals(song.left + dp(300) + track.right - track.paddingRight, volume.right)
             assertEquals(rightTop, lyrics.top); assertEquals(rightTop, queue.top)
             assertEquals(dp(28), root.height - volume.bottom)
             songVisible = false; lyricsExpanded = false; right.visibility = View.INVISIBLE
             // Native queue crossfade keeps the centered host and its already placed footer.
-            components.update(1f, true)
+            components.update(1f, true, lyricsAvailable = components.lyricsAvailable())
             assertEquals(0f, nativeOutput.alpha, 0f); assertFalse(nativeOutput.isClickable)
             assertEquals(song.left + dp(300) + track.left + track.paddingLeft, volume.left)
             assertEquals(View.INVISIBLE, right.visibility)
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertTrue(queue.isSelected); assertFalse(lyrics.isSelected)
             assertTrue(queue.isEnabled); assertTrue(lyrics.isEnabled)
             assertEquals(song.left + dp(300) + track.right - track.paddingRight, volume.right)
@@ -317,7 +317,7 @@ class TabletComponentStartupTest {
             try {
                 for (slide in listOf(.25f, .5f, .94f, .95f, 1f, .95f, .5f, .25f)) {
                     motion.apply(true, "QUEUE", slide, slide)
-                    components.update(slide, false)
+                    components.update(slide, false, lyricsAvailable = components.lyricsAvailable())
                     assertEquals(song.left + dp(300) + track.left + track.paddingLeft, volume.left)
                     assertEquals(song.left + dp(300) + track.right - track.paddingRight, volume.right)
                     assertEquals(rightTop, lyrics.top); assertEquals(rightTop, queue.top)
@@ -383,7 +383,7 @@ class TabletComponentStartupTest {
             root.measure(View.MeasureSpec.makeMeasureSpec(1200, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
             root.layout(0, 0, 1200, 800)
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             val proxy = (root.getChildAt(2) as FrameLayout).getChildAt(0)
             val native = group.findViewById<View>(ids.getValue("player_lyrics"))
             assertTrue(proxy.isEnabled)
@@ -393,15 +393,15 @@ class TabletComponentStartupTest {
             assertEquals("Lyrics from the previous song", oldLyrics.text.toString())
             assertEquals(false, components.lyricsAvailable())
             proxy.performClick(); assertEquals(1, clicks)
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertFalse(proxy.isEnabled); assertFalse(proxy.isSelected)
             right.visibility = View.INVISIBLE
             currentAvailable = true
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertTrue(proxy.isEnabled); assertTrue(proxy.isSelected)
             proxy.performClick(); assertEquals(2, clicks)
             currentAvailable = null
-            components.update(1f, false)
+            components.update(1f, false, lyricsAvailable = components.lyricsAvailable())
             assertEquals(false, components.lyricsAvailable()); assertFalse(proxy.isEnabled)
             proxy.performClick(); assertEquals(2, clicks)
         } finally { components.close(); activity.finish() }

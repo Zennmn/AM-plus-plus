@@ -240,6 +240,8 @@ internal fun EmbeddedSettingsHost.EmbeddedSettingRange(
     unit: String,
     summary: String? = null,
     defaultValue: Int? = null,
+    defaultValueLabel: String? = null,
+    steps: Int = (range.last - range.first - 1).coerceAtLeast(0),
     onChanged: (Int) -> Unit,
 ) {
     var preview by remember(value, range) { mutableIntStateOf(value.coerceIn(range)) }
@@ -249,7 +251,7 @@ internal fun EmbeddedSettingsHost.EmbeddedSettingRange(
         modifier = Modifier.fillMaxWidth(),
         title = title,
         summary = summary,
-        valueText = "$preview$unit",
+        valueText = if (preview == defaultValue && defaultValueLabel != null) defaultValueLabel else "$preview$unit",
         endActions = if (defaultValue == null) null else {
             {
                 EmbeddedSettingsIconAction(
@@ -262,7 +264,7 @@ internal fun EmbeddedSettingsHost.EmbeddedSettingRange(
             }
         },
         valueRange = range.first.toFloat()..range.last.toFloat(),
-        steps = (range.last - range.first - 1).coerceAtLeast(0),
+        steps = steps,
         onValueChangeFinished = { onChanged(preview) },
         showKeyPoints = false,
     )

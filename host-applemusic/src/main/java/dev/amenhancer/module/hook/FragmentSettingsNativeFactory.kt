@@ -45,11 +45,12 @@ internal object FragmentSettingsNativeFactory {
             override val supportsViewFallback = false
             override fun supportsStartupPagePrewarm(activity: Activity): Boolean =
                 FragmentStartupPagePrewarmTarget.supports(activity)
-            override fun supportsLyricsPronunciation(activity: Activity): Boolean {
+            override fun supportsLyricsComponent(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 val profile = AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)
-                return profile?.productionEnabled == true && profile.document.optJSONObject("lyricPronunciation") != null
+                return profile?.supportsLyricsComponent == true
             }
+            override fun usesLegacyLyrics(activity: Activity): Boolean = AppleMusicHostFactory.usesLegacyLyrics(activity)
             override fun supportsGlassScrollCollapse(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 return android.os.Build.VERSION.SDK_INT >= 33 &&
