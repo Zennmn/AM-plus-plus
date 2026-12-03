@@ -359,7 +359,7 @@ internal class AppleMusicCustomLyricsTarget(
                 verifyPtr = parser::isValid,
                 readAdamId = parser::adamIdOf,
                 bindAdamId = parser::bindAdamId,
-                onReplacementPublished = { appleMusicId ->
+                onLookupSettled = { appleMusicId ->
                     mainHandler.post {
                         if (registration.isActive) {
                             resultBridge.onReplacementPublished(appleMusicId)
@@ -383,11 +383,6 @@ internal class AppleMusicCustomLyricsTarget(
                             refreshSession?.onSongChanged(id, cacheReady = false)
                             refreshSession?.markDownloaded(id)
                         }
-                    }
-                },
-                onLookupMiss = { id ->
-                    mainHandler.post {
-                        if (registration.isActive) resultBridge.onReplacementPublished(id)
                     }
                 },
             )

@@ -74,21 +74,29 @@ class AutoLyricsReplacementSession(
     private val verifyPtr: (Any?) -> Boolean,
     private val readAdamId: (Any) -> Long?,
     private val bindAdamId: (Any, Long) -> Boolean,
-    private val onReplacementPublished: ((Long) -> Unit)? = null,
+    private val onLookupSettled: ((Long) -> Unit)? = null,
     private val isAllowed: (Long) -> Boolean = { true },
     private val executor: Executor,
     private val logger: (String) -> Unit,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val retryCooldownMs: Long = DEFAULT_RETRY_COOLDOWN_MS,
     private val onFreshCandidate: ((Long) -> Unit)? = null,
-    private val onLookupMiss: ((Long) -> Unit)? = null,
 ) {
+    private class Request(
+        val generation: Long,
+        val sources: List<String>,
+        val cacheGeneration: Long,
+        val refreshSource: String?,
+    ) {
+        val isLookup: Boolean get() = refreshSource == null
+    }
+
     private val pointers = object : LinkedHashMap<Long, Any>(CACHE_CAPACITY, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, Any>?): Boolean =
             size > CACHE_CAPACITY
     }
     private val lock = Any()
-    private val pending = mutableMapOf<Long, Long>()
+    private val pending = mutableMapOf<Long, Request>()
     private val failedUntil = mutableMapOf<Long, Long>()
     private val sourcePlans = mutableMapOf<Long, List<String>>()
     private val currentRequests = mutableMapOf<Long, Long>()
@@ -121,15 +129,19 @@ class AutoLyricsReplacementSession(
     fun configureSources(appleMusicId: Long, sources: List<String>) {
         if (appleMusicId <= 0L) return
         val plan = sources.toList()
-        synchronized(lock) {
-            if (!isCurrentSongLocked(appleMusicId)) return@synchronized
-            if (sourcePlans[appleMusicId] == plan) return@synchronized
+        val wake = synchronized(lock) {
+            if (!isCurrentSongLocked(appleMusicId) || sourcePlans[appleMusicId] == plan) return
             sourcePlans[appleMusicId] = plan
-            invalidateSongLocked(appleMusicId)
+            currentRequests.remove(appleMusicId)
+            failedUntil.remove(appleMusicId)
+            lookupMisses.remove(appleMusicId)
+            candidates.remove(appleMusicId)
             synchronized(pointers) {
                 pointers.remove(appleMusicId)
             }
+            pending.remove(appleMusicId)?.isLookup == true
         }
+        if (wake) notifyLookupSettled(appleMusicId)
     }
 
     /** Loads a changed cache body for the displayed provider without dropping the live lyrics. */
@@ -162,8 +174,8 @@ class AutoLyricsReplacementSession(
     }
 
     fun hasPendingLookup(appleMusicId: Long): Boolean = synchronized(lock) {
-        val stamp = pending[appleMusicId]
-        stamp != null && isCurrentRequestLocked(appleMusicId, stamp) && lookupMisses[appleMusicId] != stamp
+        val request = pending[appleMusicId] ?: return@synchronized false
+        request.isLookup && isCurrentRequestLocked(appleMusicId, request.generation)
     }
 
     fun readyReplacementFor(appleMusicId: Long): Any? {
@@ -184,15 +196,17 @@ class AutoLyricsReplacementSession(
     }
 
     /** Retire old network work after a cache clear without blanking displayed lyrics. */
-    fun cancelPending(appleMusicId: Long) = synchronized(lock) {
-        currentRequests.remove(appleMusicId)
-        pending.remove(appleMusicId)
-        failedUntil.remove(appleMusicId)
+    fun cancelPending(appleMusicId: Long) {
+        val wake = synchronized(lock) {
+            currentRequests.remove(appleMusicId)
+            failedUntil.remove(appleMusicId)
+            pending.remove(appleMusicId)?.isLookup == true
+        }
+        if (wake) notifyLookupSettled(appleMusicId)
     }
 
     private fun request(appleMusicId: Long, refreshSource: String? = null) {
-        var lookupMissStamp: Long? = null
-        synchronized(lock) {
+        val request = synchronized(lock) {
             if (!isCurrentSongLocked(appleMusicId)) return
             if (pending[appleMusicId] != null) return
             if (refreshSource != null) {
@@ -208,34 +222,45 @@ class AutoLyricsReplacementSession(
             currentRequests[appleMusicId] = requestGeneration
             val sources = sourcePlans[appleMusicId].orEmpty()
             if (refreshSource == null && sources.isEmpty()) {
-                lookupMisses[appleMusicId] = requestGeneration
-                failedUntil[appleMusicId] = nowMs() + retryCooldownMs
-                lookupMissStamp = requestGeneration
+                markLookupMissLocked(appleMusicId, requestGeneration)
+                null
             } else {
-                lookupMisses.remove(appleMusicId)
-                pending[appleMusicId] = requestGeneration
-                val cacheGeneration = cache.generation()
-                try {
-                    executor.execute { prepare(appleMusicId, requestGeneration, sources, cacheGeneration, refreshSource) }
-                } catch (_: RejectedExecutionException) {
-                    if (pending[appleMusicId] == requestGeneration) pending.remove(appleMusicId)
-                    logger("automatic lyrics prepare was rejected for $appleMusicId")
+                if (refreshSource == null) lookupMisses.remove(appleMusicId)
+                Request(requestGeneration, sources, cache.generation(), refreshSource).also {
+                    pending[appleMusicId] = it
                 }
             }
         }
-        lookupMissStamp?.let { notifyLookupMissIfCurrent(appleMusicId, it) }
+        if (request == null) {
+            notifyLookupSettled(appleMusicId)
+            return
+        }
+
+        try {
+            executor.execute { prepare(appleMusicId, request) }
+        } catch (_: RejectedExecutionException) {
+            val wake = synchronized(lock) {
+                if (pending[appleMusicId] !== request) return@synchronized false
+                pending.remove(appleMusicId)
+                // The callback can immediately select again. Back off a rejected
+                // lookup without marking its sources as exhausted.
+                if (request.isLookup) failedUntil[appleMusicId] = nowMs() + retryCooldownMs
+                request.isLookup
+            }
+            logger("automatic lyrics prepare was rejected for $appleMusicId")
+            if (wake) notifyLookupSettled(appleMusicId)
+        }
     }
 
-    private fun prepare(
-        appleMusicId: Long,
-        requestGeneration: Long,
-        sources: List<String>,
-        cacheGeneration: Long,
-        refreshSource: String?,
-    ) {
+    private fun prepare(appleMusicId: Long, request: Request) {
+        val requestGeneration = request.generation
+        val cacheGeneration = request.cacheGeneration
+        val refreshSource = request.refreshSource
         var lookupMissed = false
-        fun current() = isCurrentRequest(appleMusicId, requestGeneration) &&
-            cache.generation() == cacheGeneration
+        var refreshUpdated = false
+        fun current() = synchronized(lock) {
+            isCurrentRequestLocked(appleMusicId, requestGeneration) && cache.generation() == cacheGeneration
+        }
         try {
             if (!current()) return
             if (refreshSource != null) {
@@ -243,15 +268,13 @@ class AutoLyricsReplacementSession(
                     .getOrNull()?.takeIf { it.source == refreshSource } ?: return
                 if (candidate.ttml == candidateFor(appleMusicId)?.ttml || !current()) return
                 val updated = preparePointer(candidate, appleMusicId, requestGeneration, cacheGeneration)
-                if (updated != null && current()) {
-                    onReplacementPublished?.invoke(appleMusicId)
-                }
+                refreshUpdated = updated != null && current()
                 return
             }
 
-            val requestedSources = sources.filterNot { it == CustomLyricsSources.AM_NATIVE }
+            val requestedSources = request.sources.filterNot { it == CustomLyricsSources.AM_NATIVE }
             if (requestedSources.isEmpty()) {
-                lookupMissed = markLookupMissIfCurrent(appleMusicId, requestGeneration)
+                lookupMissed = true
                 return
             }
             var fresh = false
@@ -276,12 +299,12 @@ class AutoLyricsReplacementSession(
             }
             if (!current()) return
             val ready = candidate ?: run {
-                lookupMissed = markLookupMissIfCurrent(appleMusicId, requestGeneration)
+                lookupMissed = true
                 return
             }
             val pointer = preparePointer(ready, appleMusicId, requestGeneration, cacheGeneration)
             if (pointer == null) {
-                if (current()) lookupMissed = markLookupMissIfCurrent(appleMusicId, requestGeneration)
+                lookupMissed = true
                 return
             }
             if (fresh && current()) {
@@ -289,7 +312,6 @@ class AutoLyricsReplacementSession(
                 runCatching { cache.writeCandidateIfCurrent(appleMusicId, ready, cacheGeneration) }
             }
             if (current()) {
-                onReplacementPublished?.invoke(appleMusicId)
                 synchronized(lock) {
                     if (isCurrentRequestLocked(appleMusicId, requestGeneration)) {
                         failedUntil.remove(appleMusicId)
@@ -300,10 +322,13 @@ class AutoLyricsReplacementSession(
                 removePointerIf(appleMusicId, pointer)
             }
         } finally {
-            synchronized(lock) {
-                if (pending[appleMusicId] == requestGeneration) pending.remove(appleMusicId)
+            val wake = synchronized(lock) {
+                if (pending[appleMusicId] !== request) return@synchronized false
+                pending.remove(appleMusicId)
+                if (lookupMissed && current()) markLookupMissLocked(appleMusicId, requestGeneration)
+                request.isLookup || refreshUpdated
             }
-            if (lookupMissed) notifyLookupMissIfCurrent(appleMusicId, requestGeneration)
+            if (wake) notifyLookupSettled(appleMusicId)
         }
     }
 
@@ -343,23 +368,14 @@ class AutoLyricsReplacementSession(
         return pointer.takeIf { accepted }
     }
 
-    private fun markLookupMissIfCurrent(appleMusicId: Long, requestGeneration: Long): Boolean =
-        synchronized(lock) {
-            if (!isCurrentRequestLocked(appleMusicId, requestGeneration)) {
-                false
-            } else {
-                failedUntil[appleMusicId] = nowMs() + retryCooldownMs
-                lookupMisses[appleMusicId] = requestGeneration
-                true
-            }
-        }
+    private fun markLookupMissLocked(appleMusicId: Long, requestGeneration: Long) {
+        failedUntil[appleMusicId] = nowMs() + retryCooldownMs
+        lookupMisses[appleMusicId] = requestGeneration
+    }
 
-    private fun notifyLookupMissIfCurrent(appleMusicId: Long, requestGeneration: Long) {
-        val current = synchronized(lock) {
-            isCurrentRequestLocked(appleMusicId, requestGeneration) &&
-                lookupMisses[appleMusicId] == requestGeneration
-        }
-        if (current) runCatching { onLookupMiss?.invoke(appleMusicId) }
+    /** The selector re-reads current state after the lookup no longer blocks the panel. */
+    private fun notifyLookupSettled(appleMusicId: Long) {
+        if (isCurrentSong(appleMusicId)) runCatching { onLookupSettled?.invoke(appleMusicId) }
     }
 
     private fun isPrepared(pointer: Any?, appleMusicId: Long): Boolean = runCatching {
@@ -373,21 +389,10 @@ class AutoLyricsReplacementSession(
     private fun isCurrentSongLocked(appleMusicId: Long): Boolean =
         !activeSongKnown || activeAppleMusicId == appleMusicId
 
-    private fun isCurrentRequest(appleMusicId: Long, requestGeneration: Long): Boolean =
-        synchronized(lock) { isCurrentRequestLocked(appleMusicId, requestGeneration) }
-
     private fun isCurrentRequestLocked(appleMusicId: Long, requestGeneration: Long): Boolean =
         currentRequests[appleMusicId] == requestGeneration &&
             isCurrentSongLocked(appleMusicId) &&
             isAllowed(appleMusicId)
-
-    private fun invalidateSongLocked(appleMusicId: Long) {
-        currentRequests.remove(appleMusicId)
-        pending.remove(appleMusicId)
-        failedUntil.remove(appleMusicId)
-        lookupMisses.remove(appleMusicId)
-        candidates.remove(appleMusicId)
-    }
 
     private fun removePointerIf(appleMusicId: Long, pointer: Any?) {
         if (pointer == null) return

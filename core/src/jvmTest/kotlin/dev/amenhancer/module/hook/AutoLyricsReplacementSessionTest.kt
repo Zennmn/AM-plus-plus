@@ -3,7 +3,9 @@ package dev.amenhancer.module.hook
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -27,7 +29,7 @@ class AutoLyricsReplacementSessionTest {
                 AutoLyricsCandidate(source, WORD_TTML)
             },
             parse = { pointer },
-            onPublished = { published += 1 },
+            onSettled = { published += 1 },
             onFresh = { fresh += 1 },
         )
 
@@ -84,7 +86,7 @@ class AutoLyricsReplacementSessionTest {
                 AutoLyricsCandidate(source, WORD_TTML)
             },
             parse = { Pointer() },
-            onPublished = { published += 1 },
+            onSettled = { published += 1 },
         )
 
         session.onSongChanged(42L)
@@ -121,11 +123,13 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
-    fun `a manual replacement becoming ready cancels the queued automatic lookup`() {
+    fun `an ineligible lookup wakes the selector without throttling a later eligible lookup`() {
         val queued = QueuedExecutor()
+        val settled = mutableListOf<Long>()
         var allowed = true
         var fetches = 0
-        val session = session(
+        lateinit var session: AutoLyricsReplacementSession
+        session = session(
             queued = queued,
             fetch = { _, source ->
                 fetches += 1
@@ -133,16 +137,147 @@ class AutoLyricsReplacementSessionTest {
             },
             parse = { Pointer() },
             isAllowed = { allowed },
+            onSettled = { id ->
+                settled += id
+                if (!allowed) session.replacementFor(id)
+            },
         )
 
-        session.onSongChanged(42L)
         session.ensureRequested(42L)
         allowed = false
         queued.runAll()
 
+        assertEquals(listOf(42L), settled)
         assertEquals(0, fetches)
-        assertNull(session.candidateFor(42L))
+        assertFalse(session.hasPendingLookup(42L))
+
+        allowed = true
+        assertFalse(session.hasLookupMiss(42L))
+        session.ensureRequested(42L)
+        queued.runAll()
+        assertEquals(1, fetches)
+        assertEquals(listOf(42L, 42L), settled)
+    }
+
+    @Test
+    fun `a cache generation change wakes a fresh lookup without a miss or cooldown`() {
+        val queued = QueuedExecutor()
+        val cache = MemoryCache()
+        val pointer = Pointer()
+        val fetchGenerations = mutableListOf<Long>()
+        val settled = mutableListOf<Long>()
+        lateinit var session: AutoLyricsReplacementSession
+        session = session(
+            queued = queued,
+            cache = cache,
+            fetch = { _, source ->
+                fetchGenerations += cache.generation()
+                if (fetchGenerations.size == 1) cache.currentGeneration++
+                AutoLyricsCandidate(source, WORD_TTML)
+            },
+            parse = { pointer },
+            onSettled = { id ->
+                settled += id
+                session.replacementFor(id)
+            },
+        )
+
+        assertNull(session.replacementFor(42L))
+        queued.runNext()
+
+        assertEquals(listOf(42L), settled)
+        assertFalse(session.hasLookupMiss(42L))
         assertNull(session.readyReplacementFor(42L))
+        assertTrue(session.hasPendingLookup(42L))
+        assertTrue(cache.values.isEmpty())
+
+        queued.runNext()
+
+        assertEquals(listOf(0L, 1L), fetchGenerations)
+        assertEquals(listOf(42L, 42L), settled)
+        assertFalse(session.hasPendingLookup(42L))
+        assertSame(pointer, session.readyReplacementFor(42L))
+    }
+
+    @Test
+    fun `a rejected lookup wakes the selector and backs off without recording a source miss`() {
+        val queued = QueuedExecutor()
+        var rejecting = true
+        var submissions = 0
+        var now = 1L
+        val settled = mutableListOf<Long>()
+        val pointer = Pointer()
+        lateinit var session: AutoLyricsReplacementSession
+        session = session(
+            queued = Executor { task ->
+                submissions++
+                if (rejecting) throw RejectedExecutionException()
+                queued.execute(task)
+            },
+            fetch = { _, source -> AutoLyricsCandidate(source, WORD_TTML) },
+            parse = { pointer },
+            onSettled = { id ->
+                settled += id
+                if (settled.size == 1) session.replacementFor(id)
+            },
+            nowMs = { now },
+        )
+
+        assertNull(session.replacementFor(42L))
+        assertEquals(listOf(42L), settled)
+        assertEquals(1, submissions)
+        assertFalse(session.hasPendingLookup(42L))
+        assertFalse(session.hasLookupMiss(42L))
+
+        rejecting = false
+        now += 30_000L
+        session.ensureRequested(42L)
+        queued.runNext()
+        assertEquals(2, submissions)
+        assertSame(pointer, session.readyReplacementFor(42L))
+    }
+
+    @Test
+    fun `invalidated and rejected hot refreshes keep the displayed lyrics and allow the next refresh`() {
+        val queued = QueuedExecutor()
+        val cache = MemoryCache()
+        val source = CustomLyricsSources.AMLL
+        val original = Pointer()
+        val refreshed = Pointer()
+        val updatedTtml = WORD_TTML.replace("hello", "updated")
+        var rejecting = false
+        val settled = mutableListOf<Long>()
+        val session = session(
+            queued = Executor { task ->
+                if (rejecting) throw RejectedExecutionException()
+                queued.execute(task)
+            },
+            cache = cache,
+            fetch = { _, provider -> AutoLyricsCandidate(provider, WORD_TTML) },
+            parse = { if (it == updatedTtml) refreshed else original },
+            onSettled = { settled += it },
+        )
+        session.ensureRequested(42L)
+        queued.runNext()
+        assertSame(original, session.readyReplacementFor(42L))
+
+        cache.values[42L to source] = AutoLyricsCandidate(source, updatedTtml)
+        session.refreshCached(42L, source)
+        assertFalse(session.hasPendingLookup(42L))
+        cache.currentGeneration++
+        queued.runNext()
+        rejecting = true
+        session.refreshCached(42L, source)
+
+        assertSame(original, session.readyReplacementFor(42L))
+        assertEquals(listOf(42L), settled)
+        assertFalse(session.hasLookupMiss(42L))
+
+        rejecting = false
+        session.refreshCached(42L, source)
+        queued.runNext()
+        assertSame(refreshed, session.readyReplacementFor(42L))
+        assertEquals(listOf(42L, 42L), settled)
     }
 
     @Test
@@ -167,13 +302,14 @@ class AutoLyricsReplacementSessionTest {
     }
 
     private fun session(
-        queued: QueuedExecutor,
+        queued: Executor,
         cache: AutoLyricsCache = MemoryCache(),
         fetch: (Long, String) -> AutoLyricsCandidate?,
         parse: (String) -> Any?,
-        onPublished: (Long) -> Unit = {},
+        onSettled: (Long) -> Unit = {},
         onFresh: (Long) -> Unit = {},
         isAllowed: (Long) -> Boolean = { true },
+        nowMs: () -> Long = { System.currentTimeMillis() },
         sources: List<String> = listOf(CustomLyricsSources.AMLL),
     ): AutoLyricsReplacementSession {
         return AutoLyricsReplacementSession(
@@ -187,11 +323,12 @@ class AutoLyricsReplacementSessionTest {
                 (value as Pointer).adamId = id
                 true
             },
-            onReplacementPublished = onPublished,
+            onLookupSettled = onSettled,
             onFreshCandidate = onFresh,
             isAllowed = isAllowed,
             executor = queued,
             logger = {},
+            nowMs = nowMs,
         ).also { session ->
             session.onSongChanged(42L)
             session.configureSources(42L, sources)
@@ -249,7 +386,7 @@ class AutoLyricsReplacementSessionTest {
                 (pointer as Pointer).adamId = id
                 true
             },
-            onReplacementPublished = { published += 1 },
+            onLookupSettled = { published += 1 },
             onFreshCandidate = { fresh += 1 },
             executor = queued, logger = {},
         )
@@ -276,7 +413,7 @@ class AutoLyricsReplacementSessionTest {
         initial: Map<Pair<Long, String>, AutoLyricsCandidate> = emptyMap(),
     ) : AutoLyricsCache {
         val values = initial.toMutableMap()
-        private val currentGeneration = 0L
+        var currentGeneration = 0L
         override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? =
             values[appleMusicId to source]
         override fun generation(): Long = currentGeneration
@@ -296,8 +433,9 @@ class AutoLyricsReplacementSessionTest {
         override fun execute(command: Runnable) {
             tasks.addLast { command.run() }
         }
+        fun runNext() = tasks.removeFirst().invoke()
         fun runAll() {
-            while (tasks.isNotEmpty()) tasks.removeFirst().invoke()
+            while (tasks.isNotEmpty()) runNext()
         }
     }
 
