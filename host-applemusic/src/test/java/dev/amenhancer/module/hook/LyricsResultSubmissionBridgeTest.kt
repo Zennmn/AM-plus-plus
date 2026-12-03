@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.os.Handler
 import android.os.Looper
 import dev.amenhancer.module.model.CustomLyricsSources
+import io.github.zennmn.lyrickt.LyricSong
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 import org.json.JSONArray
@@ -30,68 +31,190 @@ class LyricsResultSubmissionBridgeTest {
     fun `cancelling a pending lookup replays the official result after the fresh lookup misses`() =
         assertOfficialReplay(removeProviders = false)
 
+    @Test
+    fun `official lyrics install during lookup and a hit upgrades the display`() {
+        for (allowNativeSubmission in listOf(false, true)) {
+            val original = Pointer(SONG_ID)
+            LookupFixture(allowNativeSubmission, hit = true) { id, native ->
+                val automatic = lookupFor(id)
+                LyricsDocumentSelection(automatic ?: native, native == null && session.hasPendingLookup(id))
+            }.use { fixture ->
+                fixture.submit(original)
+                assertTrue(fixture.session.hasPendingLookup(SONG_ID))
+                assertEquals(listOf(original), fixture.fragment.installs)
+                assertFalse(fixture.fragment.nativeHeld)
+
+                fixture.finishLookup()
+
+                assertEquals(1, fixture.settlements)
+                if (allowNativeSubmission) {
+                    assertEquals(listOf(original, fixture.replacement), fixture.fragment.installs)
+                    assertSame(fixture.replacement, fixture.fragment.model.indexed)
+                    assertTrue(fixture.direct.isEmpty())
+                } else {
+                    assertEquals(listOf(original), fixture.fragment.installs)
+                    assertSame(fixture.directReplacement, fixture.direct.single())
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `automatic miss reselects the official document without reinstalling it`() {
+        for (allowNativeSubmission in listOf(false, true)) {
+            val original = Pointer(SONG_ID)
+            val selections = mutableListOf<Pair<Any?, Boolean>>()
+            LookupFixture(allowNativeSubmission) { id, native ->
+                val automatic = lookupFor(id)
+                val pending = session.hasPendingLookup(id)
+                selections += native to pending
+                LyricsDocumentSelection(automatic ?: native, native == null && pending)
+            }.use { fixture ->
+                fixture.submit(original)
+                assertEquals(listOf(original to true), selections)
+                assertEquals(listOf(original), fixture.fragment.installs)
+
+                fixture.finishLookup()
+
+                // The real selector can resume LLM on this second pass with the same original.
+                assertEquals(listOf(original to true, original to false), selections)
+                assertTrue(fixture.session.hasLookupMiss(SONG_ID))
+                assertEquals(listOf(original), fixture.fragment.installs)
+                assertSame(original, fixture.fragment.model.result.getValue()?.first)
+                assertTrue(fixture.direct.isEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun `automatic lookup still holds an empty native result`() {
+        LookupFixture(allowNativeSubmission = true, hit = true) { id, native ->
+            val automatic = lookupFor(id)
+            LyricsDocumentSelection(automatic ?: native, native == null && session.hasPendingLookup(id))
+        }.use { fixture ->
+            fixture.submit(null)
+            assertTrue(fixture.session.hasPendingLookup(SONG_ID))
+            assertTrue(fixture.fragment.installs.isEmpty())
+
+            fixture.finishLookup()
+
+            assertSame(fixture.replacement, fixture.fragment.installs.single())
+        }
+    }
+
     private fun assertOfficialReplay(removeProviders: Boolean) {
         for (allowNativeSubmission in listOf(false, true)) {
-            val fragment = Fragment()
             val original = Pointer(SONG_ID)
-            val tasks = ArrayDeque<Runnable>()
-            var sources = listOf(CustomLyricsSources.AMLL)
-            var fetches = 0
-            var settlements = 0
-            lateinit var bridge: LyricsResultSubmissionBridge
-            val session = AutoLyricsReplacementSession(
-                fetchCandidate = { _, _ -> fetches++; null },
-                cache = object : AutoLyricsCache {
-                    override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? = null
-                    override fun generation() = 0L
-                    override fun writeCandidateIfCurrent(
-                        appleMusicId: Long,
-                        candidate: AutoLyricsCandidate,
-                        generation: Long,
-                    ) = false
-                },
-                parseTtml = { error("No replacement was found") },
-                isAlive = { it is Pointer },
-                verifyPtr = { it is Pointer },
-                readAdamId = { (it as Pointer).adamId },
-                bindAdamId = { _, _ -> false },
-                onLookupSettled = { id ->
-                    settlements++
-                    bridge.onReplacementPublished(id)
-                },
-                executor = Executor(tasks::addLast),
-                logger = {},
-            )
+            LookupFixture(allowNativeSubmission) { id, native ->
+                lookupFor(id)
+                val waiting = session.hasPendingLookup(id)
+                LyricsDocumentSelection(native.takeUnless { waiting }, waiting)
+            }.use { fixture ->
+                fixture.submit(original)
+                assertTrue(fixture.session.hasPendingLookup(SONG_ID))
+                assertEquals(!allowNativeSubmission, fixture.fragment.nativeHeld)
+                assertTrue(fixture.fragment.installs.isEmpty())
+
+                if (removeProviders) {
+                    fixture.sources = emptyList()
+                    fixture.session.configureSources(SONG_ID, fixture.sources)
+                } else fixture.session.cancelPending(SONG_ID)
+                assertFalse(fixture.session.hasPendingLookup(SONG_ID))
+
+                val main = shadowOf(Looper.getMainLooper())
+                main.idle()
+                if (!removeProviders) {
+                    assertTrue(fixture.session.hasPendingLookup(SONG_ID))
+                    assertTrue(fixture.fragment.installs.isEmpty())
+                }
+                fixture.finishLookup()
+
+                assertEquals(if (removeProviders) 0 else 1, fixture.fetches)
+                assertEquals(if (removeProviders) 1 else 2, fixture.settlements)
+                assertSame(
+                    "allowNativeSubmission=$allowNativeSubmission, logs=${fixture.logs}",
+                    original, fixture.fragment.installs.singleOrNull(),
+                )
+                assertSame(original, fixture.fragment.model.indexed)
+                assertFalse(fixture.fragment.nativeHeld)
+
+                fixture.bridge.onReplacementPublished(SONG_ID)
+                main.idle()
+                assertEquals(1, fixture.fragment.installs.size)
+            }
+        }
+    }
+
+    private inner class LookupFixture(
+        allowNativeSubmission: Boolean,
+        hit: Boolean = false,
+        select: LookupFixture.(Long, Any?) -> LyricsDocumentSelection,
+    ) : AutoCloseable {
+        val fragment = Fragment()
+        val replacement = Pointer(SONG_ID)
+        val directReplacement = OpaqueTtmlParser.Document(WORD_TTML, LyricSong(timing = "Word"))
+        val direct = mutableListOf<OpaqueTtmlParser.Document>()
+        val logs = mutableListOf<String>()
+        var sources = listOf(CustomLyricsSources.AMLL)
+        var fetches = 0
+            private set
+        var settlements = 0
+            private set
+        private val tasks = ArrayDeque<Runnable>()
+        val session = AutoLyricsReplacementSession(
+            fetchCandidate = { _, source ->
+                fetches++
+                if (hit) AutoLyricsCandidate(source, WORD_TTML) else null
+            },
+            cache = object : AutoLyricsCache {
+                override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? = null
+                override fun generation() = 0L
+                override fun writeCandidateIfCurrent(
+                    appleMusicId: Long,
+                    candidate: AutoLyricsCandidate,
+                    generation: Long,
+                ) = false
+            },
+            parseTtml = { replacement },
+            isAlive = { it is Pointer },
+            verifyPtr = { it is Pointer },
+            readAdamId = { (it as Pointer).adamId },
+            bindAdamId = { _, _ -> false },
+            onLookupSettled = ::onLookupSettled,
+            executor = Executor(tasks::addLast),
+            logger = {},
+        )
+        private val fragmentId: (Any?) -> Long? = { if (it === fragment) SONG_ID else null }
+        val bridge: LyricsResultSubmissionBridge = construct(
+            contract(),
+            CurrentSongIdentityCache(),
+            fragmentId,
+            fragmentId,
+            { _: Any -> SONG_ID },
+            { id: Long, native: Any? -> select(this, id, native) },
+            allowNativeSubmission,
+            { document: Any?, _: Long, _: Long -> document.takeIf { allowNativeSubmission } },
+            { _: Any? -> false },
+            { _: Any, _: Long -> fragment.nativeHeld = !allowNativeSubmission },
+            { _: Any, _: Long, document: OpaqueTtmlParser.Document? ->
+                if (document == null) false else direct.add(document)
+            },
+            { _: Any, _: Long -> direct.isNotEmpty() },
+            {},
+            session::hasPendingLookup,
+            { value: Any? -> value is Pointer },
+            { value: Any -> value is Pointer },
+            { _: Any -> null },
+            { value: Any -> directReplacement.takeIf { !allowNativeSubmission && value === replacement } },
+            { message: String -> logs.add(message); Unit },
+            Handler(Looper.getMainLooper()),
+        )
+        private val resultSetMethod = Result::class.java.getDeclaredMethod("setValue", Pair::class.java)
+        private val resultHook = LyricsResultSubmissionBridge::class.java.getDeclaredField("setValueHook")
+            .apply { isAccessible = true }.get(bridge) as ModernMethodHook
+
+        init {
             session.onSongChanged(SONG_ID)
-            val logs = mutableListOf<String>()
-            val fragmentId: (Any?) -> Long? = { if (it === fragment) SONG_ID else null }
-            bridge = construct(
-                contract(),
-                CurrentSongIdentityCache(),
-                fragmentId,
-                fragmentId,
-                { _: Any -> SONG_ID },
-                { id: Long, pointer: Any? ->
-                    session.configureSources(id, sources)
-                    if (sources.isNotEmpty()) session.replacementFor(id)
-                    val waiting = session.hasPendingLookup(id)
-                    LyricsDocumentSelection(pointer.takeUnless { waiting }, waiting)
-                },
-                allowNativeSubmission,
-                { document: Any?, _: Long, _: Long -> document.takeIf { allowNativeSubmission } },
-                { _: Any? -> false },
-                { _: Any, _: Long -> fragment.nativeHeld = !allowNativeSubmission },
-                { _: Any, _: Long, _: OpaqueTtmlParser.Document? -> false },
-                { _: Any, _: Long -> false },
-                {},
-                session::hasPendingLookup,
-                { value: Any? -> value is Pointer },
-                { value: Any -> value === original },
-                { _: Any -> null },
-                { _: Any -> null },
-                { message: String -> logs.add(message); Unit },
-                Handler(Looper.getMainLooper()),
-            )
             fragment.model.result.observe = { (pointer) ->
                 if (!bridge.deferNativeInstall(fragment, pointer)) {
                     fragment.installs += pointer
@@ -100,40 +223,38 @@ class LyricsResultSubmissionBridgeTest {
                 }
             }
             bridge.attach(fragment, publish = false)
-            fragment.model.result.setValue(original to null)
-            assertTrue(session.hasPendingLookup(SONG_ID))
-            assertEquals(!allowNativeSubmission, fragment.nativeHeld)
-            assertTrue(fragment.installs.isEmpty())
-
-            if (removeProviders) {
-                sources = emptyList()
-                session.configureSources(SONG_ID, sources)
-            } else session.cancelPending(SONG_ID)
-            assertFalse(session.hasPendingLookup(SONG_ID))
-
-            val main = shadowOf(Looper.getMainLooper())
-            main.idle()
-            if (!removeProviders) {
-                assertTrue(session.hasPendingLookup(SONG_ID))
-                assertTrue(fragment.installs.isEmpty())
-            }
-            while (tasks.isNotEmpty()) tasks.removeFirst().run()
-            main.idle()
-
-            assertEquals(if (removeProviders) 0 else 1, fetches)
-            assertEquals(if (removeProviders) 1 else 2, settlements)
-            assertSame("allowNativeSubmission=$allowNativeSubmission, logs=$logs", original, fragment.installs.singleOrNull())
-            assertSame(original, fragment.model.indexed)
-            assertFalse(fragment.nativeHeld)
-
-            bridge.onReplacementPublished(SONG_ID)
-            main.idle()
-            assertEquals(1, fragment.installs.size)
-            bridge.close()
         }
+
+        fun lookupFor(id: Long): Any? {
+            session.configureSources(id, sources)
+            return if (sources.isEmpty()) null else session.replacementFor(id)
+        }
+
+        fun submit(pointer: Pointer?) {
+            val result = fragment.model.result
+            val param = construct<ModernMethodHook.MethodHookParam>(resultSetMethod, result, arrayOf<Any?>(pointer to null))
+            resultHook.beforeHookedMethod(param)
+            try {
+                resultSetMethod.invoke(result, param.args.single())
+            } finally {
+                resultHook.afterHookedMethod(param)
+            }
+        }
+
+        fun finishLookup() {
+            while (tasks.isNotEmpty()) tasks.removeFirst().run()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+
+        private fun onLookupSettled(id: Long) {
+            settlements++
+            bridge.onReplacementPublished(id)
+        }
+
+        override fun close() = bridge.close()
     }
 
-    // Bind only the members the result replay uses, without installing runtime hooks.
+    // Bind the members used to process and replay results without installing runtime hooks.
     private fun contract(): LyricsResultSubmissionContract {
         val methods = JSONObject()
         fun method(role: String, owner: Class<*>, name: String, vararg parameters: Class<*>) {
@@ -199,5 +320,7 @@ class LyricsResultSubmissionBridgeTest {
 
     private companion object {
         const val SONG_ID = 42L
+        const val WORD_TTML = "<tt xmlns:itunes=\"urn\" itunes:timing=\"Word\"><body>" +
+            "<p><span begin=\"0s\" end=\"1s\">hello</span></p></body></tt>"
     }
 }

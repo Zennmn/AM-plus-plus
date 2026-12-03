@@ -127,6 +127,29 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
     }
 
     @Test
+    fun `official lyrics bypass the automatic display wait but LLM waits for the lookup`() {
+        val target = projectFile(
+            "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
+        )
+        val selector = target.substringAfter("val selectDocument:").substringBefore("resultBridge =")
+            .replace(Regex("\\s+"), " ")
+        val waiting = selector.substringAfter("val waitingForSource =").substringBefore("val nativeSelected").trim()
+        assertEquals(
+            "explicit == null && manual == null && automatic == null && " +
+                "(native == null && automaticPending || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)",
+            waiting,
+        )
+        assertTrue(
+            selector.contains(
+                "val enhanced = if (selectionPending || (automaticPending && nativeSelected)) { " +
+                    "llmSession?.pauseForSourceChange(id, raw) } else if (sourceSelected && base != null) {",
+            ),
+        )
+        assertTrue(selector.substringAfter("} else if (sourceSelected && base != null) {")
+            .contains("llmSession?.replacementFor(id, raw"))
+    }
+
+    @Test
     fun `identity changes and lifecycle close flow through the bridge`() {
         val target = projectFile(
             "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
