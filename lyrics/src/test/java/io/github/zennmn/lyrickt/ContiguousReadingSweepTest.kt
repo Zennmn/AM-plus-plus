@@ -5,9 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.RectF
 import android.os.SystemClock
+import android.text.StaticLayout
 import android.util.TypedValue
 import android.view.View.MeasureSpec
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -15,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -162,6 +166,300 @@ class ContiguousReadingSweepTest {
         }
     }
 
+    @Test
+    fun overwideCjkSpanAndItsTrailingWordFlowTogetherAndBothSweep() {
+        val row = flowRow(longCjkLine(duetRightAligned = false))
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertEquals(2, body.size)
+        assertEquals(2, reading.size)
+        assertEquals("上", body.last().last().text)
+        assertEquals("shang", reading.last().last().text)
+        assertEquals(LONG_CJK + "上", body.flatten().joinToString("") { it.text })
+        assertEquals("$LONG_READING shang", reading.flatten().joinToString(" ") { it.text })
+        assertTrue(row.contentDescription.contains("$LONG_READING shang"))
+        assertAbove(body, reading)
+        assertRowEdges(body + reading, row.contentInset, rightAligned = false)
+        assertSweepProgress(row, body.first().first().bounds, body.last().last().bounds)
+        assertSweepProgress(row, reading.first().first().bounds, reading.last().last().bounds)
+
+        row.measureAndLayout(1000)
+        assertNull(field(row, "mainReadingSweep"))
+    }
+
+    @Test
+    fun rightDuetAlignsBothFlowsToTheRightInset() {
+        val row = flowRow(longCjkLine(duetRightAligned = true))
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertEquals(2, body.size)
+        assertEquals(2, reading.size)
+        assertAbove(body, reading)
+        assertRowEdges(body + reading, row.width - row.contentInset, rightAligned = true)
+    }
+
+    @Test
+    fun rightDuetAlignsInternalSoftWrapsInBaseReadingAndRuby() {
+        val longBase = "M".repeat(13)
+        val longAnnotation = "M".repeat(26)
+        val cases = listOf(
+            LyricToken(1_000L, 2_000L, longBase) to longBase,
+            LyricToken(1_000L, 2_000L, longBase, pronunciation = "word") to longBase,
+            LyricToken(1_000L, 2_000L, "词", pronunciation = longAnnotation) to longAnnotation,
+            LyricToken(1_000L, 2_000L, "词", pronunciation = "ci", ruby = listOf(LyricRuby(longAnnotation))) to longAnnotation,
+        )
+        for ((token, wrappedText) in cases) {
+            val row = flowRow(LyricLine(1_000L, 2_000L, LyricVoice(tokens = listOf(token)),
+                duetRightAligned = true, narrow = true))
+            val block = row.blocks().single { field(it, "text") == wrappedText }
+            val layout = field(block, "layout") as StaticLayout
+            val lastLine = layout.lineCount - 1
+            assertTrue("expected a soft wrap for $token", lastLine > 0)
+            assertTrue("expected a visibly shorter final line for $token", layout.getLineWidth(lastLine) < layout.width - 5f)
+            val edge = (field(block, "x") as Float) + layout.getLineRight(lastLine) * (field(block, "scaleX") as Float)
+            assertEquals("final line edge for $token", row.width - row.contentInset, edge, 1f)
+        }
+    }
+
+    @Test
+    fun rtlVoiceAlsoAlignsItsLtrReadingToTheRight() {
+        val tokens = listOf(
+            LyricToken(1_000L, 4_000L, "مرحبا", pronunciation = LONG_READING),
+            LyricToken(4_000L, 4_500L, "بكم", pronunciation = "bikum"),
+        )
+        val row = flowRow(LyricLine(1_000L, 4_500L, LyricVoice(text = "مرحبا بكم", tokens = tokens)))
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertAbove(body, reading)
+        assertRowEdges(body + reading, row.width - row.contentInset, rightAligned = true)
+    }
+
+    @Test
+    fun overwideBaseAloneSeparatesReadingsWhereverItAppears() {
+        val shortWords = listOf("你" to "ni", "好" to "hao")
+        for (longIndex in 0..shortWords.size) {
+            val words = shortWords.toMutableList().apply { add(longIndex, LONG_CJK to "long") }
+            val tokens = words.mapIndexed { index, (text, reading) ->
+                LyricToken(1_000L + index * 1_000L, 2_000L + index * 1_000L, text, pronunciation = reading)
+            }
+            val row = flowRow(LyricLine(1_000L, 4_000L, LyricVoice(tokens = tokens)))
+            val body = row.lyricRows(pronunciation = false)
+            val reading = row.lyricRows(pronunciation = true)
+
+            assertTrue(body.size > 1)
+            assertAbove(body, reading)
+            assertEquals(words.joinToString("") { it.first }, body.flatten().joinToString("") { it.text })
+            assertEquals(words.map { it.second }, reading.single().map { it.text })
+        }
+    }
+
+    @Test
+    fun overwideReadingAloneKeepsSpacesBreaksAndProportionalWordTiming() {
+        val longWord = "m".repeat(40)
+        val tokens = listOf(
+            LyricToken(1_000L, 2_000L, "前", pronunciation = "before"),
+            LyricToken(2_000L, 6_100L, "中", pronunciation = "i $longWord\n\n"),
+            LyricToken(6_100L, 7_000L, "后", pronunciation = "after"),
+        )
+        val row = flowRow(LyricLine(1_000L, 7_000L, LyricVoice(tokens = tokens)))
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertEquals(1, body.size)
+        assertAbove(body, reading)
+        val (before, i) = reading.first()
+        assertEquals("before", before.text)
+        assertEquals("i", i.text)
+        assertTrue(i.bounds.left - before.bounds.right > 1f)
+        val after = reading.last().single()
+        assertEquals("after", after.text)
+        val lastLongWordRow = reading[reading.lastIndex - 1].single()
+        assertTrue(after.bounds.top - lastLongWordRow.bounds.bottom >= lastLongWordRow.bounds.height() - 1f)
+
+        val block = row.blocks().single { field(it, "text") == longWord }
+        val bands = field(block, "bands") as List<*>
+        val firstBand = checkNotNull(bands.first())
+        val sweep = field(firstBand, "sweep") as LyricSweepBand
+        val inkBounds = checkNotNull(field(firstBand, "inkBounds"))
+        val startEdge = field(inkBounds, "left") as Float
+        val track = field(row, "mainReadingSweep") as LyricSweepTrack
+        assertEquals(startEdge, sweep.center(track.sample(2_100L)), .01f)
+        assertTrue(sweep.center(track.sample(2_050L)) < startEdge)
+        assertTrue(sweep.center(track.sample(2_150L)) > startEdge)
+    }
+
+    @Test
+    fun spacedMergedSpanKeepsItsFullInlineReadingWhenSegmentCountsDiffer() {
+        val row = inlineRow(spacedMergedSpanLine(), readingSize = 16f)
+        val body = row.lyricRows(pronunciation = false).single()
+        val reading = row.lyricRows(pronunciation = true).single()
+
+        assertEquals(listOf("想问你", "在", MERGED_TEXT, "奈", "吧"), body.map { it.text })
+        assertEquals(listOf("xiang wen ni", "zai", MERGED_READING, "nai", "ba"), reading.map { it.text })
+        assertAbove(listOf(body), listOf(reading))
+        assertEquals(body[2].bounds.centerX(), reading[2].bounds.centerX(), 1f)
+        assertNull(field(row, "mainReadingSweep"))
+
+        val mergedBlock = row.blocks().single { field(it, "text") == MERGED_TEXT }
+        val layout = field(mergedBlock, "layout") as StaticLayout
+        val spaceWidth = layout.paint.measureText(" ")
+        assertEquals(spaceWidth, body[2].bounds.left - body[1].bounds.right, 1f)
+        assertEquals(2 * spaceWidth, body[3].bounds.left - body[2].bounds.right, 1f)
+    }
+
+    @Test
+    fun overwideSpacedMergedSpanFlowsWithOtherWordsAndBothTracksSweep() {
+        val row = inlineRow(spacedMergedSpanLine(), width = 244, readingSize = 16f)
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertNotNull(field(row, "mainReadingSweep"))
+        assertAbove(body, reading)
+        val originals = body.flatten()
+        val readings = reading.flatten()
+        assertEquals("想问你在哪如今只剩无奈吧", originals.joinToString("") { it.text })
+        assertEquals("xiang wen ni zai $MERGED_READING nai ba", readings.joinToString(" ") { it.text })
+        assertSweepProgress(row, originals.single { it.text == "哪" }.bounds, originals.single { it.text == "无" }.bounds)
+        assertSweepProgress(row, readings.single { it.text == "na" }.bounds, readings.single { it.text == "wu" }.bounds)
+    }
+
+    @Test
+    fun separatedKanaReadingsKeepUntimedTokensInTextOrder() {
+        val longReading = "あいうえおかきくけこ".repeat(3)
+        val rubyText = "まんなか"
+        val tokens = listOf(
+            LyricToken(1_000L, 4_000L, "始", pronunciation = longReading),
+            LyricToken(0L, 0L, "間", pronunciation = "ま", ruby = listOf(LyricRuby(rubyText))),
+            LyricToken(4_000L, 4_500L, "終", pronunciation = "お"),
+        )
+        val row = flowRow(LyricLine(1_000L, 4_500L, LyricVoice(tokens = tokens)))
+        val body = row.lyricRows(pronunciation = false)
+        val reading = row.lyricRows(pronunciation = true)
+
+        assertEquals(longReading + "まお", reading.flatten().joinToString("") { it.text })
+        assertEquals(2, reading.size)
+        assertTrue(reading.last().size > 2)
+        assertEquals(listOf("ま", "お"), reading.last().takeLast(2).map { it.text })
+        assertAbove(body, reading)
+
+        val ruby = body.flatten().single { it.text == rubyText }.bounds
+        val base = body.flatten().single { it.text == "間" }.bounds
+        assertTrue(ruby.width() > base.width())
+        assertTrue(ruby.bottom <= base.top)
+        assertEquals(base.centerX(), ruby.centerX(), 1f)
+    }
+
+    @Test
+    fun shortInlineSpansStillInterleaveMainAndReadingRowsInBothLayouts() {
+        val tokens = List(12) { index ->
+            LyricToken(1_000L + index * 400L, 1_400L + index * 400L, "天", pronunciation = "tian")
+        }
+        val line = LyricLine(1_000L, 5_800L, LyricVoice(tokens = tokens))
+        for (layout in InlinePronunciationLayout.entries) {
+            val row = inlineRow(line, layout, width = 400)
+            val body = row.lyricRows(pronunciation = false)
+            val reading = row.lyricRows(pronunciation = true)
+            assertEquals(2, body.size)
+            assertEquals(2, reading.size)
+            assertAbove(body.take(1), reading.take(1))
+            assertAbove(reading.take(1), body.takeLast(1))
+            assertAbove(body.takeLast(1), reading.takeLast(1))
+            assertNull(field(row, "mainReadingSweep"))
+        }
+    }
+
+    @Test
+    fun overwideBackingReadingsSweepAndFitTheExpandedHeightOnEitherSide() {
+        val line = longCjkLine(duetRightAligned = false).let { long ->
+            long.copy(main = LyricVoice(tokens = listOf(LyricToken(1_000L, 4_500L, "主", pronunciation = "lead"))),
+                background = long.main)
+        }
+        for (above in listOf(false, true)) {
+            val row = flowRow(line, backgroundAbove = above)
+            val expanded = row.measuredHeight
+            val body = row.lyricRows(pronunciation = false, backing = true)
+            val reading = row.lyricRows(pronunciation = true, backing = true)
+            assertAbove(body, reading)
+            assertNull(field(row, "mainReadingSweep"))
+            assertNotNull(field(row, "backingReadingSweep"))
+            assertEquals(expanded, field(row, "expandedContentHeight"))
+            assertEquals(above, (field(row, "backgroundAboveHeightPx") as Float) > 0f)
+            assertSweepProgress(row, reading.first().first().bounds, reading.last().last().bounds)
+
+            row.setLinePresentation(emphasized = false, snap = true, now = SystemClock.uptimeMillis())
+            row.measureAndLayout(400)
+            assertTrue(row.measuredHeight < expanded)
+            assertNull(field(row, "backingReadingSweep"))
+        }
+    }
+
+    private data class TextPiece(val text: String, val bounds: RectF, val baseline: Float)
+
+    private fun LyricInkView.lyricRows(pronunciation: Boolean, backing: Boolean = false): List<List<TextPiece>> =
+        blocks().filter { field(it, "pronunciation") == pronunciation && field(it, "backing") == backing }
+            .flatMap { block ->
+                val layout = field(block, "layout") as StaticLayout
+                val x = field(block, "x") as Float
+                val y = field(block, "y") as Float
+                val scale = field(block, "scaleX") as Float
+                (0 until layout.lineCount).map { line ->
+                    TextPiece(
+                        layout.text.substring(layout.getLineStart(line), layout.getLineVisibleEnd(line)),
+                        RectF(x + layout.getLineLeft(line) * scale, y + layout.getLineTop(line),
+                            x + layout.getLineRight(line) * scale, y + layout.getLineBottom(line)),
+                        y + layout.getLineBaseline(line),
+                    )
+                }
+            }.groupBy { it.baseline }.toSortedMap().values.map { row -> row.sortedBy { it.bounds.left } }
+
+    private fun assertAbove(upper: List<List<TextPiece>>, lower: List<List<TextPiece>>) {
+        assertTrue(upper.flatten().maxOf { it.bounds.bottom } <= lower.flatten().minOf { it.bounds.top })
+    }
+
+    private fun assertRowEdges(rows: List<List<TextPiece>>, edge: Float, rightAligned: Boolean) {
+        for (row in rows) {
+            val actual = if (rightAligned) row.maxOf { it.bounds.right } else row.minOf { it.bounds.left }
+            assertEquals(row.joinToString(" ") { it.text }, edge, actual, 1f)
+        }
+    }
+
+    private fun assertSweepProgress(row: LyricInkView, first: RectF, last: RectF) {
+        val before = row.frame(0L)
+        val midway = row.frame(2_500L)
+        val after = row.frame(4_500L)
+        val restingAlpha = before.peakAlpha(last, 0f, 1f)
+        val midwayAlpha = midway.peakAlpha(last, 0f, 1f)
+        assertTrue(midway.peakAlpha(first, 0f, 1f) > before.peakAlpha(first, 0f, 1f) + 25)
+        assertTrue(abs(restingAlpha - midwayAlpha) <= ALPHA_TOLERANCE)
+        assertTrue(after.peakAlpha(last, 0f, 1f) > midwayAlpha + 25)
+    }
+
+    private val LyricInkView.contentInset: Float
+        get() = resources.displayMetrics.density * LyricMotion.karaokeContentInsetDp
+
+    private fun longCjkLine(duetRightAligned: Boolean): LyricLine = LyricLine(
+        1_000L, 4_500L, LyricVoice(text = LONG_CJK + "上", tokens = listOf(
+            LyricToken(1_000L, 4_000L, LONG_CJK, pronunciation = LONG_READING),
+            LyricToken(4_000L, 4_500L, "上", pronunciation = "shang"),
+        )), duetRightAligned = duetRightAligned, narrow = duetRightAligned,
+    )
+
+    private fun spacedMergedSpanLine(): LyricLine = LyricLine(
+        1_000L, 4_500L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 1_650L, "想问你", pronunciation = "xiang wen ni"),
+            LyricToken(1_650L, 2_000L, "在", pronunciation = "zai"),
+            LyricToken(2_000L, 3_500L, " $MERGED_TEXT ", spaceAfter = true, pronunciation = MERGED_READING),
+            LyricToken(3_500L, 4_000L, "奈", pronunciation = "nai"),
+            LyricToken(4_000L, 4_500L, "吧", pronunciation = "ba"),
+        )),
+    )
+
+    private fun flowRow(line: LyricLine, backgroundAbove: Boolean = false) =
+        inlineRow(line, width = 400, readingSize = 18f, backgroundAbove = backgroundAbove)
+
     private fun LyricInkView.sweepTrack(): LyricSweepTrack = field(this, "mainSweep") as LyricSweepTrack
 
     private fun LyricInkView.blocks(): List<Any> = (field(this, "blocks") as List<*>).filterNotNull()
@@ -178,21 +476,28 @@ class ContiguousReadingSweepTest {
     private fun inlineRow(
         line: LyricLine,
         layout: InlinePronunciationLayout = InlinePronunciationLayout.CENTERED,
+        width: Int = 720,
+        readingSize: Float = READING_SIZE_SP,
+        backgroundAbove: Boolean = false,
     ) = LyricInkView(RuntimeEnvironment.getApplication()).apply {
         setTypography(LyricTypography(
             mainTextSizeSp = 34f,
-            pronunciationTextSizeSp = READING_SIZE_SP,
+            pronunciationTextSizeSp = readingSize,
             inlinePronunciationLayout = layout,
         ))
         bind(line, timing = "Word", credits = "", attribution = "", interlude = false,
-            translation = false, pronunciation = true, fontWeight = 0)
+            translation = false, pronunciation = true, fontWeight = 0, backgroundAbove = backgroundAbove)
+        reduceMotion = true
+        setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
+        measureAndLayout(width)
+    }
+
+    private fun LyricInkView.measureAndLayout(width: Int) {
         measure(
-            MeasureSpec.makeMeasureSpec(720, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
         )
         layout(0, 0, measuredWidth, measuredHeight)
-        reduceMotion = true
-        setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
     }
 
     private fun assertNonIncreasingAcross(bitmap: Bitmap, bounds: RectF) {
@@ -253,6 +558,10 @@ class ContiguousReadingSweepTest {
         owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
 
     private companion object {
+        const val LONG_CJK = "从小他就住在士林区外双溪的山腰"
+        const val LONG_READING = "cong xiao ta jiu zhu zai shi lin qu wai shuang xi de shan yao"
+        const val MERGED_TEXT = "哪 如今只剩无"
+        const val MERGED_READING = "na ru jin zhi sheng wu"
         const val READING_SIZE_SP = 26f
         const val ALPHA_TOLERANCE = 10
     }
