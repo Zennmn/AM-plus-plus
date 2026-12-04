@@ -8,6 +8,8 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.host.OwnedHostProperty
 import java.util.IdentityHashMap
 
+private val EmptyNextPadding = listOf(0, 0, 0, 0)
+
 /** Exact current-build phone contracts, cached per Fragment root. */
 internal class FragmentPhoneChromeBinding(
     private val owner: Any,
@@ -84,21 +86,8 @@ internal class FragmentPhoneChromeBinding(
         return true
     }
 
-    override fun contentBackdropNode(source: View): Any? {
-        if (closed || android.os.Build.VERSION.SDK_INT < 29) return null
-        val field = contract.contentBackdropNode ?: return null
-        val target = source.parent as? ViewGroup ?: return null
-        // The host records this sole child during its normal draw, before RenderThread
-        // consumes either reference. Reuse the live node without owning or discarding it.
-        if (!source.isShown || target.javaClass != field.declaringClass || target.childCount != 1 || target.getChildAt(0) !== source ||
-            source.left != 0 || source.top != 0 || !source.matrix.isIdentity || source.alpha != 1f || source.z != 0f ||
-            target.width != source.width || target.height != source.height || target.alpha != 1f ||
-            target.scrollX != 0 || target.scrollY != 0 || target.paddingLeft != 0 || target.paddingTop != 0 ||
-            target.paddingRight != 0 || target.paddingBottom != 0) return null
-        val node = field.get(target) as? android.graphics.RenderNode ?: return null
-        if (!node.hasDisplayList() || node.width != source.width || node.height != source.height) return null
-        return node
-    }
+    override fun contentBackdropNode(source: View): Any? =
+        if (closed) null else contract.liveContentBackdropNode(source)
 
     override fun invalidateViews() { views.clear() }
     override fun playerBehavior(preferPlayerRuntime: Boolean): Any? = contract.playerOf.invoke(owner)?.let(contract.playerBehavior::get)
@@ -233,7 +222,7 @@ internal class FragmentPhoneChromeBinding(
                 }
             }
             elevation?.set(0f)
-            nextPadding?.set(listOf(0, 0, 0, 0))
+            nextPadding?.set(EmptyNextPadding)
             direction?.set(View.LAYOUT_DIRECTION_LTR)
             // The collapse drop is added to the baseline the module already writes, so the mini's
             // resting offset and its centring on the collapsed row are one value from one owner.

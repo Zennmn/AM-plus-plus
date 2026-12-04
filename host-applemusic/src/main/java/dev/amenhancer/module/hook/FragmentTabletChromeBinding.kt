@@ -31,6 +31,7 @@ internal class FragmentTabletChromeBinding(
     private var nativeNavigationVisibility: Int? = null
     private var miniTransform: FragmentContentTransformOwner? = null
     private var transformView: View? = null
+    private var closed = false
     private var writing = false
     private var navigationReady = false
     private var miniReady = false
@@ -90,6 +91,9 @@ internal class FragmentTabletChromeBinding(
     }
 
     override fun view(region: TabletChromeRegion) = this.region(region)
+    override fun contentBackdropNode(source: View): Any? =
+        if (closed) null else contract.liveContentBackdropNode(source)
+
     fun alphaWrite(view: View, value: Float): Float? =
         if (writing) null else alphas[view]?.write(value)
     fun replacesBlur(view: View): Boolean =
@@ -190,5 +194,10 @@ internal class FragmentTabletChromeBinding(
         clips.values.forEach { it.first.close(); it.second.close() }; clips.clear()
         navigationVisibility?.close(); navigationAccessibility?.close()
         navigationVisibility = null; navigationAccessibility = null; nativeNavigationVisibility = null
+    }
+
+    fun close() {
+        closed = true
+        restore()
     }
 }

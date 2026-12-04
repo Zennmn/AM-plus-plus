@@ -39,54 +39,72 @@ internal class GlassTextContrast(
         private set
     private val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
     private var nextSampleAt = 0L
+    private var materialReplay: (DrawScope.() -> Unit)? = null
+    private var sampledRevision = -1L
+    private var attemptedRevision = -1L
     private var readback: Job? = null
     private var deferredDraw: Job? = null
     private var drawRequest by mutableIntStateOf(0)
 
-    val sampleMaterial: DrawScope.(DrawScope.() -> Unit) -> Unit = { paint ->
-        drawRequest // Subscribe the material draw to a deferred sample request.
+    val sampleMaterial: DrawScope.(Long, DrawScope.() -> Unit) -> Unit = sample@{ revision, paint ->
+        // The replay is stable for one draw node. Revisions can repeat across new nodes.
+        if (materialReplay !== paint) {
+            materialReplay = paint
+            sampledRevision = -1L
+            attemptedRevision = -1L
+        }
+        if (revision == sampledRevision || revision == attemptedRevision) return@sample
+
         val panel = size
-        if (panel.width >= SAMPLE_SIZE && panel.height >= SAMPLE_SIZE) {
-            val now = SystemClock.uptimeMillis()
-            if (readback?.isActive == true || now < nextSampleAt) {
-                requestDeferredDraw()
-            } else {
-                deferredDraw?.cancel()
-                nextSampleAt = now + SAMPLE_INTERVAL_MS
-                layer.record(this, layoutDirection, IntSize(SAMPLE_SIZE, SAMPLE_SIZE)) {
-                    val sampleSize = size
-                    // Replay the middle of the panel into the tiny target, clear of rounded edges.
-                    withTransform({
-                        scale(sampleSize.width / (panel.width * .7f), sampleSize.height / (panel.height * .5f), Offset.Zero)
-                        translate(-panel.width * .15f, -panel.height * .25f)
-                    }) {
-                        drawContext.size = panel
-                        try {
-                            paint()
-                        } finally {
-                            drawContext.size = sampleSize
-                        }
-                    }
+        if (panel.width < SAMPLE_SIZE || panel.height < SAMPLE_SIZE) return@sample
+        val now = SystemClock.uptimeMillis()
+        if (readback?.isActive == true || now < nextSampleAt) {
+            drawRequest // The deferred draw samples whichever revision is visible then.
+            requestDeferredDraw()
+            return@sample
+        }
+
+        deferredDraw?.cancel()
+        nextSampleAt = now + SAMPLE_INTERVAL_MS
+        layer.record(this, layoutDirection, IntSize(SAMPLE_SIZE, SAMPLE_SIZE)) {
+            val sampleSize = size
+            // Replay the middle of the panel into the tiny target, clear of rounded edges.
+            withTransform({
+                scale(sampleSize.width / (panel.width * .7f), sampleSize.height / (panel.height * .5f), Offset.Zero)
+                translate(-panel.width * .15f, -panel.height * .25f)
+            }) {
+                drawContext.size = panel
+                try {
+                    paint()
+                } finally {
+                    drawContext.size = sampleSize
                 }
-                readback = scope.launch {
-                    val luminance = try {
-                        layer.toImageBitmap().readPixels(pixels)
-                        averageLuminance()
-                    } catch (_: IllegalStateException) {
-                        ensureActive()
-                        null
-                    }
-                    ensureActive()
-                    foreground = luminance?.let {
-                        // Split near equal black/white contrast, with a gap to prevent flicker.
-                        val boundary = when (foreground) {
-                            Color.Black -> .16
-                            Color.White -> .20
-                            else -> .18
-                        }
-                        if (it >= boundary) Color.Black else Color.White
-                    }
+            }
+        }
+        // An invalid sample can retry on a new revision, without waking a static transparent panel.
+        attemptedRevision = revision
+        readback = scope.launch {
+            val luminance = try {
+                layer.toImageBitmap().readPixels(pixels)
+                averageLuminance()
+            } catch (_: IllegalStateException) {
+                ensureActive()
+                null
+            }
+            ensureActive()
+            if (materialReplay !== paint) return@launch
+            if (luminance != null) {
+                sampledRevision = revision
+                attemptedRevision = -1L
+            }
+            foreground = luminance?.let {
+                // Split near equal black/white contrast, with a gap to prevent flicker.
+                val boundary = when (foreground) {
+                    Color.Black -> .16
+                    Color.White -> .20
+                    else -> .18
                 }
+                if (it >= boundary) Color.Black else Color.White
             }
         }
     }

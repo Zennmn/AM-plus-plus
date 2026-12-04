@@ -132,7 +132,7 @@ fun LiquidBottomTabs(
     expandReboundScale: Float = 1f,
     /** Collapse-capable hosts reserve transition backing and suspend the withdrawn source. */
     optimizeCollapseRendering: Boolean = false,
-    onSampleMaterial: (DrawScope.(DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
     sampleCompactForeground: Boolean = false,
     /** Complete recording-only accent row, including any leading slot. */
     refractionContent: (@Composable RowScope.() -> Unit)? = null,

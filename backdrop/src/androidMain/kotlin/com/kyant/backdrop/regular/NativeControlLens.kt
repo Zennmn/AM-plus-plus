@@ -116,17 +116,17 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
     val corners = glassCornerRadii(shape, size, layoutDirection, this)
     if (!held) {
         val sigma = 2f * density * BlurScale
-        val radius = ceil(sigma * 3f).toInt()
-        val weights = cachedResource("Glasmio.Tab.Weights.$sigma") {
-            FloatArray(radius * 2 + 1) {
-                val x = it - radius
-                exp(-.5f * x * x / (sigma * sigma))
-            }.also { array ->
-                val sum = array.sum()
-                for (i in array.indices) array[i] /= sum
+        planes.updateBlurEffects(base, blur, sigma) { axis ->
+            val radius = ceil(sigma * 3f).toInt()
+            val weights = cachedResource("Glasmio.Tab.Weights.$sigma") {
+                FloatArray(radius * 2 + 1) {
+                    val x = it - radius
+                    exp(-.5f * x * x / (sigma * sigma))
+                }.also { array ->
+                    val sum = array.sum()
+                    for (i in array.indices) array[i] /= sum
+                }
             }
-        }
-        for (axis in 0..1) {
             val key = "Glasmio.Tab.Gaussian.$radius.$axis"
             val program = cachedResource("$key.source") { tabGaussianProgram(radius) }
             val shader = obtainRuntimeShader(key, program).asAndroidRuntimeShader()
@@ -135,7 +135,7 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
             shader.setSize("inputSize", if (axis == 0) base else blur)
             shader.setSize("blurSize", blur)
             shader.setFloatUniform("weights", weights)
-            planes.setBlurEffect(axis, shader.effect())
+            shader.effect()
         }
     }
     fun configureBody(shader: RuntimeShader, origin: Float) {
@@ -230,6 +230,9 @@ private class NativeControlPlanes(private val context: GraphicsContext) {
     private val horizontal by lazy(::layer)
     private val vertical by lazy(::layer)
     private val scene by lazy(::layer)
+    private var gaussianBase = IntSize.Zero
+    private var gaussianBlur = IntSize.Zero
+    private var gaussianSigma = 0f
     private var blurBase = IntSize.Zero
     private var sceneBase = IntSize.Zero
     private var sceneBlur = IntSize.Zero
@@ -237,8 +240,18 @@ private class NativeControlPlanes(private val context: GraphicsContext) {
 
     fun release() = layers.forEach(context::releaseGraphicsLayer)
 
-    fun setBlurEffect(axis: Int, effect: androidx.compose.ui.graphics.RenderEffect) {
-        (if (axis == 0) horizontal else vertical).renderEffect = effect
+    inline fun updateBlurEffects(
+        base: IntSize,
+        blur: IntSize,
+        sigma: Float,
+        effect: (Int) -> androidx.compose.ui.graphics.RenderEffect,
+    ) {
+        val blurChanged = gaussianBlur != blur || gaussianSigma != sigma
+        if (gaussianBase != base || blurChanged) horizontal.renderEffect = effect(0)
+        if (blurChanged) vertical.renderEffect = effect(1)
+        gaussianBase = base
+        gaussianBlur = blur
+        gaussianSigma = sigma
     }
 
     fun setSceneEffect(effect: androidx.compose.ui.graphics.RenderEffect) {

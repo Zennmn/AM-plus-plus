@@ -89,9 +89,8 @@ internal class FragmentSurfaceBinding(
     private fun resolveMini() {
         val next = find("miniContent")
         if (next !== mini) {
-            mini?.let { backgrounds.remove(it)?.close() }
+            setMiniGlassReady(false)
             mini = next
-            miniReady = false
         }
         playerIdentity = contract.playerOf.invoke(owner)
         // Android <include android:id="mini_player"> replaces the inflated touch-panel ID.
@@ -161,7 +160,8 @@ internal class FragmentSurfaceBinding(
     }
 
     override fun setNavigationGlassReady(ready: Boolean) {
-        if (!closed && ready && !navReady && isolatesNavigationTouch) {
+        if (closed || navReady == ready) return
+        if (ready && isolatesNavigationTouch) {
             // Cancel any native press before the dispatch gate closes. Otherwise a release of
             // glass ownership could deliver an UP to a tab whose DOWN preceded the takeover.
             val now = SystemClock.uptimeMillis()
@@ -172,6 +172,7 @@ internal class FragmentSurfaceBinding(
         applyOwnership()
     }
     override fun setMiniGlassReady(ready: Boolean) {
+        if (closed || miniReady == ready) return
         miniReady = ready
         applyOwnership()
         if (!ready) {
@@ -244,7 +245,7 @@ internal class FragmentSurfaceBinding(
         if (tree.isAlive) { tree.removeOnPreDrawListener(this); tree.removeOnGlobalLayoutListener(layout) }
         observers.clear()
         navigation.close()
-        tabletChrome?.restore()
+        tabletChrome?.close()
         phoneChrome?.close()
         writing = true
         try {

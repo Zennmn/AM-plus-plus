@@ -28,7 +28,7 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     private val context = scope.graphicsContext
     private val levels = mutableListOf<GraphicsLayer>()
     private val packed = context.createGraphicsLayer().apply { clip = true }
-    private lateinit var atlas: NativeGlassMipAtlas
+    private var atlas: NativeGlassMipAtlas? = null
     private var recorded: NativeGlassMipAtlas? = null
 
     fun prepare(base: IntSize, maximumLod: Float): NativeGlassMipAtlas {
@@ -38,7 +38,8 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
             val previous = sizes.last()
             sizes += IntSize((previous.width / 2).coerceAtLeast(1), (previous.height / 2).coerceAtLeast(1))
         }
-        if (::atlas.isInitialized && atlas.base == base && atlas.rectCount == sizes.size) return atlas
+        val previous = atlas
+        if (previous != null && previous.base == base && previous.rectCount == sizes.size) return previous
 
         val row = base.width <= base.height
         var offset = 0
@@ -59,6 +60,9 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
         for (index in 1 until sizes.size) {
             val input = sizes[index - 1]
             val output = sizes[index]
+            // The previous atlas already stores both dimensions for every surviving level.
+            if (previous != null && index < previous.rectCount &&
+                previous.rects[index - 1].size == input && previous.rects[index].size == output) continue
             val shader = scope.obtainRuntimeShader("Glasmio.Regular.Compute13Tap.$index", Compute13Tap).asAndroidRuntimeShader()
             shader.setFloatUniform("inputSize", input.width.toFloat(), input.height.toFloat())
             shader.setFloatUniform("outputSize", output.width.toFloat(), output.height.toFloat())
@@ -68,10 +72,12 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     }
 
     fun record(source: DrawScope.() -> Unit): GraphicsLayer {
+        val atlas = checkNotNull(atlas)
         fun GraphicsLayer.record(size: IntSize, draw: DrawScope.() -> Unit) =
             record(scope.sourceDensity, scope.layoutDirection, size, draw)
 
         levels[0].record(atlas.base, source)
+        // Effect reuse is independent of recording the connections and packing for a new atlas.
         if (recorded !== atlas) {
             for (index in 1 until atlas.rectCount) {
                 val input = atlas.rects[index - 1]
@@ -96,6 +102,8 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
         context.releaseGraphicsLayer(packed)
         levels.forEach(context::releaseGraphicsLayer)
         levels.clear()
+        atlas = null
+        recorded = null
     }
 }
 

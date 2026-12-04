@@ -6,7 +6,9 @@ import android.content.ContextWrapper
 import android.content.res.Resources
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.graphics.drawable.Drawable
 import android.os.Build
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.Menu
 import android.view.MotionEvent
@@ -97,7 +99,9 @@ internal open class PhoneGlassSession(
     private var accent by mutableStateOf(Color.Red)
     private var foreground by mutableStateOf(Color.Black)
     private var hostConfiguration by mutableStateOf(Configuration(activity.resources.configuration))
-    private var menuKey: List<Any?> = emptyList()
+    private var menuSize = -1
+    private var menuIcons = emptyList<Drawable?>()
+    private var menuTheme: Resources.Theme? = null
     private val input = NativeButtonInput()
     private var slide = 0f
     private var returningToMini = false
@@ -439,8 +443,11 @@ internal open class PhoneGlassSession(
     }
 
     private fun refreshMenu() {
-        if (hostConfiguration != activity.resources.configuration) {
-            hostConfiguration = Configuration(activity.resources.configuration)
+        val resources = activity.resources
+        val configuration = resources.configuration
+        if (hostConfiguration != configuration) {
+            hostConfiguration = Configuration(configuration)
+            menuSize = -1
             // A new configuration re-measures every slot, so the collapsed geometry would be
             // computed against a stale width. Return to the expanded bar and start over.
             barCollapse.expand()
@@ -449,19 +456,28 @@ internal open class PhoneGlassSession(
         val snapshot = hostBinding.navigation(nav)
         val menu = snapshot.menu
         val selected = snapshot.selectedId
-        val night = activity.resources.configuration.uiMode and 0x30 == 0x20
+        val night = configuration.uiMode and 0x30 == 0x20
         val fg = if (night) AndroidColor.WHITE else AndroidColor.BLACK
         val accentId = resourceId(ChromeResource.COLOR_PRIMARY)
         val hostAccent = if (accentId != 0) activity.getColor(accentId) else 0xfffa233b.toInt()
-        val items = (0 until menu.size()).map(menu::getItem).filter { it.isVisible }
-        val key = items.flatMap { listOf(it.itemId, it.title?.toString(), it.isEnabled, it.icon) } + listOf(night, hostAccent)
-        if (key != menuKey) {
-            menuKey = key
-            tabs = items.map {
-                val icon = it.icon?.constantState?.newDrawable(activity.resources)?.mutate()?.apply { setTint(fg) }
-                    ?: it.icon
-                GlassTab(it.itemId, it.title?.toString().orEmpty(), icon, it.isEnabled, isSearch = isSearchItem(it.itemId))
+        val theme = activity.theme
+        val size = menu.size()
+        if (menuTheme !== theme || foreground != Color(fg) || accent != Color(hostAccent) || !menuMatches(menu, size)) {
+            val nextTabs = ArrayList<GlassTab>(size)
+            val nextIcons = ArrayList<Drawable?>(size)
+            for (index in 0 until size) {
+                val item = menu.getItem(index)
+                if (!item.isVisible) continue
+                val nativeIcon = item.icon
+                val icon = nativeIcon?.constantState?.newDrawable(resources)?.mutate()?.apply { setTint(fg) } ?: nativeIcon
+                nextIcons.add(nativeIcon)
+                nextTabs.add(GlassTab(item.itemId, item.title?.toString().orEmpty(), icon, item.isEnabled,
+                    isSearch = isSearchItem(item.itemId)))
             }
+            menuSize = size
+            menuIcons = nextIcons
+            menuTheme = theme
+            tabs = nextTabs
             foreground = Color(fg)
             accent = Color(hostAccent)
         }
@@ -469,6 +485,21 @@ internal open class PhoneGlassSession(
             barCollapse.expand()
             selectedId = selected
         }
+    }
+
+    private fun menuMatches(menu: Menu, size: Int): Boolean {
+        if (size != menuSize) return false
+        val currentTabs = tabs
+        var visibleIndex = 0
+        for (index in 0 until size) {
+            val item = menu.getItem(index)
+            if (!item.isVisible) continue
+            val tab = currentTabs.getOrNull(visibleIndex) ?: return false
+            if (item.itemId != tab.id || !TextUtils.equals(item.title ?: "", tab.title) ||
+                item.isEnabled != tab.enabled || item.icon != menuIcons[visibleIndex]) return false
+            visibleIndex++
+        }
+        return visibleIndex == currentTabs.size
     }
 
     /**
@@ -866,9 +897,8 @@ internal open class PhoneGlassSession(
             val desired = if (progress == 0f) null else original.outlineProvider
             if (v.outlineProvider !== desired) v.outlineProvider = desired
         }
-        listOf(ChromeResource.PLAYER_TOP_SHADOW, ChromeResource.BACKGROUND_LAYERS).mapNotNull(::find).forEach { v ->
-            applyLayerAlpha(v, materialProgress)
-        }
+        find(ChromeResource.PLAYER_TOP_SHADOW)?.let { applyLayerAlpha(it, materialProgress) }
+        find(ChromeResource.BACKGROUND_LAYERS)?.let { applyLayerAlpha(it, materialProgress) }
         find(ChromeResource.PLAYER_FRAGMENTS_HOST)?.let { v ->
             applyLayerAlpha(v, playerFragmentsAlphaFactor(progress, materialProgress))
         }

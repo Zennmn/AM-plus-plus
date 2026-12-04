@@ -49,7 +49,7 @@ fun Modifier.regularGlass(
     exportedBackdrop: LayerBackdrop? = null,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
     clipContent: Boolean = true,
-    onSampleMaterial: (DrawScope.(DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
     pressGlow: ((Size) -> GlassPressGlow?)? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported()

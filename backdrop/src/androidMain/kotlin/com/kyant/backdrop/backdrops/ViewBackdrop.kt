@@ -46,13 +46,16 @@ class ViewBackdrop(
         fun withHostRenderNode(
             source: View,
             onFailure: (Throwable) -> Unit,
+            fallbackSource: (() -> View)? = null,
             renderNodeProvider: () -> RenderNode?,
         ): ViewBackdrop = ViewBackdrop(source, onFailure).apply {
             this.renderNodeProvider = renderNodeProvider
+            this.fallbackSource = fallbackSource
         }
     }
 
     private var renderNodeProvider: (() -> RenderNode?)? = null
+    private var fallbackSource: (() -> View)? = null
     private val node = RenderNode("AM++ content backdrop")
     private val sourceToWindow = Matrix()
     private val targetToWindow = Matrix()
@@ -74,6 +77,7 @@ class ViewBackdrop(
     private val recordedStrip = Rect()
     private val recordedBackgroundBounds = Rect()
     private var recordedHost: RenderNode? = null
+    private var recordedSource: View? = null
     private var recordedRoot: View? = null
     private var recordedBackground: Drawable? = null
     private var recordedBackgroundColor = 0
@@ -110,9 +114,11 @@ class ViewBackdrop(
 
     /** Source-local pixels. The strip must cover all consumers and their effect padding. */
     fun setCaptureStrip(strip: Rect?) {
-        if (strip == requestedStrip || (strip == null && requestedStrip.isEmpty)) return
-        if (strip == null) requestedStrip.setEmpty() else requestedStrip.set(strip)
-        source.postInvalidateOnAnimation()
+        val cropped = strip?.takeUnless { it.contains(0, 0, source.width, source.height) }
+        if (cropped == requestedStrip || (cropped == null && requestedStrip.isEmpty)) return
+        if (cropped == null) requestedStrip.setEmpty() else requestedStrip.set(cropped)
+        // Keep the request for a later View fallback. Live host playback ignores the strip.
+        if (recordedHost == null) source.postInvalidateOnAnimation()
     }
 
     private fun captureStrip(): Rect? {
@@ -124,18 +130,20 @@ class ViewBackdrop(
     }
 
     override fun onPreDraw(): Boolean {
-        if (closed || !captureEnabled || recording || !source.isAttachedToWindow || source.width == 0 || source.height == 0) return true
+        if (closed || !captureEnabled || recording) return true
         try {
-            check(source.isHardwareAccelerated) { "Hardware accelerated window required" }
-            val root = source.rootView
-            updateSourceMatrix(root)
+            val host = renderNodeProvider?.invoke()
+            val captureSource = if (host == null) fallbackSource?.invoke() ?: source else source
+            if (!captureSource.isAttachedToWindow || captureSource.width == 0 || captureSource.height == 0) return true
+            check(captureSource.isHardwareAccelerated) { "Hardware accelerated window required" }
+            val root = captureSource.rootView
+            updateSourceMatrix(captureSource, root)
             sourceToWindow.getValues(matrixValues)
             val moved = hasSignificantMatrixChange()
-            val host = renderNodeProvider?.invoke()
-            val sizeChanged = node.width != source.width || node.height != source.height
+            val sizeChanged = node.width != captureSource.width || node.height != captureSource.height
             val background = root.background
             val solidColor = (background as? ColorDrawable)?.color ?: 0
-            val baseColor = windowBackgroundColor()
+            val baseColor = windowBackgroundColor(captureSource)
             val hasBackgroundTransform = background != null && sourceToWindow.invert(windowToSource)
             if (hasBackgroundTransform) {
                 rootToSource.setConcat(windowToSource, rootToWindow)
@@ -150,14 +158,15 @@ class ViewBackdrop(
                     (root.isDirty && (background !is ColorDrawable || background.isStateful ||
                         background.colorFilter != null || root.backgroundTintList != null))))
 
-            val strip = if (host == null) captureStrip() else null
+            val strip = if (host == null && captureSource === source) captureStrip() else null
             val stripChanged = if (strip == null) !recordedStrip.isEmpty else strip != recordedStrip
-            val contentDirty = source.isDirty || (host != null && (source.parent as? View)?.isDirty == true)
-            val rebuild = !ready || sizeChanged || host !== recordedHost || backgroundChanged || stripChanged ||
+            val contentDirty = captureSource.isDirty || (host != null && (source.parent as? View)?.isDirty == true)
+            val rebuild = !ready || sizeChanged || host !== recordedHost || captureSource !== recordedSource ||
+                backgroundChanged || stripChanged ||
                 (host == null && (contentDirty || moved))
             if (rebuild) {
                 recording = true
-                if (sizeChanged) node.setPosition(0, 0, source.width, source.height)
+                if (sizeChanged) node.setPosition(0, 0, captureSource.width, captureSource.height)
                 traceBackdrop("AM++/source/record") {
                     val canvas = node.beginRecording()
                     try {
@@ -170,10 +179,11 @@ class ViewBackdrop(
                             } finally { canvas.restoreToCount(save) }
                         }
                         if (host != null) canvas.drawRenderNode(host)
-                        else if (sourceRenderer?.invoke(canvas) != true) drawSource(canvas, strip)
+                        else if (sourceRenderer?.invoke(canvas) != true) drawSource(captureSource, canvas, strip)
                     } finally { node.endRecording(); recording = false }
                 }
                 recordedHost = host
+                recordedSource = captureSource
                 recordedRoot = root
                 recordedBackground = background
                 if (background != null) recordedBackgroundBounds.set(background.bounds)
@@ -199,7 +209,7 @@ class ViewBackdrop(
         return true
     }
 
-    private fun drawSource(canvas: Canvas, strip: Rect?) {
+    private fun drawSource(source: View, canvas: Canvas, strip: Rect?) {
         if (strip == null) {
             source.draw(canvas)
         } else {
@@ -223,7 +233,7 @@ class ViewBackdrop(
     }
 
     /** Include the window beneath transparent source content before recording the View. */
-    private fun windowBackgroundColor(): Int {
+    private fun windowBackgroundColor(source: View): Int {
         val resolved = source.context.theme.resolveAttribute(android.R.attr.colorBackground, themeValue, true)
         val color = if (resolved && themeValue.type in TypedValue.TYPE_FIRST_COLOR_INT..TypedValue.TYPE_LAST_COLOR_INT) {
             themeValue.data
@@ -233,7 +243,7 @@ class ViewBackdrop(
         return color or 0xff000000.toInt()
     }
 
-    private fun updateSourceMatrix(root: View) {
+    private fun updateSourceMatrix(source: View, root: View) {
         sourceToWindow.reset()
         source.transformMatrixToGlobal(sourceToWindow)
         rootToWindow.reset()
@@ -283,6 +293,7 @@ class ViewBackdrop(
         observer = null
         node.discardDisplayList()
         recordedHost = null
+        recordedSource = null
         recordedRoot = null
         recordedBackground = null
         ready = false
