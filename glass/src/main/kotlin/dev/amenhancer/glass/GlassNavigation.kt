@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.DisposableEffect
@@ -116,6 +117,7 @@ fun GlassNavigation(
     expandReboundScale: Float = 1f,
     /** Adaptive black/white foreground; false keeps the host's static foreground colors. */
     adaptiveForeground: Boolean = true,
+    collapseHint: () -> Float = { 0f },
 ) {
     // The reference drag animation normalizes by tabsCount - 1. Keep a one-tab host native.
     if (tabs.size < 2) return
@@ -156,8 +158,14 @@ fun GlassNavigation(
         val selection = remember { { confirmedIndex.value } }
         // The bar occupies only the top `panelHeight` of the host island, so the detached control
         // needs this row box to share the capsule's bottom edge instead of the island's.
+        val hintLayer = if (collapseProgress != null) Modifier.graphicsLayer {
+            val scale = 1f - 0.05f * collapseHint()
+            scaleX = scale
+            scaleY = scale
+            transformOrigin = TransformOrigin(0.5f, 1f)
+        } else Modifier
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart)) {
+            Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart).then(hintLayer)) {
                 val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean) -> Unit = { refraction ->
                     inCapsule.forEach { tab ->
                         LiquidBottomTab(

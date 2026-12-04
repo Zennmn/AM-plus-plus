@@ -410,7 +410,7 @@ class ModuleSettingsSchemaTest {
     fun `liquid glass extras default to the shipped geometry and round trip`() {
         val defaults = ModuleSettingsSchema.decode(emptyMap<String, Any?>())
         assertEquals(16, defaults.phoneLiquidGlassBottomGapDp)
-        assertEquals(4, defaults.phoneLiquidGlassPanelBlurDp)
+        assertEquals(5, defaults.phoneLiquidGlassPanelBlurDp)
 
         val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
             ModuleSettings(phoneLiquidGlassBottomGapDp = 32, phoneLiquidGlassPanelBlurDp = 12),

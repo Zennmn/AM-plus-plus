@@ -4,7 +4,7 @@ package dev.amenhancer.module.model
 object EnhancementDefaults {
     const val STARTUP_PAGE_PREWARM_ENABLED = true
     const val GLASS_BOTTOM_DP = 16
-    const val GLASS_PANEL_BLUR_DP = 4f
+    const val GLASS_PANEL_BLUR_DP = 5f
     /**
      * 35% of the collapse spring's own overshoot, and the **recommended** value.
      *

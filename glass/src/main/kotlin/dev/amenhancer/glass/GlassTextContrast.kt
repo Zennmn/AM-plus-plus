@@ -114,7 +114,7 @@ internal class GlassTextContrast(
 
     private companion object {
         const val SAMPLE_SIZE = 8
-        const val SAMPLE_INTERVAL_MS = 250L
+        const val SAMPLE_INTERVAL_MS = 110L
         val linear = DoubleArray(256) { channel ->
             val srgb = channel / 255.0
             if (srgb <= .04045) srgb / 12.92 else ((srgb + .055) / 1.055).pow(2.4)

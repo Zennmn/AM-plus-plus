@@ -658,16 +658,16 @@ Fragment 手机/平板共用 `FragmentMiniStartup`，在 `FragmentSurfaceBinding
 
 新形态先确认 mini 与控件高度前提。当前收缩手机无前导抽屉按钮；若新宿主有 leading 或不同高度，绘制、共享几何和触摸命中须使用同一实际输入，不能只改绘制扣减。菜单末项确认为搜索且剩余标签足够时才分离，否则保持单胶囊。mini 不可见不阻止收缩，中央可留空；图标/强调色取实际分离项身份，不能仅凭 isSearch 回退。
 
-#### 通用维护：方向、触摸与单一动画
+#### 通用维护：方向、触摸与动画协调
 
-`GlassBarCollapseController` 唯一持有目标、启用/外观状态、Animatable、协程及滚动监听，`PhoneGlassSession` 只接入几何；导航、mini 和 peek 逐帧读同一进度，内容留白取同一几何并可在下述边界合并布局。输入由 `GlassBarCollapseInput` 独占，`GlassBarTouchRegions` 只做屏幕命中，`GlassBarCollapseLayout.controls` 提供共享几何。
+`GlassBarCollapseController` 统一持有目标、外观状态、动画及滚动监听。导航用主进度，mini 宽度用横向进度，mini 下沉、peek 与内容占高共用纵向进度。折叠先缩窄、展开先上浮，另一轴延迟 50ms；反向打断且剩余纵向行程不超过 15dp 时，两轴保留速度并立即以临界阻尼收敛。计算剩余行程要计入 peek 引起的整张 sheet 位移。输入由 `GlassBarCollapseInput` 独占，`GlassBarTouchRegions` 负责屏幕命中，`GlassBarCollapseLayout.controls` 提供导航共享几何。
 
 | 输入阶段 | 规则 |
 |---|---|
 | ACTION_DOWN | 固定页面/导航/搜索/mini 起点归属、当前目标与位移基线；展开态整条拖拽带，收缩态按实际控件、RTL 与最小触摸尺寸命中，中央空白不冒充导航 |
-| MOVE | 触摸期间只由手势定方向，原生回调更新基线；反向达到阈值即可改目标；底栏/mini 起点整次排除，即使移出控件 |
+| MOVE | 锁定纵轴后，从 slop 外开始计算 64dp 提交距离。展开静止时，允许向列表末尾滚动的上拖按该距离最多预缩 5%；反向清除提示并重新计距。底栏/mini 起点整次排除，即使移出控件 |
 | 边界判定 | 当前目标 canScrollVertically(-1/+1) 决定能否向内容起点/末尾滚；边缘外推、静态短内容或未知区域不改状态，拒绝意图不成为惯性方向 |
-| UP / CANCEL | MOVE 已确认则 UP 只结束；未决短滑可按净方向补判，不被末端回带/短速度窗反转；CANCEL 不作速度判定，多指/后台/关闭清状态 |
+| UP / CANCEL | 抬手、取消、多指和目标丢失清预缩目标。MOVE 已确认则 UP 只结束；未决短滑可按净方向和最小甩动速度补判。CANCEL 不作速度判定 |
 | 原生惯性 | 只跟踪起点命中的容器，延续最后确认方向；弹簧期间不因 peek、padding、列表估算或回弹位移反判，也不累加多列表 |
 | 导航/配置/会话变化 | `expand()` 清手势与惯性并同步展开，宿主主动选中也处理；重建不沿旧状态，mini start/end 边距随 RTL 交换 |
 
@@ -679,7 +679,9 @@ Fragment 手机/平板共用 `FragmentMiniStartup`，在 `FragmentSurfaceBinding
 
 只观察内容根事件，不消费、改写或重新分发。呈现接管后隐藏的原生导航仍可能收触摸：先向该身份发送 ACTION_CANCEL，再按当前 view 呈现状态隔离其子树；撤销/销毁恢复分派。隔离不覆盖内容根、mini、整条玻璃行，也不改菜单启用或程序化选择；未支持收缩的宿主不进入此路径。
 
-同目标信号不重启弹簧，变更目标立即重定向同一 Animatable 并保留当前值/速度，旧动画未进首帧也要撤销。`animateTo` 每帧只 postInvalidateOnAnimation，结束/取消补末帧，不常驻 snapshotFlow 或轮询。层级接入、前台恢复和设置刷新时更新 ViewTreeObserver，换实例先解绑旧监听，销毁后不重绑。
+同目标信号保持当前弹簧，变更目标撤销旧任务和待启动通道并保存当前值/速度。预缩弹簧独立于折叠运行状态，只变换导航、独立搜索、mini 材质和原生 mini 的绘制；以各自底部中心为枢轴，在退出提示、切换 mini、展开播放器及销毁时恢复原生 scale 与 pivot。`animateTo` 逐帧调用 postInvalidateOnAnimation，折叠结束补末帧。层级接入、前台恢复和设置刷新时更新 ViewTreeObserver，换实例先解绑旧监听，销毁后不重绑。
+
+播放器打开首帧清滚动输入并冻结可见 mini 的起点边距和 sheet 相对偏移。mini 材质完全淡出后，在隐藏期间结算三个折叠通道。返回时接入最新边距，并在已采样的 sheet 相对偏移上补下沉差值；归零前沿原生 sheet 坐标核对 peek 和 mini 平移，归零重新采样。适配新宿主时确认 mini 根与材质容器是否共享 sheet 位移，以及坐标采样是否排除了提示缩放。
 
 #### 通用维护：收缩渲染
 

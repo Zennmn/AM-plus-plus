@@ -17,6 +17,8 @@ import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
@@ -24,7 +26,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -96,12 +101,18 @@ internal open class PhoneGlassSession(
     private val input = NativeButtonInput()
     private var slide = 0f
     private var returningToMini = false
+    private var miniReturnStartSlide = 0f
     private var foregroundActive = true
     private var miniForegroundEnabled by mutableStateOf(false)
     protected val isCollapsed: Boolean get() = slide <= 0.001f
     protected val glassMenuReady: Boolean get() = tabs.size > 1 && tabs.any { it.id == selectedId }
     private var glassExpansion by androidx.compose.runtime.mutableFloatStateOf(0f)
-    private var miniOffsetInSheet = 0
+    private var miniHintProgress by androidx.compose.runtime.mutableFloatStateOf(0f)
+    private var miniOffsetInSheet = 0f
+    private var sampledMiniDropPx = 0f
+    private var openingMiniOffsetInSheet = 0f
+    private var openingMiniMarginPx: IntArray? = null
+    private var restoreMiniHint: (() -> Unit)? = null
     private var navMarginPx = intArrayOf(0, 0)
     private var miniMarginPx = intArrayOf(0, 0)
     private var slottedMiniContent: View? = null
@@ -137,7 +148,7 @@ internal open class PhoneGlassSession(
         private set
     private var adaptiveForeground by mutableStateOf(glassSettings.glassAdaptiveForegroundEnabled)
     private val barCollapse = GlassBarCollapseController(activity, hostBinding,
-        inputActive = { activated && !closed && isCollapsed }, failure = ::scheduleFailure)
+        inputActive = { activated && !closed && slide == 0f }, failure = ::scheduleFailure)
     private val collapseSupported: Boolean get() = !geometry.sideBySide && hostBinding.supportsScrollCollapse
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
         scanNeeded = true; hierarchyDirty = true; hostBinding.invalidateViews()
@@ -325,7 +336,8 @@ internal open class PhoneGlassSession(
                 onExpandRequest = barCollapse::expand,
                 collapseReboundScale = barCollapse.appearance.collapseReboundScale,
                 expandReboundScale = barCollapse.appearance.expandReboundScale,
-                adaptiveForeground = adaptiveForeground) } }
+                adaptiveForeground = adaptiveForeground,
+                collapseHint = { if (glassExpansion == 0f) barCollapse.hintProgress else 0f }) } }
             val navSlot = capsuleMarginsPx(frame.width, mini = false)
             frame.addView(glass, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(GlassPolicy.NAV_HEIGHT_DP), Gravity.TOP).apply {
                 leftMargin = navSlot[0]; rightMargin = navSlot[1]
@@ -339,6 +351,7 @@ internal open class PhoneGlassSession(
         val root = (find(ChromeResource.MINI_PLAYER) ?: find(ChromeResource.MINI_PLAYER_TOUCH_PANEL)) as? FrameLayout
         val content = root?.findViewById<View>(resourceId(ChromeResource.MINI_PLAYER_CONTENT))
         if (root != null && (root !== miniRoot || content !== miniContent)) {
+            updateMiniHint(0f)
             miniGlass?.let { (it.parent as? ViewGroup)?.removeView(it) }
             miniForeground?.reset()
             miniRoot?.let { states.remove(it)?.restore(it) }
@@ -362,13 +375,20 @@ internal open class PhoneGlassSession(
                         { color -> if (miniForegroundEnabled && miniGlass === glass) miniForeground?.apply(color) }
                     } else null
                     val reserveBackdrop by remember { derivedStateOf { barCollapse.isRunning && glassExpansion == 0f } }
-                    NativeLiquidButton(bg, input, panelBlur = navBlurDp.dp,
-                        readExpansion = { glassExpansion },
-                        miniHeightDp = geometry.miniHeightDp,
-                        minLayerSize = if (reserveBackdrop) miniBackdropSize else IntSize.Zero,
-                        capsuleShape = GlassCollapseShapes.capsule(barCollapse.hasPresentation),
-                        onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
-                        miniContent?.let { v -> writeOwnedTransform(v, "scaleX", sx); writeOwnedTransform(v, "scaleY", sy); writeOwnedTransform(v, "translationX", x); writeOwnedTransform(v, "translationY", y) }
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        val scale = 1f - 0.05f * miniHintProgress
+                        scaleX = scale
+                        scaleY = scale
+                        transformOrigin = TransformOrigin(0.5f, 1f)
+                    }) {
+                        NativeLiquidButton(bg, input, panelBlur = navBlurDp.dp,
+                            readExpansion = { glassExpansion },
+                            miniHeightDp = geometry.miniHeightDp,
+                            minLayerSize = if (reserveBackdrop) miniBackdropSize else IntSize.Zero,
+                            capsuleShape = GlassCollapseShapes.capsule(barCollapse.hasPresentation),
+                            onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
+                            miniContent?.let { v -> writeOwnedTransform(v, "scaleX", sx); writeOwnedTransform(v, "scaleY", sy); writeOwnedTransform(v, "translationX", x); writeOwnedTransform(v, "translationY", y) }
+                        }
                     }
                 }
             }
@@ -461,8 +481,10 @@ internal open class PhoneGlassSession(
         runCatching { activity.resources.getResourceEntryName(itemId).contains("search", ignoreCase = true) }
             .getOrDefault(false)
 
-    /** Shared animation read by Compose, the native mini, content padding and peek. */
     protected fun collapseProgress(): Float = barCollapse.progress
+
+    /** The Mini's vertical channel also determines the amount of space reserved for the row. */
+    protected val collapseVerticalProgress: Float get() = barCollapse.verticalProgress
 
     private fun selectTab(id: Int): Int {
         if (tabs.none { it.id == id && it.enabled }) return selectedId
@@ -631,7 +653,7 @@ internal open class PhoneGlassSession(
                 if (params.leftMargin != slot[0] || params.rightMargin != slot[1]) {
                     params.leftMargin = slot[0]; params.rightMargin = slot[1]
                     val nativeRoot = miniRoot
-                    if (surface === miniContent && barCollapse.isRunning && isCollapsed &&
+                    if (surface === miniContent && barCollapse.isMiniHorizontalRunning && isCollapsed &&
                         nativeRoot != null && surface.parent === nativeRoot && nativeRoot.isLaidOut &&
                         nativeRoot.isShown && nativeRoot.width > 0 && nativeRoot.height > 0 &&
                         !nativeRoot.isLayoutRequested && !surface.isLayoutRequested) {
@@ -678,7 +700,7 @@ internal open class PhoneGlassSession(
 
     override fun peekHeight(): Int =
         GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry,
-            collapse = barCollapse.progress) + if (miniVisible) dimen(ChromeResource.SHADOW_HEIGHT) else 0
+            collapse = collapseVerticalProgress) + if (miniVisible) dimen(ChromeResource.SHADOW_HEIGHT) else 0
 
     override fun observeNativePeek(height: Int) = nativePeek.observe(height)
 
@@ -748,7 +770,7 @@ internal open class PhoneGlassSession(
         // Library / New / parts of Search are Compose scenes in 1586. They do
         // not expose RecyclerView children. Padding their View viewport removes
         // the very pixels the backdrop needs; their own content owns scrolling.
-        val occupied = if (navFrame?.isShown == true) GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry, collapse = barCollapse.progress) else 0
+        val occupied = if (navFrame?.isShown == true) GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry, collapse = collapseVerticalProgress) else 0
         val expanded = if (navFrame?.isShown == true) GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry) else 0
         if (expandedContentInset != expanded) {
             expandedContentInset = expanded
@@ -796,9 +818,9 @@ internal open class PhoneGlassSession(
             val t = ((progress - start) / (end - start)).coerceIn(0f, 1f)
             return t * t * (3f - 2f * t)
         }
-        val materialProgress = blend(0f, 0.35f)
+        val materialProgress = blend(0f, MiniMaterialEnd)
         glassExpansion = materialProgress
-        val miniAlpha = if (!miniVisible && progress == 0f) 0f else 1f - blend(0.35f, 0.6f)
+        val miniAlpha = if (!miniVisible && progress == 0f) 0f else 1f - blend(MiniMaterialEnd, MiniHiddenSlide)
         val hideTransparentMiniGlass = miniAlpha <= 0f
         updateMiniForeground(adaptiveForeground && foregroundActive && isCollapsed && miniVisible && backdrop?.ready == true)
         var revivedMiniGlass = false
@@ -807,22 +829,20 @@ internal open class PhoneGlassSession(
                 val sheet = glass.parent as? FrameLayout
                 if (sheet != null && sheet !== miniRoot) {
                     if (miniVisible && progress == 0f) {
-                        val miniPosition = IntArray(2).also { miniRoot?.getLocationInWindow(it) }
-                        val sheetPosition = IntArray(2).also(sheet::getLocationInWindow)
-                        miniOffsetInSheet = miniPosition[1] - sheetPosition[1]
+                        sampleMiniOffset(sheet)
                     }
                     // Keep the tablet's original capsule anchor, but stop the
                     // horizontal morph at 80% of the sheet width. This reduces
                     // the fading surface area without changing its timing.
                     val sideInset = if (geometry.sideBySide) sheet.width * 0.10f * materialProgress else 0f
-                    // The cached mini slot already carries the scroll collapse, so the
-                    // material follows the native content into the collapsed row. Both are
-                    // multiplied by the player's own morph so opening the player returns the
-                    // row to its expanded geometry smoothly.
-                    val left = (miniMarginPx[0] * (1f - materialProgress) + sideInset).roundToInt()
-                    val right = (miniMarginPx[1] * (1f - materialProgress) + sideInset).roundToInt()
-                    // The native position already includes miniDropPx; do not apply it twice.
-                    val top = (miniOffsetInSheet * (1f - materialProgress)).roundToInt()
+                    val openingMargins = openingMiniMarginPx ?: miniMarginPx
+                    val targetWeight = miniTargetWeight(progress)
+                    val offset = lerpMiniAnchor(openingMiniOffsetInSheet, targetMiniOffsetInSheet(), targetWeight)
+                    val left = (lerpMiniAnchor(openingMargins[0].toFloat(), miniMarginPx[0].toFloat(), targetWeight) *
+                        (1f - materialProgress) + sideInset).roundToInt()
+                    val right = (lerpMiniAnchor(openingMargins[1].toFloat(), miniMarginPx[1].toFloat(), targetWeight) *
+                        (1f - materialProgress) + sideInset).roundToInt()
+                    val top = (offset * (1f - materialProgress)).roundToInt()
                     val collapsedHeight = dp(geometry.miniHeightDp)
                     val height = (collapsedHeight + (sheet.height - collapsedHeight) * progress).roundToInt().coerceAtLeast(collapsedHeight)
                     val params = glass.layoutParams as FrameLayout.LayoutParams
@@ -840,6 +860,7 @@ internal open class PhoneGlassSession(
                 glass.visibility = visibility
             }
         }
+        updateMiniHint(if (progress == 0f && miniVisible && foregroundActive) barCollapse.hintProgress else 0f)
         find(ChromeResource.PLAYER_SHEET_CONTAINER)?.let { v ->
             val original = save(v)
             val desired = if (progress == 0f) null else original.outlineProvider
@@ -870,6 +891,65 @@ internal open class PhoneGlassSession(
         val prewarmCapture = !consumerVisible && returningToMini && progress in 0.6f..0.85f
         val captureResumed = backdrop?.setCaptureEnabled(consumerVisible || prewarmCapture) == true
         return revivedMiniGlass || (consumerVisible && captureResumed)
+    }
+
+    // Both views travel with the sheet. Only the Mini's own translation changes this offset.
+    private fun targetMiniOffsetInSheet(): Float = miniOffsetInSheet + (miniDropPx() - sampledMiniDropPx)
+
+    private fun miniTargetWeight(progress: Float): Float = when {
+        progress == 0f || openingMiniMarginPx == null -> 1f
+        !returningToMini -> 0f
+        miniReturnStartSlide >= MiniMaterialEnd -> 1f
+        // A drag reversed before the material finishes opening still shows its frozen anchor.
+        else -> 1f - (progress / miniReturnStartSlide).coerceIn(0f, 1f)
+    }
+
+    private fun lerpMiniAnchor(start: Float, end: Float, weight: Float): Float =
+        start + (end - start) * weight
+
+    private fun sampleMiniOffset(sheet: FrameLayout) {
+        val root = miniRoot ?: return
+        val parent = root.parent as? View
+        sheet.getLocationInWindow(windowLocation)
+        if (parent != null && (barCollapse.hasPresentation || restoreMiniHint != null)) {
+            // Fragment Phone's sheet and material island travel together. Read the Mini's
+            // translated layout origin via its parent so the temporary hint scale is excluded.
+            parent.getLocationInWindow(visibleGlassLocation)
+            miniOffsetInSheet = visibleGlassLocation[1] - windowLocation[1] + root.y - parent.scrollY
+        } else {
+            root.getLocationInWindow(visibleGlassLocation)
+            miniOffsetInSheet = (visibleGlassLocation[1] - windowLocation[1]).toFloat()
+        }
+        sampledMiniDropPx = miniDropPx()
+    }
+
+    private fun updateMiniHint(progress: Float) {
+        if (progress == 0f) {
+            miniHintProgress = 0f
+            restoreMiniHint?.invoke()
+            restoreMiniHint = null
+            return
+        }
+        val root = miniRoot ?: return
+        val glass = miniGlass ?: return
+        miniHintProgress = progress
+        if (restoreMiniHint == null) {
+            val nativeScaleX = root.scaleX
+            val nativeScaleY = root.scaleY
+            val nativePivotSet = root.isPivotSet
+            val nativePivotX = root.pivotX
+            val nativePivotY = root.pivotY
+            restoreMiniHint = {
+                root.scaleX = nativeScaleX; root.scaleY = nativeScaleY
+                if (nativePivotSet) {
+                    root.pivotX = nativePivotX; root.pivotY = nativePivotY
+                } else root.resetPivot()
+            }
+        }
+        val scale = 1f - 0.05f * progress
+        root.pivotX = root.width * 0.5f
+        root.pivotY = glass.height.toFloat().takeIf { it > 0f } ?: root.height.toFloat()
+        root.scaleX = scale; root.scaleY = scale
     }
 
     private fun backdropConsumerVisible(view: View?): Boolean {
@@ -911,10 +991,36 @@ internal open class PhoneGlassSession(
 
     override fun onSlide(progress: Float) {
         val next = progress.coerceIn(0f, 1f)
-        if (next > 0f && slide == 0f && hostBinding !is FragmentPhoneChromePort) backdrop?.setCaptureStrip(null)
-        if (next < slide - 0.001f) returningToMini = true
-        else if (next > slide + 0.001f) returningToMini = false
+        val startsOpening = next > 0f && slide == 0f
+        val hasCollapsePresentation = barCollapse.hasPresentation
+        val takesOver = (hasCollapsePresentation || openingMiniMarginPx != null) &&
+            slide < MiniHiddenSlide && next >= MiniHiddenSlide
+        if (next < slide - 0.001f) {
+            if (!returningToMini) miniReturnStartSlide = slide
+            returningToMini = true
+        } else if ((startsOpening && hasCollapsePresentation) || takesOver || next > slide + 0.001f) {
+            val openingMargins = openingMiniMarginPx
+            if (returningToMini && slide < MiniMaterialEnd && openingMargins != null && !takesOver) {
+                val weight = miniTargetWeight(slide)
+                openingMiniMarginPx = IntArray(2) { i ->
+                    lerpMiniAnchor(openingMargins[i].toFloat(), miniMarginPx[i].toFloat(), weight).roundToInt()
+                }
+                openingMiniOffsetInSheet = lerpMiniAnchor(openingMiniOffsetInSheet, targetMiniOffsetInSheet(), weight)
+            }
+            returningToMini = false
+        }
+        if (startsOpening) {
+            if (hasCollapsePresentation) {
+                barCollapse.resetInput()
+                openingMiniMarginPx = miniMarginPx.copyOf()
+                openingMiniOffsetInSheet = miniOffsetInSheet
+                updateMiniHint(0f)
+            }
+            if (hostBinding !is FragmentPhoneChromePort) backdrop?.setCaptureStrip(null)
+        }
         slide = next
+        if (takesOver && hasCollapsePresentation) barCollapse.snapToTarget()
+        if (takesOver || next == 0f) openingMiniMarginPx = null
     }
 
     override fun redirectedLayerAlpha(view: Any?, alpha: Float): Float? {
@@ -933,7 +1039,7 @@ internal open class PhoneGlassSession(
     }
 
     override fun redirectedPadding(view: Any?): Int? = if (activated && view === source) {
-        if (underlap) 0 else if (navFrame?.isShown == true) GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry, collapse = barCollapse.progress) else 0
+        if (underlap) 0 else if (navFrame?.isShown == true) GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry, collapse = collapseVerticalProgress) else 0
     } else null
 
     // Only the tablet form narrows the full-width host touch surfaces.
@@ -958,7 +1064,7 @@ internal open class PhoneGlassSession(
     /** Observes one root event; the host still owns dispatch and every native mini control. */
     open fun observeContentTouch(event: MotionEvent): Boolean? {
         barCollapse.observeTouch(event) {
-            GlassBarTouchRegions.mini(event, barCollapse.progress, miniRoot, miniContent, miniGlass) ||
+            GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass) ||
                 GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
                     hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL, tabs.size,
                     hasDetachedSearch, barCollapse.appearance)
@@ -991,6 +1097,7 @@ internal open class PhoneGlassSession(
             scanNeeded = true
         }
         if (!active) {
+            updateMiniHint(0f)
             updateMiniForeground(false)
             captureWait.timedOut(0L, false)
             barCollapse.resetInput()
@@ -1018,6 +1125,7 @@ internal open class PhoneGlassSession(
     override fun close() {
         if (closed) return
         closed = true
+        updateMiniHint(0f)
         updateMiniForeground(false)
         activated = false
         playerSheet = null
@@ -1096,5 +1204,10 @@ internal open class PhoneGlassSession(
             put("paddingLeft",view.paddingLeft);put("paddingTop",view.paddingTop);put("paddingRight",view.paddingRight);put("paddingBottom",view.paddingBottom)
             (view as? ViewGroup)?.let { put("clipChildren",it.clipChildren);put("clipPadding",it.clipToPadding) }
         }
+    }
+
+    private companion object {
+        const val MiniMaterialEnd = 0.35f
+        const val MiniHiddenSlide = 0.6f
     }
 }

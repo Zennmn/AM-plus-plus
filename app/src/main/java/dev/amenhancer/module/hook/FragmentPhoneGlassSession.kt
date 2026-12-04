@@ -89,7 +89,7 @@ internal class FragmentPhoneGlassSession(
      */
     override fun driveNavFrameExit(progress: Float) {
         val extent = GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry,
-            collapse = collapseProgress())
+            collapse = collapseVerticalProgress)
         navFrame?.translationY = FragmentPhoneGlassPolicy.navigationExit(progress, extent)
     }
     override fun onSlide(progress: Float) {
