@@ -41,7 +41,8 @@ interface ChromeHostBinding : PlayerSurfacePort, AutoCloseable {
     fun resourceId(role: ChromeResource): Int
     fun find(role: ChromeResource): View?
     fun dimension(role: ChromeResource): Int
-    fun invalidateViews()
+    /** Retain live lookups during local layout; rebinding clears the whole cache. */
+    fun invalidateViews(keepAttached: Boolean = false)
     fun playerBehavior(preferPlayerRuntime: Boolean): Any?
     fun sheetSnapshot(owner: Any): NativeSheetSnapshot
     fun writePeek(owner: Any, height: Int)

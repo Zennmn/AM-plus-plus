@@ -90,6 +90,13 @@ internal object PhoneGlassRuntime {
         AppleMusicHostFactory.installChromeHooks(loader, build, object : ChromeHookObserver {
             override fun onSlide(activity: Activity, progress: Float) { sessions[activity]?.onSlide(progress) }
             override fun onTouch(view: View, event: MotionEvent): Boolean? {
+                if (view.parent !is View) {
+                    sessions.values.forEach { session ->
+                        if (session is PhoneGlassSession && session.activity.window.decorView === view) {
+                            session.observeContentTouch(event)
+                        }
+                    }
+                }
                 if (sessions.values.any { it.shouldPassThroughTouch(view,event) }) return false
                 sessions.values.firstNotNullOfOrNull { it.dispatchCollapsedMiniTouch(view,event) }?.let { return it }
                 sessions.values.firstOrNull { it.miniRoot === view }?.observeTouch(event)

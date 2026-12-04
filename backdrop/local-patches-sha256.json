@@ -1,7 +1,7 @@
 {
   "src/androidMain/kotlin/com/kyant/backdrop/Platform.kt": "339fcc752e3ad9d3b62dfee81108d924b2e49db75b09c81c0216a215d2ead960",
   "src/commonMain/kotlin/com/kyant/backdrop/BackdropEffectScope.kt": "eade00562bf22269f60fe4366121b576ac9ccb8d216db0c552cc2dbe578f128b",
-  "src/commonMain/kotlin/com/kyant/backdrop/DrawBackdropModifier.kt": "f6263f93d342c546ae6bc3e04b095430070e8e78faf5be25af9ecb53015c855d",
+  "src/commonMain/kotlin/com/kyant/backdrop/DrawBackdropModifier.kt": "bc0ef4ae8467704acd113288a551b40f0edf06308306e55d883f6155465099bf",
   "src/commonMain/kotlin/com/kyant/backdrop/Platform.kt": "8333ee6c001ac79779a11b169f18a4d832ddbc5a557234adc629d093e0b1977e",
   "src/commonMain/kotlin/com/kyant/backdrop/backdrops/CombinedBackdrop.kt": "7e8e2c78a30d617aa43c06e4c2308aeb7a60db7e90c5a95a8cdd1430a0dcb4a9",
   "src/commonMain/kotlin/com/kyant/backdrop/backdrops/LayerBackdrop.kt": "3322e3b91a0477bfd65146dcb80cca0c8cb1574fee4a823ec5982e6d3a9d9b75",

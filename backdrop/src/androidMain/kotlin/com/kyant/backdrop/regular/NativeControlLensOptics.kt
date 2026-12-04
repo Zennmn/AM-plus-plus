@@ -25,6 +25,13 @@ private const val TabGlyph = """
 float4 tabGlyph(float2 p) { return tabRead(p + lensOrigin, baseSize, baseSize.y); }
 """
 
+private const val TabFlatBody = """
+uniform float idleTintAlpha;
+float4 tabFlatBody(float2 p) {
+    return tabOver(float4(0.0, 0.0, 0.0, idleTintAlpha), tabRaw(p));
+}
+"""
+
 private const val TabIdle = """
 uniform float2 blurSize;
 uniform float4 idleRow0;
@@ -88,7 +95,7 @@ float4 tabPortal(float2 p, float3 field) {
 internal fun tabSceneProgram(held: Boolean): String =
     GlassSdfShader + NativeGlassEdgeFunctions + NativeGlassRefractionFunctions +
         TabSampling + TabGlyph + TabLift + NativeControlDisplacementFunctions + TabSceneOptics +
-        (if (held) "" else TabIdle + "uniform float lensRest;\n") + """
+        (if (held) "" else TabFlatBody + TabIdle + "uniform float lensRest;\n") + """
 uniform float sceneSupport;
 float4 tabBelow(float2 p, float3 field, float4 raw) {
     float4 map = tabMap(field, 36.0 * lensDensity);
@@ -96,7 +103,8 @@ float4 tabBelow(float2 p, float3 field, float4 raw) {
     float4 warped = tabRaw(p + map.rg * (9.0 * lensProgress * lensDensity)) * map.b;
     float4 natural = tabOver(warped * lensOpacity, raw);
     ${if (held) "return natural;" else """
-    return tabOver(tabIdle(p) * lensRest * nativeGlassShapeCoverage(field, 1.0), natural);
+    float4 idle = mix(tabFlatBody(p), tabIdle(p), lensOpacity);
+    return tabOver(idle * lensRest * nativeGlassShapeCoverage(field, 1.0), natural);
 """}
 }
 half4 main(float2 coordinate) {
@@ -129,13 +137,13 @@ half4 main(float2 coordinate) {
 
 internal fun tabCompletionProgram(resting: Boolean): String {
     val common = GlassSdfShader + NativeGlassEdgeFunctions + TabSampling + TabOutput
-    if (resting) return common + TabGlyph + TabIdle + """
+    if (resting) return common + TabGlyph + TabFlatBody + """
 half4 main(float2 coordinate) {
     if (!tabInOutput(coordinate)) return half4(0.0);
     float2 p = coordinate - outputOrigin;
     float coverage = nativeGlassShapeCoverage(glassField(p, 0.0), 1.0);
     if (coverage <= 0.0) return half4(0.0);
-    float4 result = tabIdle(p) * coverage;
+    float4 result = tabFlatBody(p) * coverage;
     return half4(tabOver(tabGlyph(p) * coverage, result));
 }
 """

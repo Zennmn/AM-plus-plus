@@ -89,6 +89,7 @@ class DampedDragAnimation(
     private val velocityTracker = VelocityTracker()
     private var flexJob: Job? = null
     private var tracking = false
+    private var pressing by mutableStateOf(false)
     private var flex by mutableStateOf(Offset(1f, 1f))
     var flexDriftDp by mutableFloatStateOf(0f)
         private set
@@ -98,6 +99,9 @@ class DampedDragAnimation(
     val progress: Float get() = (value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
     val targetValue: Float get() = valueAnimation.targetValue
     val pressProgress: Float get() = pressProgressAnimation.value
+    val isInMotion: Boolean
+        get() = pressing || pressProgress > .001f || valueAnimation.isRunning ||
+            flex.x != 1f || flex.y != 1f || flexDriftDp != 0f
     val scaleX: Float get() = if (tabSizeDp == null) scaleXAnimation.value else flex.x
     val scaleY: Float get() = if (tabSizeDp == null) scaleYAnimation.value else flex.y
     val velocity: Float get() = velocityAnimation.value
@@ -126,6 +130,7 @@ class DampedDragAnimation(
     }
 
     fun press() {
+        pressing = true
         releaseJob?.cancel()
         pressJob?.cancel()
         val generation = ++velocityGeneration
@@ -179,6 +184,7 @@ class DampedDragAnimation(
                     scaleYAnimation.snapTo(initialScale)
                 }
             }
+            pressing = false
         }
     }
 

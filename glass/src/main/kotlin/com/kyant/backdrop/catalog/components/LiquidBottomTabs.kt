@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -61,13 +62,16 @@ import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.unit.Constraints
 import com.kyant.backdrop.regular.nativeTabBarIndicator
+import com.kyant.backdrop.regular.tabBarIdleTint
 import dev.amenhancer.glass.GlassPressGeometry
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
@@ -78,6 +82,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -86,6 +91,7 @@ import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.ViewBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -136,7 +142,7 @@ fun LiquidBottomTabs(
     sampleCompactForeground: Boolean = false,
     /** Complete recording-only accent row, including any leading slot. */
     refractionContent: (@Composable RowScope.() -> Unit)? = null,
-    content: @Composable RowScope.() -> Unit
+    content: @Composable RowScope.(idleAccentIndex: Int?) -> Unit
 ) {
     // AM++: preserve Apple's reselect action without changing drag/animation behavior.
     val selectedTabClick = androidx.compose.runtime.rememberUpdatedState(onSelectedTabClick)
@@ -238,7 +244,7 @@ fun LiquidBottomTabs(
             val current = frame(collapseProgress())
             remember(current) { { current } }
         }
-        val gates by remember(readFrame) {
+        val gates = remember(readFrame) {
             derivedStateOf {
                 val current = readFrame()
                 CollapseGates(current.expandedAlpha > 0.001f, current.compactAlpha > 0.001f,
@@ -246,15 +252,37 @@ fun LiquidBottomTabs(
                     current.progress != 0f && current.progress != 1f)
             }
         }
-        // Reserve the expanded material bounds, including the policy's maximum rebound room.
-        // Stable endpoints return to their actual allocation; only the transition reserves space.
-        // Layout, lens uniforms and hit regions always use the current geometry.
-        val reserveLayer = optimizeCollapseRendering && gates.reserveLayer
-        val panelLayerSize = if (reserveLayer) IntSize(
+        // Only accessibility follows the moving gate. The backing floor follows the window.
+        val reserveLayer = optimizeCollapseRendering && gates.value.reserveLayer
+        val movingSemantics = if (reserveLayer) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+        val expandedCellLayouts = remember(optimizeCollapseRendering, expandedWidthPx, expandedPanelHeightPx, density, leadingPx, tabsCount) {
+            if (optimizeCollapseRendering) with(density) {
+                val inset = 4.dp.roundToPx() * 2
+                val rowWidth = minOf(expandedWidthPx.fastRoundToInt() - inset, (expandedWidthPx - 8.dp.toPx()).fastRoundToInt())
+                val rowHeight = (expandedPanelHeightPx.fastRoundToInt() - inset).coerceAtLeast(0)
+                val tabSpace = (rowWidth - leadingPx.fastRoundToInt()).coerceAtLeast(0)
+                val cellWidth = (tabSpace.toFloat() / tabsCount).fastRoundToInt()
+                val remainder = tabSpace - cellWidth * tabsCount
+                // Match Row's even weights and pixel remainder at the expanded endpoint.
+                List(tabsCount) { index ->
+                    val width = cellWidth + if (index < abs(remainder)) remainder.sign else 0
+                    Modifier.layout { measurable, constraints ->
+                        val viewportWidth = constraints.maxWidth
+                        val viewportHeight = constraints.maxHeight
+                        val child = measurable.measure(Constraints.fixed(width, rowHeight))
+                        // The moving cell owns clipping and input; its text keeps the expanded constraints.
+                        layout(viewportWidth, viewportHeight) {
+                            child.placeRelative((viewportWidth - width) / 2, (viewportHeight - rowHeight) / 2)
+                        }
+                    }
+                }
+            } else emptyList()
+        }
+        val panelLayerSize = if (optimizeCollapseRendering) IntSize(
             (expandedWidthPx + dev.amenhancer.glass.GlassBarCollapsePolicy.GAP_DP * density.density).fastRoundToInt(),
             expandedPanelHeightPx.fastRoundToInt(),
         ) else IntSize.Zero
-        val selectionLayerSize = if (reserveLayer) IntSize(
+        val selectionLayerSize = if (optimizeCollapseRendering) IntSize(
             dev.amenhancer.glass.GlassTabGeometry(expandedWidthPx, panelInset, leadingPx, tabsCount)
                 .tabWidth.fastRoundToInt().coerceAtLeast(1),
             (expandedPanelHeightPx - 8f * density.density).fastRoundToInt().coerceAtLeast(0),
@@ -308,12 +336,6 @@ fun LiquidBottomTabs(
                     val targetIndex = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     currentIndex = targetIndex
                     animateToValue(targetIndex.toFloat())
-                    animationScope.launch {
-                        offsetAnimation.animateTo(
-                            0f,
-                            spring(1f, 300f, 0.5f)
-                        )
-                    }
                 },
                 onDrag = { _, dragAmount ->
                     updateValue(liveGeometry.value().geometry.draggedIndex(targetValue, dragAmount.x, liveIsLtr.value))
@@ -379,10 +401,36 @@ fun LiquidBottomTabs(
         freeDragBridge.enabled = dragEnabled
         freeDragBridge.onCanceled = {
             interactiveHighlight.releasePress()
+            animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
         }
 
-        val expandedVisible = gates.expandedVisible
-        val sampleMaterial = onSampleMaterial.takeIf { expandedVisible || (sampleCompactForeground && gates.compactVisible) }
+        val expandedVisible = gates.value.expandedVisible
+        val tabMotion = remember(dampedDragAnimation, offsetAnimation) {
+            derivedStateOf {
+                dampedDragAnimation.isInMotion || offsetAnimation.isRunning || offsetAnimation.value != 0f
+            }
+        }
+        val lensActive = expandedVisible && tabMotion.value
+        val lensDrawState = rememberUpdatedState(lensActive)
+        val idleAccentIndex = if (!lensActive) dampedDragAnimation.value.fastRoundToInt() else null
+        if (backdrop is ViewBackdrop) {
+            DisposableEffect(backdrop, tabMotion, interactiveHighlight) {
+                backdrop.tabMotion = { tabMotion.value || interactiveHighlight.isInteracting }
+                onDispose { backdrop.tabMotion = null }
+            }
+        }
+        val sampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = if (optimizeCollapseRendering) {
+            remember(onSampleMaterial, gates, sampleCompactForeground) {
+                onSampleMaterial?.let { sample ->
+                    { revision, replay ->
+                        val visibility = gates.value
+                        if (visibility.expandedVisible || (sampleCompactForeground && visibility.compactVisible)) {
+                            sample(revision, replay)
+                        }
+                    }
+                }
+            }
+        } else onSampleMaterial.takeIf { expandedVisible || (sampleCompactForeground && gates.value.compactVisible) }
         val panelScale = remember(readFrame, density, expandedWidthPx, expandedPanelHeightPx, controlPx, interactiveHighlight) {
             {
                 GlassPressGeometry.platterScale(Size(expandedWidthPx, expandedPanelHeightPx), controlPx,
@@ -396,16 +444,17 @@ fun LiquidBottomTabs(
                 scaleY = scale
             }
         }
-        val panelMaterial = remember(backdrop, panelBlur, isLightTheme, shape,
-            panelLayerSize, expandedVisible, sampleMaterial, interactiveHighlight, panelPressLayer) {
+        val frostRadius = remember(panelBlur) { { panelBlur } }
+        val panelMaterial = remember(backdrop, frostRadius, isLightTheme, shape,
+            panelLayerSize, lensActive, sampleMaterial, interactiveHighlight, panelPressLayer) {
             Modifier.regularGlass(
                 backdrop = backdrop,
                 shape = shape,
-                frostRadius = { panelBlur },
+                frostRadius = frostRadius,
                 isDark = !isLightTheme,
                 minLayerSize = panelLayerSize,
                 layerBlock = panelPressLayer,
-                exportedBackdrop = panelBackdrop.takeIf { expandedVisible },
+                exportedBackdrop = panelBackdrop.takeIf { lensActive },
                 pressGlow = interactiveHighlight.sampleGlow,
                 onSampleMaterial = sampleMaterial,
             )
@@ -424,13 +473,13 @@ fun LiquidBottomTabs(
                 center + readPanelOffset() + (center - panelCenter) * (panelScale() - 1f) + drift
             }
         }
-        val visibleMask = remember(shape, lensOffset, dampedDragAnimation, expandedVisible) {
+        val visibleSelection = remember(shape, lensOffset, dampedDragAnimation, gates, isLightTheme) {
             val path = Path()
             val matrix = Matrix()
             Modifier.onPlaced { visibleCoordinates = it }.drawWithContent {
                 val labels = visibleCoordinates
                 val thumb = thumbCoordinates
-                if (!expandedVisible || labels?.isAttached != true || thumb?.isAttached != true) {
+                if (!gates.value.expandedVisible || labels?.isAttached != true || thumb?.isAttached != true) {
                     drawContent()
                 } else {
                     // Observe the motion that updates the coordinator's layer matrix.
@@ -442,21 +491,26 @@ fun LiquidBottomTabs(
                     matrix.reset()
                     labels.transformFrom(thumb, matrix)
                     val outlineSize = Size(thumb.size.width.toFloat(), thumb.size.height.toFloat())
-                    path.reset()
-                    path.addOutline(shape().createOutline(outlineSize, layoutDirection, this))
-                    path.transform(matrix)
-                    clipPath(path, ClipOp.Difference) { this@drawWithContent.drawContent() }
+                    val outline = shape().createOutline(outlineSize, layoutDirection, this)
+                    if (lensDrawState.value) {
+                        path.reset()
+                        path.addOutline(outline)
+                        path.transform(matrix)
+                        clipPath(path, ClipOp.Difference) { this@drawWithContent.drawContent() }
+                    } else {
+                        // The same measured thumb supplies the fallback shape and placement.
+                        withTransform({ transform(matrix) }) { drawOutline(outline, tabBarIdleTint(!isLightTheme)) }
+                        drawContent()
+                    }
                 }
             }
         }
-        // Keep the source nodes/layers alive, but do not measure or place their subtree when
-        // the selection droplet has no need for it. Expanding places it again before drawing.
-        val expandedLayout = if (optimizeCollapseRendering) Modifier.layout { measurable, constraints ->
-            if (expandedVisible) {
-                val child = measurable.measure(constraints)
-                layout(child.width, child.height) { child.placeRelative(0, 0) }
-            } else layout(0, 0) {}
-        } else Modifier
+        val expandedLayout = remember(optimizeCollapseRendering, gates) {
+            if (optimizeCollapseRendering) Modifier.placeWhen { gates.value.expandedVisible } else Modifier
+        }
+        val compactLayout = remember(optimizeCollapseRendering, gates) {
+            if (optimizeCollapseRendering) Modifier.placeWhen { gates.value.compactVisible } else Modifier
+        }
 
         Row(
             Modifier
@@ -480,23 +534,31 @@ fun LiquidBottomTabs(
             // They must not stretch with the backplate's rebound.
             Row(
                 Modifier.then(expandedLayout)
+                    .then(movingSemantics)
                     .collapseSize(optimizeCollapseRendering, density, widthPx = { readFrame().restingWidth - 8f * density.density })
-                    .fillMaxHeight().collapseAlpha(optimizeCollapseRendering) { readFrame().expandedAlpha }
-                    .then(visibleMask),
+                    .fillMaxHeight()
+                    .collapseAlpha(optimizeCollapseRendering) { readFrame().expandedAlpha }
+                    .then(visibleSelection),
                 verticalAlignment = Alignment.CenterVertically,
-                content = { leadingContent?.invoke(this); content() }
+                content = {
+                    leadingContent?.invoke(this)
+                    CompositionLocalProvider(LocalLiquidBottomTabContentLayouts provides expandedCellLayouts) {
+                        content(idleAccentIndex)
+                    }
+                }
             )
         }
 
-        CompositionLocalProvider(
+        if (lensActive) CompositionLocalProvider(
             LocalLiquidBottomTabScale provides {
                 lerp(1f, 1.16f, dampedDragAnimation.pressProgress)
-            }
+            },
+            LocalLiquidBottomTabContentLayouts provides expandedCellLayouts,
         ) {
             Row(
                 Modifier
                     .then(expandedLayout)
-                    .clearAndSetSemantics {}
+                    .clearAndSetSemantics { hideFromAccessibility() }
                     .graphicsLayer {
                         translationX = readPanelOffset()
                         translationY = readFrame().drop
@@ -526,14 +588,14 @@ fun LiquidBottomTabs(
                     verticalAlignment = Alignment.CenterVertically,
                     content = refractionContent ?: {
                         leadingContent?.invoke(this)
-                        content()
+                        content(null)
                     }
                 )
             }
         }
 
         // The selection indicator withdraws with the tab row, including its own shadow.
-        if (gates.expandedVisible) {
+        if (optimizeCollapseRendering || expandedVisible) {
             val selectionBackdrop = rememberCombinedBackdrop(backdrop, panelBackdrop)
             val thumbMaterial = remember(selectionBackdrop, tabsBackdrop, shape, dampedDragAnimation,
                 isLightTheme, selectionLayerSize, panelScale, readFrame, lensOffset) {
@@ -543,6 +605,7 @@ fun LiquidBottomTabs(
                     shape = shape,
                     liftProgress = { dampedDragAnimation.pressProgress },
                     isDark = !isLightTheme,
+                    active = { lensDrawState.value },
                     minLayerSize = selectionLayerSize,
                     observePlacement = {
                         lensOffset()
@@ -565,6 +628,7 @@ fun LiquidBottomTabs(
             }
             Box(
                 Modifier
+                    .then(expandedLayout)
                     .padding(horizontal = 4f.dp)
                     .graphicsLayer {
                         val width = readFrame().geometry.tabWidth.coerceAtLeast(density.density)
@@ -596,12 +660,13 @@ fun LiquidBottomTabs(
         // AM++ scroll collapse: the withdrawn capsule's replacement face. It carries the
         // selected tab's glyph and is the only way back to the expanded bar, so it owns the
         // tap once it is the visible affordance. Drawn above the fading tab row.
-        if (compactContent != null && gates.compactVisible) {
+        if (compactContent != null && (optimizeCollapseRendering || gates.value.compactVisible)) {
             // Keep the compact face concentric with the backplate and gate its capsule indication.
             val interactive = onExpandRequest != null &&
-                gates.compactInteractive
+                gates.value.compactInteractive
             Box(
                 Modifier
+                    .then(compactLayout)
                     // Share the backplate's CenterStart alignment and bottom-anchoring translation.
                     .collapseSize(optimizeCollapseRendering, density,
                         widthPx = { readFrame().controls.capsuleWidth })
@@ -613,6 +678,7 @@ fun LiquidBottomTabs(
                     .graphicsLayer { translationY = readFrame().drop }
                     // Clip before clickable so the indication shares the material's capsule.
                     .clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))
+                    .then(movingSemantics)
                     .then(
                         if (interactive) interactiveHighlight.gestureModifier.clickable(onClick = onExpandRequest)
                         else Modifier
@@ -622,6 +688,13 @@ fun LiquidBottomTabs(
             )
         }
     }
+}
+
+private fun Modifier.placeWhen(visible: () -> Boolean): Modifier = layout { measurable, constraints ->
+    if (visible()) {
+        val child = measurable.measure(constraints)
+        layout(child.width, child.height) { child.placeRelative(0, 0) }
+    } else layout(0, 0) {}
 }
 
 private data class CollapseFrame(
@@ -740,7 +813,7 @@ private class FreeDragBridge {
                 // Other fingers that land during this drag, oldest first. They are swallowed while
                 // the owner holds, and the newest one still held inherits the drag when it lifts.
                 val held = mutableListOf<Pair<PointerId, Offset>>()
-                var canceled = false
+                var canceled = true
                 try {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -771,15 +844,16 @@ private class FreeDragBridge {
                         }
 
                         val change = event.changes.fastFirstOrNull { it.id == ownerId }
-                        if (change == null) {
-                            canceled = true
-                            break
-                        }
+                            ?: break
                         change.consume()
                         if (change.changedToUpIgnoreConsumed()) {
                             // Hand the drag over to the newest finger still down. One that already
                             // lifted leaves nothing behind, so the drag simply ends where it is.
-                            val next = held.lastOrNull() ?: break
+                            val next = held.lastOrNull()
+                            if (next == null) {
+                                canceled = false
+                                break
+                            }
                             held.removeAt(held.lastIndex)
                             ownerId = next.first
                             ownerPosition = next.second
@@ -797,10 +871,7 @@ private class FreeDragBridge {
                         ownerPosition = change.position
                     }
 
-                    if (canceled) {
-                        onCanceled()
-                        damped.animateToValue(originalIndex.toFloat())
-                    } else {
+                    if (!canceled) {
                         damped.onDragStopped.invoke(damped)
                         // The thumb's own gesture reports a tap the same way: a hold that never moved
                         // beyond the touch slop is the finger pressing and lifting in place.
@@ -810,6 +881,7 @@ private class FreeDragBridge {
                     }
                 } finally {
                     // Pointer cancellation and menu disposal must not leave a held lens behind.
+                    if (canceled) damped.animateToValue(originalIndex.toFloat())
                     onCanceled()
                     damped.release()
                 }

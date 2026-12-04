@@ -12,6 +12,7 @@ import com.kyant.backdrop.regular.tabBarIndicatorCaptureOutsetPx
 import dev.amenhancer.glass.GlassPolicy
 import kotlin.math.ceil
 import kotlin.math.floor
+import kotlin.math.roundToInt
 
 /** Projects the resting glass islands into the shared source using their largest sampling outset. */
 @RequiresApi(33)
@@ -28,16 +29,29 @@ internal class GlassBackdropStrip {
     private var frostDp = 0
     private var outset = 0f
 
-    fun update(backdrop: ViewBackdrop, source: View, nav: View?, mini: View?, scrim: View?, blurDp: Int) {
+    fun update(
+        backdrop: ViewBackdrop,
+        source: View,
+        nav: View?,
+        mini: View?,
+        scrim: View?,
+        blurDp: Int,
+        sharedPhoneStrip: Boolean = false,
+    ) {
+        val usePhoneAnchor = sharedPhoneStrip && nav != null
         if (source.isLayoutRequested || nav?.isLayoutRequested == true ||
-            mini?.isLayoutRequested == true || scrim?.isLayoutRequested == true
+            (!usePhoneAnchor && mini?.isLayoutRequested == true) || scrim?.isLayoutRequested == true
         ) {
             backdrop.setCaptureStrip(null)
             return
         }
         val density = source.resources.displayMetrics.density
         val navEdge = nav?.let { minOf(it.width, it.height) } ?: 0
-        val miniEdge = mini?.let { minOf(it.width, it.height) } ?: 0
+        val miniEdge = when {
+            mini == null -> 0
+            usePhoneAnchor -> (GlassPolicy.MINI_HEIGHT_DP * density).roundToInt()
+            else -> minOf(mini.width, mini.height)
+        }
         if (this.navEdge != navEdge || this.miniEdge != miniEdge || this.density != density || frostDp != blurDp) {
             this.navEdge = navEdge
             this.miniEdge = miniEdge
@@ -48,9 +62,17 @@ internal class GlassBackdropStrip {
         }
 
         union.setEmpty()
-        // Include the navigation lift, bounded flex drift and panel nudge.
-        add(nav, 24f * density)
-        add(mini, miniEdge + 8f * density)
+        // The nav island spans the folded controls horizontally, including detached search.
+        // Its fixed anchor also keeps the expanded Mini plus its motion inside the strip.
+        val navMotion = 24f * density
+        val miniMotion = miniEdge + 8f * density
+        if (usePhoneAnchor) {
+            val aboveNav = if (miniEdge > 0) GlassPolicy.GAP_DP * density + miniEdge + miniMotion else 0f
+            add(nav, navMotion, topMotion = maxOf(navMotion, aboveNav))
+        } else {
+            add(nav, navMotion)
+            add(mini, miniMotion)
+        }
         add(scrim, GlassPolicy.BOTTOM_SCRIM_BLUR_DP * density)
         sourceToGlobal.reset()
         source.transformMatrixToGlobal(sourceToGlobal)
@@ -60,8 +82,10 @@ internal class GlassBackdropStrip {
         }
         union.inset(-outset, -outset)
         globalToSource.mapRect(union)
-        strip.set(floor(union.left).toInt(), floor(union.top).toInt(),
-            ceil(union.right).toInt(), ceil(union.bottom).toInt())
+        strip.set(
+            if (usePhoneAnchor) 0 else floor(union.left).toInt(), floor(union.top).toInt(),
+            if (usePhoneAnchor) source.width else ceil(union.right).toInt(), ceil(union.bottom).toInt(),
+        )
         backdrop.setCaptureStrip(strip)
     }
 
@@ -69,11 +93,11 @@ internal class GlassBackdropStrip {
         if (edge > 0) regularGlassCaptureOutsetPx(edge.toFloat(), density, frostDp.dp) *
             (1f + 8f * density / edge) else 0f
 
-    private fun add(view: View?, motion: Float) {
+    private fun add(view: View?, motion: Float, topMotion: Float = motion) {
         if (view == null || view.width <= 0 || view.height <= 0) return
         surfaceToGlobal.reset()
         view.transformMatrixToGlobal(surfaceToGlobal)
-        surface.set(-motion, -motion, view.width + motion, view.height + motion)
+        surface.set(-motion, -topMotion, view.width + motion, view.height + motion)
         surfaceToGlobal.mapRect(surface)
         union.union(surface)
     }

@@ -111,6 +111,7 @@ internal class FragmentGlassSession(
 
     init {
         try {
+            backdrop.chromeMotion = { state.expansion > 0f && state.expansion < 1f }
             backdrop.start()
             island.addView(navGlass, FrameLayout.LayoutParams(1, 1))
             // contentRoot is the native content ConstraintLayout, never player_sheet_container.
@@ -281,6 +282,11 @@ internal class FragmentGlassSession(
         glass.alpha = if (miniReady && parent.isShown && (p > .001f || mini.visibility == View.VISIBLE))
             material.alpha else .001f
         if (p > .01f || !mini.isShown) cancelPress()
+    }
+
+    override fun observeContentTouch(event: MotionEvent): Boolean? {
+        backdrop.observeHostTouch(event)
+        return null
     }
 
     override fun observeMiniTouch(event: MotionEvent): Boolean? {

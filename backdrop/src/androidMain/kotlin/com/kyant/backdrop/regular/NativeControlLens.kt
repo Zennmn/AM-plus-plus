@@ -52,6 +52,7 @@ fun Modifier.nativeTabBarIndicator(
     minLayerSize: IntSize = IntSize.Zero,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     observePlacement: (() -> Unit)? = null,
+    active: (() -> Boolean)? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported() &&
         backdrop.supportsIndependentTransforms() && glyphs.supportsIndependentTransforms()
@@ -67,16 +68,17 @@ fun Modifier.nativeTabBarIndicator(
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
         exportedBackdrop = null,
-        onDrawSurface = if (native) null else if (isDark) DarkTabBody else LightTabBody,
+        onDrawSurface = if (native) null else { { drawRect(tabBarIdleTint(isDark)) } },
         clipContent = false,
         onSampleMaterial = null,
+        materialEnabled = active,
     )
 }
 
 private val TabCaptureScale: (Size, Density, Shape) -> Float = { _, _, _ -> 1f }
 private val NoTabEffect: BackdropEffectScope.() -> Unit = {}
-private val DarkTabBody: DrawScope.() -> Unit = { drawRect(Color.White.copy(alpha = .10f)) }
-private val LightTabBody: DrawScope.() -> Unit = { drawRect(Color.Black.copy(alpha = .10f)) }
+/** Flat equivalent of the original idle color matrices on typical light and dark material. */
+fun tabBarIdleTint(isDark: Boolean): Color = Color.Black.copy(alpha = if (isDark) .36f else .10f)
 private const val BlurScale = .25f
 private const val TabOutputGuardDp = 25f
 
@@ -105,7 +107,7 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
     val aberration = height / 19f * progress
     padding = tabPadding(height, density)
     val base = IntSize(ceil(size.width + padding * 2f).toInt(), ceil(height + padding * 2f).toInt())
-    val blur = if (held) IntSize.Zero else
+    val blur = if (resting || held) IntSize.Zero else
         IntSize(ceil(base.width * BlurScale).toInt(), ceil(base.height * BlurScale).toInt())
     val support = guard + aberration * 2f + 4f
     val inset = if (resting) 0 else floor((padding - support).coerceAtLeast(0f)).toInt()
@@ -114,7 +116,7 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
         NativeControlPlanes(graphicsContext)
     }
     val corners = glassCornerRadii(shape, size, layoutDirection, this)
-    if (!held) {
+    if (!resting && !held) {
         val sigma = 2f * density * BlurScale
         planes.updateBlurEffects(base, blur, sigma) { axis ->
             val radius = ceil(sigma * 3f).toInt()
@@ -164,7 +166,7 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
     shader.setFloatUniform("outputSize", size.width, size.height)
     if (resting) {
         shader.setSize("baseSize", base)
-        configureIdleBody(shader, blur, isDark, 0f)
+        shader.setFloatUniform("idleTintAlpha", tabBarIdleTint(isDark).alpha)
     } else {
         shader.setSize("baseSize", packing.size)
         shader.setFloatUniform("lensDensity", density)
@@ -186,7 +188,8 @@ private fun BackdropEffectScopeImpl.configureTabLens(lift: Float, isDark: Boolea
 @RequiresApi(33)
 private fun configureIdleBody(shader: RuntimeShader, blur: IntSize, isDark: Boolean, opacity: Float) {
     shader.setSize("blurSize", blur)
-    if (opacity > 0f) shader.setFloatUniform("lensRest", 1f - opacity)
+    shader.setFloatUniform("lensRest", 1f - opacity)
+    shader.setFloatUniform("idleTintAlpha", tabBarIdleTint(isDark).alpha)
     val rows = if (isDark) TabIdleDark else TabIdleLight
     shader.setFloatUniform("idleRow0", rows[0])
     shader.setFloatUniform("idleRow1", rows[1])

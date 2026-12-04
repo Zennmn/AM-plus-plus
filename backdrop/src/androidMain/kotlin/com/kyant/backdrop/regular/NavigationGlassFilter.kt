@@ -95,7 +95,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
 /** Maximum source-local outset for a Regular face at its resting size and density. */
 fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float, frostRadius: Dp): Float {
     val extent = shortEdgePx / density
-    val scale = navigationGlassCaptureScale(extent)
+    val scale = navigationGlassCaptureScale(extent, density)
     val textureDensity = density * scale
     val lod = nativeNavigationGlassLod((frostRadius.value * textureDensity).coerceAtLeast(0f) * (8f / 5f))
     val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))

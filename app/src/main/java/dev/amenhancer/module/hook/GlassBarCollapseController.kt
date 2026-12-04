@@ -8,10 +8,14 @@ import android.view.ViewConfiguration
 import android.view.ViewTreeObserver
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FloatSpringSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.platform.AndroidUiDispatcher
 import dev.amenhancer.glass.GlassBarCollapsePolicy
 import dev.amenhancer.glass.GlassBarCollapseSpec
@@ -51,7 +55,8 @@ internal class GlassBarCollapseController(
     private val animation = Animatable(0f)
     private val miniHorizontal = Animatable(0f)
     private val miniVertical = Animatable(0f)
-    private val collapseHintProgress = Animatable(0f)
+    private var collapseHintProgress by mutableFloatStateOf(0f)
+    private var hintRequested by mutableStateOf(false)
     private val scope = CoroutineScope(AndroidUiDispatcher.Main + SupervisorJob())
     private var motionJob: Job? = null
     private var hintJob: Job? = null
@@ -62,6 +67,15 @@ internal class GlassBarCollapseController(
     private var observer: ViewTreeObserver? = null
     private var closed = false
     private var targetCollapsed = false
+    private var invalidatePending = false
+    private val invalidateDecor = Runnable {
+        invalidatePending = false
+        if (Trace.isEnabled()) {
+            Trace.setCounter("AM++/collapse/progress", (progress * 10000f).toLong())
+            Trace.setCounter("AM++/collapse/running", if (isRunning) 1L else 0L)
+        }
+        activity.window.decorView.invalidate()
+    }
     private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
         runCatching { input.onScroll(enabled && inputActive()) }.onFailure(failure)
     }
@@ -73,10 +87,10 @@ internal class GlassBarCollapseController(
     val progress: Float get() = animation.value
     val miniHorizontalProgress: Float get() = miniHorizontal.value
     val verticalProgress: Float get() = miniVertical.value
-    val hintProgress: Float get() = if (enabled) collapseHintProgress.value.coerceIn(0f, 1f) else 0f
+    val hintProgress: Float get() = if (enabled) collapseHintProgress.coerceIn(0f, 1f) else 0f
+    val isHinting: Boolean get() = hintRequested || collapseHintProgress != 0f
     var isRunning by mutableStateOf(false)
         private set
-    val isMiniHorizontalRunning: Boolean get() = miniHorizontal.isRunning
     val hasPresentation: Boolean get() = enabled || isRunning || progress != 0f ||
         miniHorizontalProgress != 0f || verticalProgress != 0f
 
@@ -141,15 +155,16 @@ internal class GlassBarCollapseController(
         if (closed) return
         val target = if (targetCollapsed) 1f else 0f
         if (!isRunning && animation.value == target && miniHorizontal.value == target &&
-            miniVertical.value == target && collapseHintProgress.value == 0f && hintTarget == 0f) return
+            miniVertical.value == target && collapseHintProgress == 0f && hintTarget == 0f) return
         motionJob?.cancel()
         hintJob?.cancel()
         hintTarget = 0f
+        hintRequested = false
+        collapseHintProgress = 0f
         motionJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             animation.snapTo(target)
             miniHorizontal.snapTo(target)
             miniVertical.snapTo(target)
-            collapseHintProgress.snapTo(0f)
             isRunning = false
             invalidateFrame()
         }
@@ -158,15 +173,35 @@ internal class GlassBarCollapseController(
     private fun updateHint(target: Float) {
         if (closed || hintTarget == target) return
         hintTarget = target
-        val velocity = collapseHintProgress.velocity
-        hintJob?.cancel()
+        hintRequested = target > 0f
+        if (hintJob?.isActive == true) return
+        // Follow the most recent input once per frame, carrying velocity through retargets.
         hintJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val spec = if (target == 0f) HintReleaseSpec else HintDragSpec
-                collapseHintProgress.animateTo(target, spec, initialVelocity = velocity) { invalidateFrame() }
-            } finally {
-                invalidateFrame()
-            }
+            val durationScale = coroutineContext[MotionDurationScale]
+            var previousFrame = withFrameNanos { it }
+            var velocity = 0f
+            do {
+                val settled = withFrameNanos { frame ->
+                    val destination = hintTarget
+                    val scale = durationScale?.scaleFactor ?: 1f
+                    if (scale == 0f) {
+                        collapseHintProgress = destination
+                        invalidateFrame()
+                        true
+                    } else {
+                        val elapsed = ((frame - previousFrame) / scale.toDouble()).toLong()
+                        previousFrame = frame
+                        val spec = if (destination == 0f) HintReleaseSpec else HintDragSpec
+                        val previous = collapseHintProgress
+                        val value = spec.getValueFromNanos(elapsed, previous, destination, velocity)
+                        velocity = spec.getVelocityFromNanos(elapsed, previous, destination, velocity)
+                        val done = abs(value - destination) < HintThreshold && abs(velocity) < HintThreshold * 62.5f
+                        collapseHintProgress = if (done) destination else value
+                        invalidateFrame()
+                        done
+                    }
+                }
+            } while (!settled)
         }
     }
 
@@ -216,11 +251,10 @@ internal class GlassBarCollapseController(
     }
 
     private fun invalidateFrame() {
-        if (Trace.isEnabled()) {
-            Trace.setCounter("AM++/collapse/progress", (progress * 10000f).toLong())
-            Trace.setCounter("AM++/collapse/running", if (isRunning) 1L else 0L)
-        }
-        if (!closed) activity.window.decorView.postInvalidateOnAnimation()
+        if (closed || invalidatePending) return
+        invalidatePending = true
+        // All presentation channels share one draw request for the next VSYNC.
+        activity.window.decorView.postOnAnimation(invalidateDecor)
     }
 
     fun miniDropPx(expandedMiniHeightPx: Float): Float {
@@ -250,6 +284,7 @@ internal class GlassBarCollapseController(
         closed = true
         observer?.takeIf { it.isAlive }?.removeOnScrollChangedListener(scrollListener)
         observer = null
+        activity.window.decorView.removeCallbacks(invalidateDecor)
         input.clear()
         scope.cancel()
     }
@@ -264,8 +299,9 @@ internal class GlassBarCollapseController(
         val MiniSinkSpec = spring(MiniSinkDamping, 223.8f, 0.001f)
         val MiniLiftSpec = spring(0.72f, 438.6f, 0.001f)
         val MiniSettleSpec = spring(1f, 438.6f, 0.001f)
-        val HintDragSpec = spring(0.8f, 3947.8f, 0.0001f)
-        val HintReleaseSpec = spring(0.8f, 438.6f, 0.0001f)
+        const val HintThreshold = 0.0001f
+        val HintDragSpec = FloatSpringSpec(0.8f, 3947.8f, HintThreshold)
+        val HintReleaseSpec = FloatSpringSpec(0.8f, 438.6f, HintThreshold)
         val MiniSinkOvershoot = with(MiniSinkDamping.toDouble()) {
             exp(-PI * this / sqrt(1.0 - this * this)).toFloat()
         }

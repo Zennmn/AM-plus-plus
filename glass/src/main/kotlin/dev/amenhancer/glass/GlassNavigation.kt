@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -143,7 +144,7 @@ fun GlassNavigation(
     val expandedInteractive by remember {
         derivedStateOf { GlassBarCollapsePolicy.expandedInteractive(liveProgress.value()) }
     }
-    val contrast = rememberGlassTextContrast(enabled = adaptiveForeground)
+    val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground)
     val sampledForeground = contrast?.foreground
     val labelColor = sampledForeground ?: foreground
     val neutralCompactGlyph = searchTab?.id == selectedId
@@ -166,10 +167,12 @@ fun GlassNavigation(
         } else Modifier
         Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart).then(hintLayer)) {
-                val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean) -> Unit = { refraction ->
-                    inCapsule.forEach { tab ->
+                val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean, Int?) -> Unit = { refraction, idleAccentIndex ->
+                    inCapsule.forEachIndexed { tabIndex, tab ->
+                        val idleSelected = tabIndex == idleAccentIndex
                         LiquidBottomTab(
                             shape = GlassCollapseShapes.capsule(collapseProgress != null),
+                            cellIndex = tabIndex,
                             onClick = if (refraction) null else { { if (expandedInteractive) request(tab) } },
                             modifier = if (refraction) Modifier else Modifier.semantics {
                                 selected = tab.id == selectedId
@@ -177,11 +180,14 @@ fun GlassNavigation(
                             },
                         ) {
                             if (style == GlassNavigationStyle.Stacked || tab.icon != null) {
-                                // The moving lens supplies the accent over the adaptive row.
-                                NavigationIcon(tab.icon, if (refraction) null else sampledForeground)
+                                NavigationIcon(tab.icon, when {
+                                    idleSelected -> accent
+                                    refraction -> null
+                                    else -> sampledForeground
+                                })
                             }
                             if (style == GlassNavigationStyle.Stacked || tab.icon == null) {
-                                val textStyle = TextStyle(color = labelColor,
+                                val textStyle = TextStyle(color = if (idleSelected) accent else labelColor,
                                     fontSize = if (style == GlassNavigationStyle.Stacked) 11.sp else 14.sp)
                                 if (labelLayouts == null) BasicText(tab.title, style = textStyle,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -223,10 +229,10 @@ fun GlassNavigation(
                     sampleCompactForeground = neutralCompactGlyph,
                     refractionContent = {
                         if (onDrawer != null) Spacer(Modifier.width(panelHeight - 8.dp))
-                        tabContent(true)
+                        tabContent(true, null)
                     },
-                ) {
-                    tabContent(false)
+                ) { idleAccentIndex ->
+                    tabContent(false, idleAccentIndex)
                 }
                 if (searchTab != null) {
                     DetachedSearchControl(
@@ -353,7 +359,6 @@ private fun BoxScope.DetachedSearchControl(
     }
     val isDark = isSystemInDarkTheme()
     val selected = tab.id == selectedId
-    val contrast = rememberGlassTextContrast(enabled = adaptiveForeground && !selected && tab.icon != null)
     BoxWithConstraints(
         Modifier.align(Alignment.BottomEnd).fillMaxWidth().height(rowHeight),
         contentAlignment = Alignment.CenterEnd,
@@ -362,15 +367,18 @@ private fun BoxScope.DetachedSearchControl(
         val rowHeightPx = with(density) { rowHeight.toPx() }
         val leadingPx = with(density) { leadingWidth.toPx() }
         val expandedCell = GlassTabGeometry(rowWidthPx, 4f * density.density, leadingPx, tabsCount).tabWidth
-        val minLayerSize = if (reserveLayer) IntSize(
+        val minLayerSize = IntSize(
             (maxOf(expandedCell, GlassBarCollapsePolicy.CONTROL_DP * density.density) +
                 GlassBarCollapsePolicy.GAP_DP * density.density).roundToInt(),
             rowHeightPx.roundToInt(),
-        ) else IntSize.Zero
+        )
         val scope = rememberCoroutineScope()
         val longSizeDp = remember(density) { mutableFloatStateOf(GlassBarCollapsePolicy.CONTROL_DP.toFloat()) }
         val feedback = remember(scope, longSizeDp) {
             InteractiveHighlight(scope, flexLongSizeDp = { longSizeDp.floatValue })
+        }
+        val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground && !selected && tab.icon != null) {
+            feedback.isInteracting
         }
         DisposableEffect(interactive, feedback) {
             onDispose { feedback.releasePress() }
@@ -427,8 +435,9 @@ private fun BoxScope.DetachedSearchControl(
                 .onSizeChanged { longSizeDp.floatValue = maxOf(it.width, it.height) / density.density }
                 .then(if (interactive) feedback.gestureModifier else Modifier)
                 .then(materialModifier)
-                // Interactive only once it is on screen; below that the expanded tab strip holds
-                // the same destination.
+                // Keep native hit ownership through the cross-fade and publish accessibility
+                // geometry only for the settled search control.
+                .then(if (reserveLayer) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
                 .then(
                     if (interactive) {
                         Modifier

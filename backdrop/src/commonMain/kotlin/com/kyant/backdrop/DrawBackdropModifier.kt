@@ -42,6 +42,7 @@ import androidx.compose.ui.node.ObserverModifierNode
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -192,6 +193,7 @@ internal fun Modifier.drawMaterialBackdrop(
     onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
     auxiliaryBackdrop: Backdrop? = null,
     captureBeforeTransform: Boolean = false,
+    materialEnabled: (() -> Boolean)? = null,
 ): Modifier {
     val anchor = if (captureBeforeTransform && layerBlock != null) CaptureAnchor() else null
     val anchored = if (anchor == null) this else layout { measurable, constraints ->
@@ -219,6 +221,7 @@ internal fun Modifier.drawMaterialBackdrop(
                 samplingScale = samplingScale,
                 auxiliaryBackdrop = auxiliaryBackdrop,
                 captureAnchor = anchor,
+                materialEnabled = materialEnabled,
             )
         )
         .then(if (clipContent) Modifier.graphicsLayer { clip = true; this.shape = shape() } else Modifier)
@@ -244,6 +247,7 @@ private class DrawBackdropElement(
     val samplingScale: ((Size, Density, Shape) -> Float)? = null,
     val auxiliaryBackdrop: Backdrop? = null,
     val captureAnchor: CaptureAnchor? = null,
+    val materialEnabled: (() -> Boolean)? = null,
 ) : ModifierNodeElement<DrawBackdropNode>() {
 
     override fun create(): DrawBackdropNode {
@@ -263,6 +267,7 @@ private class DrawBackdropElement(
             samplingScale = samplingScale,
             auxiliaryBackdrop = auxiliaryBackdrop,
             captureAnchor = captureAnchor,
+            materialEnabled = materialEnabled,
         )
     }
 
@@ -274,6 +279,7 @@ private class DrawBackdropElement(
             node.captureAnchor !== captureAnchor
         node.auxiliaryBackdrop = auxiliaryBackdrop
         node.captureAnchor = captureAnchor
+        node.materialEnabled = materialEnabled
         node.samplingScale = samplingScale
         node.backdrop = backdrop
         if (shapeChanged) node.shapeProvider = shapeProvider
@@ -281,7 +287,8 @@ private class DrawBackdropElement(
         node.layerBlock = layerBlock
         node.clipCompositingStrategy = clipCompositingStrategy
         node.minLayerSize = minLayerSize
-        if (node.exportedBackdrop != exportedBackdrop) {
+        val exportChanged = node.exportedBackdrop !== exportedBackdrop
+        if (exportChanged) {
             node.exportedBackdrop?.layerCoordinates = null
             node.exportedBackdrop = exportedBackdrop
         }
@@ -293,6 +300,7 @@ private class DrawBackdropElement(
         node.onDrawFront = onDrawFront
         if (effectsChanged) node.invalidateDrawCache()
         else if (recordingChanged) node.invalidateBackdropRecording()
+        else if (exportChanged && exportedBackdrop != null) node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -329,7 +337,7 @@ private class DrawBackdropElement(
         if (onDrawFront != other.onDrawFront) return false
 
         return samplingScale == other.samplingScale && auxiliaryBackdrop == other.auxiliaryBackdrop &&
-            captureAnchor == other.captureAnchor
+            captureAnchor == other.captureAnchor && materialEnabled == other.materialEnabled
     }
 
     override fun hashCode(): Int {
@@ -347,6 +355,7 @@ private class DrawBackdropElement(
         result = 31 * result + (onDrawFront?.hashCode() ?: 0)
         result = 31 * result + (auxiliaryBackdrop?.hashCode() ?: 0)
         result = 31 * result + (captureAnchor?.hashCode() ?: 0)
+        result = 31 * result + (materialEnabled?.hashCode() ?: 0)
         return 31 * result + (samplingScale?.hashCode() ?: 0)
     }
 }
@@ -367,6 +376,7 @@ private class DrawBackdropNode(
     var samplingScale: ((Size, Density, Shape) -> Float)?,
     var auxiliaryBackdrop: Backdrop?,
     var captureAnchor: CaptureAnchor?,
+    var materialEnabled: (() -> Boolean)?,
 ) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, DelegatingNode() {
 
     private val effectScope =
@@ -582,6 +592,10 @@ private class DrawBackdropNode(
     }
 
     override fun ContentDrawScope.draw() {
+        if (materialEnabled?.invoke() == false) {
+            drawContent()
+            return
+        }
         val geometryChanged = effectScope.update(this, samplingScale?.invoke(size, this, effectScope.shape) ?: 1f)
         val effectsChanged = geometryChanged || effectsDirty
         if (effectsChanged) {
@@ -606,6 +620,8 @@ private class DrawBackdropNode(
         onDrawFront?.invoke(this)
 
         exportedBackdrop?.let { export ->
+            // A consumer can enable the export without relocating the panel.
+            if (export.layerCoordinates == null) export.layerCoordinates = requireLayoutCoordinates()
             val rerecord = !effectScope.nativeMaterialCompleted || effectsChanged || preparedExport !== export
             if (rerecord) {
                 recordLayer(export.graphicsLayer) {

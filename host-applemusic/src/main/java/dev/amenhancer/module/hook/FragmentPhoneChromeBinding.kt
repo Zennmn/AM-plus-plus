@@ -19,6 +19,7 @@ internal class FragmentPhoneChromeBinding(
 ) : FragmentPhoneChromePort {
     private val names = contract.names.getJSONObject("phone")
     private val offsetCollapsedPeekUpdates = names.getJSONObject("behavior").optString("collapsedPeekMode") == "offset"
+    override val canHideCollapsedPlayerBackground = names.getJSONObject("presentation").optBoolean("hideCollapsedPlayerBackground")
     private val resources = names.getJSONObject("resources")
     private val ids = ChromeResource.entries.associateWith { role -> resources.optJSONObject(role.name)?.let {
         activity.resources.getIdentifier(it.getString("name"), it.getString("type"), ModuleConstants.TARGET_PACKAGE)
@@ -60,8 +61,9 @@ internal class FragmentPhoneChromeBinding(
     private var collapseOwner: Any? = null
     private var collapseSheet: View? = null
     private var collapseTarget = 0
-    private fun extra(role: String): View? = names.getJSONObject("presentation").optString(role).takeIf { it.isNotEmpty() }
-        ?.let { activity.resources.getIdentifier(it, "id", ModuleConstants.TARGET_PACKAGE) }?.takeIf { it != 0 }?.let { contentRoot.findViewById(it) }
+    private fun extra(role: String, scope: View): View? = names.getJSONObject("presentation").optString(role).takeIf { it.isNotEmpty() }
+        ?.let { activity.resources.getIdentifier(it, "id", ModuleConstants.TARGET_PACKAGE) }?.takeIf { it != 0 }
+        ?.let { scope.findViewById<View>(it) ?: contentRoot.findViewById(it) }
 
     override val pageFamily = HostPageFamily.FRAGMENT_VIEW
     override val supportsScrollCollapse: Boolean
@@ -74,8 +76,26 @@ internal class FragmentPhoneChromeBinding(
     }
     override fun regions() = PlayerRegions(nav, NavigationPlacement.BOTTOM, find(ChromeResource.MINI_PLAYER), find(ChromeResource.PLAYER_SHEET_CONTAINER), true)
     override fun resourceId(role: ChromeResource): Int = ids.getValue(role)
-    override fun find(role: ChromeResource): View? = views.getOrPut(role) {
-        resourceId(role).takeIf { it != 0 }?.let { contentRoot.findViewById(it) }
+    override fun find(role: ChromeResource): View? {
+        if (views.containsKey(role)) return views[role]
+        val id = resourceId(role)
+        if (id == 0) return null
+        // Follow the semantic player hierarchy before searching sibling content pages.
+        val scope = when (role) {
+            ChromeResource.MINI_PLAYER_CONTENT ->
+                find(ChromeResource.MINI_PLAYER) ?: find(ChromeResource.MINI_PLAYER_TOUCH_PANEL)
+            ChromeResource.MINI_PLAYER_PLAY_BTN, ChromeResource.MINI_PLAYER_NEXT_BTN, ChromeResource.VIDEO_SURFACE_CONTAINER ->
+                find(ChromeResource.MINI_PLAYER_CONTENT)
+            ChromeResource.MINI_PLAYER, ChromeResource.MINI_PLAYER_TOUCH_PANEL, ChromeResource.BACKGROUND_LAYERS,
+            ChromeResource.MOTION_SWITCHER, ChromeResource.PLAYER_FRAGMENTS_HOST, ChromeResource.PLAYER_TOP_SHADOW,
+            ChromeResource.ARTWORK_CONTAINER, ChromeResource.FULLPLAYER_SONG_IMAGE ->
+                find(ChromeResource.PLAYER_ROOT) ?: find(ChromeResource.PLAYER_SHEET_CONTAINER)
+            ChromeResource.PLAYER_ROOT -> find(ChromeResource.PLAYER_SHEET_CONTAINER)
+            else -> null
+        }
+        val view: View? = scope?.findViewById<View>(id) ?: contentRoot.findViewById<View>(id)
+        views[role] = view
+        return view
     }
     override fun dimension(role: ChromeResource): Int = resourceId(role).takeIf { it != 0 }
         ?.let(activity.resources::getDimensionPixelSize) ?: 0
@@ -89,7 +109,18 @@ internal class FragmentPhoneChromeBinding(
     override fun contentBackdropNode(source: View): Any? =
         if (closed) null else contract.liveContentBackdropNode(source)
 
-    override fun invalidateViews() { views.clear() }
+    override fun invalidateViews(keepAttached: Boolean) {
+        if (!keepAttached) {
+            views.clear()
+            return
+        }
+        views.values.removeAll { view ->
+            if (view == null || !view.isAttachedToWindow) return@removeAll true
+            var ancestor: View? = view
+            while (ancestor != null && ancestor !== contentRoot) ancestor = ancestor.parent as? View
+            ancestor == null
+        }
+    }
     override fun playerBehavior(preferPlayerRuntime: Boolean): Any? = contract.playerOf.invoke(owner)?.let(contract.playerBehavior::get)
     override fun sheetSnapshot(owner: Any) = NativeSheetSnapshot(contract.behaviorState.getInt(owner), collapsed.getInt(owner), (expanded.invoke(owner) as Number).toInt())
     override fun nativePeekBaseline(owner: Any): Int = if (autoPeek.getBoolean(owner)) -1 else peek.getInt(owner)
@@ -197,7 +228,7 @@ internal class FragmentPhoneChromeBinding(
                     nextPadding = OwnedHostProperty({ listOf(next.paddingLeft, next.paddingTop, next.paddingRight, next.paddingBottom) },
                         { next.setPadding(it[0], it[1], it[2], it[3]) }).also(presentation::add)
                 }
-                extra("buttons")?.let { buttons ->
+                extra("buttons", content)?.let { buttons ->
                     direction = OwnedHostProperty({ buttons.layoutDirection }, { buttons.layoutDirection = it }).also(presentation::add)
                 }
             }

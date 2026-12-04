@@ -69,7 +69,7 @@ fun NativeLiquidButton(
         if (!collapsed) highlight.releasePress()
     }
     val sampling = onForegroundColor != null && collapsed
-    val contrast = rememberGlassTextContrast(enabled = sampling)
+    val contrast = rememberGlassTextContrast(backdrop, enabled = sampling) { highlight.isInteracting }
     val latestForegroundSink = rememberUpdatedState(onForegroundColor)
     val latestTransform = rememberUpdatedState(transformContent)
     val sampledForeground = contrast?.foreground

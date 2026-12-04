@@ -13,6 +13,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -65,9 +68,10 @@ class InteractiveHighlight(
     private val glow = Animatable(0f, .001f)
     private val dissipation = Animatable(0f, .001f)
     private var pressJob: Job? = null
-    private var pressed = false
+    private var pressed by mutableStateOf(false)
     private var startPosition = Offset.Zero
     val pressProgress: Float get() = pressProgressAnimation.value
+    val isInteracting: Boolean get() = pressed || pressProgressAnimation.isRunning || glow.isRunning
     val offset: Offset get() = positionAnimation.value - startPosition
 
     val sampleGlow: (Size) -> GlassPressGlow? = { size ->

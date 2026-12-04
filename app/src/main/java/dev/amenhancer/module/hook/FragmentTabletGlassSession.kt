@@ -84,6 +84,7 @@ internal class FragmentTabletGlassSession(
     private var navContentWidth = 0
     private var navContentHeight = 0
     private var slide = 0f
+    private var sheetMoving by mutableStateOf(false)
     private var glassExpansion by mutableFloatStateOf(0f)
     private var miniContent: View? = null
     private var miniForeground: GlassMiniForeground? = null
@@ -198,7 +199,7 @@ internal class FragmentTabletGlassSession(
             if (slide == 0f && visible) {
                 val background = backdrop
                 val source = backdropSource
-                if (background != null && source != null) {
+                if (background != null && !background.isBorrowingHostRenderNode && source != null) {
                     backdropStrip.update(background, source, nav.glass.takeIf { navOpacity > .001f },
                         min.glass.takeIf { miniVisible }, null, blurDp)
                 }
@@ -253,6 +254,7 @@ internal class FragmentTabletGlassSession(
         // Native transform ownership is maintained by the host port.
         val sheet = find(TabletChromeRegion.SHEET) ?: error("Native sheet missing")
         slide = surfaceSnapshot.expansion
+        sheetMoving = slide > 0f && slide < 1f
         refreshNavigation()
         val target = backdropView as? ViewGroup
         val contentHost = target?.takeIf { it.childCount == 1 && it.background == null && it.foreground == null }
@@ -265,6 +267,7 @@ internal class FragmentTabletGlassSession(
             }) { native.contentBackdropNode(contentHost) as? RenderNode }
         } else ViewBackdrop(backdropView, ::fail)
         backdrop = bg
+        bg.chromeMotion = { sheetMoving }
         bg.start()
         val frame = object : FrameLayout(activity) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean = dispatchNavigation(event)
@@ -460,6 +463,7 @@ internal class FragmentTabletGlassSession(
         val next = progress.coerceIn(0f, 1f)
         if (next > 0f && slide == 0f) backdrop?.setCaptureStrip(null)
         slide = next
+        sheetMoving = next > 0f && next < 1f
         if (slide > 0.001f) mini?.let(::release)
         root.invalidate()
     }
@@ -471,6 +475,11 @@ internal class FragmentTabletGlassSession(
         else native.transformMini(1f, 1f, 0f, 0f)
     }
     private fun opacity(view: View): Float = native.opacity(view)
+
+    override fun observeContentTouch(event: MotionEvent): Boolean? {
+        backdrop?.observeHostTouch(event)
+        return null
+    }
 
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         val surface = mini ?: return null

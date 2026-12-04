@@ -38,8 +38,10 @@ internal fun navigationGlassSizeProgress(extent: Float): Float =
     ((extent - 64f) / 96f).coerceIn(0f, 1f)
 
 /** Scalar policy used by the capture node without allocating a profile on each frame. */
-internal fun navigationGlassCaptureScale(minimumDimension: Float): Float =
-    (50f / minimumDimension).coerceIn(.25f, .5f)
+internal fun navigationGlassCaptureScale(minimumDimension: Float, density: Float): Float {
+    val sizeScale = 50f / minimumDimension
+    return (if (density > 0f) min(sizeScale, 1.2f / density) else sizeScale).coerceIn(.25f, .5f)
+}
 
 internal fun navigationGlassMipSupport(maximumLod: Float): Float = 4.5f * (2f.pow(ceil(maximumLod)) - 1f)
 

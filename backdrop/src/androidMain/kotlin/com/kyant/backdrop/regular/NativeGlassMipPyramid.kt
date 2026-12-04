@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Keep only Compute13Tap, hardware-linear sampling and packed regular mip levels.
+ * AM++ changes: Pack hardware-linear Compute13Tap mip levels in a single capture layer.
  */
 
 package com.kyant.backdrop.regular
@@ -13,10 +13,8 @@ import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import com.kyant.backdrop.BackdropEffectScopeImpl
@@ -26,10 +24,12 @@ import kotlin.math.ceil
 @RequiresApi(33)
 internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl) {
     private val context = scope.graphicsContext
-    private val levels = mutableListOf<GraphicsLayer>()
-    private val packed = context.createGraphicsLayer().apply { clip = true }
+    private val atlasLayer = context.createGraphicsLayer().apply {
+        clip = true
+        compositingStrategy = CompositingStrategy.Offscreen
+    }
+    private val mipEffectChains = mutableListOf<RenderEffect>()
     private var atlas: NativeGlassMipAtlas? = null
-    private var recorded: NativeGlassMipAtlas? = null
 
     fun prepare(base: IntSize, maximumLod: Float): NativeGlassMipAtlas {
         val requested = ceil(maximumLod).toInt()
@@ -50,60 +50,35 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
             offset += if (row) size.width else size.height
             IntRect(x, y, x + size.width, y + size.height)
         }
-        while (levels.size > sizes.size) context.releaseGraphicsLayer(levels.removeAt(levels.lastIndex))
-        while (levels.size < sizes.size) {
-            levels += context.createGraphicsLayer().apply {
-                clip = true
-                compositingStrategy = CompositingStrategy.Offscreen
-            }
+        val next = NativeGlassMipAtlas(base, rects)
+        // A fixed base determines every prefix rectangle, even if the LOD count changes.
+        if (previous?.base != base) mipEffectChains.clear()
+        while (mipEffectChains.size >= rects.size) mipEffectChains.removeAt(mipEffectChains.lastIndex)
+        for (index in mipEffectChains.size + 1 until rects.size) {
+            val key = "Glasmio.Regular.Compute13TapAtlas.$index"
+            val program = scope.cachedResource("$key.source") { compute13TapAtlas(index) }
+            val shader = scope.obtainRuntimeShader(key, program).asAndroidRuntimeShader()
+            next.configureMipStep(shader, index)
+            val step = RenderEffect.createRuntimeShaderEffect(shader, "content")
+            val chain = mipEffectChains.lastOrNull()
+            mipEffectChains += if (chain == null) step else RenderEffect.createChainEffect(step, chain)
         }
-        for (index in 1 until sizes.size) {
-            val input = sizes[index - 1]
-            val output = sizes[index]
-            // The previous atlas already stores both dimensions for every surviving level.
-            if (previous != null && index < previous.rectCount &&
-                previous.rects[index - 1].size == input && previous.rects[index].size == output) continue
-            val shader = scope.obtainRuntimeShader("Glasmio.Regular.Compute13Tap.$index", Compute13Tap).asAndroidRuntimeShader()
-            shader.setFloatUniform("inputSize", input.width.toFloat(), input.height.toFloat())
-            shader.setFloatUniform("outputSize", output.width.toFloat(), output.height.toFloat())
-            levels[index].renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-        }
-        return NativeGlassMipAtlas(base, rects).also { atlas = it }
+        atlasLayer.renderEffect = mipEffectChains.lastOrNull()?.asComposeRenderEffect()
+        return next.also { atlas = it }
     }
 
     fun record(source: DrawScope.() -> Unit): GraphicsLayer {
         val atlas = checkNotNull(atlas)
-        fun GraphicsLayer.record(size: IntSize, draw: DrawScope.() -> Unit) =
-            record(scope.sourceDensity, scope.layoutDirection, size, draw)
-
-        levels[0].record(atlas.base, source)
-        // Effect reuse is independent of recording the connections and packing for a new atlas.
-        if (recorded !== atlas) {
-            for (index in 1 until atlas.rectCount) {
-                val input = atlas.rects[index - 1]
-                val previous = levels[index - 1]
-                levels[index].record(IntSize(input.width, input.height)) { drawLayer(previous) }
-            }
-            packed.record(atlas.size) {
-                atlas.rects.forEachIndexed { index, rect ->
-                    translate(rect.left.toFloat(), rect.top.toFloat()) {
-                        clipRect(0f, 0f, rect.width.toFloat(), rect.height.toFloat()) {
-                            drawLayer(levels[index])
-                        }
-                    }
-                }
-            }
-            recorded = atlas
+        atlasLayer.record(scope.sourceDensity, scope.layoutDirection, atlas.size) {
+            clipRect(0f, 0f, atlas.base.width.toFloat(), atlas.base.height.toFloat()) { source() }
         }
-        return packed
+        return atlasLayer
     }
 
     fun release() {
-        context.releaseGraphicsLayer(packed)
-        levels.forEach(context::releaseGraphicsLayer)
-        levels.clear()
+        context.releaseGraphicsLayer(atlasLayer)
+        mipEffectChains.clear()
         atlas = null
-        recorded = null
     }
 }
 
@@ -111,6 +86,18 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
 internal class NativeGlassMipAtlas(val base: IntSize, val rects: List<IntRect>) {
     val rectCount get() = rects.size
     val size = IntSize(rects.maxOf { it.right }, rects.maxOf { it.bottom })
+    private val rectUniforms = FloatArray(rectCount * 4).also { coordinates ->
+        rects.forEachIndexed { index, rect ->
+            coordinates[index * 4] = rect.left.toFloat()
+            coordinates[index * 4 + 1] = rect.top.toFloat()
+            coordinates[index * 4 + 2] = rect.width.toFloat()
+            coordinates[index * 4 + 3] = rect.height.toFloat()
+        }
+    }
+
+    fun configureMipStep(shader: RuntimeShader, index: Int) {
+        shader.setFloatUniform("mipRects", rectUniforms.copyOf((index + 1) * 4))
+    }
 
     fun samplingShader(): String = buildString {
         append("""
@@ -132,14 +119,7 @@ float4 nativeAtlasRect(int level) {
     fun configure(shader: RuntimeShader) {
         shader.setFloatUniform("nativeAtlasBaseSize", base.width.toFloat(), base.height.toFloat())
         shader.setFloatUniform("nativeAtlasLastLevel", rects.lastIndex.toFloat())
-        val coordinates = FloatArray(rectCount * 4)
-        rects.forEachIndexed { index, rect ->
-            coordinates[index * 4] = rect.left.toFloat()
-            coordinates[index * 4 + 1] = rect.top.toFloat()
-            coordinates[index * 4 + 2] = rect.width.toFloat()
-            coordinates[index * 4 + 3] = rect.height.toFloat()
-        }
-        shader.setFloatUniform("nativeAtlasRects", coordinates)
+        shader.setFloatUniform("nativeAtlasRects", rectUniforms)
     }
 }
 
@@ -164,22 +144,38 @@ private const val NativeMipHalfKernelFlush = """
         abs(float(value.b)) < .00010001659393310547 ? 0.0 : float(value.b));
 """
 
-private const val Compute13Tap = """
+private fun compute13TapAtlas(index: Int): String = buildString {
+    append("""
 uniform shader content;
-uniform float2 inputSize;
-uniform float2 outputSize;
+uniform float4 mipRects[${index + 1}];
+bool nativeMipContains(float2 p, float4 rect) {
+    float2 local = p - rect.xy;
+    return local.x >= 0.0 && local.y >= 0.0 && local.x < rect.z && local.y < rect.w;
+}
 float4 nativeMipBilinear(float2 coordinate) {
-    return float4(content.eval(clamp(coordinate, float2(.5), inputSize - .5)));
+    float4 srcRect = mipRects[${index - 1}];
+    return float4(content.eval(clamp(srcRect.xy + coordinate, srcRect.xy + .5, srcRect.xy + srcRect.zw - .5)));
 }
 half4 main(float2 p) {
-    if (p.x < 0.0 || p.y < 0.0 || p.x >= outputSize.x || p.y >= outputSize.y) return half4(0.0);
-    float2 inner = inputSize / outputSize;
-    float2 outer = 2.0 * inner;
-    float2 center = (floor(p) + .5) * inner;
-""" + NativeMipHalfKernelBody + NativeMipHalfKernelFlush + """
-    return value;
+    if (nativeMipContains(p, mipRects[0])) return content.eval(p);
+    float4 dstRect = mipRects[$index];
+    if (nativeMipContains(p, dstRect)) {
+        float4 srcRect = mipRects[${index - 1}];
+        float2 local = p - dstRect.xy;
+        float2 inner = srcRect.zw / dstRect.zw;
+        float2 outer = 2.0 * inner;
+        float2 center = (floor(local) + .5) * inner;
+""")
+    append(NativeMipHalfKernelBody.prependIndent("    "))
+    append(NativeMipHalfKernelFlush.prependIndent("    "))
+    appendLine("        return value;")
+    appendLine("    }")
+    for (level in 1 until index) {
+        appendLine("    if (nativeMipContains(p, mipRects[$level])) return content.eval(p);")
+    }
+    appendLine("    return half4(0.0);")
+    appendLine("}")
 }
-"""
 
 private const val NativeAtlasHardwareLinearBilinear = """float4 nativeAtlasBilinear(float2 coordinate, int level) {
     float4 rect = nativeAtlasRect(level);

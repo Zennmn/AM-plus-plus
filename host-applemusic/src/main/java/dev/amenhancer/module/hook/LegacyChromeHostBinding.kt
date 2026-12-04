@@ -48,8 +48,11 @@ internal class LegacyChromeHostBinding(private val activity: Activity) : ChromeH
         return resourceId(role).takeIf { it!=0 }?.let { activity.findViewById<View>(it) }
             .also { views[role]=it }
     }
-    override fun invalidateViews() {
-        views.clear()
+    override fun invalidateViews(keepAttached: Boolean) {
+        if (keepAttached) {
+            val root = activity.window.decorView
+            views.values.removeAll { it == null || !it.isAttachedToWindow || it.rootView !== root }
+        } else views.clear()
         if (configuration != activity.resources.configuration) {
             configuration=android.content.res.Configuration(activity.resources.configuration)
             dimensions=readDimensions()

@@ -76,7 +76,7 @@ fun Modifier.regularGlass(
 
 private val RegularCaptureScale: (Size, Density, Shape) -> Float = { size, density, shape ->
     if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
-        navigationGlassCaptureScale(size.minDimension / density.density)
+        navigationGlassCaptureScale(size.minDimension / density.density, density.density)
     } else 1f
 }
 

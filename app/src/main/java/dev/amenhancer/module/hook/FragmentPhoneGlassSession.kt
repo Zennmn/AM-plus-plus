@@ -134,7 +134,6 @@ internal class FragmentPhoneGlassSession(
         super.foreground(active)
         if (closed || !active) return
         try {
-            native.invalidateViews()
             attachAvailableViews()
             reconcileNativeMaterials()
             root.invalidate()

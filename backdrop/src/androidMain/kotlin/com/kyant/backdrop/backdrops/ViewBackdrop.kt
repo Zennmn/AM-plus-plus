@@ -16,12 +16,15 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.RenderNode
 import android.os.Build
+import android.os.SystemClock
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
@@ -47,16 +50,22 @@ class ViewBackdrop(
             source: View,
             onFailure: (Throwable) -> Unit,
             fallbackSource: (() -> View)? = null,
+            compositeCaptureStrip: Boolean = false,
             renderNodeProvider: () -> RenderNode?,
         ): ViewBackdrop = ViewBackdrop(source, onFailure).apply {
             this.renderNodeProvider = renderNodeProvider
             this.fallbackSource = fallbackSource
+            this.compositeCaptureStrip = compositeCaptureStrip
         }
     }
 
     private var renderNodeProvider: (() -> RenderNode?)? = null
     private var fallbackSource: (() -> View)? = null
+    private var compositeCaptureStrip = false
     private val node = RenderNode("AM++ content backdrop")
+    private var sharedStrip: RenderNode? = null
+    private val sharedStripBounds = Rect()
+    private val consumerBounds = Rect()
     private val sourceToWindow = Matrix()
     private val targetToWindow = Matrix()
     private val windowToTarget = Matrix()
@@ -88,6 +97,18 @@ class ViewBackdrop(
     private var recording = false
     private var closed = false
     private var captureEnabled = true
+    private var touching by mutableStateOf(false)
+    var lastHostMotionAt: Long = Long.MIN_VALUE
+        private set
+    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
+        if (captureEnabled) lastHostMotionAt = SystemClock.uptimeMillis()
+    }
+    var chromeMotion: (() -> Boolean)? = null
+    var tabMotion: (() -> Boolean)? by mutableStateOf(null)
+    val isSamplingPaused: Boolean
+        get() = closed || !captureEnabled || !ready || touching ||
+            chromeMotion?.invoke() == true || tabMotion?.invoke() == true
+    val isBorrowingHostRenderNode: Boolean get() = recordedHost != null
     var ready: Boolean = false
         private set
     var recordings: Long = 0
@@ -98,7 +119,21 @@ class ViewBackdrop(
     fun start() {
         check(!closed)
         if (observer != null) return
-        observer = source.viewTreeObserver.also { it.addOnPreDrawListener(this) }
+        observer = source.viewTreeObserver.also {
+            it.addOnPreDrawListener(this)
+            it.addOnScrollChangedListener(scrollListener)
+        }
+    }
+
+    /** Observe the existing window/content dispatch, including host Compose gestures. */
+    fun observeHostTouch(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> touching = captureEnabled
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                lastHostMotionAt = SystemClock.uptimeMillis()
+                touching = false
+            }
+        }
     }
 
     /** Suspend source recording while no backdrop consumer is visible. */
@@ -108,7 +143,7 @@ class ViewBackdrop(
         if (enabled) {
             ready = false
             source.postInvalidateOnAnimation()
-        }
+        } else touching = false
         return enabled // The caller can defer this draw until the fresh capture.
     }
 
@@ -116,9 +151,11 @@ class ViewBackdrop(
     fun setCaptureStrip(strip: Rect?) {
         val cropped = strip?.takeUnless { it.contains(0, 0, source.width, source.height) }
         if (cropped == requestedStrip || (cropped == null && requestedStrip.isEmpty)) return
-        if (cropped == null) requestedStrip.setEmpty() else requestedStrip.set(cropped)
-        // Keep the request for a later View fallback. Live host playback ignores the strip.
-        if (recordedHost == null) source.postInvalidateOnAnimation()
+        if (cropped == null) {
+            requestedStrip.setEmpty()
+            if (clearSharedStrip()) generation++
+        } else requestedStrip.set(cropped)
+        if (recordedHost == null || compositeCaptureStrip) source.postInvalidateOnAnimation()
     }
 
     private fun captureStrip(): Rect? {
@@ -127,6 +164,36 @@ class ViewBackdrop(
             it.intersect(0, 0, source.width, source.height) &&
                 !(it.left == 0 && it.top == 0 && it.right == source.width && it.bottom == source.height)
         }
+    }
+
+    private fun clearSharedStrip(): Boolean {
+        if (sharedStripBounds.isEmpty) return false
+        // Existing consumer display lists can finish the frame with this layer.
+        // The compositor releases its texture once those lists stop referencing it.
+        sharedStripBounds.setEmpty()
+        return true
+    }
+
+    private fun updateSharedStrip(bounds: Rect?, sourceChanged: Boolean): Boolean {
+        if (bounds == null) return clearSharedStrip()
+        val layer = sharedStrip ?: RenderNode("AM++ bottom backdrop strip").apply {
+            setClipToBounds(true)
+            setUseCompositingLayer(true, null)
+            sharedStrip = this
+        }
+        if (bounds == sharedStripBounds && !sourceChanged) return false
+        layer.setPosition(bounds.left, bounds.top, bounds.right, bounds.bottom)
+        // The layer queue coalesces raster updates to this node. HWUI still walks
+        // its display-list children when different consumers reference it.
+        traceBackdrop("AM++/source/recordStrip") {
+            val canvas = layer.beginRecording()
+            try {
+                canvas.translate(-bounds.left.toFloat(), -bounds.top.toFloat())
+                canvas.drawRenderNode(node)
+            } finally { layer.endRecording() }
+        }
+        sharedStripBounds.set(bounds)
+        return true
     }
 
     override fun onPreDraw(): Boolean {
@@ -158,7 +225,8 @@ class ViewBackdrop(
                     (root.isDirty && (background !is ColorDrawable || background.isStateful ||
                         background.colorFilter != null || root.backgroundTintList != null))))
 
-            val strip = if (host == null && captureSource === source) captureStrip() else null
+            val boundedStrip = if (captureSource === source && (host == null || compositeCaptureStrip)) captureStrip() else null
+            val strip = boundedStrip.takeIf { host == null }
             val stripChanged = if (strip == null) !recordedStrip.isEmpty else strip != recordedStrip
             val contentDirty = captureSource.isDirty || (host != null && (source.parent as? View)?.isDirty == true)
             val rebuild = !ready || sizeChanged || host !== recordedHost || captureSource !== recordedSource ||
@@ -194,7 +262,11 @@ class ViewBackdrop(
                 ready = true
                 recordings++
             }
-            if (rebuild || moved || contentDirty) {
+            val sourceChanged = rebuild || moved || contentDirty
+            val sharedChanged = if (compositeCaptureStrip) {
+                updateSharedStrip(boundedStrip.takeIf { host != null }, sourceChanged)
+            } else false
+            if (sourceChanged || sharedChanged) {
                 matrixValues.copyInto(previousMatrix)
                 recordedSourceToWindow.set(sourceToWindow)
                 generation++
@@ -282,15 +354,30 @@ class ViewBackdrop(
         try {
             canvas.concat(windowToTarget)
             canvas.concat(recordedSourceToWindow)
-            canvas.drawRenderNode(node)
+            val strip = sharedStrip
+            // The recording clip includes the consumer's actual sampling padding,
+            // downsampling and placement. Pixels outside the full source are empty.
+            if (strip != null && !sharedStripBounds.isEmpty && canvas.getClipBounds(consumerBounds) &&
+                consumerBounds.intersect(0, 0, node.width, node.height) && sharedStripBounds.contains(consumerBounds)) {
+                canvas.drawRenderNode(strip)
+            } else canvas.drawRenderNode(node)
         } finally { canvas.restoreToCount(save) }
     }
 
     override fun close() {
         if (closed) return
         closed = true
-        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
+        observer?.takeIf { it.isAlive }?.let {
+            it.removeOnPreDrawListener(this)
+            it.removeOnScrollChangedListener(scrollListener)
+        }
         observer = null
+        sharedStrip?.let {
+            it.discardDisplayList()
+            it.setUseCompositingLayer(false, null)
+        }
+        sharedStrip = null
+        sharedStripBounds.setEmpty()
         node.discardDisplayList()
         recordedHost = null
         recordedSource = null
