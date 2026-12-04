@@ -69,6 +69,8 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.shapes.Capsule
 import dev.amenhancer.backdrop.VibrantBlur
 import dev.amenhancer.backdrop.traceBackdrop
+import dev.amenhancer.glass.BottomBarGlass.refract
+import dev.amenhancer.glass.BottomBarGlass.rim
 import kotlin.math.roundToInt
 
 data class GlassTab(
@@ -212,6 +214,7 @@ fun GlassNavigation(
                     onSampleMaterial = contrast?.sampleMaterial,
                     sampleCompactForeground = neutralCompactGlyph,
                     refractionContent = if (labelLayouts != null) { { tabContent(true) } } else null,
+                    bottomBarMaterial = style == GlassNavigationStyle.Stacked,
                 ) {
                     tabContent(false)
                 }
@@ -340,8 +343,8 @@ private fun BoxScope.DetachedSearchControl(
     }
     val radiusPx = with(density) { panelBlur.toPx() }
     val material = remember(radiusPx) { VibrantBlur(radiusPx) }
-    val containerColor = if (isSystemInDarkTheme()) Color(0xFF121212).copy(alpha = 0.2f)
-        else Color(0xFFFAFAFA).copy(alpha = 0.2f)
+    val isLight = !isSystemInDarkTheme()
+    val shape = GlassCollapseShapes.capsule(true)
     val selected = tab.id == selectedId
     val contrast = rememberGlassTextContrast(enabled = adaptiveForeground && !selected && tab.icon != null)
     BoxWithConstraints(
@@ -357,20 +360,20 @@ private fun BoxScope.DetachedSearchControl(
                 GlassBarCollapsePolicy.GAP_DP * density.density).roundToInt(),
             rowHeightPx.roundToInt(),
         ) else IntSize.Zero
-        val materialModifier = remember(backdrop, material, containerColor, minLayerSize, contrast) {
+        val materialModifier = remember(backdrop, material, isLight, minLayerSize, contrast) {
             Modifier.drawBackdrop(
                 backdrop = backdrop,
                 minLayerSize = material.paddedSize(minLayerSize),
                 clipCompositingStrategy = CompositingStrategy.Auto,
-                shape = { GlassCollapseShapes.capsule(true) },
+                shape = { shape },
                 effects = {
                     material.applyTo(this)
-                    val edge = minOf(24f.dp.toPx(), size.minDimension * 0.375f)
-                    lens(edge, edge)
+                    refract()
                 },
-                onDrawSurface = { drawRect(containerColor) },
+                highlight = null,
+                onDrawSurface = { drawRect(BottomBarGlass.surface(isLight)) },
                 onSampleMaterial = contrast?.sampleMaterial,
-            )
+            ).rim(shape, isLight)
         }
         val controls = remember(rowWidthPx, rowHeightPx, density, tabsCount, leadingPx,
             collapseReboundScale, expandReboundScale) {
