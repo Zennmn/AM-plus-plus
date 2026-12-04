@@ -1,5 +1,6 @@
 package dev.amenhancer.glass
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -141,11 +142,14 @@ internal class GlassTextContrast(
         }
     }
 
-    private fun isPaused(): Boolean = backdrop?.isSamplingPaused == true || paused()
+    private fun isPaused(): Boolean =
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backdrop?.isSamplingPaused == true) || paused()
 
     private fun sampleDeadline(): Long {
         // Native scroll notifications extend the quiet period even past the live-artwork limit.
-        val hostQuietAt = (backdrop?.lastHostMotionAt ?: Long.MIN_VALUE) + QUIET_MS
+        val hostQuietAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backdrop?.lastHostMotionAt ?: Long.MIN_VALUE) + QUIET_MS
+        } else Long.MIN_VALUE
         val materialQuietAt = if (attemptedRevision == -1L) Long.MIN_VALUE
             else minOf(materialChangedAt + QUIET_MS, pendingSince + MAX_WAIT_MS)
         return maxOf(hostQuietAt, materialQuietAt)

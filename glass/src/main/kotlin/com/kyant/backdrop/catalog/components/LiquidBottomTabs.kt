@@ -17,6 +17,7 @@
 
 package com.kyant.backdrop.catalog.components
 
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.spring
@@ -414,7 +415,7 @@ fun LiquidBottomTabs(
         val lensActive = expandedVisible && tabMotion.value
         val lensDrawState = rememberUpdatedState(lensActive)
         val idleAccentIndex = if (!lensActive) dampedDragAnimation.value.fastRoundToInt() else null
-        if (backdrop is ViewBackdrop) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backdrop is ViewBackdrop) {
             DisposableEffect(backdrop, tabMotion, interactiveHighlight) {
                 backdrop.tabMotion = { tabMotion.value || interactiveHighlight.isInteracting }
                 onDispose { backdrop.tabMotion = null }
