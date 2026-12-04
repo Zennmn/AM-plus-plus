@@ -3,10 +3,13 @@ package io.github.zennmn.lyrickt
 import android.app.Activity
 import android.os.Looper
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -14,6 +17,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import kotlin.math.ceil
 import kotlin.math.exp
@@ -790,6 +794,149 @@ class NativeLyricsViewTest {
         }
     }
 
+    @Test
+    fun naturalLineChangeRecoversOffscreenFocusAfterBrowsing() {
+        assertOffscreenFocusRecovers(longSong(), expectedFocus = 1)
+    }
+
+    @Test
+    fun overlappingLineEntryRealignsUnchangedOffscreenFocusAfterBrowsing() {
+        assertOffscreenFocusRecovers(longSong(firstLineEnd = 2_600L), expectedFocus = 0)
+    }
+
+    @Test
+    fun distantBrowseReturnAnimatesFromAboveWhenScrolledPastFocus() {
+        assertDistantBrowseReturnAnimates(
+            lineCount = 40,
+            initialPositionMs = 1_000L,
+            scrollToPosition = 35,
+            expectedFocus = 1,
+            nextLineTimeMs = 2_100L,
+            expectPositiveTranslation = false,
+        )
+    }
+
+    @Test
+    fun distantBrowseReturnAnimatesFromBelowWhenScrolledBeforeFocus() {
+        assertDistantBrowseReturnAnimates(
+            lineCount = 40,
+            initialPositionMs = 61_000L,
+            scrollToPosition = 0,
+            expectedFocus = 31,
+            nextLineTimeMs = 62_100L,
+            expectPositiveTranslation = true,
+        )
+    }
+
+    private fun assertDistantBrowseReturnAnimates(
+        lineCount: Int,
+        initialPositionMs: Long,
+        scrollToPosition: Int,
+        expectedFocus: Int,
+        nextLineTimeMs: Long,
+        expectPositiveTranslation: Boolean,
+    ) {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            view.setSong(longSong(lineCount = lineCount), positionMs = initialPositionMs)
+            view.layoutForTest()
+
+            val downTime = SystemClock.uptimeMillis()
+            fun touch(action: Int, y: Float, elapsed: Long) {
+                val event = MotionEvent.obtain(downTime, downTime + elapsed, action, 340f, y, 0)
+                view.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            // Enter browsing via a real drag, then jump far away so the old and new windows do not overlap.
+            val dragEndY = if (scrollToPosition > expectedFocus) 150f else 900f
+            val dragStartY = if (scrollToPosition > expectedFocus) 900f else 150f
+            touch(MotionEvent.ACTION_DOWN, dragStartY, 0)
+            touch(MotionEvent.ACTION_MOVE, (dragStartY + dragEndY) / 2f, 16)
+            touch(MotionEvent.ACTION_MOVE, dragEndY, 32)
+            touch(MotionEvent.ACTION_UP, dragEndY, 48)
+            view.stopScroll()
+            (view.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(scrollToPosition, 0)
+            view.layoutForTest()
+            assertTrue(view.isBrowsingForTest())
+            assertEquals(null, view.findViewHolderForAdapterPosition(expectedFocus))
+
+            view.syncPlayback(initialPositionMs, playing = true)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(550))
+            view.runSingleFrameForTest()
+            assertTrue(view.isBrowsingForTest())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(550))
+            view.runSingleFrameForTest()
+            assertFalse(view.isBrowsingForTest())
+            assertEquals(expectedFocus, view.focusedAdapterPositionForTest())
+            view.measure(
+                View.MeasureSpec.makeMeasureSpec(680, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
+            )
+            view.layout(0, 0, 680, 1000)
+
+            val focusedBeforeSettle = checkNotNull(view.findViewHolderForAdapterPosition(expectedFocus)).itemView
+            val initialTranslation = focusedBeforeSettle.translationY
+            if (expectPositiveTranslation) {
+                assertTrue("expected entry from below (+translationY), got $initialTranslation", initialTranslation > 100f)
+            } else {
+                assertTrue("expected entry from above (-translationY), got $initialTranslation", initialTranslation < -100f)
+            }
+
+            view.syncPlayback(nextLineTimeMs, playing = false)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val focusedAfterSettle = checkNotNull(view.findViewHolderForAdapterPosition(expectedFocus)).itemView
+            assertEquals(view.paddingTop.toFloat(), focusedAfterSettle.top + focusedAfterSettle.translationY, 1f)
+        }
+    }
+
+    private fun assertOffscreenFocusRecovers(song: LyricSong, expectedFocus: Int) {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            view.setSong(song, positionMs = 1_000L)
+            view.layoutForTest()
+            assertEquals(0, view.focusedAdapterPositionForTest())
+
+            val downTime = SystemClock.uptimeMillis()
+            fun touch(action: Int, y: Float, elapsed: Long) {
+                val event = MotionEvent.obtain(downTime, downTime + elapsed, action, 340f, y, 0)
+                view.dispatchTouchEvent(event)
+                event.recycle()
+            }
+            touch(MotionEvent.ACTION_DOWN, 900f, 0)
+            touch(MotionEvent.ACTION_MOVE, 600f, 16)
+            touch(MotionEvent.ACTION_MOVE, 150f, 32)
+            touch(MotionEvent.ACTION_UP, 150f, 48)
+            view.stopScroll()
+            assertEquals(RecyclerView.SCROLL_STATE_IDLE, view.scrollState)
+            assertTrue(view.isBrowsingForTest())
+            for (index in 0..1) {
+                val row = view.findViewHolderForAdapterPosition(index)?.itemView
+                assertTrue("row $index should be offscreen", row == null || row.bottom + row.translationY <= 0f)
+            }
+
+            view.syncPlayback(1_000L, playing = true)
+            // Step the playing clock without draining its continuously queued animation frames.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(550))
+            view.runSingleFrameForTest()
+            assertTrue("idle alone should not end browsing", view.isBrowsingForTest())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(550))
+            view.runSingleFrameForTest()
+            view.syncPlayback(2_100L, playing = false)
+            view.layoutForTest()
+            assertFalse(view.isBrowsingForTest())
+            assertEquals(expectedFocus, view.focusedAdapterPositionForTest())
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            val focused = checkNotNull(view.findViewHolderForAdapterPosition(expectedFocus)).itemView
+            assertEquals(view.paddingTop.toFloat(), focused.top + focused.translationY, 1f)
+        }
+    }
+
     private fun song(translation: String) = LyricSong(
         timing = "Word",
         duration = 3000L,
@@ -797,12 +944,12 @@ class NativeLyricsViewTest {
             tokens = listOf(LyricToken(1000L, 2200L, "welcome")), translation = translation))),
     )
 
-    private fun longSong() = LyricSong(
+    private fun longSong(firstLineEnd: Long = 1_800L, lineCount: Int = 10) = LyricSong(
         timing = "Word",
-        duration = 20_000L,
-        lines = (0 until 10).map { index ->
+        duration = lineCount * 2_000L,
+        lines = (0 until lineCount).map { index ->
             val begin = index * 2_000L
-            val end = begin + 1_800L
+            val end = if (index == 0) firstLineEnd else begin + 1_800L
             LyricLine(begin, end, LyricVoice("line $index",
                 tokens = listOf(LyricToken(begin, end, "line $index"))))
         },
@@ -890,6 +1037,11 @@ class NativeLyricsViewTest {
         .getDeclaredField("installedFocusPosition")
         .apply { isAccessible = true }
         .getInt(this)
+
+    private fun NativeLyricsView.isBrowsingForTest(): Boolean = javaClass
+        .getDeclaredField("browsing")
+        .apply { isAccessible = true }
+        .getBoolean(this)
 
     private fun NativeLyricsView.runSingleFrameForTest() {
         javaClass.getDeclaredMethod("updateFrame", Boolean::class.javaPrimitiveType)

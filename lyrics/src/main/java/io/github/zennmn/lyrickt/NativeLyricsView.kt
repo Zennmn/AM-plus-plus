@@ -867,28 +867,35 @@ open class NativeLyricsView @JvmOverloads constructor(
         )
         // Refresh the AMLL parameters even when the active row does not need to scroll.
         scrollParameters = spring
-        if (browsing && !resetFocus) {
+        val resumingFollow = browsing && !resetFocus
+        var resumingOffscreen = false
+        if (resumingFollow) {
             val entered = !inGap && (next.enteredLineIndices.isNotEmpty() ||
                 previous?.activeInterlude != null && next.activeInterlude == null)
-            if (!entered || touched || scrollState != SCROLL_STATE_IDLE || now - idleSince < 500L || !visible(target)) return
+            if (!entered || touched || scrollState != SCROLL_STATE_IDLE || now - idleSince < 500L) return
+            resumingOffscreen = !visible(target)
             browsing = false
         }
         val reanchorInterlude = inGap && resetFocus
         // Removing the old dots can move the focused lyric even after focus has left the gap.
         val sameFocus = !focusChanged && !first && !reanchorInterlude
-        if (touched && !resetFocus || sameFocus && !gapChanged) return
+        if (touched && !resetFocus || sameFocus && !gapChanged && !resumingFollow) return
+        val focusSpring = if (resumingOffscreen) {
+            LyricSpring.scroll(true, interval, next.isEndOfSong).also { scrollParameters = it }
+        } else spring
         val previousLine = previous?.scrollToIndex
-        val seeking = resetFocus || next.isTimeJumped
+        val seeking = resetFocus || next.isTimeJumped || resumingOffscreen
         val useIntro = first && intro && animate && !touched
         val useMove = animate && (!first || useIntro)
         installedFocus = id
         installedFocusPosition = target
         val targetView = if (first) null else attachedRowAt(target)
         if (useMove) {
-            // A distant seek may replace the entire laid-out window. Enter from the
-            // direction of travel when no old row can supply a measured displacement.
+            // A distant seek or offscreen browse return may replace the entire laid-out window.
+            // Enter from the direction of travel when no old row can supply a measured displacement.
             val fallback = when {
                 useIntro -> .8f
+                resumingOffscreen -> browseReturnFallback(target)
                 !next.isTimeJumped -> 0f
                 previousLine == null -> 0f
                 line > previousLine -> .65f
@@ -904,7 +911,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                     captureLayout(now, delta ?: 0f, interludeSlotPixels())
                 } else captureLayout(now, delta)
             }
-            move = Move(spring, !seeking && !sameFocus, fallback,
+            move = Move(focusSpring, !seeking && !sameFocus, fallback,
                 restartFromBelow = move?.restartFromBelow == true,
                 seeking = seeking && !useIntro, layoutSpace = layoutSpace)
         } else finishMoves()
@@ -964,6 +971,33 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun visible(adapterPosition: Int): Boolean {
         val child = attachedRowAt(adapterPosition) ?: return false
         return isInViewport(child, bottom = visibleBottom)
+    }
+
+    private fun browseReturnFallback(target: Int): Float {
+        var first = Int.MAX_VALUE
+        var last = Int.MIN_VALUE
+        for (i in 0 until childCount) {
+            val child = getChildAt(i)
+            if (!isInViewport(child, bottom = visibleBottom)) continue
+            val pos = getChildAdapterPosition(child)
+            if (pos == NO_POSITION) continue
+            if (pos < first) first = pos
+            if (pos > last) last = pos
+        }
+        if (first == Int.MAX_VALUE) {
+            for (i in 0 until childCount) {
+                val pos = getChildAdapterPosition(getChildAt(i))
+                if (pos == NO_POSITION) continue
+                if (pos < first) first = pos
+                if (pos > last) last = pos
+            }
+        }
+        return when {
+            first == Int.MAX_VALUE -> 0f
+            target > last -> .65f
+            target < first -> -.65f
+            else -> 0f
+        }
     }
 
     private fun focusAdapterPosition(): Int = installedFocusPosition
