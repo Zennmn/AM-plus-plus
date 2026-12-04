@@ -345,7 +345,13 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // geometry from the ONE shared entry point, so the control that is drawn and the region
         // that answers for it cannot drift apart.
         assertTrue(layout.contains("fun controls("))
-        assertTrue(navigation.contains("GlassBarCollapseLayout.controls("))
+        assertTrue(layout.contains("val searchSeparated = detachedSearch && policy.searchInMotion(progress)"))
+        assertTrue(tabs.contains(
+            "translationX = if (isLtr) -controls.searchEndInsetPx else controls.searchEndInsetPx",
+        ))
+        assertTrue(navigation.contains("detachedSearchContent = searchTab?.let"))
+        assertTrue(navigation.contains("LiquidBottomTab(onClick = null) { Box(Modifier.size(1.dp)) }"))
+        assertTrue(layout.contains("val expandedTabsWidth = rowWidthPx"))
         assertTrue(tabs.contains("GlassBarCollapseLayout.controls("))
         assertTrue(regions.contains("GlassBarCollapseLayout.controls("))
         // ...and it must inherit the capsule's REBOUND DISTANCE, not just its curve. The control
@@ -368,7 +374,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(policy.contains("if (offset <= 0f || !maxExpandReboundPx.isFinite()) return offset"))
         // Both callers pass the gap through that entry point, so the two side buttons are clamped
         // identically.
-        assertTrue(layout.contains("val expandRoomPx = GlassBarCollapsePolicy.GAP_DP * density"))
+        assertTrue(layout.contains("val expandRoomPx = policy.GAP_DP * density"))
         assertTrue(layout.contains("expandReboundScale, expandRoomPx,"))
         // ONE amplitude pair, shared by the capsule and the search control.
         assertTrue(navigation.contains("collapseReboundScale: Float = 1f"))
@@ -421,11 +427,11 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // Created once and keyed on the lambda through `rememberUpdatedState`, so the gate reduces
         // the per-frame spring to one boolean instead of recomposing the row every frame.
         assertTrue(tabs.contains("val collapseProgressState = rememberUpdatedState(collapseProgress)"))
-        assertTrue(tabs.contains("val dragEnabled by remember {"))
-        assertTrue(tabs.contains("GlassBarCollapsePolicy.dragEnabled(collapseProgressState.value())"))
+        assertTrue(tabs.contains("val dragEnabled by remember(detachedSearch)"))
+        assertTrue(tabs.contains("GlassBarCollapsePolicy.dragEnabled(collapseProgressState.value(), detachedSearch)"))
         // The gate is the same one the policy already defines, so "the row owns a drag" and "the row
         // accepts taps" cannot drift apart.
-        assertTrue(policy.contains("fun dragEnabled(p: Float): Boolean = progress(p) < 0.5f"))
+        assertTrue(regions.contains("GlassBarCollapsePolicy.dragEnabled(progress, detachedSearch)"))
         // The module must not consume the mini's touches anywhere: the collapsed mini is a complete
         // mini player whose play/pause, skip and tap-to-open are the host's.
         assertTrue(session.contains("override fun dispatchCollapsedMiniTouch(view: View, event: MotionEvent): Boolean? = null"))
@@ -438,10 +444,9 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(session.contains("GlassBarTouchRegions.mini(event, barCollapse.progress, miniRoot, miniContent, miniGlass)"))
         // The dip must not become a second writer on the mini's vertical position.
         assertTrue(!session.contains("miniRoot?.translationY ="))
-        // The selection droplet is omitted rather than faded: `Modifier.alpha` sits inside
-        // `drawBackdrop`, so the droplet's own surface and shadow escaped it and left a sliver.
+        // Moving faces own selection during absorption; the old droplet cannot cover their glyphs.
         assertTrue(tabs.contains("current.expandedAlpha > 0.001f"))
-        assertTrue(tabs.contains("if (gates.expandedVisible) {"))
+        assertTrue(tabs.contains("if (gates.expandedVisible && !movingTabs && (!gates.searchSeparated || selectedTabIndex() != tabsCount - 1))"))
     }
 
     @Test
@@ -468,7 +473,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // The collapsed search button IS the selection when search is the active tab, so it has
         // to be tinted exactly like the capsule's compact face. Leaving it uncoloured made the
         // collapsed row look like nothing was selected while the expanded row had clearly shown red.
-        assertTrue(navigation.contains("NavigationIcon(tab.icon, if (selected) accent else contrast?.foreground)"))
+        assertTrue(navigation.contains("NavigationIcon(icon, if (selected) accent else foreground)"))
     }
 
     @Test
@@ -481,7 +486,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(tabs.contains(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))"))
         // `clip` must come after the drop and before `clickable`, so it bounds the indication.
         val clipAt = tabs.indexOf(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))")
-        val clickableAt = tabs.indexOf("if (interactive) Modifier.clickable(onClick = onExpandRequest!!)")
+        val clickableAt = tabs.indexOf("if (interactive) Modifier.clickable(onClick = onExpandRequest")
         assertTrue("the clip must precede the clickable it clips", clipAt in 1 until clickableAt)
         // The highlight primitive must be clipped to the same shape on the wide bar too, so the two
         // buttons cannot diverge.

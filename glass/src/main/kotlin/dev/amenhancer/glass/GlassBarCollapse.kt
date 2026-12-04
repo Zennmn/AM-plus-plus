@@ -8,8 +8,8 @@ import androidx.compose.animation.core.spring
  * withdrawn capsule plus the detached search control, with the mini player between them.
  *
  * Values are pixels; the dp constants are the collapsed end points, converted by the caller with
- * its own density. Every value is a plain interpolation between the two measured ends, so
- * `progress = 0` reproduces the expanded bar exactly and the split rides the spring.
+ * its own density. The geometry, content and split all read the same spring, with no second
+ * animation to restart when scrolling reverses.
  */
 object GlassBarCollapsePolicy {
     /**
@@ -196,8 +196,16 @@ object GlassBarCollapsePolicy {
     /** See [expandedContentAlpha]. */
     fun compactContentAlpha(p: Float): Float = smoothStep(progress(p), 0.52f, 0.82f)
 
-    /** The detached search control fades in later, so the bar never shows two search affordances. */
-    fun searchAlpha(p: Float): Float = smoothStep(progress(p), 0.60f, 0.85f)
+    /**
+     * Keep search detached throughout the full expand spring overshoot. Using `progress > 0`
+     * switches back to five tabs every time the spring crosses zero before it settles.
+     */
+    fun searchInMotion(p: Float): Boolean = p.isFinite() && p != 0f
+
+    /** Fade labels separately from icons, including the tinted refraction copy of each label. */
+    internal fun tabLabelAlpha(p: Float): Float = 1f - smoothStep(progress(p), 0.08f, 0.48f)
+
+    internal fun searchLabelAlpha(p: Float): Float = tabLabelAlpha(p)
 
     /**
      * The detached search control's width across the collapse. It narrows from its expanded tab
@@ -228,17 +236,15 @@ object GlassBarCollapsePolicy {
         return (resting + rebound).coerceAtLeast(0f)
     }
 
-    /** Only the visible search affordance takes input; before that the tab strip is the way in. */
-    fun searchInteractive(p: Float): Boolean = searchAlpha(p) > 0.5f
-
     /** The capsule owns the row exactly when the tab row has given it up, so the handover has no gap. */
     fun compactInteractive(p: Float): Boolean = !expandedInteractive(p)
 
     /** The tab row stops accepting taps once it is mostly faded. */
     fun expandedInteractive(p: Float): Boolean = expandedContentAlpha(p) > 0.5f
 
-    /** Below this the bar is still a normal tab strip, so tab dragging stays enabled. */
-    fun dragEnabled(p: Float): Boolean = progress(p) < 0.5f
+    /** The full-width drag target must give up the search cell once it moves independently. */
+    fun dragEnabled(p: Float, detachedSearch: Boolean = false): Boolean =
+        if (detachedSearch) !searchInMotion(p) else progress(p) < 0.5f
 
     private fun smoothStep(value: Float, start: Float, end: Float): Float {
         if (end <= start) return if (value >= end) 1f else 0f
