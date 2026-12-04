@@ -251,7 +251,9 @@ internal class FragmentGlassSession(
         val layer = miniIsland ?: return
         val player = snapshot.playerContent ?: return
         val nativeHeight = mini.height
-        miniHeightDp = (nativeHeight / activity.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+        if (nativeHeight > 0) {
+            miniHeightDp = (nativeHeight / activity.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+        }
         val p = snapshot.expansion.coerceIn(0f, 1f)
         val materialVisible = navSnapshot.placement != NavigationPlacement.TOP ||
             FragmentPlayerSurfaceMotion.tabletFrame(p).alpha > .001f

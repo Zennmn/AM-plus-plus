@@ -69,6 +69,7 @@ internal class FragmentTabletGlassSession(
     private var tabs by mutableStateOf(emptyList<GlassTab>())
     private var selectedId by mutableIntStateOf(View.NO_ID)
     private var panelHeight by mutableStateOf(56.dp)
+    private var miniHeightDp by mutableIntStateOf(GlassPolicy.MINI_HEIGHT_DP)
     private var foreground by mutableStateOf(Color.Black)
     private var accent by mutableStateOf(Color.Red)
     private var drawerIcon by mutableStateOf<Drawable?>(null)
@@ -290,7 +291,7 @@ internal class FragmentTabletGlassSession(
                         } else null
                         NativeLiquidButton(bg, surface.input, panelBlur = blurDp.dp,
                             readExpansion = { glassExpansion },
-                            miniHeightDp = (anchor.height / root.resources.displayMetrics.density).toInt().coerceAtLeast(1),
+                            miniHeightDp = miniHeightDp,
                             onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
                             transformMini(sx, sy, x, y)
                         }
@@ -365,7 +366,11 @@ internal class FragmentTabletGlassSession(
         if (slide <= 0.001f) {
             val origin = IntArray(2).also(player::getLocationOnScreen)
             val point = IntArray(2).also(surface.anchor::getLocationOnScreen)
-            collapsedMini = FragmentTabletGlassPolicy.bounds(origin[0], origin[1], point[0], point[1], surface.anchor.width, surface.anchor.height)
+            val bounds = FragmentTabletGlassPolicy.bounds(origin[0], origin[1], point[0], point[1], surface.anchor.width, surface.anchor.height)
+            collapsedMini = bounds
+            bounds?.height?.takeIf { it > 0 }?.let {
+                miniHeightDp = (it / root.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
+            }
             miniWasVisible = surface.anchor.isShown && surface.content.isShown && opacity(surface.anchor) > 0.001f
         }
     }
@@ -524,7 +529,7 @@ internal class FragmentTabletGlassSession(
         listOfNotNull(navigation, mini).forEach(::release)
         native.restore()
         miniFrame?.let { (it.parent as? ViewGroup)?.removeView(it) }; miniFrame = null
-        playerRoot = null; collapsedMini = null; miniWasVisible = false; glassExpansion = 0f; miniContent = null
+        playerRoot = null; collapsedMini = null; miniWasVisible = false; glassExpansion = 0f; miniHeightDp = GlassPolicy.MINI_HEIGHT_DP; miniContent = null
         miniForeground = null
         overlay?.let { (it.parent as? ViewGroup)?.removeView(it) }; overlay = null
         navigation = null; mini = null; backdrop?.close(); backdrop = null; backdropSource = null
