@@ -28,7 +28,10 @@ data class GlassGeometry(
 /** Android-free invariants used by both the host bridge and regression tests. */
 object GlassPolicy {
     const val NAV_HEIGHT_DP = 56
+    internal const val DEFAULT_GLASS_BLEED_DP = 32
     const val MINI_HEIGHT_DP = 43
+    // The opening mini grows into the Regular large shadow, with 56dp support and a pixel of AA.
+    const val MINI_GLASS_BLEED_DP = 57
     const val HORIZONTAL_DP = 16
     const val GAP_DP = 8
     const val BOTTOM_DP = EnhancementDefaults.GLASS_BOTTOM_DP

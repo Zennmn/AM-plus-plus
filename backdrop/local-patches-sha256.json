@@ -1,4 +1,12 @@
 {
-  "src/commonMain/kotlin/com/kyant/backdrop/DrawBackdropModifier.kt": "867fecaff08bf139a096b9621b8e4186a7db13c74f1b01385ef42692ac061183",
-  "src/commonMain/kotlin/com/kyant/backdrop/internal/Shaders.kt": "084bd94af25ba523c4345d18dec79868a357146b87ce5d6b8edc279eef737171"
+  "src/androidMain/kotlin/com/kyant/backdrop/Platform.kt": "339fcc752e3ad9d3b62dfee81108d924b2e49db75b09c81c0216a215d2ead960",
+  "src/commonMain/kotlin/com/kyant/backdrop/BackdropEffectScope.kt": "eade00562bf22269f60fe4366121b576ac9ccb8d216db0c552cc2dbe578f128b",
+  "src/commonMain/kotlin/com/kyant/backdrop/DrawBackdropModifier.kt": "f6263f93d342c546ae6bc3e04b095430070e8e78faf5be25af9ecb53015c855d",
+  "src/commonMain/kotlin/com/kyant/backdrop/Platform.kt": "8333ee6c001ac79779a11b169f18a4d832ddbc5a557234adc629d093e0b1977e",
+  "src/commonMain/kotlin/com/kyant/backdrop/backdrops/CombinedBackdrop.kt": "7e8e2c78a30d617aa43c06e4c2308aeb7a60db7e90c5a95a8cdd1430a0dcb4a9",
+  "src/commonMain/kotlin/com/kyant/backdrop/backdrops/LayerBackdrop.kt": "3322e3b91a0477bfd65146dcb80cca0c8cb1574fee4a823ec5982e6d3a9d9b75",
+  "src/commonMain/kotlin/com/kyant/backdrop/backdrops/LayerBackdropModifier.kt": "0874f96cfbebcc3a2007ea9928b4ea748295b834c816f5f67932ee04ce7b863a",
+  "src/commonMain/kotlin/com/kyant/backdrop/effects/Blur.kt": "a7fd691ff325415b48506b668efbf42fd971a37c1040ab18177ed9130e19f10c",
+  "src/commonMain/kotlin/com/kyant/backdrop/internal/Shaders.kt": "084bd94af25ba523c4345d18dec79868a357146b87ce5d6b8edc279eef737171",
+  "src/commonMain/kotlin/com/kyant/backdrop/internal/ShapeProvider.kt": "323613e47d55453c9f7f600d4eb56d9964b6408405aa5956d2e86d0f9e5e8eab"
 }

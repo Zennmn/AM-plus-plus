@@ -1,3 +1,9 @@
+/*
+ * Adapted from AndroidLiquidGlass / Backdrop 2.0.1, Copyright 2025 Kyant.
+ * Commit 65ab177e90e5c1d8c62e70cf7755841982da65f6, Apache-2.0.
+ * AM++ adds shape callback equality for retained draw caches.
+ */
+
 package com.kyant.backdrop.internal
 
 import androidx.compose.runtime.Immutable
@@ -15,6 +21,11 @@ internal class ShapeProvider(val shapeBlock: () -> Shape) {
     private var _size: Size = Size.Unspecified
     private var _layoutDirection: LayoutDirection? = null
     private var _density: Float? = null
+
+    override fun equals(other: Any?): Boolean =
+        other is ShapeProvider && shapeBlock == other.shapeBlock
+
+    override fun hashCode(): Int = shapeBlock.hashCode()
 
     val innerShape
         get() = shapeBlock()

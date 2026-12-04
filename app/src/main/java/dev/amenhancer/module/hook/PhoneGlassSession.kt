@@ -70,6 +70,7 @@ internal open class PhoneGlassSession(
     private var navigation: View? = null
     private var source: ViewGroup? = null
     private var backdrop: ViewBackdrop? = null
+    private val backdropStrip = GlassBackdropStrip()
     protected var navGlass: GlassHostView? = null
     protected var navScrim: GlassHostView? = null
     protected var miniGlass: GlassHostView? = null
@@ -149,7 +150,7 @@ internal open class PhoneGlassSession(
     // AM++: user-adjustable glass lift/material, captured with the session so every
     // height consumer (frame, content padding, peek) agrees within a frame.
     protected var bottomGapDp = GlassPolicy.BOTTOM_DP
-    private var navBlurDp = GlassPolicy.PANEL_BLUR_DP.toInt()
+    private var navBlurDp by mutableIntStateOf(GlassPolicy.PANEL_BLUR_DP.toInt())
     private var miniBackdropSize by mutableStateOf(IntSize.Zero)
     /** Capsule geometry shared by every occupied-height consumer; a diverging form overrides this. */
     protected open val geometry: GlassGeometry get() = GlassGeometry.Phone
@@ -296,8 +297,16 @@ internal open class PhoneGlassSession(
             attachHandler.removeCallbacks(retryAttach)
             retryPending = false
             barCollapse.configure(glassSettings, collapseSupported)
-            val bg = ViewBackdrop(content, ::scheduleFailure,
-                sourceRenderer = { hostBinding.drawContentBackdrop(content, it) }).also { backdrop = it; it.start() }
+            val fragmentChrome = hostBinding as? FragmentPhoneChromePort
+            val bg = if (fragmentChrome != null) {
+                ViewBackdrop.withHostRenderNode(content, ::scheduleFailure) {
+                    fragmentChrome.contentBackdropNode(content) as? android.graphics.RenderNode
+                }
+            } else {
+                ViewBackdrop(content, ::scheduleFailure, sourceRenderer = { hostBinding.drawContentBackdrop(content, it) })
+            }
+            backdrop = bg
+            bg.start()
             refreshMenu()
             // Bottom fade: blurred, washed-out strip under the tabs, matching the
             // reference apps' gradient bar. Added first so the tabs stay on top.
@@ -344,19 +353,19 @@ internal open class PhoneGlassSession(
             miniContent = content
             miniForeground = GlassMiniForeground(content)
             val bg = backdrop ?: return
-            val glass = GlassHostView(moduleContext(), traceName = "AM++/mini").also { miniGlass = it }
-            glass.alpha = 0f
+            val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also { miniGlass = it }
+            glass.contentAlpha = 0f
             glass.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             glass.content {
                 HostConfiguration {
                     val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
                         { color -> if (miniForegroundEnabled && miniGlass === glass) miniForeground?.apply(color) }
                     } else null
-                    val reserveBackdrop by remember { derivedStateOf { barCollapse.isRunning } }
-                    NativeLiquidButton(bg, input, glassExpansion, panelBlur = navBlurDp.dp,
-                        autoClip = geometry.sideBySide || (barCollapse.hasPresentation && glassExpansion == 0f),
+                    val reserveBackdrop by remember { derivedStateOf { barCollapse.isRunning && glassExpansion == 0f } }
+                    NativeLiquidButton(bg, input, panelBlur = navBlurDp.dp,
+                        readExpansion = { glassExpansion },
                         miniHeightDp = geometry.miniHeightDp,
-                        minLayerSize = if (reserveBackdrop && glassExpansion == 0f) miniBackdropSize else IntSize.Zero,
+                        minLayerSize = if (reserveBackdrop) miniBackdropSize else IntSize.Zero,
                         capsuleShape = GlassCollapseShapes.capsule(barCollapse.hasPresentation),
                         onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
                         miniContent?.let { v -> writeOwnedTransform(v, "scaleX", sx); writeOwnedTransform(v, "scaleY", sy); writeOwnedTransform(v, "translationX", x); writeOwnedTransform(v, "translationY", y) }
@@ -476,6 +485,7 @@ internal open class PhoneGlassSession(
                 nextSettingsCheck = now + 500
                 glassSettings = config.settings()
                 adaptiveForeground = glassSettings.glassAdaptiveForegroundEnabled
+                navBlurDp = ModuleSettings.normalizePhoneLiquidGlassPanelBlurDp(glassSettings.phoneLiquidGlassPanelBlurDp)
                 if (!sessionEligible()) {
                     activity.window.decorView.post { close() }
                     return true
@@ -504,6 +514,7 @@ internal open class PhoneGlassSession(
                 if (!barCollapse.isRunning && reconcileCollapsedPlayer()) return false
                 val sourceNeedsLayout = updateUnderlap()
                 val transitionNeedsLayout = updateTransition()
+                updateCaptureStrip()
                 val waitingForCapture = glassConsumersVisible && backdrop?.ready == false && canRefreshBackdrop()
                 if (captureWait.timedOut(now, waitingForCapture)) {
                     scheduleFailure(IllegalStateException("Glass backdrop resume timed out; restoring native drawing"))
@@ -560,7 +571,7 @@ internal open class PhoneGlassSession(
         // The dual-pane boundary sync yields geometry ownership once activation completes.
         onGlassOwnership(hostRoot)
         config.reportHealth(FeatureHealth(ModuleConstants.FEATURE_PHONE_LIQUID_GLASS, FeatureState.ACTIVE,
-            "AndroidLiquidGlass 已挂载：实时背景、底栏透镜及迷你播放器；真机视觉验收另行记录", targetBuild(activity).displayName))
+            "液态玻璃已挂载：Regular 底板、底栏透镜及迷你播放器；真机视觉验收另行记录", targetBuild(activity).displayName))
     }
 
     private fun prepareMini() {
@@ -822,7 +833,7 @@ internal open class PhoneGlassSession(
                     }
                 }
             }
-            if (glass.alpha != miniAlpha) glass.alpha = miniAlpha
+            if (glass.contentAlpha != miniAlpha) glass.contentAlpha = miniAlpha
             val visibility = if (hideTransparentMiniGlass) View.GONE else View.VISIBLE
             if (glass.visibility != visibility) {
                 revivedMiniGlass = visibility == View.VISIBLE
@@ -868,6 +879,7 @@ internal open class PhoneGlassSession(
             if (ancestor.alpha <= 0f) return false
             ancestor = ancestor.parent as? View
         }
+        if (view is GlassHostView && view.contentAlpha <= 0f) return false
         if (!view.getGlobalVisibleRect(visibleGlassRect)) return false
         // clipChildren=false can report an offscreen row as globally visible.
         // Its translated screen bounds must still intersect this window.
@@ -884,8 +896,22 @@ internal open class PhoneGlassSession(
         it.isAttachedToWindow && it.width > 0 && it.height > 0
     } == true
 
+    private fun updateCaptureStrip() {
+        if (hostBinding is FragmentPhoneChromePort || slide != 0f || barCollapse.isRunning) return
+        val backdrop = backdrop ?: return
+        val source = source ?: return
+        backdropStrip.update(
+            backdrop, source,
+            navGlass?.takeIf(::backdropConsumerVisible),
+            miniGlass?.takeIf(::backdropConsumerVisible),
+            navScrim?.takeIf(::backdropConsumerVisible),
+            navBlurDp,
+        )
+    }
+
     override fun onSlide(progress: Float) {
         val next = progress.coerceIn(0f, 1f)
+        if (next > 0f && slide == 0f && hostBinding !is FragmentPhoneChromePort) backdrop?.setCaptureStrip(null)
         if (next < slide - 0.001f) returningToMini = true
         else if (next > slide + 0.001f) returningToMini = false
         slide = next

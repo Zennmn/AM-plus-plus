@@ -9,6 +9,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -36,11 +37,15 @@ import androidx.compose.ui.layout.LastBaseline
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.constrainWidth
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import com.kyant.backdrop.catalog.utils.InteractiveHighlight
+import dev.amenhancer.glass.GlassPressGeometry.applyDragScale
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -64,10 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.catalog.components.LiquidBottomTab
 import com.kyant.backdrop.catalog.components.LiquidBottomTabs
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.lens
-import com.kyant.shapes.Capsule
-import dev.amenhancer.backdrop.VibrantBlur
+import com.kyant.backdrop.regular.regularGlass
 import dev.amenhancer.backdrop.traceBackdrop
 import kotlin.math.roundToInt
 
@@ -160,8 +162,8 @@ fun GlassNavigation(
                     inCapsule.forEach { tab ->
                         LiquidBottomTab(
                             shape = GlassCollapseShapes.capsule(collapseProgress != null),
-                            onClick = { if (expandedInteractive) request(tab) },
-                            modifier = Modifier.semantics {
+                            onClick = if (refraction) null else { { if (expandedInteractive) request(tab) } },
+                            modifier = if (refraction) Modifier else Modifier.semantics {
                                 selected = tab.id == selectedId
                                 contentDescription = tab.title
                             },
@@ -211,7 +213,10 @@ fun GlassNavigation(
                     expandReboundScale = expandReboundScale,
                     onSampleMaterial = contrast?.sampleMaterial,
                     sampleCompactForeground = neutralCompactGlyph,
-                    refractionContent = if (labelLayouts != null) { { tabContent(true) } } else null,
+                    refractionContent = {
+                        if (onDrawer != null) Spacer(Modifier.width(panelHeight - 8.dp))
+                        tabContent(true)
+                    },
                 ) {
                     tabContent(false)
                 }
@@ -338,10 +343,7 @@ private fun BoxScope.DetachedSearchControl(
             progress != 0f && progress != 1f
         }
     }
-    val radiusPx = with(density) { panelBlur.toPx() }
-    val material = remember(radiusPx) { VibrantBlur(radiusPx) }
-    val containerColor = if (isSystemInDarkTheme()) Color(0xFF121212).copy(alpha = 0.2f)
-        else Color(0xFFFAFAFA).copy(alpha = 0.2f)
+    val isDark = isSystemInDarkTheme()
     val selected = tab.id == selectedId
     val contrast = rememberGlassTextContrast(enabled = adaptiveForeground && !selected && tab.icon != null)
     BoxWithConstraints(
@@ -357,19 +359,24 @@ private fun BoxScope.DetachedSearchControl(
                 GlassBarCollapsePolicy.GAP_DP * density.density).roundToInt(),
             rowHeightPx.roundToInt(),
         ) else IntSize.Zero
-        val materialModifier = remember(backdrop, material, containerColor, minLayerSize, contrast) {
-            Modifier.drawBackdrop(
+        val scope = rememberCoroutineScope()
+        val longSizeDp = remember(density) { mutableFloatStateOf(GlassBarCollapsePolicy.CONTROL_DP.toFloat()) }
+        val feedback = remember(scope, longSizeDp) {
+            InteractiveHighlight(scope, flexLongSizeDp = { longSizeDp.floatValue })
+        }
+        DisposableEffect(interactive, feedback) {
+            onDispose { feedback.releasePress() }
+        }
+        val materialModifier = remember(backdrop, panelBlur, isDark, minLayerSize, contrast, feedback) {
+            Modifier.regularGlass(
                 backdrop = backdrop,
-                minLayerSize = material.paddedSize(minLayerSize),
-                clipCompositingStrategy = CompositingStrategy.Auto,
+                minLayerSize = minLayerSize,
                 shape = { GlassCollapseShapes.capsule(true) },
-                effects = {
-                    material.applyTo(this)
-                    val edge = minOf(24f.dp.toPx(), size.minDimension * 0.375f)
-                    lens(edge, edge)
-                },
-                onDrawSurface = { drawRect(containerColor) },
+                frostRadius = { panelBlur },
+                isDark = isDark,
                 onSampleMaterial = contrast?.sampleMaterial,
+                pressGlow = feedback.sampleGlow,
+                layerBlock = { applyDragScale(feedback.pressProgress, feedback.offset) },
             )
         }
         val controls = remember(rowWidthPx, rowHeightPx, density, tabsCount, leadingPx,
@@ -406,11 +413,12 @@ private fun BoxScope.DetachedSearchControl(
                 .graphicsLayer {
                     alpha = searchAlpha.value
                     translationY = if (alpha > 0.001f) controls.value.top else 0f
+                    // Group alpha keeps its offscreen bounds wide enough for the exterior shadow.
+                    outsets = LayerOutsets(17.dp)
                 }
+                .onSizeChanged { longSizeDp.floatValue = maxOf(it.width, it.height) / density.density }
+                .then(if (interactive) feedback.gestureModifier else Modifier)
                 .then(materialModifier)
-                // Clipped to the capsule the glass draws: the layout node is square, so an
-                // unclipped indication would show a square behind a round button.
-                .clip(GlassCollapseShapes.capsule(true))
                 // Interactive only once it is on screen; below that the expanded tab strip holds
                 // the same destination.
                 .then(

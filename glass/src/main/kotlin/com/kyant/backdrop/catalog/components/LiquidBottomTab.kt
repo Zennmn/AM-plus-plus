@@ -22,7 +22,7 @@ internal val LocalLiquidBottomTabScale =
 
 @Composable
 fun RowScope.LiquidBottomTab(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     shape: Shape = Capsule(),
     content: @Composable ColumnScope.() -> Unit
@@ -31,12 +31,12 @@ fun RowScope.LiquidBottomTab(
     Column(
         modifier
             .clip(shape)
-            .clickable(
+            .then(if (onClick == null) Modifier else Modifier.clickable(
                 interactionSource = null,
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick
-            )
+            ))
             .fillMaxHeight()
             .weight(1f)
             .graphicsLayer {

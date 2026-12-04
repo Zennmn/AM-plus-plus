@@ -6,6 +6,8 @@ import android.view.ViewGroup
 /** Native 7.0 phone seams for the shared, reference phone renderer. */
 interface FragmentPhoneChromePort : ChromeHostBinding {
     val contentRoot: ViewGroup
+    /** Borrow a validated platform recording; callers unwrap it only behind the Android API gate. */
+    fun contentBackdropNode(source: View): Any? = null
     fun eligible(): Boolean
     fun navigationFrameParams(height: Int): ViewGroup.MarginLayoutParams
     fun nativePeekBaseline(owner: Any): Int
