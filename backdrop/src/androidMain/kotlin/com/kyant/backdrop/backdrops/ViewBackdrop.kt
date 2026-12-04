@@ -11,6 +11,7 @@ package com.kyant.backdrop.backdrops
 import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
@@ -26,11 +27,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.unit.Density
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.backdrop.traceBackdrop
@@ -66,6 +69,14 @@ class ViewBackdrop(
     private var sharedStrip: RenderNode? = null
     private val sharedStripBounds = Rect()
     private val consumerBounds = Rect()
+    private val bottomEdgePaint = Paint()
+    private var movingConsumerView: View? = null
+    private var movingConsumerRoot: LayoutCoordinates? = null
+    private var useLiveConsumerMatrix = false
+    private var consumerPositionRevision by mutableLongStateOf(0L)
+    private val consumerToGlobal = Matrix()
+    private val previousConsumerToGlobal = Matrix()
+    private var globalToWindowOffset = Offset.Zero
     private val sourceToWindow = Matrix()
     private val targetToWindow = Matrix()
     private val windowToTarget = Matrix()
@@ -145,6 +156,26 @@ class ViewBackdrop(
             source.postInvalidateOnAnimation()
         } else touching = false
         return enabled // The caller can defer this draw until the fresh capture.
+    }
+
+    /** Bind the Compose root of a bottom surface whose Android ancestors can move independently. */
+    fun trackMovingConsumer(view: View, coordinates: LayoutCoordinates) {
+        movingConsumerView = view
+        movingConsumerRoot = coordinates.findRootCoordinates()
+    }
+
+    /** Publish placement before drawing the visible transition, including its landing frame. */
+    fun updateMovingConsumerPosition(follow: Boolean) {
+        val wasFollowing = useLiveConsumerMatrix
+        val view = movingConsumerView.takeIf { follow }
+        useLiveConsumerMatrix = view != null
+        if (view == null) return
+        consumerToGlobal.reset()
+        view.transformMatrixToGlobal(consumerToGlobal)
+        if (wasFollowing && previousConsumerToGlobal == consumerToGlobal) return
+        previousConsumerToGlobal.set(consumerToGlobal)
+        // Apply now so the capture observers invalidate their draw nodes in this traversal.
+        Snapshot.withMutableSnapshot { consumerPositionRevision++ }
     }
 
     /** Source-local pixels. The strip must cover all consumers and their effect padding. */
@@ -256,6 +287,7 @@ class ViewBackdrop(
                 recordedBackground = background
                 if (background != null) recordedBackgroundBounds.set(background.bounds)
                 recordedBackgroundColor = baseColor
+                bottomEdgePaint.color = baseColor
                 recordedSolidColor = solidColor
                 backgroundValues.copyInto(previousBackgroundMatrix)
                 if (strip == null) recordedStrip.setEmpty() else recordedStrip.set(strip)
@@ -323,10 +355,9 @@ class ViewBackdrop(
         rootOrigin.fill(0f)
         rootToWindow.mapPoints(rootOrigin)
         root.getLocationInWindow(location)
-        val x = location[0] - rootOrigin[0]
-        val y = location[1] - rootOrigin[1]
-        sourceToWindow.postTranslate(x, y)
-        rootToWindow.postTranslate(x, y)
+        globalToWindowOffset = Offset(location[0] - rootOrigin[0], location[1] - rootOrigin[1])
+        sourceToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
+        rootToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
     }
 
     override fun DrawScope.drawBackdrop(
@@ -336,9 +367,19 @@ class ViewBackdrop(
     ) {
         @Suppress("UNUSED_VARIABLE") val frame = generation
         if (!ready || closed || coordinates == null || !coordinates.isAttached) return
-        val origin = coordinates.localToWindow(Offset.Zero)
-        val x = coordinates.localToWindow(Offset(1f, 0f)) - origin
-        val y = coordinates.localToWindow(Offset(0f, 1f)) - origin
+        val movingView = movingConsumerView?.takeIf {
+            coordinates.findRootCoordinates() === movingConsumerRoot
+        }
+        if (movingView != null) {
+            // Read under the capture observer so moving this root dirties only its recordings.
+            @Suppress("UNUSED_VARIABLE") val position = consumerPositionRevision
+        }
+        val useLiveMatrix = movingView != null && useLiveConsumerMatrix
+        // Compose's View-to-window matrix can still be cached from before pre-draw.
+        fun map(point: Offset) = if (useLiveMatrix) coordinates.localToRoot(point) else coordinates.localToWindow(point)
+        val origin = map(Offset.Zero)
+        val x = map(Offset(1f, 0f)) - origin
+        val y = map(Offset(0f, 1f)) - origin
         targetValues[Matrix.MSCALE_X] = x.x
         targetValues[Matrix.MSKEW_X] = y.x
         targetValues[Matrix.MTRANS_X] = origin.x
@@ -346,19 +387,31 @@ class ViewBackdrop(
         targetValues[Matrix.MSCALE_Y] = y.y
         targetValues[Matrix.MTRANS_Y] = origin.y
         targetToWindow.setValues(targetValues)
+        if (useLiveMatrix) {
+            // Read after any island layout in pre-draw. localToRoot includes the Compose layers.
+            consumerToGlobal.reset()
+            movingView.transformMatrixToGlobal(consumerToGlobal)
+            targetToWindow.postConcat(consumerToGlobal)
+            targetToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
+        }
         if (!targetToWindow.invert(windowToTarget)) return
-        // localToWindow already includes the consumer's layer transform.
         val canvas = drawContext.canvas.nativeCanvas
         check(canvas.isHardwareAccelerated) { "ViewBackdrop cannot render into a software canvas" }
         val save = canvas.save()
         try {
             canvas.concat(windowToTarget)
             canvas.concat(recordedSourceToWindow)
-            val strip = sharedStrip
-            // The recording clip includes the consumer's actual sampling padding,
-            // downsampling and placement. Pixels outside the full source are empty.
-            if (strip != null && !sharedStripBounds.isEmpty && canvas.getClipBounds(consumerBounds) &&
-                consumerBounds.intersect(0, 0, node.width, node.height) && sharedStripBounds.contains(consumerBounds)) {
+            val strip = sharedStrip?.takeUnless { sharedStripBounds.isEmpty }
+            val hasBounds = (strip != null || movingView != null) && canvas.getClipBounds(consumerBounds)
+            if (movingView != null && hasBounds && consumerBounds.bottom > node.height) {
+                // The bottom surface crosses this edge. Keep its padded blur input opaque
+                // outside the source with the same window base color used by the recording.
+                canvas.drawRect(consumerBounds.left.toFloat(), node.height.toFloat(),
+                    consumerBounds.right.toFloat(), consumerBounds.bottom.toFloat(), bottomEdgePaint)
+            }
+            // Test the intersected, padded clip in source pixels against the strip.
+            if (strip != null && hasBounds && consumerBounds.intersect(0, 0, node.width, node.height) &&
+                sharedStripBounds.contains(consumerBounds)) {
                 canvas.drawRenderNode(strip)
             } else canvas.drawRenderNode(node)
         } finally { canvas.restoreToCount(save) }
@@ -383,6 +436,8 @@ class ViewBackdrop(
         recordedSource = null
         recordedRoot = null
         recordedBackground = null
+        movingConsumerView = null
+        movingConsumerRoot = null
         ready = false
         generation++
     }

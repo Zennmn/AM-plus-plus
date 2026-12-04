@@ -56,6 +56,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.EnhancementDefaults
+import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.ref.WeakReference
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -633,14 +635,23 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                     summary = localizedText(ModuleText.BOTTOM_BAR_HEIGHT_SUMMARY),
                     defaultValue = GlassPolicy.BOTTOM_DP,
                 ) { value -> onEdit { it.copy(phoneLiquidGlassBottomGapDp = value) } }
+                val styles = GlassMaterialStyle.entries
+                OverlayDropdownPreference(
+                    items = styles.map { localizedText(it.displayText) },
+                    selectedIndex = styles.indexOf(settings.phoneLiquidGlassMaterialStyle),
+                    title = localizedText(ModuleText.GLASS_MATERIAL_STYLE),
+                    insideMargin = EmbeddedPreferencePadding,
+                    onSelectedIndexChange = { index -> onEdit { it.copy(phoneLiquidGlassMaterialStyle = styles[index]) } },
+                )
                 EmbeddedSettingRange(
-                    title = localizedText(ModuleText.BOTTOM_BAR_BLUR),
-                    value = settings.phoneLiquidGlassPanelBlurDp,
-                    range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_PANEL_BLUR_DP..ModuleSettings.MAX_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
-                    unit = " dp",
-                    summary = localizedText(ModuleText.BOTTOM_BAR_BLUR_SUMMARY),
-                    defaultValue = GlassPolicy.PANEL_BLUR_DP.toInt(),
-                ) { value -> onEdit { it.copy(phoneLiquidGlassPanelBlurDp = value) } }
+                    title = localizedText(ModuleText.GLASS_DIFFUSION),
+                    value = settings.phoneLiquidGlassDiffusionPercent,
+                    range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT..ModuleSettings.MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
+                    unit = "%",
+                    summary = localizedText(ModuleText.GLASS_DIFFUSION_SUMMARY),
+                    defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
+                    steps = 19,
+                ) { value -> onEdit { it.copy(phoneLiquidGlassDiffusionPercent = value) } }
             }
         }
         EmbeddedSettingsPage.TITLE_REGION -> EmbeddedSettingsGroup {

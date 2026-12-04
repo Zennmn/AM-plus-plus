@@ -28,9 +28,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.ViewBackdrop
 import dev.amenhancer.glass.GlassHostView
+import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.glass.NativeButtonInput
 import dev.amenhancer.glass.NativeLiquidButton
 import dev.amenhancer.module.config.TargetConfigClient
@@ -53,7 +53,8 @@ internal class FragmentGlassSession(
     private var state by mutableStateOf(initial)
     private var navSnapshot by mutableStateOf(surface.navigation.snapshot())
     private var configuration by mutableStateOf(Configuration(activity.resources.configuration))
-    private var blurDp by mutableIntStateOf(config.settings().phoneLiquidGlassPanelBlurDp)
+    private var glassDiffusion by mutableFloatStateOf(GlassPolicy.DIFFUSION)
+    private var clearGlass by mutableStateOf(false)
     private val gate = NavigationRenderGate()
     private var geometryReady = false
     private var activated = false
@@ -94,7 +95,7 @@ internal class FragmentGlassSession(
         content {
             HostConfiguration {
                 FragmentGlassNavigation(navSnapshot, backdrop, Color(state.foregroundColor), Color(state.accentColor),
-                    blurDp, { id ->
+                    glassDiffusion, clearGlass, { id ->
                         runCatching { acceptNavigation(surface.navigation.select(id)); navSnapshot.selectedId }
                             .getOrElse { fail(it); null }
                     }, { geometryReady = it }, { revision -> gate.drawn(revision) },
@@ -111,6 +112,7 @@ internal class FragmentGlassSession(
 
     init {
         try {
+            updateGlassMaterial(config.settings())
             backdrop.chromeMotion = { state.expansion > 0f && state.expansion < 1f }
             backdrop.start()
             island.addView(navGlass, FrameLayout.LayoutParams(1, 1))
@@ -146,7 +148,7 @@ internal class FragmentGlassSession(
             nextConfigCheck = now + 500L
             val settings = config.settings()
             if (!settings.phoneLiquidGlassEnabled) { close(); return }
-            blurDp = ModuleSettings.normalizePhoneLiquidGlassPanelBlurDp(settings.phoneLiquidGlassPanelBlurDp)
+            updateGlassMaterial(settings)
         }
         if (configuration != activity.resources.configuration) configuration = Configuration(activity.resources.configuration)
         state = snapshot
@@ -219,7 +221,7 @@ internal class FragmentGlassSession(
                         drawContent()
                         miniDrawn = backdrop.ready
                     }) {
-                        NativeLiquidButton(backdrop, miniInput, miniExpansion, panelBlur = blurDp.dp,
+                        NativeLiquidButton(backdrop, miniInput, miniExpansion, diffusion = glassDiffusion, clear = clearGlass,
                             autoClip = true, miniHeightDp = miniHeightDp) { sx, sy, x, y ->
                             if (!closed && state.expansion <= .01f && miniIdentity === mini)
                                 transformOwner?.apply(sx, sy, x, y)
@@ -315,6 +317,11 @@ internal class FragmentGlassSession(
         }
         // Observation only: this form never consumes the mini's touches.
         return null
+    }
+
+    override fun updateGlassMaterial(settings: ModuleSettings) {
+        glassDiffusion = settings.glassDiffusion
+        clearGlass = settings.clearGlass
     }
 
     override fun foreground(active: Boolean) {

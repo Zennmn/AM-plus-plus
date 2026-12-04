@@ -7,6 +7,7 @@ import dev.amenhancer.module.ui.*
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.provider.OpenableColumns
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.config.EmbeddedConfigurationSession
@@ -14,7 +15,9 @@ import dev.amenhancer.module.config.EmbeddedContentManager
 import dev.amenhancer.module.config.EmbeddedLyricsMutationResult
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
+import dev.amenhancer.module.hook.FragmentGlassRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
+import dev.amenhancer.module.hook.PhoneGlassRuntime
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
@@ -55,7 +58,13 @@ internal class EmbeddedRuntimeSettingsController(
 
     override fun currentSettings(): ModuleSettings = session.settings()
 
-    override fun saveOrdinarySettings(settings: ModuleSettings): Boolean = session.saveSettings(settings)
+    override fun saveOrdinarySettings(settings: ModuleSettings): Boolean =
+        session.saveSettings(settings).also { saved ->
+            if (saved && Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
+                PhoneGlassRuntime.updateGlassMaterial(settings)
+                FragmentGlassRuntime.updateGlassMaterial(settings)
+            }
+        }
 
     override fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean =
         session.saveAutomaticLyricsEnabled(enabled).also { if (it) LyricsPlaybackRuntimeRegistry.onSettingsChanged() }

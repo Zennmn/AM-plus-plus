@@ -34,14 +34,15 @@ import com.kyant.shapes.RoundedRectangularShape
 data class GlassPressGlow(val position: Offset, val progress: Float, val dissipation: Float = 0f)
 
 /**
- * Draw an SDR Regular face. Geometry providers run in the draw and layer phases.
+ * Draw an SDR glass face, Regular by default. Geometry providers run in the draw and layer phases.
  * Other outlines and versions without RuntimeShader use the clipped backdrop and platform blur.
  */
 fun Modifier.regularGlass(
     backdrop: Backdrop,
     shape: () -> Shape = { Capsule() },
-    frostRadius: () -> Dp = { 5.dp },
     isDark: Boolean,
+    diffusion: Float = .5f,
+    clear: Boolean = false,
     tint: Color = Color.Transparent,
     exteriorShadow: Boolean = true,
     minLayerSize: IntSize = IntSize.Zero,
@@ -62,7 +63,7 @@ fun Modifier.regularGlass(
     return drawMaterialBackdrop(
         backdrop = backdrop,
         shape = shape,
-        effects = RegularGlassEffects(frostRadius, isDark, tint, exteriorShadow, pressGlow),
+        effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow),
         samplingScale = RegularCaptureScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
@@ -81,20 +82,28 @@ private val RegularCaptureScale: (Size, Density, Shape) -> Float = { size, densi
 }
 
 private data class RegularGlassEffects(
-    val frostRadius: () -> Dp,
+    val diffusion: Float,
+    val clear: Boolean,
     val isDark: Boolean,
     val tint: Color,
     val exteriorShadow: Boolean,
     val pressGlow: ((Size) -> GlassPressGlow?)?,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
-        val radius = frostRadius()
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
-            (this as BackdropEffectScopeImpl).navigationGlassFilter(radius, isDark, tint, exteriorShadow, pressGlow)
+            (this as BackdropEffectScopeImpl).navigationGlassFilter(diffusion, clear, isDark, tint, exteriorShadow, pressGlow)
         } else {
-            blur(radius.toPx())
+            blur(navigationGlassFallbackBlur(diffusion, clear).toPx())
         }
     }
+}
+
+/** Platform blur where the native optical field is unavailable. */
+fun navigationGlassFallbackBlur(diffusion: Float, clear: Boolean): Dp {
+    val d = diffusion.coerceIn(0f, 1f)
+    return (if (!clear) RegularGlassFrostDp * (2f * d)
+        else if (d <= .5f) ClearGlassFrostDp * (2f * d)
+        else ClearGlassFrostDp + (8f - ClearGlassFrostDp) * ((d - .5f) * 2f)).dp
 }
 
 private fun Shape.supportsRegularField(): Boolean =

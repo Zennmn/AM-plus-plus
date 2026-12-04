@@ -26,6 +26,7 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     shadow: NativeNavigationShadowProfile?,
     guard: Float,
     isDark: Boolean,
+    clear: Boolean,
 ) {
     val outputDensity = sourceDensity.density
     materialOutputOrigin = Offset(guard, guard)
@@ -40,8 +41,9 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     shader.setFloatUniform("nativeOutputScale", samplingScale)
     shader.setFloatUniform("nativeOutputDensity", outputDensity)
     shader.setFloatUniform("nativeTextureOrigin", padding, padding)
-    shader.setFloatUniform("nativeKeyThreshold", cos(if (isDark) 1.3089969389957472f else 1.8500490071139892f))
-    configureNativeVibrantColorMatrix { name, row -> shader.setFloatUniform(name, row) }
+    shader.setFloatUniform("nativeKeyThreshold", cos(if (clear || isDark) 1.3089969389957472f else 1.8500490071139892f))
+    shader.setFloatUniform("nativeClear", if (clear) 1f else 0f)
+    configureNativeVibrantColorMatrix(clear) { name, row -> shader.setFloatUniform(name, row) }
     configureNavigationMaterial(shader, material)
     if (shadow != null) shader.setFloatUniform("nativeShadow", shadow.radius * outputDensity, shadow.opacity)
 }
@@ -56,6 +58,7 @@ uniform float nativeOutputScale;
 uniform float nativeOutputDensity;
 uniform float2 nativeTextureOrigin;
 uniform float nativeKeyThreshold;
+uniform float nativeClear;
 half4 main(float2 coordinate) {
     if (coordinate.x < 0.0 || coordinate.y < 0.0 ||
         coordinate.x >= nativeOutputSize.x + 2.0 * nativeOutputOrigin.x ||
@@ -67,7 +70,7 @@ half4 main(float2 coordinate) {
     float3 field = float3(rawField.x / nativeOutputScale, rawField.yz);
     float coverage = nativeGlassShapeCoverage(field, 1.0);
     float key = coverage < 1.0 ? nativeGlassStrokeKeyFill(field, nativeOutputDensity, 1.0, nativeKeyThreshold) : 0.0;
-    bool needsRing = coverage > 0.0 && field.x >= -36.0 * nativeOutputDensity;
+    bool needsRing = nativeClear < 1.0 && coverage > 0.0 && field.x >= -36.0 * nativeOutputDensity;
     float shiftedDistance = 0.0;
     if (needsRing${if (shadow) " || coverage < 1.0" else ""}) {
         float2 shifted = texturePoint - float2(0.0, 8.0 * nativeOutputDensity * nativeOutputScale);
@@ -120,6 +123,7 @@ internal fun configurePressGlow(
     density: Float,
     isDark: Boolean,
     tint: Color,
+    clear: Boolean,
 ) {
     val compact = size.maxDimension / density < 120f
     val flex = if (compact) 0f else ((size.minDimension / density - 44f) / 116f).coerceIn(0f, 1f)
@@ -130,7 +134,7 @@ internal fun configurePressGlow(
         val rgb = tint.convert(ColorSpaces.Srgb)
         val luma = (.2126f * rgb.red + .7152f * rgb.green + .0722f * rgb.blue).coerceIn(0f, 1f)
         .7f - .45f * luma.pow(1.25f)
-    } else if (isDark) .75f else .4f
+    } else if (clear) .7f else if (isDark) .75f else .4f
     shader.setFloatUniform("pressCenter", press.position.x.coerceIn(0f, size.width),
         press.position.y.coerceIn(0f, size.height))
     shader.setFloatUniform("pressRadius", radius, radius)

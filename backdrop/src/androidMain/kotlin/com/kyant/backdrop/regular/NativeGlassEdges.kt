@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Specialize edge and CASDF highlight functions for the Regular SDR endpoint.
+ * AM++ changes: Keep the SDR edge and CASDF highlight endpoints for Regular and Clear.
  */
 
 package com.kyant.backdrop.regular
@@ -84,24 +84,36 @@ float nativeCasdfHighlightCoverage(float signedDistance, float2 gradient,
 }
 """
 
-// Regular SDR highlight matrix applied to the reconstructed backdrop.
+// SDR highlight matrices applied to the reconstructed backdrop.
 private val RegularHighlightRows = arrayOf(
     floatArrayOf(1.1201999187f, -.1894000024f, -.0189999994f),
     floatArrayOf(-.0562999994f, .9870999455f, -.0190999992f),
     floatArrayOf(-.0562999994f, -.1893000007f, 1.1574000120f),
 )
 
-internal fun configureNativeVibrantColorMatrix(set: (String, FloatArray) -> Unit) {
-    RegularHighlightRows.forEachIndexed { index, row -> set("nativeVibrantRow$index", row) }
+private val ClearHighlightRows = arrayOf(
+    floatArrayOf(1.3191999197f, -.0477999970f, -.0046999999f),
+    floatArrayOf(-.0142000001f, 1.2855999470f, -.0047999998f),
+    floatArrayOf(-.0142000001f, -.0475999974f, 1.3284999132f),
+)
+
+internal fun configureNativeVibrantColorMatrix(clear: Boolean = false, set: (String, FloatArray) -> Unit) {
+    val rows = if (clear) ClearHighlightRows else RegularHighlightRows
+    rows.forEachIndexed { index, row -> set("nativeVibrantRow$index", row) }
+    set("nativeVibrantBias", if (clear) ClearHighlightBias else RegularHighlightBias)
 }
+
+private val ClearHighlightBias = floatArrayOf(.1999999881f)
+private val RegularHighlightBias = floatArrayOf(.1471000016f)
 
 internal const val NativeVibrantColorMatrixFunctions = """
 uniform float3 nativeVibrantRow0;
 uniform float3 nativeVibrantRow1;
 uniform float3 nativeVibrantRow2;
+uniform float nativeVibrantBias;
 float4 nativeVibrantColorMatrix(float mask, float3 backdrop) {
     float3 transformed = float3(dot(nativeVibrantRow0, backdrop),
-        dot(nativeVibrantRow1, backdrop), dot(nativeVibrantRow2, backdrop)) + .1471000016;
+        dot(nativeVibrantRow1, backdrop), dot(nativeVibrantRow2, backdrop)) + nativeVibrantBias;
     return float4(clamp(transformed, float3(-.75), float3(1.2)) * mask, mask);
 }
 """

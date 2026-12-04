@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.ModuleSettings
 
 import android.app.Activity
 import android.content.Context
@@ -92,7 +93,8 @@ internal class FragmentTabletGlassSession(
     private var settings = config.settings()
     private var adaptiveForeground by mutableStateOf(settings.glassAdaptiveForegroundEnabled)
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
-    private var blurDp = -1
+    private var glassDiffusion by mutableFloatStateOf(settings.glassDiffusion)
+    private var clearGlass by mutableStateOf(settings.clearGlass)
     private var bottomGapDp = dev.amenhancer.module.model.EnhancementDefaults.GLASS_BOTTOM_DP
     private var closed = false
     private var failed = false
@@ -142,9 +144,9 @@ internal class FragmentTabletGlassSession(
                 nextSettingsCheck = now + 500L
                 settings = config.settings()
                 adaptiveForeground = settings.glassAdaptiveForegroundEnabled
-                bottomGapDp = dev.amenhancer.module.model.ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
+                bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
                     settings.phoneLiquidGlassBottomGapDp)
-                if (blurDp >= 0 && blurDp != settings.phoneLiquidGlassPanelBlurDp) refreshSettings()
+                updateGlassMaterial(settings)
             }
             if (configuration != root.resources.configuration) {
                 configuration = Configuration(root.resources.configuration)
@@ -201,7 +203,7 @@ internal class FragmentTabletGlassSession(
                 val source = backdropSource
                 if (background != null && !background.isBorrowingHostRenderNode && source != null) {
                     backdropStrip.update(background, source, nav.glass.takeIf { navOpacity > .001f },
-                        min.glass.takeIf { miniVisible }, null, blurDp)
+                        min.glass.takeIf { miniVisible }, null)
                 }
             }
             if (!replacing && navigationStable && backdrop?.ready == true && !layoutChanged) {
@@ -246,8 +248,7 @@ internal class FragmentTabletGlassSession(
         val backdropView = find(TabletChromeRegion.BACKDROP) ?: error("Native content sampling target missing")
         check(topBlur.parent === root && miniBlur.parent === root)
         check(!contains(backdropView, nativeTabs) && !contains(backdropView, content)) { "Glass sampling target contains native chrome" }
-        blurDp = settings.phoneLiquidGlassPanelBlurDp
-        bottomGapDp = dev.amenhancer.module.model.ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
+        bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
             settings.phoneLiquidGlassBottomGapDp)
         miniContent = content
         miniForeground = GlassMiniForeground(content)
@@ -305,7 +306,7 @@ internal class FragmentTabletGlassSession(
                             }
                         }) {
                             GlassNavigation(tabs, selectedId, accent, foreground, bg, ::selectTab,
-                                panelHeight = panelHeight, panelBlur = blurDp.dp,
+                                panelHeight = panelHeight, diffusion = glassDiffusion, clear = clearGlass,
                                 style = GlassNavigationStyle.TabletLabels, drawerIcon = drawerIcon,
                                 drawerDescription = ModuleText.OPEN_SIDEBAR.text(), onDrawer = { safely { this@FragmentTabletGlassSession.surface.navigation.openDrawer() } },
                                 adaptiveForeground = adaptiveForeground)
@@ -314,7 +315,7 @@ internal class FragmentTabletGlassSession(
                         val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
                             { color -> if (miniForegroundEnabled && mini?.glass === glass) miniForeground?.apply(color) }
                         } else null
-                        NativeLiquidButton(bg, surface.input, panelBlur = blurDp.dp,
+                        NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
                             readExpansion = { glassExpansion },
                             miniHeightDp = miniHeightDp,
                             onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
@@ -535,15 +536,9 @@ internal class FragmentTabletGlassSession(
         if (enabled) miniForeground?.refresh()
     }
 
-    fun refreshSettings() {
-        root.post {
-            if (closed) return@post
-            safely {
-                removeMaterials()
-                failed = false
-                root.invalidate()
-            }
-        }
+    override fun updateGlassMaterial(settings: ModuleSettings) {
+        glassDiffusion = settings.glassDiffusion
+        clearGlass = settings.clearGlass
     }
 
     private fun scheduleRemove() {

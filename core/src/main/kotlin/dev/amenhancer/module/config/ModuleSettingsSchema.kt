@@ -4,6 +4,7 @@ import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
@@ -16,6 +17,7 @@ object ModuleSettingsSchema {
     val obsoleteKeys: Set<String> = setOf(
         KEY_TITLE_CORRECTION_TARGET_LANGUAGE,
         KEY_AUTOMATIC_LYRICS_PREFER_NATIVE,
+        KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
         KEY_LYRICS_MAIN_SIZE,
         KEY_LYRICS_BACKGROUND_SIZE,
         KEY_LYRICS_TRANSLATION_SIZE,
@@ -50,11 +52,9 @@ object ModuleSettingsSchema {
                 ModuleSettings.MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
                 ModuleSettings.MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
             ) ?: EnhancementDefaults.GLASS_BOTTOM_DP,
-        phoneLiquidGlassPanelBlurDp = values.number(KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP)
-            ?.coerceIn(
-                ModuleSettings.MIN_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
-                ModuleSettings.MAX_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
-            ) ?: EnhancementDefaults.GLASS_PANEL_BLUR_DP.toInt(),
+        phoneLiquidGlassDiffusionPercent = values.number(KEY_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT)
+            ?.let { ModuleSettings.normalizePhoneLiquidGlassDiffusionPercent(it) } ?: EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
+        phoneLiquidGlassMaterialStyle = GlassMaterialStyle.decode(values.string(KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE)),
         phoneLiquidGlassCollapseEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS_COLLAPSE,
             default = true,
@@ -154,10 +154,9 @@ object ModuleSettingsSchema {
                 ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
                     settings.phoneLiquidGlassBottomGapDp,
                 ),
-            KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP to
-                ModuleSettings.normalizePhoneLiquidGlassPanelBlurDp(
-                    settings.phoneLiquidGlassPanelBlurDp,
-                ),
+            KEY_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT to
+                ModuleSettings.normalizePhoneLiquidGlassDiffusionPercent(settings.phoneLiquidGlassDiffusionPercent),
+            KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE to settings.phoneLiquidGlassMaterialStyle.storageValue,
             KEY_PHONE_LIQUID_GLASS_COLLAPSE to settings.phoneLiquidGlassCollapseEnabled,
             KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE to settings.phoneLiquidGlassTabletCollapseEnabled,
             KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT to
@@ -434,7 +433,8 @@ object ModuleSettingsSchema {
         KEY_PHONE_LIQUID_GLASS,
         KEY_GLASS_ADAPTIVE_FOREGROUND,
         KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
-        KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
+        KEY_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
+        KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE,
         KEY_PHONE_LIQUID_GLASS_COLLAPSE,
         KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE,
         KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT,
@@ -494,6 +494,8 @@ object ModuleSettingsSchema {
     private const val KEY_GLASS_ADAPTIVE_FOREGROUND = "glass_adaptive_foreground_enabled"
     private const val KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP = "phone_liquid_glass_bottom_gap_dp"
     private const val KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP = "phone_liquid_glass_panel_blur_dp"
+    private const val KEY_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT = "phone_liquid_glass_diffusion_percent"
+    private const val KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE = "phone_liquid_glass_material_style"
     private const val KEY_PHONE_LIQUID_GLASS_COLLAPSE = "phone_liquid_glass_collapse_enabled"
     private const val KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE = "phone_liquid_glass_tablet_collapse_enabled"
     private const val KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT =

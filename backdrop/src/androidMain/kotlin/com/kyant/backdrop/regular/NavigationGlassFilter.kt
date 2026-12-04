@@ -15,7 +15,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import com.kyant.backdrop.BackdropEffectScopeImpl
 import com.kyant.backdrop.asAndroidRuntimeShader
@@ -24,7 +23,8 @@ import kotlin.math.log2
 
 @RequiresApi(33)
 internal fun BackdropEffectScopeImpl.navigationGlassFilter(
-    frostRadius: Dp,
+    diffusion: Float,
+    clear: Boolean,
     isDark: Boolean,
     tint: Color,
     exteriorShadow: Boolean,
@@ -32,14 +32,22 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
 ) {
     if (fullSize.isEmpty()) return
     val extent = fullSize.minDimension / sourceDensity.density
-    val profile = navigationGlassGeometry(extent)
-    val material = NavigationGlassMaterial.regular(extent, isDark, tint)
-    val shadow = if (exteriorShadow) navigationNativeShadowProfile(extent) else null
+    val profile = navigationGlassGeometry(extent, clear)
+    val material = NavigationGlassMaterial.resolve(extent, isDark, tint, diffusion, clear)
+    val shadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(extent) else null
     val guard = regularOutputGuard(sourceDensity.density, shadow)
 
-    val radius = (frostRadius.value * density).coerceAtLeast(0f)
-    val fillRadius = radius * (8f / 5f)
-    val maximumLod = nativeNavigationGlassLod(fillRadius)
+    val lower = (2f * diffusion).coerceIn(0f, 1f)
+    val upper = (2f * (diffusion - .5f)).coerceIn(0f, 1f)
+    val belowMidpoint = diffusion < .5f
+    val baseRadius = profile.blurRadius * density
+    val radius = if (clear) baseRadius * lower else baseRadius
+    val fillRadius = if (clear) {
+        if (diffusion > .5f) 8f * density else 0f
+    } else radius * (8f / 5f)
+    val minMax = if (clear) 0f else .9f * (if (belowMidpoint) .75f + .25f * lower else 1f)
+    val normal = if (clear) upper else if (belowMidpoint) .5f * lower else .5f + .5f * upper
+    val maximumLod = nativeNavigationGlassLod(maxOf(radius, fillRadius))
     padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard)
     val baseSize = IntSize(ceil(size.width + 2f * padding).toInt(), ceil(size.height + 2f * padding).toInt())
     val pyramid = cachedResource("Glasmio.Regular.Mip", NativeGlassMipPyramid::release) {
@@ -68,11 +76,9 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         shader.setFloatUniform("nativeAtlasBlurParameters", profile.mainBlurDistance0, profile.mainBlurAlpha0, profile.mainBlurAlpha1)
         shader.setFloatUniform("nativeAtlasLensParameters", 1f / (profile.innerHeight * density), -profile.innerAmount * density,
             1f / (profile.outerHeight * density), profile.outerAmount * density)
-        shader.setFloatUniform("nativeAtlasFillWeights",
-            if (isDark) RegularDiffusionMinMaxWeight else 0f,
-            if (isDark) 0f else RegularDiffusionMinMaxWeight,
-            RegularDiffusionNormalWeight)
-        configureNativeGlassCompletion(shader, material, shadow, guard, isDark)
+        shader.setFloatUniform("nativeAtlasFillWeights", if (isDark) minMax else 0f, if (isDark) 0f else minMax, normal)
+        shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
+        configureNativeGlassCompletion(shader, material, shadow, guard, isDark, clear)
         return shader
     }
     val idle = RenderEffect.createRuntimeShaderEffect(completion(false), "content").asComposeRenderEffect()
@@ -86,20 +92,23 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
             lastPress = press
             if (press == null) return@update idle
             val shader = pressedShader ?: completion(true).also { pressedShader = it }
-            configurePressGlow(shader, press, fullSize, sourceDensity.density, isDark, tint)
+            configurePressGlow(shader, press, fullSize, sourceDensity.density, isDark, tint, clear)
             RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         }
     }
 }
 
-/** Maximum source-local outset for a Regular face at its resting size and density. */
-fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float, frostRadius: Dp): Float {
+/** Source-local outset covering both styles and all diffusion values at this size. */
+fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float): Float {
     val extent = shortEdgePx / density
     val scale = navigationGlassCaptureScale(extent, density)
     val textureDensity = density * scale
-    val lod = nativeNavigationGlassLod((frostRadius.value * textureDensity).coerceAtLeast(0f) * (8f / 5f))
+    val lod = nativeNavigationGlassLod(maxOf(RegularGlassFrostDp * textureDensity * (8f / 5f), 8f * textureDensity))
     val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
-    return regularCapturePadding(navigationGlassGeometry(extent), textureDensity, scale, lod, guard) / scale
+    return maxOf(
+        regularCapturePadding(navigationGlassGeometry(extent, clear = false), textureDensity, scale, lod, guard),
+        regularCapturePadding(navigationGlassGeometry(extent, clear = true), textureDensity, scale, lod, guard),
+    ) / scale
 }
 
 private fun regularOutputGuard(density: Float, shadow: NativeNavigationShadowProfile?): Float =
@@ -147,6 +156,7 @@ uniform float2 nativeAtlasRadii;
 uniform float3 nativeAtlasBlurParameters;
 uniform float4 nativeAtlasLensParameters;
 uniform float3 nativeAtlasFillWeights;
+uniform float nativeAtlasOuterOpacity;
 float3 nativeAtlasFlush(float3 color) {
     return float3(abs(color.r) < .000001 ? 0.0 : color.r,
         abs(color.g) < .000001 ? 0.0 : color.g, abs(color.b) < .000001 ? 0.0 : color.b);
@@ -167,7 +177,7 @@ float3 nativeAtlasRayAddress(float2 coordinate, float3 field, bool outer) {
 float4 nativeAtlasFiltered(float2 coordinate, float3 field) {
     bool hasFill = nativeAtlasRadii.y > 0.0 &&
         (nativeAtlasFillWeights.x > 0.0 || nativeAtlasFillWeights.y > 0.0 || nativeAtlasFillWeights.z > 0.0);
-    float outerOpacity = nativeGlassRefractionWeight(field.x, -pointScale, 0.0, .6);
+    float outerOpacity = nativeGlassRefractionWeight(field.x, -pointScale, 0.0, nativeAtlasOuterOpacity);
     float fillLod = hasFill ? nativeGlassLod(nativeAtlasRadii.y) : 0.0;
     float4 inner = float4(0.0), outer = float4(0.0), fillPair = float4(0.0);
     // The same hardware-linear LOD sampler serves both rays and the fill samples.

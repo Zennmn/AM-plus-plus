@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -32,13 +33,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.ViewBackdrop
 import dev.amenhancer.glass.BottomScrim
 import dev.amenhancer.glass.GlassGeometry
@@ -104,6 +106,7 @@ internal open class PhoneGlassSession(
     private var menuTheme: Resources.Theme? = null
     private val input = NativeButtonInput()
     private var slide = 0f
+    private var navBackdropWasSliding = false
     private var sheetMoving by mutableStateOf(false)
     private var returningToMini = false
     private var miniReturnStartSlide = 0f
@@ -168,7 +171,8 @@ internal open class PhoneGlassSession(
     // AM++: user-adjustable glass lift/material, captured with the session so every
     // height consumer (frame, content padding, peek) agrees within a frame.
     protected var bottomGapDp = GlassPolicy.BOTTOM_DP
-    private var navBlurDp by mutableIntStateOf(GlassPolicy.PANEL_BLUR_DP.toInt())
+    private var glassDiffusion by mutableFloatStateOf(glassSettings.glassDiffusion)
+    private var clearGlass by mutableStateOf(glassSettings.clearGlass)
     private var miniBackdropSize by mutableStateOf(IntSize.Zero)
     /** Capsule geometry shared by every occupied-height consumer; a diverging form overrides this. */
     protected open val geometry: GlassGeometry get() = GlassGeometry.Phone
@@ -304,7 +308,7 @@ internal open class PhoneGlassSession(
         }
         if (navGlass == null) {
             bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(glassSettings.phoneLiquidGlassBottomGapDp)
-            navBlurDp = ModuleSettings.normalizePhoneLiquidGlassPanelBlurDp(glassSettings.phoneLiquidGlassPanelBlurDp)
+            updateGlassMaterial(glassSettings)
             hostRoot = resolveBottomNavigationRoot() ?: return
             val frame = find(ChromeResource.BOTTOM_NAVIGATION_TABS_FRAME) as? FrameLayout ?: return
             val nav = find(ChromeResource.BOTTOM_NAVIGATION) ?: return
@@ -349,14 +353,24 @@ internal open class PhoneGlassSession(
             }
             val glass = GlassHostView(moduleContext(), traceName = "AM++/nav").also { navGlass = it }
             glass.alpha = 0f
-            glass.content { HostConfiguration { GlassNavigation(tabs, selectedId, accent, foreground, bg, ::selectTab, panelBlur = navBlurDp.dp,
-                // A null progress keeps legacy and tablet navigation in its expanded layout.
-                collapseProgress = if (barCollapse.hasPresentation) ::collapseProgress else null,
-                onExpandRequest = barCollapse::expand,
-                collapseReboundScale = barCollapse.appearance.collapseReboundScale,
-                expandReboundScale = barCollapse.appearance.expandReboundScale,
-                adaptiveForeground = adaptiveForeground,
-                collapseHint = { if (glassExpansion == 0f) barCollapse.hintProgress else 0f }) } }
+            glass.content {
+                HostConfiguration {
+                    val navigationPlacement = if (geometry.sideBySide) Modifier else {
+                        val view = LocalView.current
+                        Modifier.onGloballyPositioned { bg.trackMovingConsumer(view, it) }
+                    }
+                    GlassNavigation(tabs, selectedId, accent, foreground, bg, ::selectTab,
+                        diffusion = glassDiffusion, clear = clearGlass,
+                        // A null progress keeps legacy and tablet navigation in its expanded layout.
+                        collapseProgress = if (barCollapse.hasPresentation) ::collapseProgress else null,
+                        onExpandRequest = barCollapse::expand,
+                        collapseReboundScale = barCollapse.appearance.collapseReboundScale,
+                        expandReboundScale = barCollapse.appearance.expandReboundScale,
+                        adaptiveForeground = adaptiveForeground,
+                        modifier = navigationPlacement,
+                        collapseHint = { if (glassExpansion == 0f) barCollapse.hintProgress else 0f })
+                }
+            }
             val navSlot = capsuleMarginsPx(frame.width, mini = false)
             frame.addView(glass, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(GlassPolicy.NAV_HEIGHT_DP), Gravity.TOP).apply {
                 leftMargin = navSlot[0]; rightMargin = navSlot[1]
@@ -400,7 +414,7 @@ internal open class PhoneGlassSession(
                         scaleY = scale
                         transformOrigin = TransformOrigin(0.5f, 1f)
                     }) {
-                        NativeLiquidButton(bg, input, panelBlur = navBlurDp.dp,
+                        NativeLiquidButton(bg, input, diffusion = glassDiffusion, clear = clearGlass,
                             readExpansion = { glassExpansion },
                             miniHeightDp = geometry.miniHeightDp,
                             minLayerSize = if (reserveBackdrop) miniBackdropSize else IntSize.Zero,
@@ -555,7 +569,7 @@ internal open class PhoneGlassSession(
                 nextSettingsCheck = now + 500
                 glassSettings = config.settings()
                 adaptiveForeground = glassSettings.glassAdaptiveForegroundEnabled
-                navBlurDp = ModuleSettings.normalizePhoneLiquidGlassPanelBlurDp(glassSettings.phoneLiquidGlassPanelBlurDp)
+                updateGlassMaterial(glassSettings)
                 if (!sessionEligible()) {
                     activity.window.decorView.post { close() }
                     return true
@@ -596,6 +610,15 @@ internal open class PhoneGlassSession(
                 if (navGlassRevealed || sourceNeedsLayout || transitionNeedsLayout || waitingForCapture) {
                     if (waitingForCapture) activity.window.decorView.postInvalidateOnAnimation()
                     return false
+                }
+                if (!geometry.sideBySide) {
+                    // Follow the actual View position in both directions, including the first
+                    // drawable frame at slide == 0 after capture or layout has resumed.
+                    val sliding = slide != 0f
+                    backdrop?.updateMovingConsumerPosition(
+                        (sliding || navBackdropWasSliding) && backdropConsumerVisible(navGlass),
+                    )
+                    navBackdropWasSliding = sliding
                 }
             } else if (backdrop?.ready == true) {
                 // Keep the initial capture for activation, but stop recording while
@@ -1051,7 +1074,6 @@ internal open class PhoneGlassSession(
             navGlass?.takeIf(::backdropConsumerVisible),
             miniGlass?.takeIf(::backdropConsumerVisible),
             navScrim?.takeIf(::backdropConsumerVisible),
-            navBlurDp,
             sharedPhoneStrip = borrowing,
         )
     }
@@ -1158,6 +1180,11 @@ internal open class PhoneGlassSession(
         }
         if (observingPress) input.event(event.actionMasked, position.first, position.second)
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) observingPress = false
+    }
+
+    final override fun updateGlassMaterial(settings: ModuleSettings) {
+        glassDiffusion = settings.glassDiffusion
+        clearGlass = settings.clearGlass
     }
 
     override fun foreground(active: Boolean) {

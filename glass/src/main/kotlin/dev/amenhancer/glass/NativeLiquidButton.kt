@@ -28,7 +28,6 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.catalog.utils.InteractiveHighlight
 import com.kyant.shapes.Capsule
 import com.kyant.backdrop.regular.regularGlass
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 
@@ -43,7 +42,8 @@ fun NativeLiquidButton(
     backdrop: Backdrop,
     input: NativeButtonInput,
     expansion: Float = 0f,
-    panelBlur: Dp = GlassPolicy.PANEL_BLUR_DP.dp,
+    diffusion: Float = GlassPolicy.DIFFUSION,
+    clear: Boolean = false,
     @Suppress("UNUSED_PARAMETER") autoClip: Boolean = false,
     miniHeightDp: Int = GlassPolicy.MINI_HEIGHT_DP,
     /** Expanded material bounds for a size-animating host; native content keeps its own size. */
@@ -91,7 +91,6 @@ fun NativeLiquidButton(
             else RoundedCornerShape(lerp(miniHeightDp / 2f, 24f, progress).dp)
         }
     }
-    val frostRadius = remember(panelBlur) { { panelBlur } }
     val layerBlock: GraphicsLayerScope.() -> Unit = remember(highlight) {
         {
             applyDragScale(highlight.pressProgress, highlight.offset)
@@ -99,12 +98,13 @@ fun NativeLiquidButton(
         }
     }
     val sampleMaterial = contrast?.sampleMaterial
-    val material = remember(backdrop, minLayerSize, shape, frostRadius, isDark, highlight, sampleMaterial, layerBlock) {
+    val material = remember(backdrop, minLayerSize, shape, diffusion, clear, isDark, highlight, sampleMaterial, layerBlock) {
         Modifier.regularGlass(
             backdrop = backdrop,
             minLayerSize = minLayerSize,
             shape = shape,
-            frostRadius = frostRadius,
+            diffusion = diffusion,
+            clear = clear,
             isDark = isDark,
             clipContent = false,
             pressGlow = highlight.sampleGlow,

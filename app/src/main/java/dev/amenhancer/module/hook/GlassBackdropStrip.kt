@@ -5,7 +5,6 @@ import android.graphics.Rect
 import android.graphics.RectF
 import android.view.View
 import androidx.annotation.RequiresApi
-import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.backdrops.ViewBackdrop
 import com.kyant.backdrop.regular.regularGlassCaptureOutsetPx
 import com.kyant.backdrop.regular.tabBarIndicatorCaptureOutsetPx
@@ -26,7 +25,6 @@ internal class GlassBackdropStrip {
     private var navEdge = 0
     private var miniEdge = 0
     private var density = 0f
-    private var frostDp = 0
     private var outset = 0f
 
     fun update(
@@ -35,7 +33,6 @@ internal class GlassBackdropStrip {
         nav: View?,
         mini: View?,
         scrim: View?,
-        blurDp: Int,
         sharedPhoneStrip: Boolean = false,
     ) {
         val usePhoneAnchor = sharedPhoneStrip && nav != null
@@ -52,11 +49,10 @@ internal class GlassBackdropStrip {
             usePhoneAnchor -> (GlassPolicy.MINI_HEIGHT_DP * density).roundToInt()
             else -> minOf(mini.width, mini.height)
         }
-        if (this.navEdge != navEdge || this.miniEdge != miniEdge || this.density != density || frostDp != blurDp) {
+        if (this.navEdge != navEdge || this.miniEdge != miniEdge || this.density != density) {
             this.navEdge = navEdge
             this.miniEdge = miniEdge
             this.density = density
-            frostDp = blurDp
             val indicator = if (navEdge > 0) tabBarIndicatorCaptureOutsetPx(navEdge.toFloat(), density) else 0f
             outset = maxOf(regularOutset(navEdge), regularOutset(miniEdge), indicator)
         }
@@ -90,7 +86,7 @@ internal class GlassBackdropStrip {
     }
 
     private fun regularOutset(edge: Int): Float =
-        if (edge > 0) regularGlassCaptureOutsetPx(edge.toFloat(), density, frostDp.dp) *
+        if (edge > 0) regularGlassCaptureOutsetPx(edge.toFloat(), density) *
             (1f + 8f * density / edge) else 0f
 
     private fun add(view: View?, motion: Float, topMotion: Float = motion) {

@@ -41,7 +41,7 @@ object GlassPolicy {
     /** Gradient samples per fade; more stops approximate the smooth curve more closely. */
     const val BOTTOM_SCRIM_STOPS = 9
     /** Backdrop blur shared by the navigation bar and the mini-player panel. */
-    const val PANEL_BLUR_DP = EnhancementDefaults.GLASS_PANEL_BLUR_DP
+    const val DIFFUSION = EnhancementDefaults.GLASS_DIFFUSION_PERCENT / 100f
 
     fun supports(sdk: Int, verifiedHost: Boolean, tablet: Boolean) =
         !tablet && supports(sdk, verifiedHost, GlassHostForm.PhoneStacked)

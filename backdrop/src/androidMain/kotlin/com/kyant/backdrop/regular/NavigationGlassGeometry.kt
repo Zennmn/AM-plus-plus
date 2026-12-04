@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Keep only the Regular geometry, capture scale and mip alignment.
+ * AM++ changes: Keep the Regular and Clear geometry endpoints, capture scale and mip alignment.
  */
 
 package com.kyant.backdrop.regular
@@ -15,7 +15,11 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 
+internal const val RegularGlassFrostDp = 5f
+internal const val ClearGlassFrostDp = .75f
+
 internal data class NavigationGlassGeometry(
+    val blurRadius: Float,
     val innerHeight: Float,
     val innerAmount: Float,
     val outerHeight: Float,
@@ -25,10 +29,11 @@ internal data class NavigationGlassGeometry(
     val mainBlurAlpha1: Float,
 )
 
-internal fun navigationGlassGeometry(extent: Float): NavigationGlassGeometry {
+internal fun navigationGlassGeometry(extent: Float, clear: Boolean): NavigationGlassGeometry {
+    if (clear) return NavigationGlassGeometry(ClearGlassFrostDp, 18f, 32.5f, 6.25f, 10f, -extent * .5f, 1f, .5f)
     val progress = navigationGlassSizeProgress(extent)
     return NavigationGlassGeometry(
-        min(extent * .25f, 20f), min(extent * .5f, 60f),
+        RegularGlassFrostDp, min(extent * .25f, 20f), min(extent * .5f, 60f),
         max(16f, extent * .2f), max(16f, extent * .25f),
         -extent * .5f, .8f * progress, .4f * progress,
     )

@@ -2,6 +2,7 @@ package dev.amenhancer.module.hook
 
 import android.app.Activity
 import android.view.MotionEvent
+import dev.amenhancer.module.model.ModuleSettings
 
 internal interface FragmentGlassSessionLifecycle : AutoCloseable {
     val activity: Activity
@@ -9,5 +10,6 @@ internal interface FragmentGlassSessionLifecycle : AutoCloseable {
     fun observeMiniTouch(event: MotionEvent): Boolean? = null
     /** Root observation runs once before child dispatch; phone scroll collapse never consumes it. */
     fun observeContentTouch(event: MotionEvent): Boolean? = null
+    fun updateGlassMaterial(settings: ModuleSettings)
     fun foreground(active: Boolean)
 }

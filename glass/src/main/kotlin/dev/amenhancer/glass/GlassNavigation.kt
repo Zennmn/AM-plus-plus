@@ -98,7 +98,8 @@ fun GlassNavigation(
     backdrop: Backdrop,
     onSelect: (Int) -> Int,
     panelHeight: Dp = GlassPolicy.NAV_HEIGHT_DP.dp,
-    panelBlur: Dp = GlassPolicy.PANEL_BLUR_DP.dp,
+    diffusion: Float = GlassPolicy.DIFFUSION,
+    clear: Boolean = false,
     style: GlassNavigationStyle = GlassNavigationStyle.Stacked,
     drawerIcon: Drawable? = null,
     drawerDescription: String = "",
@@ -118,6 +119,7 @@ fun GlassNavigation(
     expandReboundScale: Float = 1f,
     /** Adaptive black/white foreground; false keeps the host's static foreground colors. */
     adaptiveForeground: Boolean = true,
+    modifier: Modifier = Modifier,
     collapseHint: () -> Float = { 0f },
 ) {
     // The reference drag animation normalizes by tabsCount - 1. Keep a one-tab host native.
@@ -165,7 +167,7 @@ fun GlassNavigation(
             scaleY = scale
             transformOrigin = TransformOrigin(0.5f, 1f)
         } else Modifier
-        Box(Modifier.fillMaxSize()) {
+        Box(modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart).then(hintLayer)) {
                 val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean, Int?) -> Unit = { refraction, idleAccentIndex ->
                     inCapsule.forEachIndexed { tabIndex, tab ->
@@ -208,7 +210,8 @@ fun GlassNavigation(
                     tabsCount = inCapsule.size,
                     accentOverride = accent,
                     panelHeight = panelHeight,
-                    panelBlur = panelBlur,
+                    diffusion = diffusion,
+                    clear = clear,
                     leadingWidth = if (onDrawer == null) 0.dp else panelHeight - 8.dp,
                     leadingContent = onDrawer?.let { open -> {
                         Box(Modifier.width(panelHeight - 8.dp).fillMaxHeight()
@@ -240,7 +243,8 @@ fun GlassNavigation(
                         selectedId = selectedId,
                         accent = accent,
                         backdrop = backdrop,
-                        panelBlur = panelBlur,
+                        diffusion = diffusion,
+                        clear = clear,
                         // The row's own height is the control's expanded cell and the box it
                         // bottom-anchors inside, so it comes from the same value the capsule uses.
                         rowHeight = panelHeight,
@@ -332,7 +336,8 @@ private fun BoxScope.DetachedSearchControl(
     selectedId: Int,
     accent: Color,
     backdrop: Backdrop,
-    panelBlur: Dp,
+    diffusion: Float,
+    clear: Boolean,
     rowHeight: Dp,
     tabsCount: Int,
     leadingWidth: Dp,
@@ -383,12 +388,13 @@ private fun BoxScope.DetachedSearchControl(
         DisposableEffect(interactive, feedback) {
             onDispose { feedback.releasePress() }
         }
-        val materialModifier = remember(backdrop, panelBlur, isDark, minLayerSize, contrast, feedback) {
+        val materialModifier = remember(backdrop, diffusion, clear, isDark, minLayerSize, contrast, feedback) {
             Modifier.regularGlass(
                 backdrop = backdrop,
                 minLayerSize = minLayerSize,
                 shape = { GlassCollapseShapes.capsule(true) },
-                frostRadius = { panelBlur },
+                diffusion = diffusion,
+                clear = clear,
                 isDark = isDark,
                 onSampleMaterial = contrast?.sampleMaterial,
                 pressGlow = feedback.sampleGlow,

@@ -119,7 +119,8 @@ fun LiquidBottomTabs(
     onSelectedTabClick: ((Int) -> Unit)? = null,
     isTabEnabled: (Int) -> Boolean = { true },
     panelHeight: androidx.compose.ui.unit.Dp = 64f.dp,
-    panelBlur: androidx.compose.ui.unit.Dp = GlassPolicy.PANEL_BLUR_DP.dp,
+    diffusion: Float = GlassPolicy.DIFFUSION,
+    clear: Boolean = false,
     leadingWidth: androidx.compose.ui.unit.Dp = 0f.dp,
     leadingContent: (@Composable RowScope.() -> Unit)? = null,
     /** AM++ scroll collapse: 0 = expanded bar, 1 = collapsed capsule. */
@@ -444,13 +445,13 @@ fun LiquidBottomTabs(
                 scaleY = scale
             }
         }
-        val frostRadius = remember(panelBlur) { { panelBlur } }
-        val panelMaterial = remember(backdrop, frostRadius, isLightTheme, shape,
+        val panelMaterial = remember(backdrop, diffusion, clear, isLightTheme, shape,
             panelLayerSize, lensActive, sampleMaterial, interactiveHighlight, panelPressLayer) {
             Modifier.regularGlass(
                 backdrop = backdrop,
                 shape = shape,
-                frostRadius = frostRadius,
+                diffusion = diffusion,
+                clear = clear,
                 isDark = !isLightTheme,
                 minLayerSize = panelLayerSize,
                 layerBlock = panelPressLayer,

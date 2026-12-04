@@ -2,6 +2,7 @@ package dev.amenhancer.module.config
 
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.model.CustomLyricsManifest
+import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.ModuleSettings
@@ -102,7 +103,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
-                "phone_liquid_glass_panel_blur_dp" to 4,
+                "phone_liquid_glass_diffusion_percent" to 50,
+                "phone_liquid_glass_material_style" to "regular",
                 "phone_liquid_glass_collapse_enabled" to true,
                 "phone_liquid_glass_tablet_collapse_enabled" to false,
                 "phone_liquid_glass_collapse_rebound_percent" to 35,
@@ -167,7 +169,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
-                "phone_liquid_glass_panel_blur_dp" to 4,
+                "phone_liquid_glass_diffusion_percent" to 50,
+                "phone_liquid_glass_material_style" to "regular",
                 "phone_liquid_glass_collapse_enabled" to true,
                 "phone_liquid_glass_tablet_collapse_enabled" to false,
                 "phone_liquid_glass_collapse_rebound_percent" to 35,
@@ -410,16 +413,42 @@ class ModuleSettingsSchemaTest {
     fun `liquid glass extras default to the shipped geometry and round trip`() {
         val defaults = ModuleSettingsSchema.decode(emptyMap<String, Any?>())
         assertEquals(16, defaults.phoneLiquidGlassBottomGapDp)
-        assertEquals(5, defaults.phoneLiquidGlassPanelBlurDp)
+        assertEquals(50, defaults.phoneLiquidGlassDiffusionPercent)
+        assertEquals(.5f, defaults.glassDiffusion, 0f)
+        assertEquals(GlassMaterialStyle.REGULAR, defaults.phoneLiquidGlassMaterialStyle)
 
         val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
-            ModuleSettings(phoneLiquidGlassBottomGapDp = 32, phoneLiquidGlassPanelBlurDp = 12),
+            ModuleSettings(
+                phoneLiquidGlassBottomGapDp = 32,
+                phoneLiquidGlassDiffusionPercent = 75,
+                phoneLiquidGlassMaterialStyle = GlassMaterialStyle.CLEAR,
+            ),
         )
         assertEquals(32, encoded["phone_liquid_glass_bottom_gap_dp"])
-        assertEquals(12, encoded["phone_liquid_glass_panel_blur_dp"])
-        val decoded = ModuleSettingsSchema.decode(encoded)
+        assertEquals(75, encoded["phone_liquid_glass_diffusion_percent"])
+        assertEquals("clear", encoded["phone_liquid_glass_material_style"])
+        val decoded = ModuleSettingsSchema.decode(encoded + ("phone_liquid_glass_panel_blur_dp" to 24))
         assertEquals(32, decoded.phoneLiquidGlassBottomGapDp)
-        assertEquals(12, decoded.phoneLiquidGlassPanelBlurDp)
+        assertEquals(.75f, decoded.glassDiffusion, 0f)
+        assertEquals(GlassMaterialStyle.CLEAR, decoded.phoneLiquidGlassMaterialStyle)
+    }
+
+    @Test
+    fun `retired glass blur has no effect on the default material during upgrade`() {
+        val old = mapOf(
+            "schema_version" to 21,
+            "phone_liquid_glass_enabled" to true,
+            "phone_liquid_glass_panel_blur_dp" to 24,
+        )
+        val decoded = ModuleSettingsSchema.decode(old)
+        assertEquals(50, decoded.phoneLiquidGlassDiffusionPercent)
+        assertEquals(GlassMaterialStyle.REGULAR, decoded.phoneLiquidGlassMaterialStyle)
+        val upgraded = requireNotNull(ModuleSettingsSchema.upgrade(old, emptyMap<String, Any>()))
+        assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded["schema_version"])
+        assertEquals(true, upgraded["phone_liquid_glass_enabled"])
+        assertEquals(50, upgraded["phone_liquid_glass_diffusion_percent"])
+        assertEquals("regular", upgraded["phone_liquid_glass_material_style"])
+        assertFalse(upgraded.containsKey("phone_liquid_glass_panel_blur_dp"))
     }
 
     @Test
@@ -437,16 +466,27 @@ class ModuleSettingsSchemaTest {
             ).phoneLiquidGlassBottomGapDp,
         )
         assertEquals(
-            ModuleSettings.MAX_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
+            ModuleSettings.MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
             ModuleSettingsSchema.decode(
-                mapOf("phone_liquid_glass_panel_blur_dp" to 99),
-            ).phoneLiquidGlassPanelBlurDp,
+                mapOf("phone_liquid_glass_diffusion_percent" to 101),
+            ).phoneLiquidGlassDiffusionPercent,
         )
         assertEquals(
-            ModuleSettings.MIN_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
+            ModuleSettings.MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
             ModuleSettingsSchema.decode(
-                mapOf("phone_liquid_glass_panel_blur_dp" to -5),
-            ).phoneLiquidGlassPanelBlurDp,
+                mapOf("phone_liquid_glass_diffusion_percent" to -5),
+            ).phoneLiquidGlassDiffusionPercent,
+        )
+        val malformed = ModuleSettingsSchema.decode(
+            mapOf("phone_liquid_glass_diffusion_percent" to "high", "phone_liquid_glass_material_style" to "opaque"),
+        )
+        assertEquals(50, malformed.phoneLiquidGlassDiffusionPercent)
+        assertEquals(GlassMaterialStyle.REGULAR, malformed.phoneLiquidGlassMaterialStyle)
+        assertEquals(
+            100,
+            ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(phoneLiquidGlassDiffusionPercent = 101))[
+                "phone_liquid_glass_diffusion_percent"
+            ],
         )
         assertEquals(
             16,
