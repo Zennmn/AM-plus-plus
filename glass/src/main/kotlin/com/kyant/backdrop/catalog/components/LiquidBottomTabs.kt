@@ -809,9 +809,9 @@ private class FreeDragBridge {
                 var ownerId = down.id
                 var ownerPosition = down.position
                 var traveled = 0f
-                // Handing the drag over moves the thumb, so only a hold that never changed hands
-                // may still count as a plain tap on it.
-                var tapEligible = grabsInPlace
+                // Handing the drag over moves the thumb, so only a pointer that never changed hands
+                // may still count as a plain tap on the tab it started on.
+                var handedOff = false
                 // Other fingers that land during this drag, oldest first. They are swallowed while
                 // the owner holds, and the newest one still held inherits the drag when it lifts.
                 val held = mutableListOf<Pair<PointerId, Offset>>()
@@ -859,13 +859,13 @@ private class FreeDragBridge {
                             held.removeAt(held.lastIndex)
                             ownerId = next.first
                             ownerPosition = next.second
-                            tapEligible = false
+                            handedOff = true
                             damped.updateValue(valueAt(ownerPosition.x))
                             continue
                         }
                         val dragAmount = change.position - ownerPosition
                         if (dragAmount != Offset.Zero) {
-                            if (tapEligible) {
+                            if (!handedOff) {
                                 traveled += dragAmount.getDistance()
                             }
                             damped.onDrag.invoke(damped, IntSize.Zero, dragAmount)
@@ -874,10 +874,14 @@ private class FreeDragBridge {
                     }
 
                     if (!canceled) {
+                        val isTap = !handedOff && traveled <= viewConfiguration.touchSlop
+                        if (isTap && damped.targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1) != targetIndex) {
+                            damped.updateValue(targetIndex.toFloat())
+                        }
                         damped.onDragStopped.invoke(damped)
                         // The thumb's own gesture reports a tap the same way: a hold that never moved
                         // beyond the touch slop is the finger pressing and lifting in place.
-                        if (tapEligible && traveled <= viewConfiguration.touchSlop) {
+                        if (grabsInPlace && isTap) {
                             damped.onTap?.invoke()
                         }
                     }

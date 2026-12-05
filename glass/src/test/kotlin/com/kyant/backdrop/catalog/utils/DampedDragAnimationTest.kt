@@ -82,14 +82,45 @@ class DampedDragAnimationTest {
         } finally { harness.close() }
     }
 
-    private class Harness {
+    @Test fun updateValueUpdatesTargetSynchronouslyBeforeMotionCoroutineRuns() {
+        val harness = Harness(initialValue = 3f)
+        try {
+            // Simulate DOWN on tab 4 followed immediately by a tiny MOVE in the same dispatch
+            // before the queued animateTo coroutine has started.
+            harness.animation.press()
+            harness.animation.updateValue(4f)
+            assertEquals(4f, harness.animation.targetValue, .001f)
+
+            harness.animation.updateValue(harness.animation.targetValue - 0.01f)
+            assertEquals(3.99f, harness.animation.targetValue, .001f)
+
+            harness.animation.animateToValue(4f)
+            harness.finish()
+            assertEquals(4f, harness.animation.value, .001f)
+            assertEquals(4f, harness.animation.targetValue, .001f)
+        } finally { harness.close() }
+    }
+
+    @Test fun animateToValueUpdatesTargetSynchronouslyBeforeMotionCoroutineRuns() {
+        val harness = Harness(initialValue = 4f)
+        try {
+            harness.animation.animateToValue(3f)
+            assertEquals(3f, harness.animation.targetValue, .001f)
+
+            harness.finish()
+            assertEquals(3f, harness.animation.value, .001f)
+            assertEquals(3f, harness.animation.targetValue, .001f)
+        } finally { harness.close() }
+    }
+
+    private class Harness(initialValue: Float = 0f) {
         private val dispatcher = QueuedDispatcher()
         private val clock = BroadcastFrameClock()
         private val errors = mutableListOf<Throwable>()
         private val scope = CoroutineScope(SupervisorJob() + dispatcher + clock +
             CoroutineExceptionHandler { _, error -> errors += error })
         private var timeNanos = 0L
-        val animation = DampedDragAnimation(scope, initialValue = 0f, valueRange = 0f..4f,
+        val animation = DampedDragAnimation(scope, initialValue = initialValue, valueRange = 0f..4f,
             visibilityThreshold = .001f, initialScale = 1f, pressedScale = 1.5f,
             pressedScaleY = 1.45f, onDragStarted = {}, onDragStopped = {}, onDrag = { _, _ -> })
 

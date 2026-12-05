@@ -71,6 +71,7 @@ class DampedDragAnimation(
 
     private val valueAnimation =
         Animatable(initialValue, visibilityThreshold)
+    private var latestTargetValue by mutableFloatStateOf(initialValue)
     private val velocityAnimation =
         Animatable(0f, 5f)
     private val pressProgressAnimation =
@@ -97,7 +98,7 @@ class DampedDragAnimation(
 
     val value: Float get() = valueAnimation.value
     val progress: Float get() = (value - valueRange.start) / (valueRange.endInclusive - valueRange.start)
-    val targetValue: Float get() = valueAnimation.targetValue
+    val targetValue: Float get() = latestTargetValue
     val pressProgress: Float get() = pressProgressAnimation.value
     val isInMotion: Boolean
         get() = pressing || pressProgress > .001f || valueAnimation.isRunning ||
@@ -158,11 +159,11 @@ class DampedDragAnimation(
                 snapshotFlow {
                     // The critical .25 s response reaches this progress at about .22 s.
                     pressProgress >= .973f &&
-                        abs(valueAnimation.value - valueAnimation.targetValue) * tabSizeDp().width <= 8f
+                        abs(valueAnimation.value - targetValue) * tabSizeDp().width <= 8f
                 }.first { it }
             } else if (value != targetValue) {
                 val threshold = (valueRange.endInclusive - valueRange.start) * 0.025f
-                snapshotFlow { abs(valueAnimation.value - valueAnimation.targetValue) }
+                snapshotFlow { abs(valueAnimation.value - targetValue) }
                     .first { it < threshold }
             }
             // Invalidate queued drag-frame writes before returning to the idle shape.
@@ -190,6 +191,7 @@ class DampedDragAnimation(
 
     fun updateValue(value: Float) {
         val targetValue = value.coerceIn(valueRange)
+        latestTargetValue = targetValue
         val generation = velocityGeneration
         tracking = true
         startTabFlex()
@@ -206,6 +208,7 @@ class DampedDragAnimation(
 
     fun animateToValue(value: Float) {
         val targetValue = value.coerceIn(valueRange)
+        latestTargetValue = targetValue
         val settleVelocity = if (tabSizeDp == null) 0f else valueAnimation.velocity
         beginSettling()
         press()
