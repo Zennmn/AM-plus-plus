@@ -322,23 +322,40 @@ object ModuleSettingsSchema {
             (containsKey(KEY_AUTOMATIC_LYRICS_PREFER_NATIVE) || containsKey(KEY_AUTOMATIC_LYRICS_SOURCE_ORDER))
 
     private fun Map<String, *>.automaticLyricsSourceOrder(): List<String> {
-        val order = string(KEY_AUTOMATIC_LYRICS_SOURCE_ORDER).split(',')
-        if (!hasLegacyAutomaticLyricsSourceOrder()) return ModuleSettings.normalizeAutomaticLyricsSourceOrder(order)
-        val legacyOrder = ModuleSettings.normalizeAutomaticLyricsSourceOrder(order + listOf(
-            CustomLyricsSources.AMLL,
-            CustomLyricsSources.AM_LYRICS,
-            CustomLyricsSources.AM_NATIVE,
-            CustomLyricsSources.LUNABEAT,
-        ))
-        return if (boolean(KEY_AUTOMATIC_LYRICS_PREFER_NATIVE, default = true)) {
-            listOf(CustomLyricsSources.AM_NATIVE) + legacyOrder.filterNot { it == CustomLyricsSources.AM_NATIVE }
-        } else legacyOrder
+        val storedOrder = string(KEY_AUTOMATIC_LYRICS_SOURCE_ORDER).split(',')
+        return migratedAutomaticLyricsSourceOrder(storedOrder)
+            ?: ModuleSettings.normalizeAutomaticLyricsSourceOrder(storedOrder)
     }
 
-    /** Fold the old preference into the actual order before removing the legacy key. */
+    private fun Map<String, *>.migratedAutomaticLyricsSourceOrder(storedOrder: List<String>): List<String>? {
+        if ((number(KEY_SCHEMA_VERSION) ?: 0) >= AM_LYRICS_DEFAULT_SCHEMA_VERSION) return null
+        val migrateLegacyOrder = hasLegacyAutomaticLyricsSourceOrder()
+        if (migrateLegacyOrder && !containsKey(KEY_AUTOMATIC_LYRICS_SOURCE_ORDER)) {
+            return ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER
+        }
+
+        val order = if (migrateLegacyOrder) {
+            val legacyOrder = ModuleSettings.normalizeAutomaticLyricsSourceOrder(storedOrder + listOf(
+                CustomLyricsSources.AMLL,
+                CustomLyricsSources.AM_LYRICS,
+                CustomLyricsSources.AM_NATIVE,
+                CustomLyricsSources.LUNABEAT,
+            ))
+            if (boolean(KEY_AUTOMATIC_LYRICS_PREFER_NATIVE, default = true)) {
+                listOf(CustomLyricsSources.AM_NATIVE) + legacyOrder.filterNot { it == CustomLyricsSources.AM_NATIVE }
+            } else legacyOrder
+        } else storedOrder
+
+        if (order == PREVIOUS_DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER) {
+            return ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER
+        }
+        return order.takeIf { migrateLegacyOrder }
+    }
+
+    /** Publish the migrated order and schema version before removing the legacy key. */
     fun legacyAutomaticLyricsSourceOrderMigrationValues(values: Map<String, *>): Map<String, Any> =
-        if (values.hasLegacyAutomaticLyricsSourceOrder()) encodeAutomaticLyricsSourceOrder(values.automaticLyricsSourceOrder())
-        else emptyMap()
+        values.migratedAutomaticLyricsSourceOrder(values.string(KEY_AUTOMATIC_LYRICS_SOURCE_ORDER).split(','))
+            ?.let(::encodeAutomaticLyricsSourceOrder).orEmpty()
 
     /**
      * Returns the host-local values required before removing the v11 target
@@ -535,6 +552,13 @@ object ModuleSettingsSchema {
     private const val KEY_AUTOMATIC_LYRICS_PREFER_NATIVE = "automatic_lyrics_prefer_native"
     private const val KEY_AUTOMATIC_LYRICS_SOURCE_ORDER = "automatic_lyrics_source_order"
     private const val SOURCE_ORDER_SCHEMA_VERSION = 21
+    private const val AM_LYRICS_DEFAULT_SCHEMA_VERSION = 23
+    private val PREVIOUS_DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER = listOf(
+        CustomLyricsSources.AM_NATIVE,
+        CustomLyricsSources.AMLL,
+        CustomLyricsSources.AM_LYRICS,
+        CustomLyricsSources.LUNABEAT,
+    )
     private const val KEY_LLM_LYRICS_ENABLED = "llm_lyrics_enabled"
     private const val KEY_LLM_LYRICS_TRANSLITERATION_ENABLED = "llm_lyrics_transliteration_enabled"
     private const val KEY_LLM_LYRICS_BASE_URL = "llm_lyrics_base_url"

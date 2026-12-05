@@ -2,37 +2,41 @@ package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.lyrics.source.AutoLyricsSourceResolver
 import dev.amenhancer.module.lyrics.source.AutoLyricsSource
+import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.ModuleSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AutoLyricsSourceResolverTest {
     @Test
-    fun `resolver keeps AMLL then Lunabeat then user's repository order`() {
+    fun `resolver follows the default order for remote sources`() {
         val calls = mutableListOf<String>()
         val resolver = AutoLyricsSourceResolver(
             listOf(
-                AutoLyricsSource("amll") {
-                    calls += "amll"
-                    LINE_TTML
-                },
-                AutoLyricsSource("lunabeat") {
-                    calls += "lunabeat"
-                    LINE_TTML
-                },
-                AutoLyricsSource("my-repository") {
-                    calls += "my-repository"
+                AutoLyricsSource(CustomLyricsSources.AMLL) {
+                    calls += CustomLyricsSources.AMLL
                     WORD_TTML
                 },
-                AutoLyricsSource("later") {
-                    calls += "later"
+                AutoLyricsSource(CustomLyricsSources.LUNABEAT) {
+                    calls += CustomLyricsSources.LUNABEAT
+                    LINE_TTML
+                },
+                AutoLyricsSource(CustomLyricsSources.AM_LYRICS) {
+                    calls += CustomLyricsSources.AM_LYRICS
                     LINE_TTML
                 },
             ),
         )
 
-        assertEquals(AutoLyricsCandidate("my-repository", WORD_TTML), resolver.fetch(42L))
-        assertEquals(listOf("amll", "lunabeat", "my-repository"), calls)
+        assertEquals(
+            AutoLyricsCandidate(CustomLyricsSources.AMLL, WORD_TTML),
+            resolver.fetch(42L, ModuleSettings().automaticLyricsSourceOrder),
+        )
+        assertEquals(
+            listOf(CustomLyricsSources.AM_LYRICS, CustomLyricsSources.AMLL),
+            calls,
+        )
     }
 
     @Test

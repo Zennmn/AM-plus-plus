@@ -133,7 +133,7 @@ class OrdinarySettingsWritePolicyTest {
                 "title_correction_mode" to "original_hyper",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
-                "automatic_lyrics_source_order" to "am-native,amll-ttml-db,am-lyrics,lunabeat-ttml-hub",
+                "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",
                 "llm_lyrics_enabled" to false,
                 "llm_lyrics_transliteration_enabled" to false,
                 "llm_lyrics_base_url" to "",

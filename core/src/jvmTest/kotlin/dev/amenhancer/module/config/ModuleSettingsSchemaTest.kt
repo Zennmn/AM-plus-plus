@@ -128,7 +128,7 @@ class ModuleSettingsSchemaTest {
                 "title_correction_mode" to "original_hyper",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
-                "automatic_lyrics_source_order" to "am-native,amll-ttml-db,am-lyrics,lunabeat-ttml-hub",
+                "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",
                 "llm_lyrics_enabled" to false,
                 "llm_lyrics_transliteration_enabled" to false,
                 "llm_lyrics_base_url" to "",
@@ -194,7 +194,7 @@ class ModuleSettingsSchemaTest {
                 "title_correction_mode" to "original_hyper",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
-                "automatic_lyrics_source_order" to "am-native,amll-ttml-db,am-lyrics,lunabeat-ttml-hub",
+                "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",
                 "llm_lyrics_enabled" to false,
                 "llm_lyrics_transliteration_enabled" to false,
                 "llm_lyrics_base_url" to "",
@@ -233,16 +233,72 @@ class ModuleSettingsSchemaTest {
     }
 
     @Test
-    fun `disabled legacy native priority preserves the prior sorting default`() {
-        val oldValues = mapOf("schema_version" to 20, "automatic_lyrics_prefer_native" to false)
+    fun `missing saved source order uses the new default`() {
+        val newDefault = listOf("am-lyrics", "am-native", "amll-ttml-db", "lunabeat-ttml-hub")
         assertEquals(
-            listOf("amll-ttml-db", "am-lyrics", "am-native", "lunabeat-ttml-hub"),
-            ModuleSettingsSchema.decodeOrdinarySettings(oldValues).automaticLyricsSourceOrder,
-        )
-        assertEquals(
-            listOf("am-native", "amll-ttml-db", "am-lyrics", "lunabeat-ttml-hub"),
+            newDefault,
             ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).automaticLyricsSourceOrder,
         )
+        for (preferNative in listOf(true, false)) {
+            val oldValues = mapOf("schema_version" to 20, "automatic_lyrics_prefer_native" to preferNative)
+            assertEquals(newDefault, ModuleSettingsSchema.decodeOrdinarySettings(oldValues).automaticLyricsSourceOrder)
+            assertEquals(
+                mapOf(
+                    "automatic_lyrics_source_order" to newDefault.joinToString(","),
+                    "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+                ),
+                ModuleSettingsSchema.legacyAutomaticLyricsSourceOrderMigrationValues(oldValues),
+            )
+        }
+    }
+
+    @Test
+    fun `legacy native priority is applied before migrating the previous default`() {
+        val legacyOrder = listOf("amll-ttml-db", "am-lyrics", "am-native", "lunabeat-ttml-hub")
+        val oldValues = mapOf(
+            "schema_version" to 20,
+            "automatic_lyrics_source_order" to legacyOrder.joinToString(","),
+        )
+        val newDefault = ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER
+        assertEquals(newDefault, ModuleSettingsSchema.decodeOrdinarySettings(oldValues).automaticLyricsSourceOrder)
+        assertEquals(
+            mapOf(
+                "automatic_lyrics_source_order" to newDefault.joinToString(","),
+                "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+            ),
+            ModuleSettingsSchema.legacyAutomaticLyricsSourceOrderMigrationValues(oldValues),
+        )
+        val disabled = oldValues + ("automatic_lyrics_prefer_native" to false)
+        assertEquals(legacyOrder, ModuleSettingsSchema.decodeOrdinarySettings(disabled).automaticLyricsSourceOrder)
+    }
+
+    @Test
+    fun `saved source order migrates only when it matches the previous default before schema 23`() {
+        val previousDefault = listOf("am-native", "amll-ttml-db", "am-lyrics", "lunabeat-ttml-hub")
+        val customOrder = listOf("am-native", "am-lyrics", "amll-ttml-db", "lunabeat-ttml-hub")
+        val newDefault = ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER
+        for (version in 21..22) {
+            val oldValues = mapOf(
+                "schema_version" to version,
+                "automatic_lyrics_source_order" to previousDefault.joinToString(","),
+            )
+            assertEquals(newDefault, ModuleSettingsSchema.decodeOrdinarySettings(oldValues).automaticLyricsSourceOrder)
+            assertEquals(
+                mapOf(
+                    "automatic_lyrics_source_order" to newDefault.joinToString(","),
+                    "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+                ),
+                ModuleSettingsSchema.legacyAutomaticLyricsSourceOrderMigrationValues(oldValues),
+            )
+
+            val customized = oldValues + ("automatic_lyrics_source_order" to customOrder.joinToString(","))
+            assertEquals(customOrder, ModuleSettingsSchema.decodeOrdinarySettings(customized).automaticLyricsSourceOrder)
+            assertEquals(emptyMap<String, Any>(), ModuleSettingsSchema.legacyAutomaticLyricsSourceOrderMigrationValues(customized))
+        }
+
+        val savedAfterUpgrade = ModuleSettingsSchema.encodeAutomaticLyricsSourceOrder(previousDefault)
+        assertEquals(previousDefault, ModuleSettingsSchema.decodeOrdinarySettings(savedAfterUpgrade).automaticLyricsSourceOrder)
+        assertEquals(emptyMap<String, Any>(), ModuleSettingsSchema.legacyAutomaticLyricsSourceOrderMigrationValues(savedAfterUpgrade))
     }
 
     @Test

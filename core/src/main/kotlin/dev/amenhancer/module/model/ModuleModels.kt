@@ -133,9 +133,9 @@ data class ModuleSettings(
         const val MAX_LLM_LYRICS_CUSTOM_HEADERS_LENGTH = 16 * 1024
 
         val DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER: List<String> = listOf(
+            CustomLyricsSources.AM_LYRICS,
             CustomLyricsSources.AM_NATIVE,
             CustomLyricsSources.AMLL,
-            CustomLyricsSources.AM_LYRICS,
             CustomLyricsSources.LUNABEAT,
         )
 
