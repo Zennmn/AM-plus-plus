@@ -765,6 +765,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 | 全布局与资源 | 全部 layout/land/宽度限定符、dimen/integer/bool、递归 include；角色 View、父链、LayoutParams、Guideline/Barrier 与重打包约束字段 |
 | generated binding | 换歌、播放状态、异步加载是否重写尺寸/padding/字号/可见性，首次 adapter 绑定是否早于右栏测量 |
 | 左栏角色 | metadata、progress、transport、favorite/more、质量标识、封面及控制容器真实载体，与 QUEUE/右栏是否共用布局 |
+| 双栏歌词按钮 | 沿播放状态更新的字段写入与原生歌词按钮绑定的读取路径，确认 `fragmentDualPane.fields.currentItem` 取得当前曲目的 `PlaybackItem`。播放来源容器可能有相同的字段类型，须按读写语义区分。 |
 | 视频链 | metadata→尺寸计算→updateSize/resize，模式/动画、浏览器与视频 size、外框/card/image/TextureView、staticBaseline/targetSize |
 | 恢复链 | 封面来源、尺寸目标、背景 shader/paint、进入/共享/sheet/销毁各写入者及属性归属 |
 

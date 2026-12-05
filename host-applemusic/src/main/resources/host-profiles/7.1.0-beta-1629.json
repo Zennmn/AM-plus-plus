@@ -2649,7 +2649,7 @@
     }
   },
   "knownDegradations": [],
-  "profileRevision": 2,
+  "profileRevision": 3,
   "chrome": {
     "resources": {
       "NAVIGATION_HOST_GROUP": {
@@ -3887,8 +3887,8 @@
       },
       "currentItem": {
         "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
-        "name": "L",
-        "type": "com.apple.android.music.model.BaseContentItem"
+        "name": "M",
+        "type": "com.apple.android.music.model.PlaybackItem"
       },
       "bindingRoot": {
         "owner": "androidx.databinding.ViewDataBinding",
