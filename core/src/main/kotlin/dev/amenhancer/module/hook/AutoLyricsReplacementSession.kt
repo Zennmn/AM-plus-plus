@@ -11,6 +11,7 @@ import dev.amenhancer.module.model.ModuleSettings
 import java.util.LinkedHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 
 
 /** A validated candidate returned by one of the automatic lyric sources. */
@@ -60,6 +61,7 @@ data class AutoLyricsRuntime(
     val refreshExecutor: Executor? = null,
     val closeRefresh: () -> Unit = {},
     val llm: LlmLyricsRuntime? = null,
+    val networkExecutor: Executor = executor,
 )
 
 /**
@@ -81,14 +83,20 @@ class AutoLyricsReplacementSession(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val retryCooldownMs: Long = DEFAULT_RETRY_COOLDOWN_MS,
     private val onFreshCandidate: ((Long) -> Unit)? = null,
+    private val lookupTimeMs: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    private val networkExecutor: Executor = executor,
 ) {
     private class Request(
         val generation: Long,
         val sources: List<String>,
         val cacheGeneration: Long,
         val refreshSource: String?,
+        val nativeFallbackAtMs: Long,
     ) {
         val isLookup: Boolean get() = refreshSource == null
+        var readingCache = isLookup
+        var nativeWaitingForCache = false
+        var fallbackScheduled = false
     }
 
     private val pointers = object : LinkedHashMap<Long, Any>(CACHE_CAPACITY, 0.75f, true) {
@@ -178,6 +186,33 @@ class AutoLyricsReplacementSession(
         request.isLookup && isCurrentRequestLocked(appleMusicId, request.generation)
     }
 
+    /** Cache queueing, reads and preparation all take precedence over the network wait budget. */
+    fun shouldHoldNative(
+        appleMusicId: Long,
+        scheduleFallback: (delayMs: Long, isCurrent: () -> Boolean) -> Unit,
+    ): Boolean {
+        val (request, delayMs) = synchronized(lock) {
+            val request = pending[appleMusicId] ?: return false
+            if (!request.isLookup || !isCurrentRequestLocked(appleMusicId, request.generation)) return false
+            if (request.readingCache) {
+                request.nativeWaitingForCache = true
+                return true
+            }
+            // Network queueing and fetches share the budget from request creation.
+            val delayMs = request.nativeFallbackAtMs - lookupTimeMs()
+            if (delayMs <= 0L) return false
+            if (request.fallbackScheduled) return true
+            request.fallbackScheduled = true
+            request to delayMs
+        }
+        scheduleFallback(delayMs) {
+            synchronized(lock) {
+                pending[appleMusicId] === request && isCurrentRequestLocked(appleMusicId, request.generation)
+            }
+        }
+        return true
+    }
+
     fun readyReplacementFor(appleMusicId: Long): Any? {
         if (appleMusicId <= 0L || !isAllowed(appleMusicId)) return null
         synchronized(lock) {
@@ -226,7 +261,10 @@ class AutoLyricsReplacementSession(
                 null
             } else {
                 if (refreshSource == null) lookupMisses.remove(appleMusicId)
-                Request(requestGeneration, sources, cache.generation(), refreshSource).also {
+                Request(
+                    requestGeneration, sources, cache.generation(), refreshSource,
+                    lookupTimeMs() + NATIVE_FALLBACK_WAIT_MS,
+                ).also {
                     pending[appleMusicId] = it
                 }
             }
@@ -236,8 +274,12 @@ class AutoLyricsReplacementSession(
             return
         }
 
+        submit(executor, appleMusicId, request) { prepare(appleMusicId, request) }
+    }
+
+    private fun submit(worker: Executor, appleMusicId: Long, request: Request, task: () -> Unit) {
         try {
-            executor.execute { prepare(appleMusicId, request) }
+            worker.execute(task)
         } catch (_: RejectedExecutionException) {
             val wake = synchronized(lock) {
                 if (pending[appleMusicId] !== request) return@synchronized false
@@ -252,12 +294,13 @@ class AutoLyricsReplacementSession(
         }
     }
 
-    private fun prepare(appleMusicId: Long, request: Request) {
+    private fun prepare(appleMusicId: Long, request: Request, networkSources: List<String>? = null) {
         val requestGeneration = request.generation
         val cacheGeneration = request.cacheGeneration
         val refreshSource = request.refreshSource
         var lookupMissed = false
         var refreshUpdated = false
+        var handedOff = false
         fun current() = synchronized(lock) {
             isCurrentRequestLocked(appleMusicId, requestGeneration) && cache.generation() == cacheGeneration
         }
@@ -272,30 +315,47 @@ class AutoLyricsReplacementSession(
                 return
             }
 
-            val requestedSources = request.sources.filterNot { it == CustomLyricsSources.AM_NATIVE }
+            val requestedSources = networkSources ?: request.sources.filterNot { it == CustomLyricsSources.AM_NATIVE }
             if (requestedSources.isEmpty()) {
                 lookupMissed = true
                 return
             }
             var fresh = false
             var candidate: AutoLyricsCandidate? = null
-            for (source in requestedSources) {
-                if (!current()) return
-                candidate = runCatching { cache.readCandidate(appleMusicId, source) }.getOrNull()?.takeIf {
-                    it.source == source && TtmlInputPolicy.isAcceptable(it.ttml) && TtmlTimingPolicy.isWord(it.ttml)
+            if (networkSources == null) {
+                for (source in requestedSources) {
+                    if (!current()) return
+                    candidate = runCatching { cache.readCandidate(appleMusicId, source) }.getOrNull()?.takeIf {
+                        it.source == source && TtmlInputPolicy.isAcceptable(it.ttml) && TtmlTimingPolicy.isWord(it.ttml)
+                    }
+                    if (candidate != null) break
                 }
-                if (candidate != null) break
-                if (!current()) return
-                candidate = runCatching { fetchCandidate(appleMusicId, source) }.getOrNull()
-                if (candidate == null) continue
-                fresh = true
-                break
-            }
-            if (candidate == null && current()) {
-                // Keep the provider-less legacy slot as a cold fallback for a configured remote plan.
-                candidate = runCatching {
-                    cache.readCandidate(appleMusicId, CustomLyricsSources.AUTO_CACHE)
-                }.getOrNull()
+                if (candidate == null) {
+                    val wake = synchronized(lock) {
+                        if (!current()) return
+                        request.readingCache = false
+                        request.nativeWaitingForCache || request.fallbackScheduled
+                    }
+                    if (wake) notifyLookupSettled(appleMusicId)
+                    // The network task or submission rejection now owns completion.
+                    handedOff = true
+                    submit(networkExecutor, appleMusicId, request) { prepare(appleMusicId, request, requestedSources) }
+                    return
+                }
+            } else {
+                for (source in networkSources) {
+                    if (!current()) return
+                    candidate = runCatching { fetchCandidate(appleMusicId, source) }.getOrNull()
+                    if (candidate == null) continue
+                    fresh = true
+                    break
+                }
+                if (candidate == null && current()) {
+                    // Keep the provider-less legacy slot as a cold fallback for a configured remote plan.
+                    candidate = runCatching {
+                        cache.readCandidate(appleMusicId, CustomLyricsSources.AUTO_CACHE)
+                    }.getOrNull()
+                }
             }
             if (!current()) return
             val ready = candidate ?: run {
@@ -309,7 +369,7 @@ class AutoLyricsReplacementSession(
             }
             if (fresh && current()) {
                 onFreshCandidate?.invoke(appleMusicId)
-                runCatching { cache.writeCandidateIfCurrent(appleMusicId, ready, cacheGeneration) }
+                if (current()) runCatching { cache.writeCandidateIfCurrent(appleMusicId, ready, cacheGeneration) }
             }
             if (current()) {
                 synchronized(lock) {
@@ -322,13 +382,15 @@ class AutoLyricsReplacementSession(
                 removePointerIf(appleMusicId, pointer)
             }
         } finally {
-            val wake = synchronized(lock) {
-                if (pending[appleMusicId] !== request) return@synchronized false
-                pending.remove(appleMusicId)
-                if (lookupMissed && current()) markLookupMissLocked(appleMusicId, requestGeneration)
-                request.isLookup || refreshUpdated
+            if (!handedOff) {
+                val wake = synchronized(lock) {
+                    if (pending[appleMusicId] !== request) return@synchronized false
+                    pending.remove(appleMusicId)
+                    if (lookupMissed && current()) markLookupMissLocked(appleMusicId, requestGeneration)
+                    request.isLookup || refreshUpdated
+                }
+                if (wake) notifyLookupSettled(appleMusicId)
             }
-            if (wake) notifyLookupSettled(appleMusicId)
         }
     }
 
@@ -373,7 +435,7 @@ class AutoLyricsReplacementSession(
         lookupMisses[appleMusicId] = requestGeneration
     }
 
-    /** The selector re-reads current state after the lookup no longer blocks the panel. */
+    /** Wake the selector to re-read the current lookup and any prepared result. */
     private fun notifyLookupSettled(appleMusicId: Long) {
         if (isCurrentSong(appleMusicId)) runCatching { onLookupSettled?.invoke(appleMusicId) }
     }
@@ -404,5 +466,6 @@ class AutoLyricsReplacementSession(
     private companion object {
         const val CACHE_CAPACITY = 32
         const val DEFAULT_RETRY_COOLDOWN_MS = 30_000L
+        const val NATIVE_FALLBACK_WAIT_MS = 1_500L
     }
 }

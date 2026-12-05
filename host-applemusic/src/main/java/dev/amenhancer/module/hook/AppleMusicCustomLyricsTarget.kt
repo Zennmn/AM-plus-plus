@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.os.Trace
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
@@ -374,6 +375,7 @@ internal class AppleMusicCustomLyricsTarget(
                         playback?.preferredSource(appleMusicId) == null
                 },
                 executor = runtime.executor,
+                networkExecutor = runtime.networkExecutor,
                 logger = ModernXposedRuntime::log,
                 onFreshCandidate = { id ->
                     mainHandler.post {
@@ -385,6 +387,7 @@ internal class AppleMusicCustomLyricsTarget(
                         }
                     }
                 },
+                lookupTimeMs = SystemClock::uptimeMillis,
             )
         }
         llmSession = autoLyricsRuntime?.llm?.let { runtime ->
@@ -437,18 +440,23 @@ internal class AppleMusicCustomLyricsTarget(
             val sources = automaticLyricsLookupSources(settings, native != null, metadata)
             var automatic: Any? = null
             var automaticPending = false
+            var waitingForAutomatic = false
             val activeAutoSession = autoSession
             if (explicit == null && manual == null && automaticEnabled && preferred == null && activeAutoSession != null) {
                 activeAutoSession.configureSources(id, sources)
                 if (sources.isNotEmpty()) {
                     automatic = activeAutoSession.replacementFor(id)
                     automaticPending = automatic == null && activeAutoSession.hasPendingLookup(id)
-                    if (automatic == null && !automaticPending) automatic = activeAutoSession.readyReplacementFor(id)
+                    waitingForAutomatic = automaticPending && (native == null ||
+                        activeAutoSession.shouldHoldNative(id) { delayMs, isCurrent ->
+                            resultBridge.onReplacementPublished(id, delayMs, isCurrent)
+                        })
+                    if (automatic == null && !waitingForAutomatic) automatic = activeAutoSession.readyReplacementFor(id)
                 }
             }
             val candidate = autoSession?.candidateFor(id)
             val waitingForSource = explicit == null && manual == null && automatic == null &&
-                (native == null && automaticPending || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)
+                (waitingForAutomatic || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)
             val nativeSelected = explicit?.source == CustomLyricsSources.AM_NATIVE ||
                 (explicit == null && manual == null && automatic == null && native != null && !waitingForSource)
             val base = explicit?.payload ?: manual ?: automatic ?: native.takeUnless { waitingForSource }

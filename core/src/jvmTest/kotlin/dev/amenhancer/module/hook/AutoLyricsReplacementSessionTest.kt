@@ -75,6 +75,89 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
+    fun `new song prepares its cache while an old lookup is queued for network`() {
+        val cacheWorker = QueuedExecutor()
+        val networkWorker = QueuedExecutor()
+        val source = CustomLyricsSources.AMLL
+        val candidate = AutoLyricsCandidate(source, WORD_TTML)
+        val cache = MemoryCache(mapOf((43L to source) to candidate))
+        val pointer = Pointer()
+        val settled = mutableListOf<Long>()
+        val fetched = mutableListOf<Long>()
+        var now = 0L
+        val session = session(
+            queued = cacheWorker,
+            networkExecutor = networkWorker,
+            cache = cache,
+            fetch = { id, _ -> fetched += id; null },
+            parse = { pointer },
+            onSettled = { settled += it },
+            lookupTimeMs = { now },
+        )
+        session.ensureRequested(42L)
+        cacheWorker.runNext()
+        assertTrue(session.hasPendingLookup(42L))
+        assertTrue(settled.isEmpty())
+
+        session.onSongChanged(43L)
+        session.configureSources(43L, listOf(source))
+        assertNull(session.replacementFor(43L))
+        assertTrue(session.shouldHoldNative(43L) { _, _ -> error("Cache queue scheduled a timeout") })
+        now += 1_600L
+        assertTrue(session.shouldHoldNative(43L) { _, _ -> error("Cache queue scheduled a timeout") })
+        cacheWorker.runNext()
+
+        assertSame(pointer, session.readyReplacementFor(43L))
+        assertEquals(43L, pointer.adamId)
+        assertFalse(session.hasPendingLookup(43L))
+        assertEquals(listOf(43L), settled)
+
+        networkWorker.runNext()
+        assertTrue(fetched.isEmpty())
+        assertEquals(listOf(43L), settled)
+    }
+
+    @Test
+    fun `network phase uses the remaining request budget and can finish after timeout`() {
+        val cacheWorker = QueuedExecutor()
+        val networkWorker = QueuedExecutor()
+        val cache = MemoryCache()
+        val pointer = Pointer()
+        val settled = mutableListOf<Long>()
+        var now = 1_000L
+        lateinit var fallbackIsCurrent: () -> Boolean
+        val session = session(
+            queued = cacheWorker,
+            networkExecutor = networkWorker,
+            cache = cache,
+            fetch = { _, source -> AutoLyricsCandidate(source, WORD_TTML) },
+            parse = { pointer },
+            onSettled = { settled += it },
+            lookupTimeMs = { now },
+        )
+        session.ensureRequested(42L)
+        assertTrue(session.shouldHoldNative(42L) { _, _ -> error("Cache queue scheduled a timeout") })
+        now += 400L
+        cacheWorker.runNext()
+
+        assertEquals(listOf(42L), settled)
+        assertTrue(session.hasPendingLookup(42L))
+        assertTrue(session.shouldHoldNative(42L) { delay, isCurrent ->
+            assertEquals(1_100L, delay)
+            fallbackIsCurrent = isCurrent
+        })
+        now += 1_100L
+        assertTrue(fallbackIsCurrent())
+        assertFalse(session.shouldHoldNative(42L) { _, _ -> error("Expired request scheduled a timeout") })
+        networkWorker.runNext()
+
+        assertSame(pointer, session.readyReplacementFor(42L))
+        assertEquals(WORD_TTML, cache.values[42L to CustomLyricsSources.AMLL]?.ttml)
+        assertEquals(listOf(42L, 42L), settled)
+        assertFalse(fallbackIsCurrent())
+    }
+
+    @Test
     fun `stale generation cannot publish after the current song changes`() {
         val queued = QueuedExecutor()
         var fetches = 0
@@ -162,6 +245,7 @@ class AutoLyricsReplacementSessionTest {
     @Test
     fun `a cache generation change wakes a fresh lookup without a miss or cooldown`() {
         val queued = QueuedExecutor()
+        val network = QueuedExecutor()
         val cache = MemoryCache()
         val pointer = Pointer()
         val fetchGenerations = mutableListOf<Long>()
@@ -169,6 +253,7 @@ class AutoLyricsReplacementSessionTest {
         lateinit var session: AutoLyricsReplacementSession
         session = session(
             queued = queued,
+            networkExecutor = network,
             cache = cache,
             fetch = { _, source ->
                 fetchGenerations += cache.generation()
@@ -184,6 +269,7 @@ class AutoLyricsReplacementSessionTest {
 
         assertNull(session.replacementFor(42L))
         queued.runNext()
+        network.runNext()
 
         assertEquals(listOf(42L), settled)
         assertFalse(session.hasLookupMiss(42L))
@@ -192,6 +278,7 @@ class AutoLyricsReplacementSessionTest {
         assertTrue(cache.values.isEmpty())
 
         queued.runNext()
+        network.runNext()
 
         assertEquals(listOf(0L, 1L), fetchGenerations)
         assertEquals(listOf(42L, 42L), settled)
@@ -221,6 +308,7 @@ class AutoLyricsReplacementSessionTest {
                 if (settled.size == 1) session.replacementFor(id)
             },
             nowMs = { now },
+            networkExecutor = queued,
         )
 
         assertNull(session.replacementFor(42L))
@@ -232,7 +320,7 @@ class AutoLyricsReplacementSessionTest {
         rejecting = false
         now += 30_000L
         session.ensureRequested(42L)
-        queued.runNext()
+        queued.runAll()
         assertEquals(2, submissions)
         assertSame(pointer, session.readyReplacementFor(42L))
     }
@@ -258,7 +346,7 @@ class AutoLyricsReplacementSessionTest {
             onSettled = { settled += it },
         )
         session.ensureRequested(42L)
-        queued.runNext()
+        queued.runAll()
         assertSame(original, session.readyReplacementFor(42L))
 
         cache.values[42L to source] = AutoLyricsCandidate(source, updatedTtml)
@@ -311,6 +399,8 @@ class AutoLyricsReplacementSessionTest {
         isAllowed: (Long) -> Boolean = { true },
         nowMs: () -> Long = { System.currentTimeMillis() },
         sources: List<String> = listOf(CustomLyricsSources.AMLL),
+        networkExecutor: Executor = queued,
+        lookupTimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
     ): AutoLyricsReplacementSession {
         return AutoLyricsReplacementSession(
             fetchCandidate = fetch,
@@ -329,6 +419,8 @@ class AutoLyricsReplacementSessionTest {
             executor = queued,
             logger = {},
             nowMs = nowMs,
+            lookupTimeMs = lookupTimeMs,
+            networkExecutor = networkExecutor,
         ).also { session ->
             session.onSongChanged(42L)
             session.configureSources(42L, sources)
@@ -365,7 +457,7 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
-    fun `cached candidate is not marked as a fresh download`() {
+    fun `later provider cache wins before any network fetch and is not fresh`() {
         val queued = QueuedExecutor()
         val pointer = Pointer()
         val candidate = AutoLyricsCandidate(CustomLyricsSources.LUNABEAT, WORD_TTML, "Cached song")
@@ -397,7 +489,7 @@ class AutoLyricsReplacementSessionTest {
         )
         session.ensureRequested(42)
         queued.runAll()
-        assertEquals(listOf(CustomLyricsSources.AMLL), requested)
+        assertTrue(requested.isEmpty())
         assertEquals(candidate, session.candidateFor(42))
         assertSame(pointer, session.readyReplacementFor(42))
         assertEquals(1, published)

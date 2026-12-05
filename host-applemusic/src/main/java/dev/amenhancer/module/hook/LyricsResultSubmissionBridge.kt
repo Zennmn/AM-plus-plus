@@ -550,24 +550,24 @@ internal class LyricsResultSubmissionBridge private constructor(
         }
     }
 
-    /**
-     * A background session has a ready replacement. The selector decides against
-     * the native original the current request actually produced, so a native
-     * result that is itself acceptable keeps the host document.
-     */
-    fun onReplacementPublished(appleMusicId: Long) {
+    /** Re-run selection against the native result retained for the current request. */
+    fun onReplacementPublished(
+        appleMusicId: Long,
+        delayMs: Long = 0L,
+        isCurrent: () -> Boolean = { true },
+    ) {
         if (appleMusicId <= 0L) return
-        mainHandler.post {
+        mainHandler.postDelayed({
             // This is a wakeup, not a captured document. Re-read the current
             // identity and selector after recovery changes a request generation.
-            if (closed || verifiedCurrentId() != appleMusicId) return@post
+            if (closed || verifiedCurrentId() != appleMusicId || !isCurrent()) return@postDelayed
             refreshDirectEntry()
             retryPendingAttachment(appleMusicId)
             if (!closed && verifiedCurrentId() == appleMusicId) {
                 selectAndPublish(appleMusicId)
                 settleOnlineLyricsWait(appleMusicId)
             }
-        }
+        }, delayMs)
     }
 
     private fun settleOnlineLyricsWait(appleMusicId: Long) {

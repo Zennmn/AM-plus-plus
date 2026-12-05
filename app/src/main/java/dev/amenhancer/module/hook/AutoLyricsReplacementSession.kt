@@ -149,16 +149,18 @@ internal fun createAutoLyricsRuntime(
             sourceStore.writeCandidate(appleMusicId, candidate.withSongTitle(appleMusicId), generation)
         override fun generation(): Long = sourceStore.generation()
     }
-    val executor = ThreadPoolExecutor(
+    fun automaticExecutor(threadName: String) = ThreadPoolExecutor(
         1,
         1,
         0L,
         TimeUnit.MILLISECONDS,
         // Keep only one queued task; a newer song must replace stale work.
         ArrayBlockingQueue(1),
-        { runnable -> Thread(runnable, "ampp-auto-lyrics").apply { isDaemon = true } },
+        { runnable -> Thread(runnable, threadName).apply { isDaemon = true } },
         ThreadPoolExecutor.DiscardOldestPolicy(),
     )
+    val executor = automaticExecutor("ampp-auto-lyrics")
+    val networkExecutor = automaticExecutor("ampp-auto-lyrics-network")
     val refreshExecutor = ThreadPoolExecutor(
         1, 1, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue(1),
         { runnable -> Thread(runnable, "ampp-lyrics-refresh").apply { isDaemon = true } },
@@ -310,6 +312,7 @@ internal fun createAutoLyricsRuntime(
         resolver = resolver,
         cache = cache,
         executor = executor,
+        networkExecutor = networkExecutor,
         llm = llm,
         playback = playback,
         refreshExecutor = Executor { task ->
@@ -321,6 +324,7 @@ internal fun createAutoLyricsRuntime(
             refreshExecutor.shutdownNow()
             playbackExecutor.shutdownNow()
             executor.shutdownNow()
+            networkExecutor.shutdownNow()
             playback.close()
         },
         refreshSong = refresh@{ appleMusicId, isCancelled ->
