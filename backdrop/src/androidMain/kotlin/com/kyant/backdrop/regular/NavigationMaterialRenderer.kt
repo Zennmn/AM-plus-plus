@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Keep the two SDR material endpoints and their diffusion-dependent face uniforms.
+ * AM++ changes: Keep the SDR material endpoints and ease the dark face roll-off as the surface grows.
  */
 
 package com.kyant.backdrop.regular
@@ -26,7 +26,11 @@ internal data class NavigationGlassMaterial(
             if (clear) return NavigationGlassMaterial(1.06f, .125f, 1.08f, 0f, Color.Transparent, srgbTint)
             val lower = (2f * diffusion).coerceIn(0f, 1f)
             val upper = (2f * (diffusion - .5f)).coerceIn(0f, 1f)
-            val baseRollOff = if (!isDark) 0f else if (extent > 128f) .65f else .4f
+            val baseRollOff = if (isDark) {
+                val sizeProgress = ((extent - 104f) / 48f).coerceIn(0f, 1f)
+                val easedProgress = sizeProgress * sizeProgress * (3f - 2f * sizeProgress)
+                .4f + (.65f - .4f) * easedProgress
+            } else 0f
             val rollOff = if (isDark && diffusion < .5f) {
                 val sizeT = ((extent - 64f) / 40f).coerceIn(0f, 1f)
                 val clearRollOff = .4f + (.55f - .4f) * sizeT
