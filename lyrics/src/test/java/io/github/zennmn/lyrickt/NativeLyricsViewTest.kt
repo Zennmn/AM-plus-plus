@@ -1,6 +1,9 @@
 package io.github.zennmn.lyrickt
 
 import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -17,6 +20,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 import kotlin.math.ceil
@@ -555,6 +559,71 @@ class NativeLyricsViewTest {
             assertEquals(12_000L, target.position)
             assertTrue("seek snapped target scale", target.scaleAt(start) < .999f)
             assertTrue("seek snapped target brightness", target.alphaAt(start) < .5f)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun wordSweepSeparatesSungInkFromRestingInkOnALightBackground() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(view)
+            view.setDistanceBlur(enabled = false, offsetPx = 0)
+            view.setLightweightMode(true)
+            val words = listOf(LyricToken(1_000L, 1_500L, "MMMM\n"), LyricToken(2_000L, 2_500L, "MMMM"))
+            val line = LyricLine(1_000L, 2_500L, LyricVoice(tokens = words))
+            view.setSong(LyricSong(timing = "Word", duration = 3_000L, lines = listOf(line)), 100L)
+            view.layoutForTest()
+
+            fun inkPeaks(): Pair<Int, Int> {
+                val row = view.row()
+                val bitmap = Bitmap.createBitmap(row.width, row.height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.rgb(200, 200, 200))
+                val canvas = Canvas(bitmap)
+                canvas.translate(-row.left.toFloat(), -row.top.toFloat())
+                view.draw(canvas)
+                fun peak(rows: IntRange) = rows.maxOf { y ->
+                    (0 until bitmap.width).maxOf { x -> Color.red(bitmap.getPixel(x, y)) }
+                }
+                val split = bitmap.height / 2
+                return peak(0 until split) to peak(split until bitmap.height)
+            }
+
+            assertEquals(211 to 211, inkPeaks())
+            view.syncPlayback(1_400L, playing = false)
+            view.layoutForTest()
+            val (sung, unsung) = inkPeaks()
+            assertTrue("swept and unswept pixels were $sung and $unsung", sung - unsung >= 40)
+            assertEquals(255, sung)
+            assertEquals(211, unsung)
+        }
+    }
+
+    @Test
+    fun lineModeKeepsItsWrapperFadeOnEntryAndExit() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(view)
+            val line = LyricLine(1_000L, 3_000L, LyricVoice("line"))
+            view.setSong(LyricSong(timing = "Line", duration = 5_000L, lines = listOf(line)), 100L)
+            view.layoutForTest()
+            val row = view.row()
+            assertEquals(.2f, row.wrapperOpacity, 0f)
+
+            fun moveTo(time: Long, from: Float, to: Float) {
+                view.syncPlayback(time, playing = false)
+                view.runSingleFrameForTest()
+                assertEquals(from, row.wrapperOpacity, 0f)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+                view.runSingleFrameForTest()
+                assertTrue(row.wrapperOpacity > .2f && row.wrapperOpacity < .85f)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+                view.runSingleFrameForTest()
+                assertEquals(to, row.wrapperOpacity, 0f)
+            }
+
+            moveTo(1_500L, from = .2f, to = .85f)
+            moveTo(3_500L, from = .85f, to = .2f)
         }
     }
 

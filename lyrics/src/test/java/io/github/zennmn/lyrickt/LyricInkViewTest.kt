@@ -48,13 +48,13 @@ class LyricInkViewTest {
     }
 
     @Test
-    fun canvasDrawsTheAmllRestingAndActiveLevelsAndHoldsThroughTheWordGap() {
+    fun canvasKeepsUnsweptInkAtRestingOpacityAndHoldsThroughTheWordGap() {
         val row = row().apply { reduceMotion = true }
         val now = SystemClock.uptimeMillis()
         row.setLinePresentation(emphasized = false, snap = true, now)
         assertEquals(51, row.frame(0L).peakOpacity())
         row.setLinePresentation(emphasized = true, snap = true, now)
-        assertEquals(102, row.frame(0L).peakOpacity())
+        assertEquals(51, row.frame(0L).peakOpacity())
 
         val atHandoff = row.frame(2000L)
         assertEquals(255, atHandoff.peakOpacity())
@@ -218,6 +218,23 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun unsweptInkKeepsItsRestingOpacityThroughoutEntryAndExit() {
+        val row = row()
+        row.setLinePresentation(emphasized = false, snap = true, now = SystemClock.uptimeMillis())
+        val resting = row.frame(0L).peakOpacity()
+
+        for (active in listOf(true, false)) {
+            row.setLinePresentation(emphasized = active, snap = false, now = SystemClock.uptimeMillis())
+            val duration = if (active) AmllWordMotion.LINE_ENTER_MS else AmllWordMotion.LINE_EXIT_MS
+            assertEquals(resting, row.frame(0L).peakOpacity())
+            repeat(5) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(duration / 5))
+                assertEquals(resting, row.frame(0L).peakOpacity())
+            }
+        }
+    }
+
+    @Test
     fun ordinarySweepAndItsPendingEntranceDrawWithoutPerWordLayers() {
         val words = List(12) { index ->
             val start = 1_000L + index * 200L
@@ -298,6 +315,7 @@ class LyricInkViewTest {
         view.layout(0, 0, view.measuredWidth, view.measuredHeight)
 
         val full = view.frame(2_200L)
+        val palette = LyricSweepPalette(1f, backing = false)
         for (time in listOf(1_350L, 1_400L, 1_450L)) {
             val frame = view.frame(time)
             val peaks = (0 until full.width).mapNotNull { x ->
@@ -306,10 +324,11 @@ class LyricInkViewTest {
                 opaque.maxOfOrNull { y -> Color.alpha(frame.getPixel(x, y)) }
             }
             assertTrue("expected bright and dim reading pixels at $time",
-                peaks.any { it >= 245 } && peaks.any { it in 95..115 })
+                peaks.any { it >= palette.bright - 10 } && peaks.any { abs(it - palette.dark) <= 10 })
             // At the exact handoff the middle of the feather can lie in the padding.
             if (time != 1_400L) {
-                assertTrue("expected feathered reading pixels at $time", peaks.any { it in 130..225 })
+                assertTrue("expected feathered reading pixels at $time",
+                    peaks.any { it in (palette.dark + 25)..(palette.bright - 25) })
             }
             assertTrue("reading brightens again across a word seam at $time: $peaks",
                 peaks.zipWithNext().all { (left, right) -> right <= left + 2 })

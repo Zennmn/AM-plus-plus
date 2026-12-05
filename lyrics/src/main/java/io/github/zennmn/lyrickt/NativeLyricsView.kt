@@ -1523,6 +1523,8 @@ open class NativeLyricsView @JvmOverloads constructor(
     ) {
         val view = holder.itemView as LyricInkView
         val target = when {
+            // The sweep palette handles the entire Word row's emphasis transition.
+            document?.timing == "Word" -> 1f
             active -> .85f
             // `Line` has one untimed token per row, matching AMLL's non-dynamic data.
             // Static reader mode (`None`) stays fully readable.

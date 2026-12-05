@@ -121,11 +121,14 @@ class LyricSweepMathTest {
     @Test
     fun crossfadesTheUnmaskedRestingInkAndTheAmllMask() {
         fun alphas(emphasis: Float, backing: Boolean = false): Pair<Int, Int> =
-            LyricSweepPalette(emphasis, backing).let { (it.dim + it.maskDark) to it.bright }
+            LyricSweepPalette(emphasis, backing).let { it.dark to it.bright }
         assertEquals(51 to 51, alphas(0f))
-        assertEquals(77 to 153, alphas(.5f))
-        assertEquals(102 to 255, alphas(1f))
-        assertEquals(41 to 102, alphas(1f, backing = true))
+        assertEquals(51 to 153, alphas(.5f))
+        assertEquals(51 to 255, alphas(1f))
+        assertEquals(20 to 20, alphas(0f, backing = true))
+        assertEquals(20 to 102, alphas(1f, backing = true))
+        val solid = LyricSweepPalette(.5f, backing = false, solid = true)
+        assertEquals(255 to 255, solid.dark to solid.bright)
     }
 
     private fun word(begin: Long, end: Long, vararg widths: Float) =

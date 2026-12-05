@@ -2047,7 +2047,7 @@ internal class LyricInkView(
         val emphasisTime = ordinaryTime + returningFor
         val animated = !reduceMotion && (active || retirement != null)
         val textureAlpha = applyInkMask(texturePaint, band.sweep, sample,
-            palette.bright, palette.dim + palette.maskDark, left, right)
+            palette.bright, palette.dark, left, right)
         val gradient = texturePaint.shader
         // The resting copy in AMLL has no shadow. Giving the glow its resting
         // alpha would keep a visible halo right up to the end of the fade.
