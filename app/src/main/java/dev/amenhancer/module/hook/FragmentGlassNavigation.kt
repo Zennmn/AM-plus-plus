@@ -54,6 +54,7 @@ import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
+import com.kyant.backdrop.regular.navigationGlassFallbackBlur
 import com.kyant.shapes.Capsule
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -71,7 +72,8 @@ internal fun FragmentGlassNavigation(
     backdrop: Backdrop,
     foreground: Color,
     accent: Color,
-    blurDp: Int,
+    diffusion: Float,
+    clear: Boolean,
     select: (Int) -> Int?,
     onGeometry: (Boolean) -> Unit,
     onDrawn: (Long) -> Unit,
@@ -96,7 +98,7 @@ internal fun FragmentGlassNavigation(
             GlassNavigation(tabs, checkNotNull(snapshot.selectedId), accent, foreground, backdrop,
                 onSelect = { id -> select(id) ?: snapshot.selectedId ?: id },
                 panelHeight = if (panelHeightPx > 1) with(density) { panelHeightPx.toDp() } else 56.dp,
-                panelBlur = blurDp.dp, style = GlassNavigationStyle.TabletLabels,
+                diffusion = diffusion, clear = clear, style = GlassNavigationStyle.TabletLabels,
                 drawerIcon = drawer, drawerDescription = ModuleText.OPEN_SIDEBAR.text(), onDrawer = onDrawer)
         }
         return
@@ -196,10 +198,11 @@ internal fun FragmentGlassNavigation(
                 }
             }
             .drawBackdrop(backdrop, shape = { Capsule() }, effects = {
-                vibrancy(); blur(blurDp.dp.toPx())
+                if (!clear) vibrancy()
+                blur(navigationGlassFallbackBlur(diffusion, clear).toPx())
                 val edge = minOf(24.dp.toPx(), size.minDimension * .375f)
                 lens(edge, edge)
-            }, onDrawSurface = { drawRect(material) }, layerBlock = {
+            }, onDrawSurface = { if (!clear) drawRect(material) }, layerBlock = {
                 val scale = 1f + 4.dp.toPx() / size.height * press.value
                 scaleX = scale; scaleY = scale
             })
@@ -209,7 +212,7 @@ internal fun FragmentGlassNavigation(
             .height(with(density) { (panelHeight - 8.dp.toPx()).coerceAtLeast(1f).toDp() })
             .graphicsLayer { scaleX = 1f + .08f * press.value; scaleY = 1f + .08f * press.value }
             .drawBackdrop(backdrop, shape = { Capsule() }, effects = {
-                vibrancy(); blur(blurDp.dp.toPx())
+                vibrancy(); blur(5.dp.toPx())
                 val edge = minOf(12.dp.toPx(), size.minDimension * .35f)
                 lens(edge, edge)
             }, onDrawSurface = { drawRect(accent.copy(alpha = .14f)) }))

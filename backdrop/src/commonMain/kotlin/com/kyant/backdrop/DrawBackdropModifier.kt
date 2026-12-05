@@ -5,18 +5,22 @@
  * Changed by AM++: optional clip compositing, minimum layer size and CPU trace markers.
  * Existing callers keep offscreen clipping and layers sized to their current bounds.
  * An opt-in material sample replays the prepared backdrop and surface before content.
+ * AM++ adds versioned capture reuse and opt-in Glasmio material recording in the same node.
  * See backdrop/UPSTREAM.md and THIRD_PARTY_NOTICES.md.
  */
 
 package com.kyant.backdrop
 
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.neverEqualPolicy
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.GraphicsLayerScope
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -25,18 +29,23 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.GlobalPositionAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.ObserverModifierNode
+import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.node.requireLayoutCoordinates
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
@@ -44,6 +53,7 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightElement
 import com.kyant.backdrop.internal.ShapeProvider
+import com.kyant.backdrop.internal.clipOutline
 import com.kyant.backdrop.internal.recordLayer
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.InnerShadowElement
@@ -110,7 +120,7 @@ fun Modifier.drawBackdrop(
     onDrawBehind: (DrawScope.() -> Unit)? = null,
     onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
-    onSampleMaterial: (DrawScope.(DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
     onDrawFront: (DrawScope.() -> Unit)? = null
 ): Modifier {
     val shapeProvider = ShapeProvider(shape)
@@ -170,6 +180,57 @@ fun Modifier.drawBackdrop(
         )
 }
 
+internal fun Modifier.drawMaterialBackdrop(
+    backdrop: Backdrop,
+    shape: () -> Shape,
+    effects: BackdropEffectScope.() -> Unit,
+    samplingScale: (Size, Density, Shape) -> Float,
+    minLayerSize: IntSize,
+    layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    exportedBackdrop: LayerBackdrop?,
+    onDrawSurface: (DrawScope.() -> Unit)?,
+    clipContent: Boolean,
+    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    auxiliaryBackdrop: Backdrop? = null,
+    captureBeforeTransform: Boolean = false,
+    materialEnabled: (() -> Boolean)? = null,
+): Modifier {
+    val anchor = if (captureBeforeTransform && layerBlock != null) CaptureAnchor() else null
+    val anchored = if (anchor == null) this else layout { measurable, constraints ->
+        val child = measurable.measure(constraints)
+        layout(child.width, child.height) {
+            anchor.coordinates = coordinates
+            child.place(IntOffset.Zero)
+        }
+    }
+    val provider = ShapeProvider(shape)
+    return (if (layerBlock == null) anchored else anchored.graphicsLayer(layerBlock))
+        .then(
+            DrawBackdropElement(
+                backdrop = backdrop,
+                shapeProvider = provider,
+                effects = effects,
+                layerBlock = layerBlock,
+                minLayerSize = minLayerSize,
+                exportedBackdrop = exportedBackdrop,
+                onDrawBehind = null,
+                onDrawBackdrop = DefaultOnDrawBackdrop,
+                onDrawSurface = onDrawSurface,
+                onSampleMaterial = onSampleMaterial,
+                onDrawFront = null,
+                samplingScale = samplingScale,
+                auxiliaryBackdrop = auxiliaryBackdrop,
+                captureAnchor = anchor,
+                materialEnabled = materialEnabled,
+            )
+        )
+        .then(if (clipContent) Modifier.graphicsLayer { clip = true; this.shape = shape() } else Modifier)
+}
+
+private class CaptureAnchor {
+    var coordinates: LayoutCoordinates? by mutableStateOf(null)
+}
+
 private class DrawBackdropElement(
     val backdrop: Backdrop,
     val shapeProvider: ShapeProvider,
@@ -181,8 +242,12 @@ private class DrawBackdropElement(
     val onDrawBehind: (DrawScope.() -> Unit)?,
     val onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     val onDrawSurface: (DrawScope.() -> Unit)?,
-    val onSampleMaterial: (DrawScope.(DrawScope.() -> Unit) -> Unit)?,
-    val onDrawFront: (DrawScope.() -> Unit)?
+    val onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    val onDrawFront: (DrawScope.() -> Unit)?,
+    val samplingScale: ((Size, Density, Shape) -> Float)? = null,
+    val auxiliaryBackdrop: Backdrop? = null,
+    val captureAnchor: CaptureAnchor? = null,
+    val materialEnabled: (() -> Boolean)? = null,
 ) : ModifierNodeElement<DrawBackdropNode>() {
 
     override fun create(): DrawBackdropNode {
@@ -198,27 +263,44 @@ private class DrawBackdropElement(
             onDrawBackdrop = onDrawBackdrop,
             onDrawSurface = onDrawSurface,
             onSampleMaterial = onSampleMaterial,
-            onDrawFront = onDrawFront
+            onDrawFront = onDrawFront,
+            samplingScale = samplingScale,
+            auxiliaryBackdrop = auxiliaryBackdrop,
+            captureAnchor = captureAnchor,
+            materialEnabled = materialEnabled,
         )
     }
 
     override fun update(node: DrawBackdropNode) {
+        val shapeChanged = node.shapeProvider != shapeProvider
+        val effectsChanged = shapeChanged || node.effects != effects || node.samplingScale != samplingScale
+        val recordingChanged = node.backdrop !== backdrop || node.layerBlock != layerBlock ||
+            node.onDrawBackdrop != onDrawBackdrop || node.minLayerSize != minLayerSize || node.auxiliaryBackdrop !== auxiliaryBackdrop ||
+            node.captureAnchor !== captureAnchor
+        node.auxiliaryBackdrop = auxiliaryBackdrop
+        node.captureAnchor = captureAnchor
+        node.materialEnabled = materialEnabled
+        node.samplingScale = samplingScale
         node.backdrop = backdrop
-        node.shapeProvider = shapeProvider
+        if (shapeChanged) node.shapeProvider = shapeProvider
         node.effects = effects
         node.layerBlock = layerBlock
         node.clipCompositingStrategy = clipCompositingStrategy
         node.minLayerSize = minLayerSize
-        if (node.exportedBackdrop != exportedBackdrop) {
+        val exportChanged = node.exportedBackdrop !== exportedBackdrop
+        if (exportChanged) {
             node.exportedBackdrop?.layerCoordinates = null
             node.exportedBackdrop = exportedBackdrop
         }
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
+        if (node.onDrawSurface != onDrawSurface || node.onSampleMaterial != onSampleMaterial) node.invalidateMaterialSample()
         node.onDrawSurface = onDrawSurface
         node.onSampleMaterial = onSampleMaterial
         node.onDrawFront = onDrawFront
-        node.invalidateDrawCache()
+        if (effectsChanged) node.invalidateDrawCache()
+        else if (recordingChanged) node.invalidateBackdropRecording()
+        else if (exportChanged && exportedBackdrop != null) node.invalidateDraw()
     }
 
     override fun InspectorInfo.inspectableProperties() {
@@ -254,7 +336,8 @@ private class DrawBackdropElement(
         if (onSampleMaterial != other.onSampleMaterial) return false
         if (onDrawFront != other.onDrawFront) return false
 
-        return true
+        return samplingScale == other.samplingScale && auxiliaryBackdrop == other.auxiliaryBackdrop &&
+            captureAnchor == other.captureAnchor && materialEnabled == other.materialEnabled
     }
 
     override fun hashCode(): Int {
@@ -270,7 +353,10 @@ private class DrawBackdropElement(
         result = 31 * result + (onDrawSurface?.hashCode() ?: 0)
         result = 31 * result + (onSampleMaterial?.hashCode() ?: 0)
         result = 31 * result + (onDrawFront?.hashCode() ?: 0)
-        return result
+        result = 31 * result + (auxiliaryBackdrop?.hashCode() ?: 0)
+        result = 31 * result + (captureAnchor?.hashCode() ?: 0)
+        result = 31 * result + (materialEnabled?.hashCode() ?: 0)
+        return 31 * result + (samplingScale?.hashCode() ?: 0)
     }
 }
 
@@ -285,14 +371,19 @@ private class DrawBackdropNode(
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
-    var onSampleMaterial: (DrawScope.(DrawScope.() -> Unit) -> Unit)?,
-    var onDrawFront: (DrawScope.() -> Unit)?
-) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, Modifier.Node() {
+    var onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    var onDrawFront: (DrawScope.() -> Unit)?,
+    var samplingScale: ((Size, Density, Shape) -> Float)?,
+    var auxiliaryBackdrop: Backdrop?,
+    var captureAnchor: CaptureAnchor?,
+    var materialEnabled: (() -> Boolean)?,
+) : LayoutModifierNode, DrawModifierNode, GlobalPositionAwareModifierNode, ObserverModifierNode, DelegatingNode() {
 
     private val effectScope =
         object : BackdropEffectScopeImpl() {
 
             override val shape: Shape get() = shapeProvider.innerShape
+            override val graphicsContext: GraphicsContext get() = requireGraphicsContext()
         }
 
     private var graphicsLayer: GraphicsLayer? = null
@@ -305,62 +396,150 @@ private class DrawBackdropNode(
 
     private var layoutCoordinates: LayoutCoordinates? by mutableStateOf(null, neverEqualPolicy())
 
-    private var padding by mutableFloatStateOf(0f)
+    private val padding get() = effectScope.padding
+    private var effectsDirty = true
+    private var layerDirty = true
+    private var materialRevision = 0L
+    private var recordedGeneration = -1L
+    private var recordedAuxiliaryGeneration = -1L
+    private var recordedOrigin = Offset.Unspecified
+    private var recordedX = Offset.Unspecified
+    private var recordedY = Offset.Unspecified
 
-    private val recordBackdropBlock: (DrawScope.() -> Unit) = {
+    private var preparedExport: LayerBackdrop? = null
+
+    // Capture and effect callbacks need independent snapshot observations.
+    private val captureObserver = delegate(object : Modifier.Node(), ObserverModifierNode {
+        override fun onObservedReadsChanged() {
+            layerDirty = true
+            this@DrawBackdropNode.invalidateDraw()
+        }
+    })
+    private val surfaceObserver = delegate(object : Modifier.Node(), ObserverModifierNode {
+        override fun onObservedReadsChanged() {
+            invalidateMaterialSample()
+            this@DrawBackdropNode.invalidateDraw()
+        }
+    })
+
+    private val captureCoordinates get() = captureAnchor?.coordinates ?: layoutCoordinates
+
+    private inline fun DrawScope.withCaptureTransform(draw: () -> Unit) {
         val canvas = drawContext.canvas
         val padding = padding
         val backingSize = drawContext.size
         // record() receives the backing size. Callbacks must still see the same logical size
         // (including padding) they would have seen without the minimum allocation.
-        if (minLayerSize != IntSize.Zero) {
+        if (effectScope.nativeMaterialCompleted) {
+            drawContext.size = effectScope.fullSize
+        } else if (minLayerSize != IntSize.Zero) {
             drawContext.size = IntSize(
                 effectScope.size.width.toInt() + padding.toInt() * 2,
                 effectScope.size.height.toInt() + padding.toInt() * 2
             ).toSize()
         }
+        val scale = effectScope.samplingScale
+        canvas.save()
         if (padding != 0f) canvas.translate(padding, padding)
+        if (scale != 1f) canvas.scale(scale, scale)
         try {
-            onDrawBackdrop {
-                with(backdrop) {
-                    drawBackdrop(
-                        density = effectScope,
-                        coordinates = layoutCoordinates,
-                        layerBlock = layerBlock
-                    )
-                }
-            }
+            draw()
         } finally {
-            if (padding != 0f) canvas.translate(-padding, -padding)
+            canvas.restore()
             drawContext.size = backingSize
         }
     }
 
-    private val drawBackdropLayer: DrawScope.() -> Unit = {
-        val layer = graphicsLayer
-        if (layer != null) {
-            val padding = padding
-
-            traceBackdrop("AM++/backdrop/record") {
-                recordLayer(
-                    layer,
-                    size = IntSize(
-                        maxOf(size.width.toInt() + padding.toInt() * 2, minLayerSize.width),
-                        maxOf(size.height.toInt() + padding.toInt() * 2, minLayerSize.height)
-                    ),
-                    block = recordBackdropBlock
-                )
+    private val recordBackdropBlock: DrawScope.() -> Unit = {
+        withCaptureTransform {
+            onDrawBackdrop {
+                with(backdrop) { drawBackdrop(effectScope.sourceDensity, captureCoordinates, layerBlock) }
             }
+        }
+    }
 
-            layer.topLeft =
-                if (padding != 0f) IntOffset(-padding.toInt(), -padding.toInt())
-                else IntOffset.Zero
-            paintBackdropLayer(layer)
+    private val recordAuxiliaryBlock: DrawScope.() -> Unit = {
+        val auxiliary = effectScope.auxiliaryBackdrop ?: auxiliaryBackdrop
+        if (auxiliary != null) withCaptureTransform {
+            with(auxiliary) { drawBackdrop(effectScope.sourceDensity, captureCoordinates, layerBlock) }
+        }
+    }
+
+    private fun DrawScope.prepareBackdropLayer(): Boolean {
+        val layer = graphicsLayer ?: return false
+        // Unversioned sources keep ordinary Compose draw observation.
+        val generation = backdrop.recordingGeneration()
+        val auxiliaryGeneration = auxiliaryBackdrop?.recordingGeneration() ?: 0L
+        // Observe placement even with a fixed capture anchor. The anchor still gates re-recording.
+        @Suppress("UNUSED_VARIABLE") val placement = layoutCoordinates
+        val coordinates = captureCoordinates?.takeIf { it.isAttached }
+        val origin = coordinates?.localToWindow(Offset.Zero) ?: Offset.Unspecified
+        val x = coordinates?.localToWindow(Offset(1f, 0f)) ?: Offset.Unspecified
+        val y = coordinates?.localToWindow(Offset(0f, 1f)) ?: Offset.Unspecified
+        if (!layerDirty && generation >= 0 && generation == recordedGeneration &&
+            auxiliaryGeneration >= 0 && auxiliaryGeneration == recordedAuxiliaryGeneration &&
+            origin == recordedOrigin && x == recordedX && y == recordedY
+        ) return false
+
+        val padding = padding
+        val texture = effectScope.effectTextureSize ?: IntSize(
+            effectScope.size.width.toInt() + padding.toInt() * 2,
+            effectScope.size.height.toInt() + padding.toInt() * 2
+        )
+        val output = effectScope.materialOutputSize ?: IntSize.Zero
+        val backing = IntSize(
+            maxOf(texture.width, output.width, minLayerSize.width),
+            maxOf(texture.height, output.height, minLayerSize.height)
+        )
+        if (generation >= 0) {
+            captureObserver.observeReads { recordBackdrop(layer, backing) }
+        } else {
+            recordBackdrop(layer, backing)
+        }
+        layer.topLeft = if (effectScope.nativeMaterialCompleted) IntOffset.Zero
+            else IntOffset(-padding.toInt(), -padding.toInt())
+        layerDirty = false
+        recordedGeneration = generation
+        recordedAuxiliaryGeneration = auxiliaryGeneration
+        recordedOrigin = origin
+        recordedX = x
+        recordedY = y
+        return true
+    }
+
+    private fun DrawScope.recordBackdrop(layer: GraphicsLayer, backing: IntSize) {
+        traceBackdrop("AM++/backdrop/record") {
+            val produceAtlas = effectScope.materializedMipAtlas
+            if (produceAtlas == null) {
+                recordLayer(layer, size = backing) {
+                    recordBackdropBlock()
+                    if (auxiliaryBackdrop != null) recordAuxiliaryBlock()
+                }
+            } else {
+                val replay = produceAtlas(recordBackdropBlock, recordAuxiliaryBlock)
+                recordLayer(layer, size = backing, block = replay)
+            }
         }
     }
 
     private fun DrawScope.paintBackdropLayer(layer: GraphicsLayer) {
-        if (minLayerSize != IntSize.Zero) {
+        val output = effectScope.materialOutputSize
+        if (effectScope.nativeMaterialCompleted && output != null) {
+            val origin = effectScope.materialOutputOrigin
+            val texture = effectScope.effectTextureSize ?: output
+            val canvas = drawContext.canvas
+            canvas.save()
+            try {
+                canvas.translate(-origin.x, -origin.y)
+                // Keep the whole atlas available as shader input. Completion masks the
+                // logical output in the shader; the allocation floor never sets either bound.
+                canvas.clipRect(0f, 0f, maxOf(output.width, texture.width).toFloat(),
+                    maxOf(output.height, texture.height).toFloat())
+                drawLayer(layer)
+            } finally {
+                canvas.restore()
+            }
+        } else if (minLayerSize != IntSize.Zero) {
             // A larger backing must not expose pixels beyond the original padded bounds.
             val inset = padding.toInt().toFloat()
             clipRect(-inset, -inset, size.width.toInt() + inset, size.height.toInt() + inset) {
@@ -369,9 +548,36 @@ private class DrawBackdropNode(
         } else drawLayer(layer)
     }
 
+    private var materialClipPath: Path? = null
+
+    private inline fun DrawScope.withMaterialClip(draw: () -> Unit) {
+        val outline = shapeProvider.shape.createOutline(size, layoutDirection, this)
+        val path = materialClipPath ?: Path().also { materialClipPath = it }
+        val canvas = drawContext.canvas
+        canvas.save()
+        try {
+            canvas.clipOutline(outline, path)
+            draw()
+        } finally {
+            canvas.restore()
+        }
+    }
+
     private val replayMaterial: DrawScope.() -> Unit = {
-        graphicsLayer?.let { paintBackdropLayer(it) }
-        onDrawSurface?.invoke(this)
+        val layer = graphicsLayer
+        val surface = onDrawSurface
+        if (samplingScale == null) {
+            if (layer != null) paintBackdropLayer(layer)
+            surface?.invoke(this)
+        } else if (effectScope.nativeMaterialCompleted) {
+            if (layer != null) paintBackdropLayer(layer)
+            if (surface != null) withMaterialClip { surface() }
+        } else {
+            withMaterialClip {
+                if (layer != null) paintBackdropLayer(layer)
+                surface?.invoke(this)
+            }
+        }
     }
 
     override fun MeasureScope.measure(
@@ -380,35 +586,60 @@ private class DrawBackdropNode(
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            placeable.placeWithLayer(IntOffset.Zero, layerBlock = layoutLayerBlock)
+            if (samplingScale == null) placeable.placeWithLayer(IntOffset.Zero, layerBlock = layoutLayerBlock)
+            else placeable.place(IntOffset.Zero)
         }
     }
 
     override fun ContentDrawScope.draw() {
-        if (effectScope.update(this)) {
-            updateEffects()
+        if (materialEnabled?.invoke() == false) {
+            drawContent()
+            return
+        }
+        val geometryChanged = effectScope.update(this, samplingScale?.invoke(size, this, effectScope.shape) ?: 1f)
+        val effectsChanged = geometryChanged || effectsDirty
+        if (effectsChanged) {
+            observeReads { updateEffects() }
+            effectsDirty = false
+            layerDirty = true
         }
 
+        val completion = effectScope.updateCompletion?.invoke()
+        if (completion != null) {
+            graphicsLayer?.renderEffect = completion
+            invalidateMaterialSample()
+        }
         onDrawBehind?.invoke(this)
-        drawBackdropLayer()
-        onDrawSurface?.invoke(this)
-        onSampleMaterial?.invoke(this, replayMaterial)
+        val captureChanged = prepareBackdropLayer()
+        if (captureChanged) invalidateMaterialSample()
+        val sample = onSampleMaterial
+        if (sample != null && onDrawSurface != null) surfaceObserver.observeReads { replayMaterial() }
+        else replayMaterial()
+        sample?.invoke(this, materialRevision, replayMaterial)
         drawContent()
         onDrawFront?.invoke(this)
 
-        exportedBackdrop?.graphicsLayer?.let { layer ->
-            recordLayer(layer) {
-                onDrawBehind?.invoke(this)
-                drawBackdropLayer()
-                onDrawSurface?.invoke(this)
-                onDrawFront?.invoke(this)
+        exportedBackdrop?.let { export ->
+            // A consumer can enable the export without relocating the panel.
+            if (export.layerCoordinates == null) export.layerCoordinates = requireLayoutCoordinates()
+            val rerecord = !effectScope.nativeMaterialCompleted || effectsChanged || preparedExport !== export
+            if (rerecord) {
+                recordLayer(export.graphicsLayer) {
+                    onDrawBehind?.invoke(this)
+                    if (effectScope.nativeMaterialCompleted) graphicsLayer?.let { paintBackdropLayer(it) }
+                    else replayMaterial()
+                    onDrawFront?.invoke(this)
+                }
             }
+            // The export display list references the live final layer.
+            if (rerecord || captureChanged || completion != null) export.recordingChanged()
         }
+        preparedExport = exportedBackdrop
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
-            if (backdrop.isCoordinatesDependent) {
+            if (backdrop.isCoordinatesDependent || auxiliaryBackdrop?.isCoordinatesDependent == true) {
                 layoutCoordinates = coordinates
             } else {
                 if (layoutCoordinates != null) {
@@ -424,28 +655,37 @@ private class DrawBackdropNode(
     }
 
     fun invalidateDrawCache() {
-        observeEffects()
+        effectsDirty = true
+        invalidateMaterialSample()
+        invalidateDraw()
     }
 
-    private fun observeEffects() {
-        observeReads { updateEffects() }
+    fun invalidateMaterialSample() {
+        materialRevision++
+    }
+
+    fun invalidateBackdropRecording() {
+        layerDirty = true
+        invalidateDraw()
     }
 
     private fun updateEffects() {
+        invalidateMaterialSample()
         if (!isRenderEffectSupported()) return
 
         traceBackdrop("AM++/effects/update") {
             effectScope.apply(effects)
+            effectScope.auxiliaryBackdrop = auxiliaryBackdrop
             graphicsLayer?.renderEffect = effectScope.renderEffect
-            padding = effectScope.padding
         }
     }
 
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
         graphicsLayer = traceBackdrop("AM++/backdrop/createLayer") { graphicsContext.createGraphicsLayer() }
-
-        observeEffects()
+        effectsDirty = true
+        layerDirty = true
+        invalidateMaterialSample()
     }
 
     override fun onDetach() {
@@ -456,6 +696,7 @@ private class DrawBackdropNode(
         }
 
         effectScope.reset()
+        preparedExport = null
         layoutCoordinates = null
         exportedBackdrop?.layerCoordinates = null
     }

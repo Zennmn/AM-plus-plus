@@ -15,6 +15,7 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
+import dev.amenhancer.module.model.ModuleSettings
 import java.util.WeakHashMap
 
 @RequiresApi(33)
@@ -24,6 +25,10 @@ internal object PhoneGlassRuntime {
     private var applicationRegistered = false
     private var hooksInstalled = false
     private var hooksAttempted = false
+
+    fun updateGlassMaterial(settings: ModuleSettings) {
+        sessions.values.forEach { it.updateGlassMaterial(settings) }
+    }
 
     fun discover(view: View, config: TargetConfigClient) {
         if (!view.isAttachedToWindow) {
@@ -90,6 +95,13 @@ internal object PhoneGlassRuntime {
         AppleMusicHostFactory.installChromeHooks(loader, build, object : ChromeHookObserver {
             override fun onSlide(activity: Activity, progress: Float) { sessions[activity]?.onSlide(progress) }
             override fun onTouch(view: View, event: MotionEvent): Boolean? {
+                if (view.parent !is View) {
+                    sessions.values.forEach { session ->
+                        if (session is PhoneGlassSession && session.activity.window.decorView === view) {
+                            session.observeContentTouch(event)
+                        }
+                    }
+                }
                 if (sessions.values.any { it.shouldPassThroughTouch(view,event) }) return false
                 sessions.values.firstNotNullOfOrNull { it.dispatchCollapsedMiniTouch(view,event) }?.let { return it }
                 sessions.values.firstOrNull { it.miniRoot === view }?.observeTouch(event)

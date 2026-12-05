@@ -10,7 +10,7 @@ import kotlin.math.abs
 internal class GlassTouchCollapseTracker(
     slopPx: Float,
     private val flingPxPerSecond: Float,
-    thresholdPx: Float,
+    private val thresholdPx: Float,
 ) {
     private val accumulator = GlassScrollCollapseAccumulator(thresholdPx)
     /** A non-finite or negative slop would commit on the first event; treat it as no slop. */
@@ -26,10 +26,16 @@ internal class GlassTouchCollapseTracker(
     private var lastY = 0f
     /** Signed travel since the gesture opened, kept in float so sub-pixel movement survives. */
     private var travelled = 0f
+    private var upwardTravelPx = 0f
     /** The whole-pixel part of [travelled] already handed to the accumulator. */
     private var fedPx = 0
     private var windowTime = 0L
     private var windowY = 0f
+
+    val hintProgress: Float
+        get() = if (active && thresholdPx.isFinite() && thresholdPx > 0f) {
+            (upwardTravelPx / thresholdPx).coerceIn(0f, 1f)
+        } else 0f
 
     /**
      * Starts a gesture.
@@ -64,6 +70,7 @@ internal class GlassTouchCollapseTracker(
         committed = false
         decided = false
         travelled = 0f
+        upwardTravelPx = 0f
         fedPx = 0
         accumulator.reset()
     }
@@ -78,6 +85,8 @@ internal class GlassTouchCollapseTracker(
         lastY = y
         if (committed) {
             travelled += delta
+            if (delta < 0f) upwardTravelPx -= delta
+            else if (delta > 0f) upwardTravelPx = 0f
         } else {
             val totalY = y - downY
             val totalX = x - downX
@@ -92,6 +101,7 @@ internal class GlassTouchCollapseTracker(
             committed = true
             // The slop is dead travel: discard it so the threshold means real displacement.
             travelled = totalY - if (totalY < 0f) -slop else slop
+            upwardTravelPx = (-travelled).coerceAtLeast(0f)
             fedPx = 0
         }
         // Sampled before the window slides, so it covers the tail of the gesture.
@@ -108,6 +118,7 @@ internal class GlassTouchCollapseTracker(
         feed()?.let { decision ->
             if (!lift || decision == gestureDirection) {
                 decided = true
+                upwardTravelPx = 0f
                 return decision
             }
         }

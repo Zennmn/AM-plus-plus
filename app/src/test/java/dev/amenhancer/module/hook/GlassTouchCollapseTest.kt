@@ -1,12 +1,13 @@
 package dev.amenhancer.module.hook
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassTouchCollapseTest {
-    /** 6px threshold, 24px slop, 1000px/s fling: the numbers stay readable in every case. */
+    /** Small thresholds keep displacement fixtures readable. The phone threshold is covered below. */
     private fun tracker(slop: Float = 24f, fling: Float = 1000f, threshold: Float = 6f) =
         GlassTouchCollapseTracker(slopPx = slop, flingPxPerSecond = fling, thresholdPx = threshold)
 
@@ -60,12 +61,58 @@ class GlassTouchCollapseTest {
     }
 
     @Test fun `a fast short flick collapses on the lift velocity`() {
-        val tracker = tracker()
+        val tracker = tracker(threshold = 64f)
         tracker.down(0f, 500f, 0L)
         // Ten pixels: still inside the slop, so displacement alone would say nothing.
         assertNull(tracker.move(0f, 490f, 16L))
         // 28px of travel is under slop+threshold, but 1166px/s is unmistakably a flick.
         assertTrue(tracker.up(0f, 472f, 24L)!!)
+        assertEquals(0f, tracker.hintProgress, 0f)
+    }
+
+    @Test fun `a slow 64px drag hints only after slop and clears when it commits`() {
+        val tracker = tracker(threshold = 64f)
+        tracker.down(0f, 500f, 0L)
+        assertNull(tracker.move(0f, 476f, 100L))
+        assertEquals(0f, tracker.hintProgress, 0f)
+        assertNull(tracker.move(0f, 460f, 200L))
+        assertEquals(0.25f, tracker.hintProgress, 0f)
+        assertNull(tracker.move(0f, 444f, 300L))
+        assertEquals(0.5f, tracker.hintProgress, 0f)
+        assertNull(tracker.move(0f, 412.5f, 400L))
+        assertEquals(63.5f / 64f, tracker.hintProgress, 0f)
+        assertTrue(tracker.move(0f, 412f, 500L)!!)
+        assertEquals(0f, tracker.hintProgress, 0f)
+    }
+
+    @Test fun `reversing lifting and cancelling clear the current hint`() {
+        val tracker = tracker(threshold = 64f)
+        tracker.down(0f, 500f, 0L)
+        assertNull(tracker.move(0f, 460f, 100L))
+        assertEquals(0.25f, tracker.hintProgress, 0f)
+        assertNull(tracker.move(0f, 464f, 200L))
+        assertEquals(0f, tracker.hintProgress, 0f)
+        assertNull(tracker.move(0f, 456f, 300L))
+        assertEquals(0.125f, tracker.hintProgress, 0f)
+        assertNull(tracker.up(0f, 456f, 400L))
+        assertEquals(0f, tracker.hintProgress, 0f)
+        tracker.down(0f, 500f, 450L)
+        assertNull(tracker.move(0f, 444f, 550L))
+        assertEquals(0.5f, tracker.hintProgress, 0f)
+        tracker.reset()
+        assertEquals(0f, tracker.hintProgress, 0f)
+    }
+
+    @Test fun `an intent cannot cross a blocked or unknown scroll boundary`() {
+        val tracker = tracker(threshold = 64f)
+        tracker.down(0f, 500f, 0L)
+        val collapse = tracker.move(0f, 412f, 200L)!!
+        assertNull(GlassBarCollapseInput.withinScrollBoundary(collapse) { it < 0 })
+        assertNull(GlassBarCollapseInput.withinScrollBoundary(collapse) { null })
+        assertEquals(true, GlassBarCollapseInput.withinScrollBoundary(collapse) { it > 0 })
+        val expand = tracker.move(0f, 476f, 300L)!!
+        assertNull(GlassBarCollapseInput.withinScrollBoundary(expand) { it > 0 })
+        assertEquals(false, GlassBarCollapseInput.withinScrollBoundary(expand) { it < 0 })
     }
 
     @Test fun `a slow short drag reports nothing on lift`() {
@@ -149,6 +196,7 @@ class GlassTouchCollapseTest {
         assertNull(tracker.move(200f, 500f, 16L))
         // Even a long vertical drift afterwards belongs to that sideways gesture.
         assertNull(tracker.move(240f, 400f, 32L))
+        assertEquals(0f, tracker.hintProgress, 0f)
         assertNull(tracker.up(280f, 300f, 48L))
     }
 

@@ -61,20 +61,23 @@ class PhoneLiquidGlassStructuralRegressionTest {
         ).forEach { key -> assertTrue(schema.contains("\"$key\"")) }
         assertTrue(schema.contains("\"phone_liquid_glass_enabled\""))
         assertTrue(schema.contains("\"phone_liquid_glass_bottom_gap_dp\""))
-        assertTrue(schema.contains("\"phone_liquid_glass_panel_blur_dp\""))
+        assertTrue(schema.contains("\"phone_liquid_glass_diffusion_percent\""))
+        assertTrue(schema.contains("\"phone_liquid_glass_material_style\""))
         assertTrue(storage.contains("ampp-embedded-settings"))
         assertTrue(client.contains("valuesProvider"))
         assertFalse(settings.contains("手机 Liquid Glass"))
         assertTrue(settings.contains("phoneLiquidGlassEnabled = value"))
-        // The height/blur extras are add-ons of the liquid-glass toggle: their rows must
+        // Height and material settings are add-ons of the liquid-glass toggle: their rows must
         // stay gated behind it and their values must live in the settings model.
         assertTrue(models.contains("val phoneLiquidGlassBottomGapDp: Int"))
-        assertTrue(models.contains("val phoneLiquidGlassPanelBlurDp: Int"))
+        assertTrue(models.contains("val phoneLiquidGlassDiffusionPercent: Int"))
+        assertTrue(models.contains("val phoneLiquidGlassMaterialStyle: GlassMaterialStyle"))
         val interfacePage = settings.substringAfter("EmbeddedSettingsPage.INTERFACE -> {")
             .substringBefore("EmbeddedSettingsPage.TITLE_REGION ->")
         val glassRangeBranch = interfacePage.substringAfter("if (settings.phoneLiquidGlassEnabled)")
         assertTrue(glassRangeBranch.contains("ModuleText.BOTTOM_BAR_HEIGHT"))
-        assertTrue(glassRangeBranch.contains("ModuleText.BOTTOM_BAR_BLUR"))
+        assertTrue(glassRangeBranch.contains("ModuleText.GLASS_DIFFUSION"))
+        assertTrue(glassRangeBranch.contains("ModuleText.GLASS_MATERIAL_STYLE"))
         // The scroll collapse is the third add-on of the same toggle, so it lives in the same
         // gated block and its value lives in the settings model.
         assertTrue(models.contains("val phoneLiquidGlassCollapseEnabled: Boolean = true"))
@@ -154,7 +157,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // Each gated row carries a small one-tap restore button for its own default.
         assertTrue(widgets.contains("ModuleText.RESET_DEFAULT"))
         assertTrue(settings.contains("defaultValue = GlassPolicy.BOTTOM_DP"))
-        assertTrue(settings.contains("defaultValue = GlassPolicy.PANEL_BLUR_DP.toInt()"))
+        assertTrue(settings.contains("defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT"))
         // The restore button uses the AM++-authored SVG glyph, not the legacy drawable.
         assertTrue(widgets.contains("EmbeddedSvgIcon.RestoreDefault"))
     }
@@ -207,8 +210,10 @@ class PhoneLiquidGlassStructuralRegressionTest {
                 "androidx.viewpager2.widget.ViewPager2"
         })
         assertTrue(session.contains("hostBinding.isPagerPageHost(view)"))
-        assertTrue(session.contains("!isViewPagerPageHost(view)"))
-        assertTrue(session.contains("state.scrollPaddingActive && terminal.none"))
+        assertTrue(session.contains("val pager = scrolling && isViewPagerPageHost(view)"))
+        assertTrue(session.contains("scrolling && !pager && view.isShown"))
+        assertTrue(session.contains("if (pager) watchChildren(view)"))
+        assertTrue(session.contains("state.scrollPaddingActive && targets.none { it === view }"))
         assertTrue(session.contains("restoreScroll(view)"))
     }
 
@@ -260,7 +265,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(tracker.contains("GlassScrollCollapseAccumulator(thresholdPx)"))
         // The exit distance is the bar's own occupied height, so it has to follow the collapse.
         assertTrue(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
-            .contains("collapse = collapseProgress()"))
+            .contains("collapse = collapseVerticalProgress)"))
     }
 
     @Test
@@ -331,12 +336,12 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // root; subtracting a live drop would bake a negative offset in and cancel the drop.
         assertTrue(binding.contains("translationBaseline = root.translationY"))
         assertTrue(!binding.contains("root.translationY - miniDropPx"))
-        // The glass must NOT add the drop a second time: `miniOffsetInSheet` is sampled from the
-        // native mini's live window position, which already includes the translation above. Adding
-        // it again sank the glass by twice the centring distance — exactly the difference between
-        // centring on the row and sitting on its bottom edge, which is what the device showed.
-        assertTrue(session.contains("val top = (miniOffsetInSheet * (1f - materialProgress)).roundToInt()"))
-        assertTrue(!session.contains("+ miniDropPx()"))
+        // The sampled origin already includes the native Mini drop. Add only its change
+        // since sampling, then interpolate the live anchor through the player transition.
+        assertTrue(session.contains("sampledMiniDropPx = miniDropPx()"))
+        assertTrue(session.contains("miniOffsetInSheet + (miniDropPx() - sampledMiniDropPx)"))
+        assertTrue(session.contains("lerpMiniAnchor(openingMiniOffsetInSheet, targetMiniOffsetInSheet(), targetWeight)"))
+        assertTrue(session.contains("val top = (offset * (1f - materialProgress)).roundToInt()"))
         // The right button must use the LEFT button's animation, not a scale-in of its own: the
         // same capsule functions, on the same raw (unclamped) spring, with the same drop.
         assertTrue(!policy.contains("fun searchScale(p: Float): Float"))
@@ -398,14 +403,13 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // above the buttons' line, which is the "collapsed row drifted upwards" report.
         assertTrue(policy.contains("val bottomAnchor = (collapsedRowHeightPx - expandedMiniHeightPx).coerceAtLeast(0f)"))
         assertTrue(!policy.contains("centring = ((collapsedRowHeightPx - expandedMiniHeightPx) / 2f)"))
-        // The sink dip rides the collapse spring's own overshoot, so it needs no animation of its
-        // own and cannot drift out of phase with the capsule's rebound. It is added INSIDE
-        // `miniDropPx` so the mini's vertical position still has exactly one writer.
+        // The sink follows the Mini's vertical spring and is applied by the same drop calculation.
         assertTrue(policy.contains("fun miniSinkOvershoot("))
         assertTrue(policy.contains("val excess = (p - progress(p)).coerceIn(0f, springOvershoot)"))
-        assertTrue(policy.contains("val CollapseOvershoot: Float = run {"))
+        assertTrue(controller.contains("MiniSinkSpec = spring(MiniSinkDamping,"))
+        assertTrue(controller.contains("MiniSinkOvershoot = with(MiniSinkDamping.toDouble())"))
         assertTrue(controller.contains("appearance.miniSinkBounceDp * density"))
-        assertTrue(controller.contains("GlassBarCollapseSprings.CollapseOvershoot"))
+        assertTrue(controller.contains("MiniSinkOvershoot, verticalProgress)"))
         // The collapsed mini player's taps being dead. The tab-drag gesture is a `pointerInput`
         // on the row box, which is `fillMaxWidth()`; while it is PRESENT the row is a full-width
         // Compose hit target, and Compose tells the View system the event was handled as soon as a
@@ -435,13 +439,15 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // arrives on the same content-root seam the collapse tracker watches, where it reads as
         // "the page scrolled down". The region test therefore answers for the mini first and never
         // claims the event, so the exclusion holds in EVERY state, not only once collapsed.
-        assertTrue(session.contains("GlassBarTouchRegions.mini(event, barCollapse.progress, miniRoot, miniContent, miniGlass)"))
+        assertTrue(session.contains("GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass)"))
         // The dip must not become a second writer on the mini's vertical position.
         assertTrue(!session.contains("miniRoot?.translationY ="))
-        // The selection droplet is omitted rather than faded: `Modifier.alpha` sits inside
-        // `drawBackdrop`, so the droplet's own surface and shadow escaped it and left a sliver.
+        // The retained selection droplet stops drawing and is unplaced once the row fades.
         assertTrue(tabs.contains("current.expandedAlpha > 0.001f"))
-        assertTrue(tabs.contains("if (gates.expandedVisible) {"))
+        assertTrue(tabs.contains("val lensActive = expandedVisible && tabMotion.value"))
+        assertTrue(tabs.contains("active = { lensDrawState.value }"))
+        assertTrue(tabs.contains("Modifier.placeWhen { gates.value.expandedVisible }"))
+        assertTrue(tabs.contains("else layout(0, 0) {}"))
     }
 
     @Test
@@ -481,14 +487,15 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(tabs.contains(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))"))
         // `clip` must come after the drop and before `clickable`, so it bounds the indication.
         val clipAt = tabs.indexOf(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))")
-        val clickableAt = tabs.indexOf("if (interactive) Modifier.clickable(onClick = onExpandRequest!!)")
+        val clickableAt = tabs.indexOf("if (interactive) interactiveHighlight.gestureModifier.clickable(onClick = onExpandRequest)")
         assertTrue("the clip must precede the clickable it clips", clipAt in 1 until clickableAt)
-        // The highlight primitive must be clipped to the same shape on the wide bar too, so the two
-        // buttons cannot diverge.
-        assertTrue(tabs.contains("shape = GlassCollapseShapes.capsule(optimizeCollapseRendering),"))
-        val highlight = projectFile("glass/src/main/kotlin/com/kyant/backdrop/catalog/utils/InteractiveHighlight.kt")
-        assertTrue(highlight.contains("val shape: Shape? = null"))
-        assertTrue(highlight.contains("clipPath(Path().apply { addOutline(outline) }) { drawHighlight(progress) }"))
+        // The panel's fused press glow uses the material's coverage in both widths.
+        val panel = tabs.substringAfter("val panelMaterial =").substringBefore("var visibleCoordinates")
+        assertTrue(tabs.contains("val shape = remember(optimizeCollapseRendering) { { GlassCollapseShapes.capsule(optimizeCollapseRendering) } }"))
+        assertTrue(panel.contains("shape = shape"))
+        assertTrue(panel.contains("pressGlow = interactiveHighlight.sampleGlow"))
+        val completion = projectFile("backdrop/src/androidMain/kotlin/com/kyant/backdrop/regular/NativeGlassCompletion.kt")
+        assertTrue(completion.contains("completed.rgb += coverage * (nativePressGlow(actual, p) - actual)"))
     }
 
     @Test
@@ -535,9 +542,9 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(controller.contains("val hasPresentation: Boolean get() = enabled || isRunning || progress != 0f"))
         assertTrue(controller.contains("if (!hasPresentation) return expanded"))
         assertTrue(controller.contains("if (!hasPresentation) return 0f"))
-        // The slot now rides the sprung fraction, so the mini's own glass backplate rebounds on the
-        // same spring as the two side buttons.
-        assertTrue(controller.contains("val fraction = policy.sprungFraction(progress, appearance.miniReboundScale, appearance.miniReboundScale)"))
+        // The slot follows the sprung horizontal Mini channel and its own rebound setting.
+        assertTrue(controller.contains("val fraction = policy.sprungFraction(miniHorizontalProgress, appearance.miniReboundScale, appearance.miniReboundScale)"))
+        assertTrue(controller.contains("miniHorizontal.animateTo(target, horizontalSpec"))
         assertTrue(controller.contains("miniStartMargin("))
         assertTrue(controller.contains("miniEndMargin("))
     }

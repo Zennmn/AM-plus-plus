@@ -2,7 +2,8 @@
  * Derived from AndroidLiquidGlass / Backdrop 2.0.1
  * (https://github.com/Kyant0/AndroidLiquidGlass), commit
  * 65ab177e90e5c1d8c62e70cf7755841982da65f6, Apache License 2.0.
- * Changed by AM++: native touch entry points for the host's own gesture stream.
+ * Changed by AM++: native touch entry points and fused Regular press state.
+ * Flex and glow springs adapted from Glasmio, Copyright 2026 NEORUAA and contributors.
  * See backdrop/UPSTREAM.md and THIRD_PARTY_NOTICES.md.
  */
 
@@ -12,6 +13,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -29,8 +33,11 @@ import androidx.compose.ui.util.fastCoerceIn
 import com.kyant.backdrop.RuntimeShader
 import com.kyant.backdrop.asComposeShader
 import com.kyant.backdrop.isRuntimeShaderSupported
+import com.kyant.backdrop.regular.GlassPressGlow
+import dev.amenhancer.glass.GlassPressGeometry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
 
 class InteractiveHighlight(
     val animationScope: CoroutineScope,
@@ -45,6 +52,7 @@ class InteractiveHighlight(
      * glass uses removes it at every size, and is a no-op for the wide bar.
      */
     val shape: Shape? = null,
+    private val flexLongSizeDp: (() -> Float)? = null,
 ) {
 
     private val pressProgressAnimationSpec =
@@ -57,32 +65,57 @@ class InteractiveHighlight(
     private val positionAnimation =
         Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
 
+    private val glow = Animatable(0f, .001f)
+    private val dissipation = Animatable(0f, .001f)
+    private var pressJob: Job? = null
+    private var pressed by mutableStateOf(false)
     private var startPosition = Offset.Zero
     val pressProgress: Float get() = pressProgressAnimation.value
+    val isInteracting: Boolean get() = pressed || pressProgressAnimation.isRunning || glow.isRunning
     val offset: Offset get() = positionAnimation.value - startPosition
 
-    // AM++ bridge: native mini-player observes touch without consuming Apple's events.
-    // These are the same transitions as gestureModifier below.
+    val sampleGlow: (Size) -> GlassPressGlow? = { size ->
+        val progress = glow.value
+        if (progress <= 0f) null else GlassPressGlow(position(size, positionAnimation.value), progress, dissipation.value)
+    }
+
+    // These entry points also serve native Apple Music touch observers.
     fun pressAt(position: Offset) {
+        pressed = true
         startPosition = position
-        animationScope.launch {
-            launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-            launch { positionAnimation.snapTo(startPosition) }
+        pressJob?.cancel()
+        pressJob = animationScope.launch {
+            val spec = flexLongSizeDp?.let { GlassPressGeometry.flexSpring(true, it()) } ?: pressProgressAnimationSpec
+            launch { pressProgressAnimation.animateTo(1f, spec) }
+            launch { positionAnimation.snapTo(position) }
+            if (flexLongSizeDp != null) {
+                launch { glow.animateTo(1f, spring(1f, 3947.8418f, .001f)) }
+                launch { dissipation.snapTo(0f) }
+            }
         }
     }
 
     fun moveTo(position: Offset) {
+        if (!pressed) return
         animationScope.launch { positionAnimation.snapTo(position) }
     }
 
     fun releasePress() {
-        animationScope.launch {
-            launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-            launch { positionAnimation.animateTo(startPosition) }
+        if (!pressed) return
+        pressed = false
+        pressJob?.cancel()
+        pressJob = animationScope.launch {
+            val spec = flexLongSizeDp?.let { GlassPressGeometry.flexSpring(false, it()) } ?: pressProgressAnimationSpec
+            launch { pressProgressAnimation.animateTo(0f, spec) }
+            launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
+            if (flexLongSizeDp != null) {
+                launch { glow.animateTo(0f, spring(1f, 157.91367f, .001f)) }
+                launch { dissipation.animateTo(1f, spring(1f, 157.91367f, .001f)) }
+            }
         }
     }
 
-    private val shader =
+    private val shader by lazy {
         if (isRuntimeShaderSupported()) {
             RuntimeShader(
                 """
@@ -100,6 +133,8 @@ half4 main(float2 coord) {
         } else {
             null
         }
+
+    }
 
     val modifier: Modifier =
         Modifier.drawWithContent {
@@ -121,6 +156,7 @@ half4 main(float2 coord) {
 
     /** The two additive passes, drawn in whatever clip the caller established. */
     private fun DrawScope.drawHighlight(progress: Float) {
+        val shader = shader
         if (shader != null) {
             drawRect(
                 Color.White.copy(0.08f * progress),
@@ -155,29 +191,15 @@ half4 main(float2 coord) {
     }
 
     val gestureModifier: Modifier =
-        Modifier.pointerInput(animationScope) {
-            inspectDragGestures(
-                onDragStart = { down ->
-                    startPosition = down.position
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(1f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.snapTo(startPosition) }
-                    }
-                },
-                onDragEnd = {
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
-                    }
-                },
-                onDragCancel = {
-                    animationScope.launch {
-                        launch { pressProgressAnimation.animateTo(0f, pressProgressAnimationSpec) }
-                        launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
-                    }
-                }
-            ) { change, _ ->
-                animationScope.launch { positionAnimation.snapTo(change.position) }
+        Modifier.pointerInput(this) {
+            try {
+                inspectDragGestures(
+                    onDragStart = { pressAt(it.position) },
+                    onDragEnd = { releasePress() },
+                    onDragCancel = { releasePress() },
+                ) { change, _ -> moveTo(change.position) }
+            } finally {
+                releasePress()
             }
         }
 }

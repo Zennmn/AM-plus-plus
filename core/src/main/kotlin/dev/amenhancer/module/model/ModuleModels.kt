@@ -2,6 +2,7 @@ package dev.amenhancer.module.model
 
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TitleCorrectionMode
+import dev.amenhancer.module.i18n.ModuleText
 
 data class ModuleSettings(
     val dualPaneEnabled: Boolean = true,
@@ -15,7 +16,8 @@ data class ModuleSettings(
     /** Distance in dp between the bottom-bar capsule and the screen bottom; glass-gated. */
     val phoneLiquidGlassBottomGapDp: Int = EnhancementDefaults.GLASS_BOTTOM_DP,
     /** Backdrop blur radius in dp shared by the nav panel and the mini-player. */
-    val phoneLiquidGlassPanelBlurDp: Int = EnhancementDefaults.GLASS_PANEL_BLUR_DP.toInt(),
+    val phoneLiquidGlassDiffusionPercent: Int = EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
+    val phoneLiquidGlassMaterialStyle: GlassMaterialStyle = EnhancementDefaults.GLASS_MATERIAL_STYLE,
     /**
      * Collapses the bottom bar and mini player while the page scrolls down, detaching the
      * search tab into its own control. Read live, so it needs no host restart.
@@ -102,6 +104,9 @@ data class ModuleSettings(
     val customLyricsManifest: CustomLyricsManifest = CustomLyricsManifest.empty(),
     val schemaVersion: Int = ModuleConstants.CONFIG_SCHEMA_VERSION,
 ) {
+    val glassDiffusion: Float get() = normalizePhoneLiquidGlassDiffusionPercent(phoneLiquidGlassDiffusionPercent) / 100f
+    val clearGlass: Boolean get() = phoneLiquidGlassMaterialStyle == GlassMaterialStyle.CLEAR
+
     companion object {
         const val MIN_LYRIC_BLUR_RADIUS_OFFSET_PX = -10
         const val MAX_LYRIC_BLUR_RADIUS_OFFSET_PX = 10
@@ -110,8 +115,8 @@ data class ModuleSettings(
         const val MAX_APPLE_MUSIC_DPI = 640
         const val MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP = 0
         const val MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP = 48
-        const val MIN_PHONE_LIQUID_GLASS_PANEL_BLUR_DP = 0
-        const val MAX_PHONE_LIQUID_GLASS_PANEL_BLUR_DP = 24
+        const val MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT = 0
+        const val MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT = 100
         const val MIN_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT = 0
         const val MAX_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT = 200
         const val MIN_PHONE_LIQUID_GLASS_EXPAND_REBOUND_PERCENT = 0
@@ -171,8 +176,8 @@ data class ModuleSettings(
         fun normalizePhoneLiquidGlassBottomGapDp(value: Int): Int =
             value.coerceIn(MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP, MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP)
 
-        fun normalizePhoneLiquidGlassPanelBlurDp(value: Int): Int =
-            value.coerceIn(MIN_PHONE_LIQUID_GLASS_PANEL_BLUR_DP, MAX_PHONE_LIQUID_GLASS_PANEL_BLUR_DP)
+        fun normalizePhoneLiquidGlassDiffusionPercent(value: Int): Int =
+            value.coerceIn(MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT, MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT)
 
         fun normalizePhoneLiquidGlassCollapseReboundPercent(value: Int): Int =
             value.coerceIn(
@@ -197,6 +202,16 @@ data class ModuleSettings(
                 MIN_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
                 MAX_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
             )
+    }
+}
+
+enum class GlassMaterialStyle(val storageValue: String, val displayText: ModuleText) {
+    REGULAR("regular", ModuleText.GLASS_MATERIAL_REGULAR),
+    CLEAR("clear", ModuleText.GLASS_MATERIAL_CLEAR);
+
+    companion object {
+        fun decode(value: String?): GlassMaterialStyle =
+            entries.firstOrNull { it.storageValue == value } ?: EnhancementDefaults.GLASS_MATERIAL_STYLE
     }
 }
 

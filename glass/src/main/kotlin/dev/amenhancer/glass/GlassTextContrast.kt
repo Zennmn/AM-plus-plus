@@ -1,5 +1,6 @@
 package dev.amenhancer.glass
 
+import android.os.Build
 import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -7,6 +8,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -15,6 +17,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
+import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.ViewBackdrop
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -23,79 +27,140 @@ import kotlinx.coroutines.launch
 import kotlin.math.pow
 
 @Composable
-internal fun rememberGlassTextContrast(enabled: Boolean = true): GlassTextContrast? {
+internal fun rememberGlassTextContrast(
+    backdrop: Backdrop,
+    enabled: Boolean = true,
+    paused: () -> Boolean = { false },
+): GlassTextContrast? {
     if (!enabled) return null
     val layer = rememberGraphicsLayer()
     val scope = rememberCoroutineScope()
-    return remember(layer, scope) { GlassTextContrast(layer, scope) }
+    val latestPause = rememberUpdatedState(paused)
+    return remember(layer, scope, backdrop) {
+        GlassTextContrast(layer, scope, backdrop as? ViewBackdrop) { latestPause.value() }
+    }
 }
 
-/** Samples the finished material before text is drawn, at most once per interval. */
+/** Read back the first visible material, then wait for motion to settle. */
 internal class GlassTextContrast(
     private val layer: GraphicsLayer,
     private val scope: CoroutineScope,
+    private val backdrop: ViewBackdrop?,
+    private val paused: () -> Boolean,
 ) {
     var foreground by mutableStateOf<Color?>(null)
         private set
     private val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-    private var nextSampleAt = 0L
+    private var materialReplay: (DrawScope.() -> Unit)? = null
+    private var latestRevision = -1L
+    private var attemptedRevision = -1L
+    private var pendingSince = 0L
+    private var materialChangedAt = 0L
+    private var wasPaused = false
     private var readback: Job? = null
     private var deferredDraw: Job? = null
     private var drawRequest by mutableIntStateOf(0)
 
-    val sampleMaterial: DrawScope.(DrawScope.() -> Unit) -> Unit = { paint ->
-        drawRequest // Subscribe the material draw to a deferred sample request.
+    val sampleMaterial: DrawScope.(Long, DrawScope.() -> Unit) -> Unit = sample@{ revision, paint ->
+        // The replay is stable for one draw node. Revisions can repeat across new nodes.
+        if (materialReplay !== paint) {
+            materialReplay = paint
+            latestRevision = -1L
+            attemptedRevision = -1L
+        }
+        if (revision == attemptedRevision) return@sample
+
         val panel = size
-        if (panel.width >= SAMPLE_SIZE && panel.height >= SAMPLE_SIZE) {
-            val now = SystemClock.uptimeMillis()
-            if (readback?.isActive == true || now < nextSampleAt) {
-                requestDeferredDraw()
-            } else {
-                deferredDraw?.cancel()
-                nextSampleAt = now + SAMPLE_INTERVAL_MS
-                layer.record(this, layoutDirection, IntSize(SAMPLE_SIZE, SAMPLE_SIZE)) {
-                    val sampleSize = size
-                    // Replay the middle of the panel into the tiny target, clear of rounded edges.
-                    withTransform({
-                        scale(sampleSize.width / (panel.width * .7f), sampleSize.height / (panel.height * .5f), Offset.Zero)
-                        translate(-panel.width * .15f, -panel.height * .25f)
-                    }) {
-                        drawContext.size = panel
-                        try {
-                            paint()
-                        } finally {
-                            drawContext.size = sampleSize
-                        }
-                    }
+        if (panel.width < SAMPLE_SIZE || panel.height < SAMPLE_SIZE) return@sample
+        val now = SystemClock.uptimeMillis()
+        if (revision != latestRevision) {
+            if (latestRevision == attemptedRevision) pendingSince = now
+            latestRevision = revision
+            materialChangedAt = now
+        }
+        if (isPaused()) {
+            wasPaused = true
+            deferredDraw?.cancel()
+            return@sample
+        }
+        if (wasPaused) {
+            wasPaused = false
+            pendingSince = now
+            materialChangedAt = now
+        }
+        val deadline = sampleDeadline()
+        if (readback?.isActive == true || now < deadline) {
+            drawRequest // The deferred draw samples whichever revision is visible then.
+            requestDeferredDraw(deadline)
+            return@sample
+        }
+
+        drawRequest // Also allow the dispatch-time gate to request a fresh draw.
+        deferredDraw?.cancel()
+        layer.record(this, layoutDirection, IntSize(SAMPLE_SIZE, SAMPLE_SIZE)) {
+            val sampleSize = size
+            // Replay the middle of the panel into the tiny target, clear of rounded edges.
+            withTransform({
+                scale(sampleSize.width / (panel.width * .7f), sampleSize.height / (panel.height * .5f), Offset.Zero)
+                translate(-panel.width * .15f, -panel.height * .25f)
+            }) {
+                drawContext.size = panel
+                try {
+                    paint()
+                } finally {
+                    drawContext.size = sampleSize
                 }
-                readback = scope.launch {
-                    val luminance = try {
-                        layer.toImageBitmap().readPixels(pixels)
-                        averageLuminance()
-                    } catch (_: IllegalStateException) {
-                        ensureActive()
-                        null
-                    }
-                    ensureActive()
-                    foreground = luminance?.let {
-                        // Split near equal black/white contrast, with a gap to prevent flicker.
-                        val boundary = when (foreground) {
-                            Color.Black -> .16
-                            Color.White -> .20
-                            else -> .18
-                        }
-                        if (it >= boundary) Color.Black else Color.White
-                    }
+            }
+        }
+        readback = scope.launch {
+            if (materialReplay !== paint || latestRevision != revision) return@launch
+            // Touch and scroll can start after the draw recorded the sample.
+            if (isPaused() || SystemClock.uptimeMillis() < sampleDeadline()) {
+                drawRequest++
+                return@launch
+            }
+            // Invalid pixels can retry on a new revision, without waking a static transparent panel.
+            attemptedRevision = revision
+            val luminance = try {
+                layer.toImageBitmap().readPixels(pixels)
+                averageLuminance()
+            } catch (_: IllegalStateException) {
+                ensureActive()
+                null
+            }
+            ensureActive()
+            if (materialReplay !== paint) return@launch
+            foreground = luminance?.let {
+                // Split near equal black/white contrast, with a gap to prevent flicker.
+                val boundary = when (foreground) {
+                    Color.Black -> .16
+                    Color.White -> .20
+                    else -> .18
                 }
+                if (it >= boundary) Color.Black else Color.White
             }
         }
     }
 
-    private fun requestDeferredDraw() {
+    private fun isPaused(): Boolean =
+        (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backdrop?.isSamplingPaused == true) || paused()
+
+    private fun sampleDeadline(): Long {
+        // Native scroll notifications extend the quiet period even past the live-artwork limit.
+        val hostQuietAt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backdrop?.lastHostMotionAt ?: Long.MIN_VALUE) + QUIET_MS
+        } else Long.MIN_VALUE
+        val materialQuietAt = if (attemptedRevision == -1L) Long.MIN_VALUE
+            else minOf(materialChangedAt + QUIET_MS, pendingSince + MAX_WAIT_MS)
+        return maxOf(hostQuietAt, materialQuietAt)
+    }
+
+    private fun requestDeferredDraw(deadline: Long) {
         if (deferredDraw?.isActive == true) return
         deferredDraw = scope.launch {
             readback?.join()
-            delay((nextSampleAt - SystemClock.uptimeMillis()).coerceAtLeast(0))
+            val now = SystemClock.uptimeMillis()
+            if (deadline > now) delay(deadline - now)
             drawRequest++
         }
     }
@@ -114,7 +179,8 @@ internal class GlassTextContrast(
 
     private companion object {
         const val SAMPLE_SIZE = 8
-        const val SAMPLE_INTERVAL_MS = 250L
+        const val QUIET_MS = 170L
+        const val MAX_WAIT_MS = 1000L
         val linear = DoubleArray(256) { channel ->
             val srgb = channel / 255.0
             if (srgb <= .04045) srgb / 12.92 else ((srgb + .055) / 1.055).pow(2.4)

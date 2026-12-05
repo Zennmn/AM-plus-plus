@@ -159,8 +159,8 @@ class TabletLiquidGlassStructuralRegressionTest {
     fun `keeps existing glass configuration keys across schema upgrades`() {
         val schema = source("dev/amenhancer/module/config/ModuleSettingsSchema.kt")
 
-        // Keep the serialized glass keys, including the inactive tablet-collapse compatibility key.
-        // Tablet forms use the glass toggle, gap and blur but never opt into scroll collapse.
+        // Include the retired radius key and the inactive tablet-collapse compatibility key.
+        // Tablet forms share the material and diffusion settings with phone.
         val glassKeys = Regex("\"(phone_liquid_glass[a-z_]*)\"").findAll(schema)
             .map { it.groupValues[1] }.toSet()
         assertEquals(
@@ -168,6 +168,8 @@ class TabletLiquidGlassStructuralRegressionTest {
                 "phone_liquid_glass_enabled",
                 "phone_liquid_glass_bottom_gap_dp",
                 "phone_liquid_glass_panel_blur_dp",
+                "phone_liquid_glass_diffusion_percent",
+                "phone_liquid_glass_material_style",
                 "phone_liquid_glass_collapse_enabled",
                 "phone_liquid_glass_tablet_collapse_enabled",
                 "phone_liquid_glass_collapse_rebound_percent",
@@ -177,7 +179,6 @@ class TabletLiquidGlassStructuralRegressionTest {
             ),
             glassKeys,
         )
-        // Schema 18 is the compatibility baseline; later settings may advance it without changing glass keys.
-        assertTrue(ModuleConstants.CONFIG_SCHEMA_VERSION >= 18)
+        assertTrue(ModuleConstants.CONFIG_SCHEMA_VERSION >= 22)
     }
 }

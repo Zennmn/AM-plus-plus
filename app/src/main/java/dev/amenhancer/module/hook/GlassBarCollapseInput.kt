@@ -10,6 +10,8 @@ internal class GlassBarCollapseInput(
     flingPxPerSecond: Float,
     thresholdPx: Float,
     private val isAnimating: () -> Boolean,
+    private val canHint: () -> Boolean,
+    private val onHint: (Float) -> Unit,
     private val onIntent: (Boolean) -> Unit,
 ) {
     private class PageGesture(
@@ -56,22 +58,32 @@ internal class GlassBarCollapseInput(
             return
         }
         val current = gesture?.takeIf { it.downTime == event.downTime && it.touching } ?: return
+        val target = current.boundaryTarget
+        if (!target.isShown || !target.isAttachedToWindow) {
+            reset()
+            return
+        }
         val decision = when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> touch.move(event.rawX, event.rawY, event.eventTime)
             MotionEvent.ACTION_UP -> touch.up(event.rawX, event.rawY, event.eventTime)
             else -> null
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) current.touching = false
-        if (decision == null) return
-        val direction = if (decision) 1 else -1
-        if (!current.boundaryTarget.isShown || host.canScrollVertically(current.boundaryTarget, direction) != true) {
+        if (decision == null) {
+            val hint = if (current.touching) touch.hintProgress else 0f
+            onHint(if (hint > 0f && canHint() && host.canScrollVertically(target, 1) == true) hint else 0f)
+            return
+        }
+        onHint(0f)
+        val intent = withinScrollBoundary(decision) { host.canScrollVertically(target, it) }
+        if (intent == null) {
             current.direction = null
             current.offset = null
             scroll.reset()
             return
         }
-        current.direction = decision
-        onIntent(decision)
+        current.direction = intent
+        onIntent(intent)
     }
 
     fun onScroll(active: Boolean) {
@@ -80,7 +92,13 @@ internal class GlassBarCollapseInput(
             return
         }
         val current = gesture ?: return
-        val target = current.nativeTarget?.takeIf { it.isShown && it.isAttachedToWindow } ?: return
+        if (!current.boundaryTarget.isShown || !current.boundaryTarget.isAttachedToWindow) {
+            reset()
+            return
+        }
+        if (current.touching && touch.hintProgress > 0f && canHint() &&
+            host.canScrollVertically(current.boundaryTarget, 1) != true) onHint(0f)
+        val target = current.nativeTarget ?: return
         val offset = host.verticalScrollOffset(target) ?: return
         val previous = current.offset ?: offset
         current.offset = offset
@@ -99,11 +117,17 @@ internal class GlassBarCollapseInput(
         gesture = null
         touch.reset()
         scroll.reset()
+        onHint(0f)
     }
 
     fun clear() {
         reset()
         nativeTargets = emptyList()
         composeTargets = emptyList()
+    }
+
+    companion object {
+        fun withinScrollBoundary(intent: Boolean, canScroll: (Int) -> Boolean?): Boolean? =
+            intent.takeIf { canScroll(if (it) 1 else -1) == true }
     }
 }

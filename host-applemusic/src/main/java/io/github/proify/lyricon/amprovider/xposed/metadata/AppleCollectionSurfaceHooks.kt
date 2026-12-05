@@ -6,6 +6,7 @@
 
 package io.github.proify.lyricon.amprovider.xposed
 
+import android.text.TextUtils
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -15,11 +16,11 @@ import io.github.proify.lyricon.amprovider.xposed.internal.ThreadLocalStack
 import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 import java.lang.ref.WeakReference
 import java.lang.reflect.Executable
+import java.lang.reflect.Field
 import java.util.Collections
 import java.util.LinkedHashMap
 import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
 
 internal interface AppleCollectionSurfaceHost {
     fun mediaApiEntityAttributes(entity: Any): Any?
@@ -96,9 +97,11 @@ internal class AppleCollectionSurfaceHooks(
             WeakHashMap<Any, CollectionPageBoundResolutionState>()
         )
     private val playlistRowRootMediaIds = WeakIdentityMap<View, String>()
+    private val playlistRowTextViews = WeakIdentityMap<View, List<WeakReference<TextView>>>()
+    private val playlistRegisteredAttributes = WeakIdentityMap<Any, WeakReference<Any>>()
     private val playlistRowRefs =
         Collections.synchronizedMap(
-            object : LinkedHashMap<String, ConcurrentLinkedQueue<InAppPlaylistRowRef>>(
+            object : LinkedHashMap<String, WeakIdentityMap<View, InAppPlaylistRowRef>>(
                 MAX_PLAYLIST_ROW_MEDIA_IDS,
                 0.75f,
                 true,
@@ -106,7 +109,7 @@ internal class AppleCollectionSurfaceHooks(
                 override fun removeEldestEntry(
                     eldest: MutableMap.MutableEntry<
                         String,
-                        ConcurrentLinkedQueue<InAppPlaylistRowRef>,
+                        WeakIdentityMap<View, InAppPlaylistRowRef>,
                         >?,
                 ): Boolean = size > MAX_PLAYLIST_ROW_MEDIA_IDS
             }
@@ -119,10 +122,14 @@ internal class AppleCollectionSurfaceHooks(
     private val pageControllerClasses = ConcurrentHashMap.newKeySet<Class<*>>()
     private val pageLifecycleHookedMethods = ConcurrentHashMap.newKeySet<Executable>()
 
-    @Volatile
-    private var playlistExplicitTitleFormatterClass: Class<*>? = null
-    @Volatile
-    private var playlistExplicitTitleFormatterMethod: String? = null
+    private val playlistExplicitTitleFormatter by lazy {
+        runtime.hookResolver.resolveClasses(AppleMusicHookPoint.APPLE_TEXT_STYLE_UTILS)
+            .firstOrNull()?.let { resolved ->
+                resolved.clazz to resolved.target.runtimeMemberName(
+                    AppleMusicRuntimeMember.APPLE_TEXT_STYLE_EXPLICIT_TITLE_METHOD
+                )
+            }
+    }
 
     private fun dispatchSurfaceWork(
         kind: AppleMetadataRefreshKind,
@@ -271,12 +278,8 @@ internal class AppleCollectionSurfaceHooks(
     ): Int {
         val refs = playlistRowRefs[mediaId] ?: return 0
         var completeTargets = 0
-        refs.forEach { ref ->
-            val root = ref.root.get()
-            if (root == null || playlistRowRootMediaIds[root] != mediaId) {
-                refs.remove(ref)
-                return@forEach
-            }
+        refs.keys().forEach { root ->
+            val ref = refs[root] ?: return@forEach
             if (applyAliasToPlaylistRow(mediaId, ref, alias)) completeTargets += 1
         }
         return completeTargets
@@ -428,7 +431,7 @@ internal class AppleCollectionSurfaceHooks(
                 before = { chain ->
                     val controller = chain.thisObject ?: return@installHook
                     val entity = chain.args.getOrNull(1) ?: return@installHook
-                    val mediaIds = registerSongEntities(controller, listOf(entity))
+                    val mediaIds = registerSongEntities(controller, listOf(entity), playlist = true)
                     schedulePageMetadataResolution(
                         controller = controller,
                         mediaIds = mediaIds,
@@ -472,6 +475,13 @@ internal class AppleCollectionSurfaceHooks(
             val modelHolderMethod = resolvedBind.target.runtimeMemberName(
                 AppleMusicRuntimeMember.EPOXY_FINAL_HOLDER_MODEL_HOLDER_METHOD
             )
+            val titleFieldName = playlistRowTarget.runtimeMemberNameOrNull(
+                AppleMusicRuntimeMember.COLLECTION_PLAYLIST_TITLE_FIELD
+            )
+            val subtitleFieldName = playlistRowTarget.runtimeMemberNameOrNull(
+                AppleMusicRuntimeMember.COLLECTION_PLAYLIST_SUBTITLE_FIELD
+            )
+            val rowFields = ConcurrentHashMap<Class<*>, Triple<Field?, Field?, Field?>>()
             runtime.hookRegistrar.installHook(bindMethod, after = { chain, _ ->
                 val model = chain.args.firstOrNull() ?: return@installHook
                 val position = chain.args.getOrNull(3) as? Int
@@ -497,25 +507,36 @@ internal class AppleCollectionSurfaceHooks(
                     }
 
                     albumRowClass.isInstance(model) || playlistRowClass.isInstance(model) -> {
-                        val entity = collectionPageRowEntity(model, mediaEntityClass)
-                            ?: return@installHook
-                        val mediaId = librarySurfaceHooks.entityMediaId(entity)
-                            ?: host.mediaApiEntityCatalogId(entity)
-                            ?: return@installHook
                         val playlist = playlistRowClass.isInstance(model)
-                        host.registerLibraryEntity(
-                            mediaId = mediaId,
-                            entity = entity,
-                            kind = InAppLibraryEntityKind.SONG,
-                        )
+                        val (entityField, titleField, subtitleField) = rowFields.computeIfAbsent(model.javaClass) { type ->
+                            val fields = collectionPageModelFields(type).toList()
+                            Triple(
+                                fields.firstOrNull { mediaEntityClass.isAssignableFrom(it.type) }?.apply { isAccessible = true },
+                                if (playlist) fields.firstOrNull { it.name == titleFieldName }?.apply { isAccessible = true } else null,
+                                if (playlist) fields.firstOrNull { it.name == subtitleFieldName }?.apply { isAccessible = true } else null,
+                            )
+                        }
+                        val root = if (playlist) dataBindingHooks.itemViewFromHolder(chain.thisObject) else null
+                        val entity = runCatching { entityField?.get(model) }.getOrNull()
+                        val knownId = entity?.let(librarySurfaceHooks::entityMediaId)
+                        val attributes = if (playlist && entity != null) host.mediaApiEntityAttributes(entity) else null
+                        val mediaId = knownId ?: entity?.let { host.mediaApiEntityCatalogId(it, attributes) }
+                        if (entity == null || mediaId == null) {
+                            root?.let(::clearPlaylistRowBinding)
+                            return@installHook
+                        }
+                        if (attributes == null || knownId != mediaId || playlistRegisteredAttributes[entity]?.get() !== attributes) {
+                            registerCollectionSong(mediaId, entity, attributes)
+                        }
                         dataBindingHooks.recordCurrentRecyclerMediaId(mediaId)
-                        if (playlist) {
+                        if (root != null) {
                             registerPlaylistRowBinding(
+                                root = root,
                                 mediaId = mediaId,
                                 entity = entity,
-                                model = model,
-                                finalHolder = chain.thisObject,
-                                playlistRowTarget = playlistRowTarget,
+                                attributes = attributes,
+                                modelTitle = reflectiveStringField(model, titleField),
+                                modelSubtitle = reflectiveStringField(model, subtitleField),
                                 mediaEntityTarget = mediaEntityTarget,
                             )
                         }
@@ -602,20 +623,23 @@ internal class AppleCollectionSurfaceHooks(
     private fun registerSongEntities(
         controller: Any,
         entities: Collection<Any?>,
+        playlist: Boolean = false,
     ): Set<String> = buildSet {
         entities.forEach { entity ->
             entity ?: return@forEach
             val mediaId = librarySurfaceHooks.entityMediaId(entity)
                 ?: host.mediaApiEntityCatalogId(entity)
                 ?: return@forEach
-            host.registerLibraryEntity(
-                mediaId = mediaId,
-                entity = entity,
-                kind = InAppLibraryEntityKind.SONG,
-            )
+            val attributes = if (playlist) host.mediaApiEntityAttributes(entity) else null
+            registerCollectionSong(mediaId, entity, attributes)
             librarySurfaceHooks.registerController(mediaId, controller)
             add(mediaId)
         }
+    }
+
+    private fun registerCollectionSong(mediaId: String, entity: Any, playlistAttributes: Any?) {
+        host.registerLibraryEntity(mediaId, entity, InAppLibraryEntityKind.SONG, knownAttributes = playlistAttributes)
+        if (playlistAttributes != null) playlistRegisteredAttributes[entity] = WeakReference(playlistAttributes)
     }
 
     private fun bindingFromFinalHolder(holder: Any?, modelHolderMethod: String): Any? {
@@ -626,60 +650,55 @@ internal class AppleCollectionSurfaceHooks(
             ?: dataBindingHooks.bindingFromHolder(holder)
     }
 
+    private fun clearPlaylistRowBinding(root: View) {
+        playlistRowRootMediaIds[root]?.let { playlistRowRefs[it]?.remove(root) }
+        playlistRowRootMediaIds.remove(root)
+    }
+
     private fun registerPlaylistRowBinding(
+        root: View,
         mediaId: String,
         entity: Any,
-        model: Any,
-        finalHolder: Any?,
-        playlistRowTarget: AppleMusicHookTarget,
+        attributes: Any?,
+        modelTitle: String?,
+        modelSubtitle: String?,
         mediaEntityTarget: AppleMusicHookTarget,
     ) {
-        val root = dataBindingHooks.itemViewFromHolder(finalHolder) ?: return
-        val attributes = host.mediaApiEntityAttributes(entity)
-        val modelTitle = reflectiveStringField(
-            model,
-            playlistRowTarget.runtimeMemberName(
-                AppleMusicRuntimeMember.COLLECTION_PLAYLIST_TITLE_FIELD
-            ),
-        ) ?: attributes?.let {
+        val title = modelTitle ?: attributes?.let {
             host.mediaApiAttribute(it, AppleMediaApiTextAttribute.NAME)
         }
-        val modelSubtitle = reflectiveStringField(
-            model,
-            playlistRowTarget.runtimeMemberName(
-                AppleMusicRuntimeMember.COLLECTION_PLAYLIST_SUBTITLE_FIELD
-            ),
-        )
         val accountArtist = metadataStore.accountMetadata(mediaId)?.artist
             ?: attributes?.let {
                 host.mediaApiAttribute(it, AppleMediaApiTextAttribute.ARTIST_NAME)
             }
         val textViews = descendantTextViews(root)
-        val titleView = findRenderedTextView(textViews, modelTitle)
+        val titleView = findRenderedTextView(textViews, title)
         val subtitleView = findRenderedTextView(textViews, modelSubtitle, titleView)
             ?: findContainingTextView(textViews, accountArtist, titleView)
 
-        playlistRowRootMediaIds[root] = mediaId
-        val refs = playlistRowRefs.getOrPut(mediaId) { ConcurrentLinkedQueue() }
-        refs.forEach { ref ->
-            val targetRoot = ref.root.get()
-            if (targetRoot == null || targetRoot === root) refs.remove(ref)
+        val previousId = playlistRowRootMediaIds[root]
+        if (previousId != mediaId) {
+            previousId?.let { playlistRowRefs[it]?.remove(root) }
+            playlistRowRootMediaIds[root] = mediaId
         }
-        val rowRef = InAppPlaylistRowRef(
+        val refs = playlistRowRefs.getOrPut(mediaId) { WeakIdentityMap() }
+        val rowRef = refs[root]?.takeIf { ref ->
+            ref.entity.get() === entity && ref.title?.get() === titleView && ref.subtitle?.get() === subtitleView &&
+                ref.originalSubtitle == modelSubtitle && ref.originalArtist == accountArtist
+        } ?: InAppPlaylistRowRef(
             root = WeakReference(root),
             title = titleView?.let(::WeakReference),
             subtitle = subtitleView?.let(::WeakReference),
             entity = WeakReference(entity),
             originalSubtitle = modelSubtitle,
             originalArtist = accountArtist,
-        )
-        refs.add(rowRef)
+        ).also { refs[root] = it }
         host.effectiveAlias(mediaId)?.let { applyAliasToPlaylistRow(mediaId, rowRef, it) }
         if (BuildConfig.DEBUG) {
             host.logMetadataIdentity(
                 event = "playlist_row_direct_bound",
                 details = "contentId=$mediaId, titleView=${titleView != null}, " +
-                    "subtitleView=${subtitleView != null}, model=$modelTitle/$modelSubtitle, " +
+                    "subtitleView=${subtitleView != null}, model=$title/$modelSubtitle, " +
                     "accountArtist=$accountArtist, explicitMethod=" +
                     mediaEntityTarget.runtimeMemberName(
                         AppleMusicRuntimeMember.COLLECTION_ENTITY_EXPLICIT_METHOD
@@ -707,11 +726,12 @@ internal class AppleCollectionSurfaceHooks(
             true
         } else {
             ref.subtitle?.get()?.let { subtitleView ->
-                subtitleView.text = artistProfileSubtitleWithArtist(
+                val subtitle = artistProfileSubtitleWithArtist(
                     originalSubtitle = ref.originalSubtitle,
                     originalArtist = ref.originalArtist,
                     replacementArtist = alias.artist,
                 )
+                if (!TextUtils.equals(subtitleView.text, subtitle.orEmpty())) subtitleView.text = subtitle
                 true
             } ?: false
         }
@@ -726,28 +746,17 @@ internal class AppleCollectionSurfaceHooks(
     }
 
     private fun applyPlaylistRowTitle(titleView: TextView, title: String, entity: Any?) {
-        val mediaEntityTarget = collectionTarget("media_entity")
-        val explicitMethod = mediaEntityTarget?.runtimeMemberName(
-            AppleMusicRuntimeMember.COLLECTION_ENTITY_EXPLICIT_METHOD
-        )
-        val explicit = entity != null && explicitMethod != null &&
-            runCatching { AppleReflection.call(entity, explicitMethod) as? Boolean }
-                .getOrNull() == true
-        val formatter = playlistExplicitTitleFormatterClass ?: runtime.hookResolver
-            .resolveClasses(AppleMusicHookPoint.APPLE_TEXT_STYLE_UTILS)
-            .firstOrNull()
-            ?.also { resolved ->
-                playlistExplicitTitleFormatterMethod = resolved.target.runtimeMemberName(
-                    AppleMusicRuntimeMember.APPLE_TEXT_STYLE_EXPLICIT_TITLE_METHOD
-                )
-            }
-            ?.clazz
-            ?.also { playlistExplicitTitleFormatterClass = it }
-        val formatterMethod = playlistExplicitTitleFormatterMethod
-        val formatted = formatter != null && formatterMethod != null && runCatching {
-            AppleReflection.callStatic(formatter, formatterMethod, titleView, title, explicit)
-        }.isSuccess
-        if (!formatted) titleView.text = title
+        playlistExplicitTitleFormatter?.let { (formatter, formatterMethod) ->
+            val explicitMethod = collectionTarget("media_entity")?.runtimeMemberName(
+                AppleMusicRuntimeMember.COLLECTION_ENTITY_EXPLICIT_METHOD
+            )
+            val explicit = entity != null && explicitMethod != null &&
+                runCatching { AppleReflection.call(entity, explicitMethod) as? Boolean }.getOrNull() == true
+            if (runCatching {
+                AppleReflection.callStatic(formatter, formatterMethod, titleView, title, explicit)
+            }.isSuccess) return
+        }
+        if (!TextUtils.equals(titleView.text, title)) titleView.text = title
     }
 
     /**
@@ -926,59 +935,71 @@ internal class AppleCollectionSurfaceHooks(
             }
             ?.target
 
-    private fun reflectiveStringField(instance: Any, name: String): String? =
-        runCatching { AppleReflection.field(instance, name)?.toString() }
+    private fun reflectiveStringField(instance: Any, field: Field?): String? =
+        runCatching { field?.get(instance)?.toString() }
             .getOrNull()
             ?.trim()
             ?.takeIf(String::isNotEmpty)
 
-    private fun descendantTextViews(root: View): List<TextView> {
-        val textViews = mutableListOf<TextView>()
+    private fun descendantTextViews(root: View): List<WeakReference<TextView>> {
+        // The holder owns these views. Remember its structure and match the current bind's text.
+        playlistRowTextViews[root]?.takeIf { cached ->
+            cached.isNotEmpty() && cached.all { ref ->
+                var view: View? = ref.get()
+                while (view != null && view !== root) view = view.parent as? View
+                view === root
+            }
+        }?.let { return it }
+        val textViews = mutableListOf<WeakReference<TextView>>()
         val pending = ArrayDeque<View>()
         pending.add(root)
         var visited = 0
         while (pending.isNotEmpty() && visited < 64) {
             val view = pending.removeFirst()
             visited += 1
-            if (view is TextView) textViews += view
+            if (view is TextView) textViews += WeakReference(view)
             if (view is ViewGroup) {
                 for (index in 0 until view.childCount) {
                     view.getChildAt(index)?.let(pending::addLast)
                 }
             }
         }
+        playlistRowTextViews[root] = textViews
         return textViews
     }
 
     private fun findRenderedTextView(
-        textViews: Collection<TextView>,
+        textViews: Collection<WeakReference<TextView>>,
         expected: String?,
         excluded: TextView? = null,
     ): TextView? {
         val normalized = expected?.trim().orEmpty()
         if (normalized.isEmpty()) return null
-        return textViews.firstOrNull { view ->
-            view !== excluded && view.text?.toString()?.trim() == normalized
+        return textViews.firstNotNullOfOrNull { ref ->
+            ref.get()?.takeIf { view ->
+                view !== excluded && (TextUtils.equals(view.text, normalized) || view.text?.toString()?.trim() == normalized)
+            }
         }
     }
 
     private fun findContainingTextView(
-        textViews: Collection<TextView>,
+        textViews: Collection<WeakReference<TextView>>,
         expectedPart: String?,
         excluded: TextView? = null,
     ): TextView? {
         val normalized = expectedPart?.trim().orEmpty()
         if (normalized.isEmpty()) return null
-        return textViews.firstOrNull { view ->
-            view !== excluded &&
-                view.text?.toString()?.contains(normalized, ignoreCase = true) == true
+        return textViews.firstNotNullOfOrNull { ref ->
+            ref.get()?.takeIf { view -> view !== excluded && view.text?.contains(normalized, ignoreCase = true) == true }
         }
     }
 }
 
+private fun collectionPageModelFields(type: Class<*>): Sequence<Field> =
+    generateSequence(type) { it.superclass }.flatMap { it.declaredFields.asSequence() }
+
 internal fun collectionPageRowEntity(model: Any, mediaEntityClass: Class<*>): Any? =
-    generateSequence(model.javaClass) { it.superclass }
-        .flatMap { it.declaredFields.asSequence() }
+    collectionPageModelFields(model.javaClass)
         .firstOrNull { field -> mediaEntityClass.isAssignableFrom(field.type) }
         ?.let { field ->
             runCatching {

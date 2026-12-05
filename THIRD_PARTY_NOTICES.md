@@ -144,6 +144,25 @@ Source provenance and AM++ changes: `backdrop/UPSTREAM.md`.
 
 Compose Multiplatform 1.12.0 and io.github.kyant0:shapes:1.2.1 are Apache-2.0 dependencies.
 
+## Glasmio glass rendering and motion
+
+SDR Regular and TabBarIndicator rendering in `backdrop/src/androidMain/kotlin/com/kyant/backdrop/regular/`
+is adapted from [Glasmio](https://github.com/NEORUAA/Glasmio), commit
+`611819ef9d62a65ebe7cff01275d234a450bf958`. Copyright 2026 NEORUAA and
+Glasmio contributors. Glasmio was extracted from MeiloX and is licensed under
+Apache-2.0. The license text is in [backdrop/LICENSE](backdrop/LICENSE).
+Existing Backdrop and Shapes attributions apply to their respective code.
+
+AM++ integrates the Regular geometry, hardware-linear mip atlas, optical filter,
+SDR material completion, highlights and analytic exterior shadow into the
+existing Backdrop node. The TabBarIndicator slice uses the native control lens
+optics and plane packing with hardware-linear sampling. The Regular completion
+includes the press glow transfer from PressHighlightRenderer. The catalog
+motion adapts GlassBottomBar, NavigationTabMotion, IosLoupeMotion, GlassSurface
+and InteractiveHighlight to AM++ gesture ownership and foreground transforms.
+AM++ specializes these paths to SDR and binds GPU layer ownership to the node
+lifecycle.
+
 ## Miuix and AndroidX Activity
 
 The embedded settings UI uses `top.yukonga.miuix.kmp:miuix-preference:0.9.4`,

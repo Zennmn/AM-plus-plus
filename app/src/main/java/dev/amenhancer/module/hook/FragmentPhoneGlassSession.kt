@@ -89,7 +89,7 @@ internal class FragmentPhoneGlassSession(
      */
     override fun driveNavFrameExit(progress: Float) {
         val extent = GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry,
-            collapse = collapseProgress())
+            collapse = collapseVerticalProgress)
         navFrame?.translationY = FragmentPhoneGlassPolicy.navigationExit(progress, extent)
     }
     override fun onSlide(progress: Float) {
@@ -134,7 +134,6 @@ internal class FragmentPhoneGlassSession(
         super.foreground(active)
         if (closed || !active) return
         try {
-            native.invalidateViews()
             attachAvailableViews()
             reconcileNativeMaterials()
             root.invalidate()

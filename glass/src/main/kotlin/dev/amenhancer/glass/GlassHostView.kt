@@ -30,7 +30,7 @@ import kotlinx.coroutines.launch
 import dev.amenhancer.backdrop.traceBackdrop
 
 /** Owns only module AndroidX objects. Never reads the host application's AndroidX owners. */
-class GlassHostView(context: Context, bleedDp: Int = 32, traceName: String? = null) : FrameLayout(context) {
+class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_BLEED_DP, traceName: String? = null) : FrameLayout(context) {
     private val measureTrace = traceName?.let { "$it/measure" }
     private val layoutTrace = traceName?.let { "$it/layout" }
     private val drawTrace = traceName?.let { "$it/recordView" }

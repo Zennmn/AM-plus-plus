@@ -20,25 +20,32 @@ import com.kyant.shapes.Capsule
 internal val LocalLiquidBottomTabScale =
     staticCompositionLocalOf { { 1f } }
 
+internal val LocalLiquidBottomTabContentLayouts =
+    staticCompositionLocalOf<List<Modifier>> { emptyList() }
+
 @Composable
 fun RowScope.LiquidBottomTab(
-    onClick: () -> Unit,
+    onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
     shape: Shape = Capsule(),
+    cellIndex: Int? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val scale = LocalLiquidBottomTabScale.current
+    val contentLayouts = LocalLiquidBottomTabContentLayouts.current
+    val contentLayout = cellIndex?.let(contentLayouts::getOrNull) ?: Modifier
     Column(
         modifier
             .clip(shape)
-            .clickable(
+            .then(if (onClick == null) Modifier else Modifier.clickable(
                 interactionSource = null,
                 indication = null,
                 role = Role.Tab,
                 onClick = onClick
-            )
+            ))
             .fillMaxHeight()
             .weight(1f)
+            .then(contentLayout)
             .graphicsLayer {
                 val scale = scale()
                 scaleX = scale

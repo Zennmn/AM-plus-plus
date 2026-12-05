@@ -14,6 +14,7 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
+import dev.amenhancer.module.model.ModuleSettings
 import java.util.IdentityHashMap
 
 /** Registry keys are Fragment view identities; two recreated roots can never share a glass session. */
@@ -24,6 +25,10 @@ internal object FragmentGlassRuntime {
     private var installation: HostSubscription? = null
     private var registered = false
     private var failedInstall = false
+
+    fun updateGlassMaterial(settings: ModuleSettings) {
+        sessions.values.forEach { it.updateGlassMaterial(settings) }
+    }
 
     fun discover(view: View, config: TargetConfigClient) {
         if (Build.VERSION.SDK_INT < 33 || !config.settings().phoneLiquidGlassEnabled) return

@@ -1,5 +1,9 @@
 package dev.amenhancer.module.hook
 
+import android.graphics.RenderNode
+import android.os.Build
+import android.view.View
+import android.view.ViewGroup
 import org.json.JSONObject
 
 /** The complete native chrome inventory is resolved before any callback is registered. */
@@ -51,6 +55,17 @@ internal class FragmentChromeContract(loader: ClassLoader, val names: JSONObject
     val autoPeek = members.field("autoPeek")
     val contentBackdropNode = if (names.getJSONObject("members").getJSONObject("fields").has("contentBackdropNode"))
         members.field("contentBackdropNode") else null
+
+    fun liveContentBackdropNode(source: View): Any? {
+        if (Build.VERSION.SDK_INT < 29) return null
+        val field = contentBackdropNode ?: return null
+        val target = source.parent as? ViewGroup ?: return null
+        if (target.javaClass != field.declaringClass || !target.hasEquivalentBackdropContent(source)) return null
+        // The host refreshes this display list during its normal draw. It retains ownership.
+        val node = field.get(target) as? RenderNode ?: return null
+        return node.takeIf { it.hasDisplayList() && it.width == source.width && it.height == source.height }
+    }
+
     val expandedSheetTop = members.method("expandedSheetTop")
     val writePeek = members.method("writePeek")
     val settleSheet = members.method("settleSheet")
