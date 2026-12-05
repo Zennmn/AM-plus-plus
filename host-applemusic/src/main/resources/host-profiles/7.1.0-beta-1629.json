@@ -534,7 +534,7 @@
       },
       "tablet-playback-backend-connected": {
         "owner": "b0d$b",
-        "name": "V",
+        "name": "isConnected",
         "parameters": [],
         "returns": "boolean",
         "static": false,
@@ -2649,7 +2649,7 @@
     }
   },
   "knownDegradations": [],
-  "profileRevision": 3,
+  "profileRevision": 4,
   "chrome": {
     "resources": {
       "NAVIGATION_HOST_GROUP": {

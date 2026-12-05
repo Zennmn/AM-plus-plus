@@ -798,7 +798,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 输出复用 IosOutputDrawable 与参考AirPlay可见边界，图标边长取modeIconSize的68%、alpha .45，居中等比且命中框容纳原工具框。点击只调用 PlatformAudioOutputSwitcher 的公开面板与既有ROM回退，不猜私有SystemUI/宿主入口；过渡/隐藏停交互，销毁移除。
 
-原生 transport/SeekBar 不引入触摸代理，不改动作绑定。Fragment 的补充随机/循环按钮沿 native vector 独立 mutate，用 bounds/padding 设目标像素，不转Bitmap或整体放大View；模式状态/操作只走当前 `tablet-playback-*` 契约，缺失降级。图标点击反馈700ms按0/20/50/100%的1→.85→1.1→1，按住停止；按住/悬停圆底300ms过渡至白色0x22。命中/布局/背景不随图标缩放，隐藏/禁用/分离停止，系统关动画取静态。
+原生 transport/SeekBar 不引入触摸代理，不改动作绑定。Fragment 的补充随机/循环按钮沿 native vector 独立 mutate，用 bounds/padding 设目标像素，不转Bitmap或整体放大View；模式状态/操作只走当前 `tablet-playback-*` 契约，缺失降级。适配时从宿主的随机与循环 setter 反查后端连接判断和命令编号，再核对原生控件使用的模式禁用状态。图标点击反馈700ms按0/20/50/100%的1→.85→1.1→1，按住停止；按住/悬停圆底300ms过渡至白色0x22。命中/布局/背景不随图标缩放，隐藏/禁用/分离停止，系统关动画取静态。
 
 收起横条为独立小范围目标，经 framework ACTION_COLLAPSE/Activity 返回链执行。横条绘制尺寸为50×8 CSS px，先按统一参考倍率换算为物理像素；命中宽取横条实际宽与44dp的较大值，目标高取横条实际高与44dp的较大值，再按封面上方及播放器可用空间裁限，至少容纳横条自身，不扩整屏。Fragment 的右下歌词/队列代理保留44dp点击区、8dp间距与底部12dp；原生动作保留约束但撤销其被替代视觉/点击，代理保留selector/tint/状态与原生动作归属。
 
