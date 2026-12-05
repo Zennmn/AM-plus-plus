@@ -143,6 +143,8 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 以安装计划、工厂及[功能域索引](#feature-index)为入口，逐能力展开直接 Hook、附属 getter/model/binding/listener、资源与清理路径。设置、资源回调、服务、DPI 和插件兼容同样纳入；未变化的契约也需要当前安装包依据。
 
+新构建默认沿用 AM++ [独立歌词组件](#lyrics-component)替换宿主歌词列表，正式版与 Beta 使用同一套适配流程。选择已有组件接入的档案作基线，复核当前构建的挂载、播放时钟、注解菜单和歌词直供。组件接缝尚未闭合时记录具体缺口，按对应能力的降级规则处理。
+
 建立精确 JSON 时保持开发期 `productionEnabled=false`，按实际页面族补齐角色和资源。只改名字时复用现有策略；语义变化按[改动分流](#architecture)处理。对应能力在安装或视图绑定时解析缓存，失败有明确状态并保留原生行为。
 
 ### 4.3 按实际页面族复核
@@ -403,7 +405,7 @@ AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点�
 
 ### 5.4 宿主原生歌词
 
-`legacy-activity` 和未声明 `lyricsComponent` 的 Fragment 档案使用宿主原生歌词视图。用已有原生歌词档案追踪解析、原生结果提交、行词绑定与效果契约，并按当前构建逐项确认设置、语言和能力资格。
+已登记的 `legacy-activity` 和未声明 `lyricsComponent` 的旧 Fragment 档案继续使用宿主原生歌词视图。以下维护规则用于这些档案的原生解析、结果提交、行词绑定与效果契约。新构建按[默认适配流程](#adaptation-workflow)接入独立歌词组件。
 
 <a id="lyric-repairs"></a>
 
