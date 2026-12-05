@@ -6,7 +6,7 @@ import json
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / 'host-applemusic/src/main/resources/host-profiles'
 
-RETIRED_STABLE_INDEXED_ROLES = {
+RETIRED_NATIVE_LYRIC_INDEXED_ROLES = {
     'classes': {'CJK_KARAOKE_ANIMATION_OWNER', 'CJK_UNICODE_BLOCK_HELPER_OWNER'},
     'methods': {'CJK_KARAOKE_ANIMATION_METHOD', 'CJK_UNICODE_BLOCK_HELPER_METHOD'},
     'methodContracts': {'cjk-karaoke-animation-method', 'cjk-unicode-block-predicate-method'},
@@ -28,19 +28,18 @@ def main():
         assert profile['schemaVersion'] == 1
         assert profile['family'] in ('legacy-activity', 'fragment-content')
         assert profile['verification']['version_code'] == str(key[2])
-        legacy_lyrics = profile['family'] == 'legacy-activity' or 'beta' in profile['versionName'].lower()
+        legacy_lyrics = profile['family'] == 'legacy-activity' or 'lyricsComponent' not in profile
         component_sections = {'lyricsComponent', 'lyricsComponentLocalClock',
                               'lyricsDirectEntry', 'lyricsComponentPresentation'}
         if legacy_lyrics:
             assert component_sections.isdisjoint(profile), f'legacy lyrics cannot enable the component: {filename}'
         elif profile['productionEnabled']:
             assert {'lyricBlur', 'lyricWrapSweep', 'lyricBackgroundHighlight',
-                    'cjk'}.isdisjoint(profile), f'old lyric effects in a stable profile: {filename}'
-            if 'lyricsComponent' in profile or 'lyricPronunciation' in profile:
-                pronunciation = profile.get('lyricPronunciation', {})
-                assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
-                    f'stable pronunciation profile must declare only the official request: {filename}'
-                )
+                    'cjk'}.isdisjoint(profile), f'native lyric effects in a component profile: {filename}'
+            pronunciation = profile.get('lyricPronunciation', {})
+            assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
+                f'component profile must declare only the official pronunciation request: {filename}'
+            )
         if 'lyricWrapSweep' in profile:
             wrap = profile['lyricWrapSweep']
             assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'
@@ -113,7 +112,7 @@ def main():
             baseline = json.loads(baseline_path.read_text(encoding='utf-8'))
             indexed = baseline['indexed']
             if not legacy_lyrics:
-                for group, roles in RETIRED_STABLE_INDEXED_ROLES.items():
+                for group, roles in RETIRED_NATIVE_LYRIC_INDEXED_ROLES.items():
                     for role in roles:
                         indexed.get(group, {}).pop(role, None)
             assert profile['indexed'] == indexed, f'indexed baseline drift: {filename}'

@@ -146,7 +146,7 @@ LLM 仅增强来源选择最终采用的 AM 原生歌词，结果仍经[共用�
 
 ## 5. 歌词显示、动画与字体
 
-旧版和 Beta 使用宿主原生歌词视图。以下原生效果表适用于声明对应能力的精确档案。使用独立歌词组件时按组件的场景验收。
+`legacy-activity` 和未声明 `lyricsComponent` 的 Fragment 档案使用宿主原生歌词视图。以下原生效果表适用于声明对应能力的精确档案。
 
 <a id="lyrics-blur"></a>
 
@@ -270,7 +270,7 @@ CJK 资格与平均时长按去除 Unicode 标点 `\p{P}` 的正文判断，显�
 
 <a id="lyrics-typeface"></a>
 
-### 5.4 正式版独立歌词组件
+### 5.4 独立歌词组件
 
 [维护规则](host-adaptation-guide.md#lyrics-component) · [验收清单](host-adaptation-checklist.md#lyrics-component-checks)
 

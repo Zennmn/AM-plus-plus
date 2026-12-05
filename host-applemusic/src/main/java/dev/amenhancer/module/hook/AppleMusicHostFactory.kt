@@ -198,7 +198,7 @@ object AppleMusicHostFactory {
             if (component !is TargetCapabilityInstall.Active) return@lazy component
             customLyrics.installLyricsData()
         }
-        val nativeOnly = TargetCapabilityInstall.Unsupported("Native lyric effects are limited to the legacy and Beta hosts")
+        val nativeOnly = TargetCapabilityInstall.Unsupported("The lyrics component renders its own effects")
         return TargetAdaptation(
             identity = build.displayName,
             build = build,

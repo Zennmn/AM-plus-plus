@@ -220,7 +220,7 @@ def verify_fragment_contracts(document, classes, failures):
         failures.append('lyricPronunciation.methods.requestLyrics: missing official pronunciation request')
     elif pronunciation is not None:
         sections['lyricPronunciation'] = pronunciation
-        required_methods = {'requestLyrics'} if 'beta' not in document['versionName'].lower() else {
+        required_methods = {'requestLyrics'} if not uses_legacy_lyrics(document) else {
             'evaluate', 'match', 'songInfo', 'address', 'songLanguage', 'setTranslation',
             'pronunciationLanguages', 'vectorSize', 'vectorGet',
         }
@@ -499,7 +499,7 @@ def verify_artist_compose_contract(document, classes, failures):
 
 
 def uses_legacy_lyrics(document):
-    return document.get('family') == 'legacy-activity' or 'beta' in document['versionName'].lower()
+    return document.get('family') == 'legacy-activity' or 'lyricsComponent' not in document
 
 
 def verify_lyric_blur_contract(document, classes, failures):

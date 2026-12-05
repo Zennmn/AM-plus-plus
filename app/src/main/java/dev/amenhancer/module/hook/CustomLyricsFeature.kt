@@ -23,7 +23,7 @@ internal class LyricsComponentFeature : FeatureHook {
         context.target.lyricsComponent.install().toFeatureInstallResult()
 }
 
-/** Native parser repairs for the legacy and Beta lyrics paths. */
+/** Parser repairs for profiles that use the native lyrics view. */
 internal class LyricsParserFeature : FeatureHook {
     override val key: String = ModuleConstants.FEATURE_LYRICS_PARSER
 

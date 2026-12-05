@@ -89,8 +89,8 @@ class AppleMusicHostProfile internal constructor(val document: JSONObject) {
     val versionCode: Long = document.getLong("versionCode")
     val productionEnabled: Boolean = document.getBoolean("productionEnabled")
     val family: String = document.getString("family")
-    val usesLegacyLyrics: Boolean get() = family == "legacy-activity" || versionName.contains("beta", ignoreCase = true)
-    val supportsLyricsComponent: Boolean get() = productionEnabled && !usesLegacyLyrics && document.has("lyricsComponent")
+    val usesLegacyLyrics: Boolean get() = family == "legacy-activity" || !document.has("lyricsComponent")
+    val supportsLyricsComponent: Boolean get() = productionEnabled && !usesLegacyLyrics
     fun capability(key: String): Boolean = document.getJSONObject("capabilities").optBoolean(key, false)
 }
 
