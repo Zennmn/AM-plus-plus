@@ -124,6 +124,8 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 声明一致时，仍须比对任务所涉方法体及其原生调用方，区分反汇编注释、版本常量和实际行为变化。发现实现差异时，追踪变更分支是否经过模块依赖的回调、状态或数据，再决定能否沿用映射。原生库发生变化时，分别记录 JNI 接口兼容证据和待人工确认的行为。
 
+遇到大范围重混淆时，跨全部 DEX 比对方法体和引用关系。候选归一化可以忽略寄存器、调试行号和重排的资源编号，确认角色时再以原始调用方、类型关系及对应资源名称复核。若同签名方法仍有多个候选，沿宿主入口和回调的实际分派追到唯一实现。
+
 复用相邻构建 profile 的 `evidence` 时，各独立区域沿用现有字段，逐个按目标实际包更新 `sourceBuild`、`sourceIdentity`、`memberSource`，并重新核对 `layoutReview`；明确区分上游方案来源与当前宿主证据，旧 `runtimeVerified` 不随复制保留。
 
 <a id="adaptation-workflow"></a>
@@ -162,6 +164,8 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 | `settings` | ViewModel、分类/action/artwork/callback 构造与字段、Compose 入口及文件结果归属 |
 
 `FragmentDualPaneInventory` 与 preflight 在 Hook 前解析附属组并验证关系。`layoutReview` 的 artwork、metadata、controls、progress、binding、restoration 六项保留当前构建证据。`1606-column` 是策略标识，实际成员始终来自当前档案，新策略需要相应代码和契约。
+
+原生封面选择器可声明成接收播放器实例的静态方法，或播放器自身的无参实例方法。沿当前页的共享元素映射确认返回的封面，并按档案解析出的调用形态读取。
 
 Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状态保存时延后事务，恢复中的右栏 host 保持可测量。运行时 host ID 和恢复 tag 是持久约定，不能随版本号改名；SONG/QUEUE 使用原生选择，独立歌词放右栏。模块视图挂入允许的普通容器或 sibling，遵守 FragmentContainerView 的子项限制。
 
@@ -399,7 +403,7 @@ AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点�
 
 ### 5.4 旧版和 Beta 原生歌词
 
-`legacy-activity`（6.5.x）以及 7.0.0 Beta 1606、1607、1609、1613 走原生路径。根据每份精确档案安装原有能力，保留原生歌词设置与自定义 TTML 的原生结果提交。原生解析修补继续遵循原有设置、语言和契约门禁。正式版组件、直供及组件专用排版设置在这一路径不可用。
+`legacy-activity` 和已登记的 Beta 构建使用宿主原生歌词视图。适配 `fragment-content` Beta 时，可从相近正式版复用歌词之外的页面族基线，并用已有原生歌词档案追踪解析、原生结果提交、行词绑定与效果契约。按当前构建逐项确认设置、语言和能力资格。Beta 档案省略独立组件、组件时钟、组件注解和歌词直供区域。
 
 <a id="lyric-repairs"></a>
 
@@ -744,6 +748,8 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 不调用切页、不改 primaryNavigationFragment、选中项、上次访问或返回栈。隐藏容器播放上下文观察与资料库工具栏重置按精确调用范围保护；普通访问和真实显示继续原生。资料库保护只适用于主线程 view 生命周期内同步派发的事件，新构建若变异步/跨线程须重定归属，不能沿旧窗口。
 
+若宿主把观察入口内联到生命周期，沿创建视图和首次显示两条路径追踪具体协程。档案声明协程接缝时，核对捕获的容器、首次执行标记、显示后的一次性标记、宿主的 Unit 实例，以及协程在主线程的启动方式。只在隐藏预热容器启动首次持续观察时提前完成；已经开始的续体和原生首次显示回调继续执行。
+
 **变更与降级。** 原生参数、保留机制、共享副作用或事务协议变化先停能力再适配；描述符匹配不替代语义确认，新协议升级契约/解析器。日志区分内容回调、排队、事务完成、完成数量与具体停止/超时门禁，ACTIVE 安装不等于预热完成。启动负载、内存与首次真实显示开销由[人工场景](feature-preservation.md#startup-page-prewarm)分别确认。
 
 <a id="tablet-layout"></a>
@@ -820,6 +826,8 @@ FragmentTabletVideoHandoff在原生尺寸/resize前通过Coordinator准备当前
 **生效与接缝。** HLE 按 `hookTargets`、runtimeMemberNames、catalogQueryRenames 及精确类型接入；旧族兼容顺序与新族严格候选按第3节分别保留。目录接口、请求结构和返回路径、Compose/LiveData类型别名都需实际包证据。
 
 接入至少覆盖播放器、队列、历史、操作表、最近搜索、资料库、专辑、歌单、艺术家、主页与封面连续性。每表面展开Epoxy holder、model/binding、LiveData、辅助getter及封面加载，分别安装/报告。原地区/cn/jp、原名/ISRC/ID证据、目录查询、缓存/离线及显示优先级沿现有业务，一个表面成功不代表整项通过；已知子面降级保存在profile。
+
+资料库 Compose 局部刷新从最近项目 getter 追到消费同一 LiveData 实例的观察方法。LiveData 的混淆类型可由宿主 `MutableLiveData` 的直接父类确认。同页的 StateFlow 观察调用分别追踪，按最近项目的实际参数和稳定快照写入路径登记。
 
 页面歌曲应保留原生实体提供的 genre，并按歌曲 ID 送入同一原名解析器；不能要求播放后才能取得地区证据。空别名、未知地区或请求失败只代表本次没有可用结果，后续可见绑定采用有上限的退避间隔，不在每次重绑时清除退避。新的 lookup ID、关联艺人 ID、genre 或已确认地区语言可重置负状态；合作艺人、候选身份与原名置信度校验继续保留，地区显示名不充当原名证据。
 

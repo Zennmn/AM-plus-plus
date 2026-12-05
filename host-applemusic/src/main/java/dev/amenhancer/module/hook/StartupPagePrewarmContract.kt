@@ -49,6 +49,10 @@ internal class StartupPagePrewarmContract(loader: ClassLoader, val names: JSONOb
     val reordering = members.field("reordering")
     val container = members.constructor("container")
     val transaction = members.constructor("transaction")
+    private val observesPlayContextInCoroutine = names.getJSONObject("members")
+        .getJSONObject("fields").has("playContextOwner")
+    val skippedPlayContextResult = if (observesPlayContextInCoroutine)
+        checkNotNull(members.field("playContextUnit").get(null)) else null
 
     init {
         check(names.getInt("schemaVersion") == 1)
@@ -60,5 +64,24 @@ internal class StartupPagePrewarmContract(loader: ClassLoader, val names: JSONOb
         check(arguments.parameterTypes.contentEquals(arrayOf(Bundle::class.java)))
         check(reordering.type == Boolean::class.javaPrimitiveType)
         check(notifyEvent.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType, Any::class.java)))
+        if (observesPlayContextInCoroutine) {
+            val collector = observePlayContext.declaringClass
+            val owner = members.field("playContextOwner")
+            val started = members.field("playContextStarted")
+            val oneShot = members.field("playContextOneShot")
+            check(owner.declaringClass == collector && owner.type == container.declaringClass)
+            check(started.declaringClass == collector && started.type == Boolean::class.javaPrimitiveType)
+            check(oneShot.declaringClass == collector && oneShot.type == Boolean::class.javaPrimitiveType)
+            check(observePlayContext.returnType.isInstance(skippedPlayContextResult))
+        } else {
+            check(observePlayContext.returnType == Void.TYPE)
+        }
+    }
+
+    fun initialPlayContextOwner(receiver: Any): Any? {
+        if (!observesPlayContextInCoroutine) return receiver
+        if (members.field("playContextStarted").getBoolean(receiver) ||
+            members.field("playContextOneShot").getBoolean(receiver)) return null
+        return members.field("playContextOwner").get(receiver)
     }
 }

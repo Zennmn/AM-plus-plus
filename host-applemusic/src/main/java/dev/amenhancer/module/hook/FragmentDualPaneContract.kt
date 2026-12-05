@@ -43,7 +43,8 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
     val setPane = members.method("setPane")
     val coverFrame = members.method("coverFrame")
     val resetCover = members.method("resetCover")
-    val nativeCover = members.method("nativeCover")
+    private val nativeCover = members.method("nativeCover")
+    private val nativeCoverStatic = Modifier.isStatic(nativeCover.modifiers)
     val expandedSheetTop = members.method("expandedSheetTop")
     val executeBinding = members.method("executeBinding")
     val bindingRoot = members.field("bindingRoot")
@@ -67,10 +68,15 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
         check(transactionConstructor.declaringClass == transaction && transactionConstructor.parameterTypes.contentEquals(arrayOf(manager)))
         check(callback.type == coverFrame.declaringClass && callbackOwner.type == controller)
         check(behavior.type == behaviorState.declaringClass && pane.type == state)
-        check(nativeCover.returnType == View::class.java && Modifier.isStatic(nativeCover.modifiers))
+        check(nativeCover.returnType == View::class.java && nativeCover.declaringClass == controller)
+        check(if (nativeCoverStatic) nativeCover.parameterTypes.contentEquals(arrayOf(controller))
+            else nativeCover.parameterCount == 0)
         check(executeBinding.declaringClass == bindingRoot.declaringClass && bindingRoot.type == View::class.java)
         check(executeBinding.parameterTypes.isEmpty() && executeBinding.returnType == Void.TYPE)
     }
+
+    fun nativeCover(controller: Any): View? = (if (nativeCoverStatic) nativeCover.invoke(null, controller)
+        else nativeCover.invoke(controller)) as? View
 
     fun lyricsAvailability(controller: Any, context: Context, directLyricsReady: (Any) -> Boolean) = FragmentTabletLyricsAvailability(
         { currentItem.get(controller)?.takeIf(offlineLyrics.declaringClass::isInstance) },

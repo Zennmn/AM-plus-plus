@@ -104,7 +104,10 @@ internal class FragmentStartupPagePrewarmTarget(
         // The normal onHiddenChanged(false) path installs its one-shot collector when first shown.
         hook(native.observePlayContext, object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (hiddenWarmPage(param.thisObject)) param.result = null
+                val receiver = param.thisObject ?: return
+                if (hiddenWarmPage(native.initialPlayContextOwner(receiver))) {
+                    param.result = native.skippedPlayContextResult
+                }
             }
         })
         // Library creation emits a shared toolbar reset. Suppress only that synchronous event

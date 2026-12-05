@@ -231,15 +231,17 @@ internal object AppleMusicHookContracts {
         AppleMusicHookPoint.COMPOSE_NEVER_EQUAL_POLICY to RequireStaticSelfTypedSingleton(),
         AppleMusicHookPoint.COMPOSE_OBSERVE_AS_STATE to AllOfContract(
             RequireNonBridgeMethod(),
-            // observeAsState reads a LiveData. Apple Music ships LiveData obfuscated: the class
-            // is androidx.lifecycle.G on 6.5.x/1606 and H on 1609, and keeps getValue, observe and
-            // observeForever while MutableLiveData keeps its own name, so both the library name
-            // and the verified host alias are accepted. Unknown hosts stay rejected.
-            RequireParameterType(
-                0,
-                "androidx.lifecycle.LiveData",
-                "androidx.lifecycle.G",
-                "androidx.lifecycle.H",
+            AnyOfContract(
+                RequireParameterType(0, "androidx.lifecycle.LiveData", "androidx.lifecycle.G", "androidx.lifecycle.H"),
+                AppleMusicHookContract { context ->
+                    // The host keeps MutableLiveData's name even when R8 flattens its superclass.
+                    val mutableName = "androidx.lifecycle.MutableLiveData"
+                    val mutable = runCatching { context.classLookup?.invoke(mutableName) }.getOrNull()
+                        ?: runCatching { context.classLoader?.loadClass(mutableName) }.getOrNull()
+                    val parameter = context.method?.parameterTypes?.firstOrNull()
+                    if (parameter != null && parameter == mutable?.superclass) ContractResult.Passed
+                    else ContractResult.Rejected("Expected the host MutableLiveData superclass as the observed type")
+                },
             ),
         ),
         AppleMusicHookPoint.LIBRARY_EPOXY_BUILD to AllOfContract(

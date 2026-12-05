@@ -353,6 +353,10 @@ def verify_fragment_contracts(document, classes, failures):
             }
             if prewarm.get('tabletNavigationResource'):
                 required['methods'].add('tabletMenu')
+            observer = members.get('methods', {}).get('observePlayContext', {})
+            if observer.get('returns') == 'java.lang.Object':
+                required['fields'].update({'playContextOwner', 'playContextStarted',
+                                           'playContextOneShot', 'playContextUnit'})
             valid_groups = True
             for group, roles in required.items():
                 entries = members.get(group, {})

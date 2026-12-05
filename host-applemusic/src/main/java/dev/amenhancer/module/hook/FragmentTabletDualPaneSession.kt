@@ -67,7 +67,6 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     private val margins = IdentityHashMap<View, Int>()
     private var cover: View? = null
     private val nativeCallback = checkNotNull(native.callback.get(controller))
-    private val nativeCoverGetter = native.nativeCover
     private val behaviorField = native.behavior
     private val behaviorState = native.behaviorState
     private val expandedSheetTop = native.expandedSheetTop
@@ -94,7 +93,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     private var lyricsExpanded = true
     private val paneMotion = TabletLyricsPaneMotion(wrapper, songHost, right,
         invalidate = { root.postInvalidateOnAnimation() },
-        artwork = { nativeCoverGetter.invoke(null, controller) as? View },
+        artwork = { native.nativeCover(controller) },
         contentSpan = { components?.restingContentSpan() ?: progressContent.restingSpan(songHost) })
     private val artworkLayoutBounds = Rect()
     private val coordinatorLocation = IntArray(2)
@@ -340,14 +339,14 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         installed && contentAttached && !closing && !destroyed && view.parent === right
 
     /** Same current SONG/QUEUE cover that the native animator selects; measurement only. */
-    fun measuredNativeCover(): View? = (nativeCoverGetter.invoke(null, controller) as? View)?.takeIf {
+    fun measuredNativeCover(): View? = native.nativeCover(controller)?.takeIf {
         it.isAttachedToWindow && it.width > 0 && it.height > 0
     }
 
     fun nativeCoverReady(): Boolean = measuredNativeCover() != null
 
     private fun trackArtworkLayout(): View? {
-        val artwork = nativeCoverGetter.invoke(null, controller) as? View ?: return null
+        val artwork = native.nativeCover(controller) ?: return null
         if (cover !== artwork) {
             if (artworkContainer !== artwork.parent) {
                 artworkLease?.close(); artworkLease = null
