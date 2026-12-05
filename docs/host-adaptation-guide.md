@@ -698,7 +698,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 | 层面 | 维护约束 |
 |---|---|
 | 启用 | `LiquidBottomTabs.optimizeCollapseRendering` 默认 false；GlassNavigation 只在非空 collapseProgress 时打开，其他宿主及通用渲染默认保持 |
-| 材质复用 | vibrancy/blur 前缀按物理像素半径缓存，密度换算变化重建；lens/按压/圆角按当前尺寸求值。面板/折射源/水珠 modifier remember 按材质输入复用，缓存放上游命名空间之外 |
+| 材质复用 | 常规面板、独立搜索、mini 使用 `regularGlass`，Tab 水珠使用 `nativeTabBarIndicator`，modifier 通过 remember 按材质输入复用，未变的 Mip 与高斯 `RenderEffect` 跨尺寸复用；低版本与旧式 scrim 回退的 vibrancy/blur 前缀按物理像素半径缓存（置于上游命名空间之外） |
 | 承载预留 | `minLayerSize` 默认为零。支持收缩的导航、透镜和独立搜索按当前窗口的展开几何与回弹上界预留，停稳与过渡共用同一预留 |
 | 逻辑尺寸 | 预留不改变效果 size、背景坐标、圆角或命中，录制仍见当前逻辑尺寸/padding，结束恢复 DrawContext；有效内容超预留仍绘制，额外背景不泄露 |
 | Regular Atlas | 每个材质面以单层采集 L0，串联 Compute13Tap 并在各级源矩形的半像素边界内取样。核对 Atlas 两种排列和旧级透传，按压光只更新外层 Completion |
