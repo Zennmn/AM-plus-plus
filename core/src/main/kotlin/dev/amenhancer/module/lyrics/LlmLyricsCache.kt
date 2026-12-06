@@ -15,7 +15,7 @@ import org.json.JSONObject
  * deliberately independent from the user-managed custom-lyrics index: entries
  * are never published, listed or editable.
  *
- * One file per song holds independent translation and transliteration slots.
+ * One file per song holds independent translation, transliteration and Cantonese decision slots.
  * The original-document SHA and each slot's request identity must still match
  * before a slot is reused. The API key is never written, so rotating a key
  * keeps the cache while switching a provider, model, thinking mode or prompt
@@ -49,7 +49,17 @@ class FileLlmLyricsCache(
         originalTtml: String,
         config: LlmLyricsConfig,
         kind: String = TRANSLATION_KIND,
-    ): String? {
+    ): String? = readMatchingSlot(appleMusicId, originalTtml, config, kind)?.ttml
+
+    fun hasNonCantoneseSkip(appleMusicId: Long, originalTtml: String, config: LlmLyricsConfig): Boolean =
+        readMatchingSlot(appleMusicId, originalTtml, config, NON_CANTONESE_SKIP_KIND) != null
+
+    private fun readMatchingSlot(
+        appleMusicId: Long,
+        originalTtml: String,
+        config: LlmLyricsConfig,
+        kind: String,
+    ): Slot? {
         val identity = identityOf(appleMusicId, originalTtml, config, kind) ?: return null
         return synchronized(lock) {
             val file = entryFile(appleMusicId) ?: return@synchronized null
@@ -65,11 +75,11 @@ class FileLlmLyricsCache(
                 return@synchronized null
             }
             reorder(appleMusicId, dropped = false)
-            slot.ttml
+            slot
         }
     }
 
-    /** Stores one result slot for this song, preserving its sibling slot. */
+    /** Stores one result slot for this song, preserving the other slots. */
     fun write(
         appleMusicId: Long,
         originalTtml: String,
@@ -78,8 +88,26 @@ class FileLlmLyricsCache(
         kind: String = TRANSLATION_KIND,
         expectedGeneration: Long = generation,
     ): Boolean {
+        if (kind == NON_CANTONESE_SKIP_KIND || !isAcceptableTtml(resultTtml)) return false
+        return writeSlot(appleMusicId, originalTtml, config, resultTtml, kind, expectedGeneration)
+    }
+
+    fun writeNonCantoneseSkip(
+        appleMusicId: Long,
+        originalTtml: String,
+        config: LlmLyricsConfig,
+        expectedGeneration: Long = generation,
+    ): Boolean = writeSlot(appleMusicId, originalTtml, config, null, NON_CANTONESE_SKIP_KIND, expectedGeneration)
+
+    private fun writeSlot(
+        appleMusicId: Long,
+        originalTtml: String,
+        config: LlmLyricsConfig,
+        resultTtml: String?,
+        kind: String,
+        expectedGeneration: Long,
+    ): Boolean {
         val identity = identityOf(appleMusicId, originalTtml, config, kind) ?: return false
-        if (!isAcceptableTtml(resultTtml)) return false
         return synchronized(lock) {
             if (expectedGeneration != generation) return@synchronized false
             runCatching {
@@ -141,6 +169,7 @@ class FileLlmLyricsCache(
             TRANSLATION_KIND -> LlmLyricsClient.TARGET_LANGUAGE to LlmLyricsClient.PROMPT_VERSION
             TRANSLITERATION_KIND ->
                 TRANSLITERATION_TARGET_LANGUAGE to LlmLyricsClient.TRANSLITERATION_PROMPT_VERSION
+            NON_CANTONESE_SKIP_KIND -> JYUTPING_LANGUAGE to LlmLyricsClient.CANTONESE_ONLY_PROMPT_VERSION
             else -> return null
         }
         return EntryIdentity(
@@ -178,7 +207,9 @@ class FileLlmLyricsCache(
         .put("thinkingEnabled", slot.thinkingEnabled)
         .put("thinkingEffort", slot.thinkingEffort.storageValue)
         .put("promptVersion", slot.promptVersion)
-        .put("ttml", slot.ttml)
+        .apply {
+            if (slot.ttml == null) put("skip", true) else put("ttml", slot.ttml)
+        }
 
     private fun readEntry(file: File): Entry? = runCatching {
         if (!file.isFile || file.length() !in 1L..MAX_ENTRY_BYTES) return@runCatching null
@@ -229,15 +260,17 @@ class FileLlmLyricsCache(
         val slots = LinkedHashMap<String, Slot>()
         SLOT_KINDS.forEach { kind ->
             encodedSlots.optJSONObject(kind)?.let { encoded ->
-                readSlot(encoded)?.let { slot -> slots[kind] = slot }
+                readSlot(kind, encoded)?.let { slot -> slots[kind] = slot }
             }
         }
         return Entry(originalSha256, slots)
     }
 
-    private fun readSlot(raw: JSONObject): Slot? {
-        val ttml = raw.optString("ttml")
-        if (!isAcceptableTtml(ttml)) return null
+    private fun readSlot(kind: String, raw: JSONObject): Slot? {
+        val ttml = if (kind == NON_CANTONESE_SKIP_KIND) {
+            if (raw.opt("skip") != true) return null
+            null
+        } else raw.optString("ttml").takeIf(::isAcceptableTtml) ?: return null
         val thinkingFormat = decodeFormat(raw) ?: return null
         val thinkingEffort = decodeEffort(raw) ?: return null
         val headersFingerprint = raw.optString("headersFingerprint")
@@ -417,7 +450,7 @@ class FileLlmLyricsCache(
         val thinkingEnabled: Boolean,
         val thinkingEffort: LlmLyricsThinkingEffort,
         val promptVersion: Int,
-        val ttml: String,
+        val ttml: String?,
     ) {
         fun matches(identity: EntryIdentity): Boolean =
             targetLanguage == identity.targetLanguage &&
@@ -442,7 +475,7 @@ class FileLlmLyricsCache(
         val promptVersion: Int,
         val originalSha256: String,
     ) {
-        fun toSlot(ttml: String): Slot = Slot(
+        fun toSlot(ttml: String?): Slot = Slot(
             targetLanguage = targetLanguage,
             endpoint = endpoint,
             model = model,
@@ -461,8 +494,9 @@ class FileLlmLyricsCache(
         const val INDEX_FILE_NAME = "index.json"
         const val TRANSLATION_KIND = "translation"
         const val TRANSLITERATION_KIND = "transliteration"
+        const val NON_CANTONESE_SKIP_KIND = "non-cantonese-skip"
         const val TRANSLITERATION_TARGET_LANGUAGE = "Latn"
-        val SLOT_KINDS = listOf(TRANSLATION_KIND, TRANSLITERATION_KIND)
+        val SLOT_KINDS = listOf(TRANSLATION_KIND, TRANSLITERATION_KIND, NON_CANTONESE_SKIP_KIND)
         // Old clients must not reuse results produced with custom request headers.
         const val ENTRY_VERSION = 5
         const val LEGACY_SLOT_ENTRY_VERSION = 4

@@ -192,6 +192,53 @@ class LlmLyricsCacheTest {
         assertNull(cache.read(1, original, low))
     }
 
+    @Test
+    fun `skip decisions share the song file and preserve legacy result slots`() {
+        val config = config()
+        val pronunciation = original.replace(
+            "<body>",
+            """<head><metadata><iTunesMetadata><transliterations><transliteration xml:lang="ja-Latn">""" +
+                """<text for="L1">haru</text></transliteration></transliterations></iTunesMetadata></metadata></head><body>""",
+        )
+        assertTrue(cache.write(1, original, config, translated))
+        assertTrue(cache.write(1, original, config, pronunciation, kind = "transliteration"))
+        rewrite(1) { put("version", 4) }
+        assertTrue(cache.writeNonCantoneseSkip(1, original, config))
+
+        val reopened = FileLlmLyricsCache(directory)
+        assertTrue(reopened.hasNonCantoneseSkip(1, original, config))
+        assertEquals(translated, reopened.read(1, original, config))
+        assertEquals(pronunciation, reopened.read(1, original, config, kind = "transliteration"))
+        assertEquals(1, directory.listFiles()!!.count { it.name.startsWith("llm_") })
+        val skip = JSONObject(entryFile(1).readText()).getJSONObject("slots").getJSONObject("non-cantonese-skip")
+        assertEquals(true, skip.get("skip"))
+        assertFalse(skip.has("ttml"))
+
+        assertFalse(reopened.hasNonCantoneseSkip(1, original, config.copy(model = "other-model")))
+        assertEquals(pronunciation, reopened.read(1, original, config, kind = "transliteration"))
+        assertEquals(translated, reopened.read(1, original, config))
+        assertTrue(reopened.writeNonCantoneseSkip(1, original, config))
+        assertFalse(reopened.hasNonCantoneseSkip(1, original.replace("Hello", "Goodbye"), config))
+    }
+
+    @Test
+    fun `skip decisions obey the same LRU clear and generation limit`() {
+        val capped = FileLlmLyricsCache(directory, maxEntries = 2)
+        val config = config()
+        assertTrue(capped.writeNonCantoneseSkip(1, original, config))
+        assertTrue(capped.write(2, original, config, translated))
+        assertTrue(capped.hasNonCantoneseSkip(1, original, config))
+        assertTrue(capped.writeNonCantoneseSkip(3, original, config))
+        assertNull(capped.read(2, original, config))
+        assertTrue(capped.hasNonCantoneseSkip(1, original, config))
+        assertTrue(capped.hasNonCantoneseSkip(3, original, config))
+        val previousGeneration = capped.generation()
+        assertTrue(capped.clear())
+        assertEquals(0L, capped.usageBytes())
+        assertFalse(capped.hasNonCantoneseSkip(1, original, config))
+        assertFalse(capped.writeNonCantoneseSkip(3, original, config, expectedGeneration = previousGeneration))
+    }
+
     private fun config(
         thinking: Boolean = true,
         effort: LlmLyricsThinkingEffort = LlmLyricsThinkingEffort.DEFAULT,

@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
+import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation.TransliterationPolicy
 import dev.amenhancer.module.lyrics.LlmLyricsConfig
 import dev.amenhancer.module.lyrics.LlmLyricsPhase
 import dev.amenhancer.module.lyrics.LlmLyricsStatusSnapshot
@@ -17,6 +18,7 @@ data class LlmLyricsRequest(
     val artist: String? = null,
     /** Bounded, generation-checked UI progress; never carries server response text. */
     val reportStatus: (LlmLyricsPhase) -> Unit = {},
+    val cantoneseOnly: Boolean = false,
 )
 
 /** App-owned requests and storage. Both features use the same API configuration. */
@@ -66,9 +68,10 @@ class LlmLyricsReplacementSession(
     private var transliterationRequest: LlmLyricsRequest? = null
     private var translated: String? = null
     private var transliterated: String? = null
+    private var transliteratedShouldHide = false
     private var translationReady: Any? = null
     private var ready: Any? = null
-    private var chinesePronunciation: Pair<String, Boolean>? = null
+    private var sourcePronunciationPolicy: Pair<String, TransliterationPolicy>? = null
     private var closed = false
     private var translationPhase = LlmLyricsPhase.WAITING
     private var transliterationPhase = LlmLyricsPhase.WAITING
@@ -107,7 +110,7 @@ class LlmLyricsReplacementSession(
         activeId = appleMusicId
         selected = false
         invalidateLocked()
-        chinesePronunciation = null
+        sourcePronunciationPolicy = null
         songTitle = null
         publishStatusLocked()
     }
@@ -149,9 +152,9 @@ class LlmLyricsReplacementSession(
     fun pauseForSourceChange(appleMusicId: Long, originalTtml: String?): Any? = synchronized(lock) {
         if (closed || activeId != appleMusicId) return@synchronized null
         val sameInput = original == originalTtml && configuration == runtime.configuration()
-        val hidePronunciation = sameInput && originalTtml != null && transliterationAllowed &&
-            shouldHidePronunciationLocked(originalTtml)
-        if (hidePronunciation) suppressTransliterationLocked()
+        if (sameInput && originalTtml != null && transliterationAllowed) {
+            applyTransliterationPolicyLocked(currentPronunciationPolicyLocked(originalTtml))
+        }
         if (selected) {
             generation++
             runtime.discardPending()
@@ -159,7 +162,7 @@ class LlmLyricsReplacementSession(
             if (translated == null) translationAttempted = false
             if (transliterated == null) transliterationRequest = null
         }
-        publishStatusLocked(pronunciationHidden = hidePronunciation)
+        publishStatusLocked(pronunciationHidden = sameInput && transliterationPhase == LlmLyricsPhase.CHINESE_HIDDEN)
         ready?.takeIf {
             sameInput && runCatching { isAlive(it) }.getOrDefault(false)
         }
@@ -181,7 +184,8 @@ class LlmLyricsReplacementSession(
             (wantTranslation || wantTransliteration)
         synchronized(lock) {
             if (closed || appleMusicId <= 0L || activeId != appleMusicId) return null
-            val hidePronunciation = wantTransliteration && shouldHidePronunciationLocked(originalTtml)
+            val pronunciationPolicy = if (wantTransliteration) currentPronunciationPolicyLocked(originalTtml)
+            else TransliterationPolicy.STANDARD
             if (!allowed) {
                 if (original != null || ready != null) invalidateLocked()
                 configuration = config
@@ -194,7 +198,7 @@ class LlmLyricsReplacementSession(
                 }
                 transliterationPhase = when {
                     !runtime.transliterationEnabled() -> LlmLyricsPhase.OFF
-                    hidePronunciation -> LlmLyricsPhase.CHINESE_HIDDEN
+                    pronunciationPolicy == TransliterationPolicy.HIDDEN -> LlmLyricsPhase.CHINESE_HIDDEN
                     config?.isConfigured != true -> LlmLyricsPhase.CONFIG_REQUIRED
                     else -> LlmLyricsPhase.WAITING
                 }
@@ -216,10 +220,11 @@ class LlmLyricsReplacementSession(
             }
             songTitle = title
             if (!wantTranslation) translationPhase = if (!runtime.translationEnabled()) LlmLyricsPhase.OFF else translationSkipReason
-            if (!wantTransliteration) transliterationPhase = LlmLyricsPhase.OFF
-            if (hidePronunciation) suppressTransliterationLocked()
+            if (wantTransliteration) applyTransliterationPolicyLocked(pronunciationPolicy)
+            else transliterationPhase = LlmLyricsPhase.OFF
             val queueTranslation = wantTranslation && !translationAttempted
-            val queueTransliteration = wantTransliteration && !hidePronunciation && transliterationRequest == null
+            val queueTransliteration = wantTransliteration && transliterationRequest == null &&
+                transliterated == null && transliterationPhase != LlmLyricsPhase.CHINESE_HIDDEN
             if (queueTranslation || queueTransliteration) {
                 val request = LlmLyricsRequest(appleMusicId, originalTtml, config, runtime.cacheGeneration(), title, artist)
                 val stamp = generation
@@ -228,8 +233,11 @@ class LlmLyricsReplacementSession(
                     enqueue(request, stamp, false)
                 }
                 if (queueTransliteration) {
-                    transliterationRequest = request
-                    enqueue(request, stamp, true)
+                    val pronunciationRequest = request.copy(
+                        cantoneseOnly = pronunciationPolicy == TransliterationPolicy.CANTONESE_ONLY,
+                    )
+                    transliterationRequest = pronunciationRequest
+                    enqueue(pronunciationRequest, stamp, true)
                 }
             }
             publishStatusLocked()
@@ -270,12 +278,16 @@ class LlmLyricsReplacementSession(
                 return
             }
             updatePhase(request, stamp, pronunciation, LlmLyricsPhase.APPLYING)
+            // A Cantonese-only result has already passed the runtime's track check.
+            val generatedShouldHide = pronunciation && !request.cantoneseOnly &&
+                synchronized(lock) { sourcePronunciationPolicyLocked(request.originalTtml) != TransliterationPolicy.STANDARD } &&
+                ChineseLyricsPronunciation.shouldHide(generated)
             // A late answer includes the already accepted sibling track.
             synchronized(compositionLock) {
                 if (cancelled()) return
                 val tracks = synchronized(lock) {
-                    if (!pronunciation && transliterated != null && shouldHidePronunciationLocked(request.originalTtml)) {
-                        suppressTransliterationLocked()
+                    if (!pronunciation && transliterated != null) {
+                        applyTransliterationPolicyLocked(currentPronunciationPolicyLocked(request.originalTtml))
                     }
                     (if (pronunciation) translated else generated) to
                         (if (pronunciation) generated else transliterated)
@@ -288,7 +300,7 @@ class LlmLyricsReplacementSession(
                 val translationPointer = when {
                     pronunciation -> null
                     tracks.second == null -> pointer
-                    synchronized(lock) { isChinesePronunciationLocked(request.originalTtml) } ->
+                    synchronized(lock) { sourcePronunciationPolicyLocked(request.originalTtml) != TransliterationPolicy.STANDARD } ->
                         preparePointer(generated, request.appleMusicId, cancelled)
                         ?: run { updatePhase(request, stamp, pronunciation, LlmLyricsPhase.INVALID_RESPONSE); return }
                     else -> null
@@ -300,12 +312,13 @@ class LlmLyricsReplacementSession(
                 synchronized(lock) {
                     if (!matchesLocked(request, stamp, pronunciation)) return
                     if (pronunciation) {
-                        if (shouldHidePronunciationLocked(request.originalTtml)) return
+                        if (!request.matchesPolicy(currentPronunciationPolicyLocked(request.originalTtml))) return
                         transliterated = generated
+                        transliteratedShouldHide = generatedShouldHide
                         ready = pointer
                     } else {
-                        if (transliterated != null && shouldHidePronunciationLocked(request.originalTtml)) {
-                            suppressTransliterationLocked()
+                        if (transliterated != null) {
+                            applyTransliterationPolicyLocked(currentPronunciationPolicyLocked(request.originalTtml))
                         }
                         translated = generated
                         translationReady = translationPointer
@@ -330,8 +343,11 @@ class LlmLyricsReplacementSession(
                         phase == LlmLyricsPhase.APPLYING
                     ) {
                         if (pronunciation) {
-                            if (shouldHidePronunciationLocked(request.originalTtml)) suppressTransliterationLocked()
-                            else transliterationPhase = LlmLyricsPhase.WAITING
+                            applyTransliterationPolicyLocked(currentPronunciationPolicyLocked(request.originalTtml))
+                            if (transliterationRequest === request) {
+                                transliterationRequest = null
+                                transliterationPhase = LlmLyricsPhase.WAITING
+                            }
                         } else translationPhase = LlmLyricsPhase.WAITING
                         publishStatusLocked()
                     }
@@ -343,7 +359,7 @@ class LlmLyricsReplacementSession(
     private fun isCurrent(request: LlmLyricsRequest, stamp: Long, pronunciation: Boolean): Boolean =
         synchronized(lock) {
             matchesLocked(request, stamp, pronunciation) &&
-                (if (pronunciation) transliterationAllowed && !shouldHidePronunciationLocked(request.originalTtml)
+                (if (pronunciation) transliterationAllowed && isPronunciationCurrentLocked(request)
                 else translationAllowed)
         } && isAllowed(request.appleMusicId) && runtime.configuration() == request.config &&
             (if (pronunciation) runtime.transliterationEnabled()
@@ -354,12 +370,39 @@ class LlmLyricsReplacementSession(
             original == request.originalTtml && configuration == request.config &&
             (!pronunciation || transliterationRequest === request)
 
-    private fun shouldHidePronunciationLocked(ttml: String): Boolean =
-        runtime.hideChinesePronunciation() && isChinesePronunciationLocked(ttml)
+    private fun isPronunciationCurrentLocked(request: LlmLyricsRequest): Boolean {
+        val policy = currentPronunciationPolicyLocked(request.originalTtml)
+        return if (transliterated != null) policy == TransliterationPolicy.STANDARD || !transliteratedShouldHide
+        else request.matchesPolicy(policy)
+    }
 
-    private fun isChinesePronunciationLocked(ttml: String): Boolean {
-        chinesePronunciation?.takeIf { it.first == ttml }?.let { return it.second }
-        return ChineseLyricsPronunciation.shouldHide(ttml).also { chinesePronunciation = ttml to it }
+    private fun currentPronunciationPolicyLocked(ttml: String): TransliterationPolicy =
+        if (runtime.hideChinesePronunciation()) sourcePronunciationPolicyLocked(ttml) else TransliterationPolicy.STANDARD
+
+    private fun sourcePronunciationPolicyLocked(ttml: String): TransliterationPolicy {
+        sourcePronunciationPolicy?.takeIf { it.first == ttml }?.let { return it.second }
+        return ChineseLyricsPronunciation.transliterationPolicy(ttml).also { sourcePronunciationPolicy = ttml to it }
+    }
+
+    private fun LlmLyricsRequest.matchesPolicy(policy: TransliterationPolicy): Boolean = when (policy) {
+        TransliterationPolicy.HIDDEN -> false
+        TransliterationPolicy.CANTONESE_ONLY -> cantoneseOnly
+        TransliterationPolicy.STANDARD -> !cantoneseOnly
+    }
+
+    private fun applyTransliterationPolicyLocked(policy: TransliterationPolicy) {
+        if (transliterated != null) {
+            if (policy != TransliterationPolicy.STANDARD && transliteratedShouldHide) suppressTransliterationLocked()
+            return
+        }
+        if (policy == TransliterationPolicy.HIDDEN) {
+            suppressTransliterationLocked()
+        } else if (transliterationRequest?.matchesPolicy(policy) == false ||
+            (policy == TransliterationPolicy.STANDARD && transliterationPhase == LlmLyricsPhase.CHINESE_HIDDEN)
+        ) {
+            transliterationRequest = null
+            transliterationPhase = LlmLyricsPhase.WAITING
+        }
     }
 
     private fun suppressTransliterationLocked() {
@@ -367,6 +410,7 @@ class LlmLyricsReplacementSession(
         transliterationPhase = LlmLyricsPhase.CHINESE_HIDDEN
         if (transliterated != null) {
             transliterated = null
+            transliteratedShouldHide = false
             ready = translationReady
         }
     }
@@ -389,6 +433,7 @@ class LlmLyricsReplacementSession(
         transliterationRequest = null
         translated = null
         transliterated = null
+        transliteratedShouldHide = false
         translationReady = null
         ready = null
         translationPhase = LlmLyricsPhase.WAITING
@@ -401,7 +446,7 @@ class LlmLyricsReplacementSession(
             selected = false
             activeId = null
             invalidateLocked()
-            chinesePronunciation = null
+            sourcePronunciationPolicy = null
             songTitle = null
             publishStatusLocked()
         }

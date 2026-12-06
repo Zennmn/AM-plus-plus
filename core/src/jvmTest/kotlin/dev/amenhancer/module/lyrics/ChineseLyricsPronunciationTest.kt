@@ -1,11 +1,40 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation.TransliterationPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChineseLyricsPronunciationTest {
+    @Test
+    fun `only ambiguous Chinese lyrics without readings ask for a Cantonese decision`() {
+        for (tag in listOf("zh-Hans", "zh-Hans-MY", "zh-CN", "zh-SG", "cmn", "cmn-Hant-TW",
+            "wuu-CN", "nan-TW", "hak-Hant", "lzh", "lzh-Hant")
+        ) {
+            assertEquals(tag, TransliterationPolicy.HIDDEN, policy(ttml(tag, "願你一路順風")))
+        }
+        for (tag in listOf(null, "ko", "zh", "zh-Hant", "zh-Hant-HK", "zh-HK", "zh-MO", "zh-TW", "zho", "chi")) {
+            val source = ttml(tag, "願你一路順風")
+            assertEquals(tag, TransliterationPolicy.CANTONESE_ONLY, policy(source))
+            assertTrue(ChineseLyricsPronunciation.shouldHide(source))
+        }
+        for (tag in listOf("yue", "yue-Hant-HK", "zh-yue", "ja", "en")) {
+            assertEquals(tag, TransliterationPolicy.STANDARD, policy(ttml(tag, "願你一路順風")))
+        }
+        assertEquals(TransliterationPolicy.STANDARD, policy(ttml("ko", "願你一路順風 한글")))
+    }
+
+    @Test
+    fun `native readings take precedence and an empty track is not a reading`() {
+        val original = "願你一路順風"
+        assertEquals(TransliterationPolicy.HIDDEN, policy(ttml("zh-Hant", original, track("zh-Latn", "yuan4 ni3"))))
+        assertEquals(TransliterationPolicy.STANDARD, policy(ttml("zh-Hant", original, track("yue-Latn", "jyun6 nei5"))))
+        assertEquals(TransliterationPolicy.CANTONESE_ONLY, policy(ttml("zh-Hant", original, track("zh-Latn", "&#x200b; "))))
+        val inline = """<span m:role="x-roman">yuan4 ni3</span>"""
+        assertEquals(TransliterationPolicy.HIDDEN, policy(ttml("zh-Hant", original + inline)))
+    }
+
     @Test
     fun `explicit non Cantonese Chinese languages are hidden`() {
         for (tag in listOf("zh", "zh-Hans", "zh-Hant", "zh-CN", "zh-TW", "cmn", "zho", "chi", "wuu")) {
@@ -95,4 +124,6 @@ class ChineseLyricsPronunciationTest {
     private fun track(language: String, readings: String): String =
         """<transliterations><transliteration xml:lang="$language"><text for="L1">$readings</text>""" +
             "</transliteration></transliterations>"
+
+    private fun policy(ttml: String) = ChineseLyricsPronunciation.transliterationPolicy(ttml)
 }

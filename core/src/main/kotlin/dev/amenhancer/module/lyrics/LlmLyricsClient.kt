@@ -207,6 +207,8 @@ class LlmLyricsClient(
         document: LlmTransliterationDocument,
         title: String? = null,
         artist: String? = null,
+        cantoneseOnly: Boolean = false,
+        onSkipped: () -> Unit = {},
         onFailure: (String, Int?) -> Unit = { _, _ -> },
         isCancelled: () -> Boolean = { false },
     ): String? {
@@ -217,31 +219,41 @@ class LlmLyricsClient(
         if (!document.isWithinInputBounds(MAX_LINES, MAX_LINE_CHARS, MAX_TOTAL_CHARS)) {
             return null
         }
+        val systemPrompt = if (cantoneseOnly) CANTONESE_ONLY_SYSTEM_PROMPT else TRANSLITERATION_SYSTEM_PROMPT
         val body = encodeRequest(
             config,
             JSONArray()
                 .put(
                     JSONObject()
                         .put("role", "system")
-                        .put("content", TRANSLITERATION_SYSTEM_PROMPT),
+                        .put("content", systemPrompt),
                 )
                 .put(
                     JSONObject()
                         .put("role", "user")
-                        .put("content", document.prompt(title, artist)),
+                        .put("content", document.prompt(title, artist, cantoneseOnly)),
                 ),
         ) ?: return null
         val response = post(endpoint, config, body, isCancelled, onFailure) ?: return null
         if (isCancelled()) return null
-        val content = messageContent(response) ?: run {
+        val answer = messageContent(response)?.let(::parseAnswer) ?: run {
             onFailure("invalid_response", null)
             return null
         }
-        val result = document.withResponse(content) ?: run {
+        if (cantoneseOnly && answer.opt("skip") == true) {
+            if (!isCancelled()) onSkipped()
+            return null
+        }
+        val result = document.withResponse(answer) ?: run {
             onFailure("invalid_response", null)
             return null
         }
-        return result.takeUnless { isCancelled() }
+        if (isCancelled()) return null
+        if (cantoneseOnly && ChineseLyricsPronunciation.shouldHide(result)) {
+            onSkipped()
+            return null
+        }
+        return result
     }
 
     /** Only fixed reason codes/statuses may cross into the settings UI. */
@@ -504,15 +516,19 @@ ${sourceLangHint}
 $input"""
     }
 
+    private fun parseAnswer(content: String): JSONObject? {
+        val cleaned = TRAILING_JSON_FENCE
+            .replace(LEADING_JSON_FENCE.replace(content.trim(), ""), "")
+            .trim()
+        return runCatching { JSONObject(cleaned) }.getOrNull()
+    }
+
     /** Accepts a reordered reply only when every requested vocal is covered under the right main ID. */
     private fun parseTranslation(
         content: String,
         lines: Map<String, LlmLyricsLine>,
     ): Map<String, LlmLyricsLine>? {
-        val cleaned = TRAILING_JSON_FENCE
-            .replace(LEADING_JSON_FENCE.replace(content.trim(), ""), "")
-            .trim()
-        val rows = runCatching { JSONObject(cleaned).optJSONArray("lines") }.getOrNull() ?: return null
+        val rows = parseAnswer(content)?.optJSONArray("lines") ?: return null
         return parseById(rows, lines.keys) { id, row ->
             val source = lines.getValue(id)
             val mainValue = row.opt("translation")
@@ -569,8 +585,9 @@ $input"""
         /** Bump when prompt or answer changes require invalidating cached translations. */
         const val PROMPT_VERSION = 3
 
-        /** Bump when the transliteration prompt or answer contract changes. */
+        /** Identity of the regular transliteration prompt and its cached TTML. */
         const val TRANSLITERATION_PROMPT_VERSION = 2
+        internal const val CANTONESE_ONLY_PROMPT_VERSION = 1
 
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 300_000
@@ -591,6 +608,8 @@ $input"""
             "Translate song lyrics. Return only the requested JSON and copy every vocal ID exactly."
         private const val TRANSLITERATION_SYSTEM_PROMPT =
             "Transliterate song lyrics. Return only the requested JSON and copy every vocal ID exactly."
+        private const val CANTONESE_ONLY_SYSTEM_PROMPT =
+            "Identify Cantonese lyrics and return the requested Jyutping or skip JSON."
         private val LEADING_JSON_FENCE = Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE)
         private val TRAILING_JSON_FENCE = Regex("\\s*```$", RegexOption.IGNORE_CASE)
     }

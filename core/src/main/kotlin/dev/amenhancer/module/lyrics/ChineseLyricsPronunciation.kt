@@ -4,11 +4,17 @@ import java.lang.Character.UnicodeScript
 
 /** Classifies the source TTML before any display filtering or LLM cache lookup. */
 object ChineseLyricsPronunciation {
-    fun shouldHide(ttml: String): Boolean = pronunciationRanges(ttml) != null
+    enum class TransliterationPolicy { STANDARD, HIDDEN, CANTONESE_ONLY }
+
+    fun shouldHide(ttml: String): Boolean = inspect(ttml) != null
+
+    /** Policy for generating a track while Chinese pronunciation is hidden. */
+    fun transliterationPolicy(ttml: String): TransliterationPolicy =
+        inspect(ttml)?.policy ?: TransliterationPolicy.STANDARD
 
     /** Remove only pronunciation markup, keeping native timings and translations byte-for-byte. */
     fun strip(ttml: String): String {
-        val ranges = pronunciationRanges(ttml) ?: return ttml
+        val ranges = inspect(ttml)?.pronunciationRanges ?: return ttml
         if (ranges.isEmpty()) return ttml
         return buildString(ttml.length) {
             var start = 0
@@ -20,13 +26,16 @@ object ChineseLyricsPronunciation {
         }
     }
 
+    private class HiddenSong(val pronunciationRanges: List<IntRange>, val policy: TransliterationPolicy)
+
     // Standard tracks live in the head. Some sources instead annotate the original lines.
-    private fun pronunciationRanges(ttml: String): List<IntRange>? {
+    private fun inspect(ttml: String): HiddenSong? {
         val ranges = mutableListOf<IntRange>()
         val lyrics = StringBuilder()
         val readings = StringBuilder()
         var hasRoot = false
         var chineseLanguage = false
+        var nonCantoneseLanguage = false
         var inHead = false
         var inBody = false
         var inLine = false
@@ -73,7 +82,10 @@ object ChineseLyricsPronunciation {
                 if (name != "tt" || tag.closing || tag.selfClosing) return null
                 val language = normalizeTag(languageOf(tag.attributes).orEmpty())
                 if (isCantonese(language)) return null
-                chineseLanguage = language.substringBefore('-') in chineseLanguages
+                val primary = language.substringBefore('-')
+                chineseLanguage = primary in chineseLanguages
+                nonCantoneseLanguage = primary in nonCantoneseLanguages ||
+                    (primary == "zh" && language.substringAfter('-', "").substringBefore('-') in simplifiedSubtags)
                 if (!chineseLanguage && language.isNotEmpty() && language != "ko") return null
                 hasRoot = true
                 continue
@@ -132,7 +144,10 @@ object ChineseLyricsPronunciation {
         }
         if (!chineseLanguage && (kanaOrHangul || han == 0 || han < other)) return null
         if (han > 0 && !explicitPinyin && hasJyutping(readings)) return null
-        return ranges
+        val policy = if (nonCantoneseLanguage || readings.any { !it.isWhitespace() && it != '\u200B' }) {
+            TransliterationPolicy.HIDDEN
+        } else TransliterationPolicy.CANTONESE_ONLY
+        return HiddenSong(ranges, policy)
     }
 
     private fun normalizeTag(language: String): String = language.trim().lowercase().replace('_', '-')
@@ -163,7 +178,9 @@ object ChineseLyricsPronunciation {
         return unnumbered.size >= 2 || numbered.size >= 2
     }
 
-    private val chineseLanguages = setOf("zh", "cmn", "zho", "chi", "wuu", "nan", "hak", "lzh")
+    private val nonCantoneseLanguages = setOf("cmn", "wuu", "nan", "hak", "lzh")
+    private val chineseLanguages = nonCantoneseLanguages + setOf("zh", "zho", "chi")
+    private val simplifiedSubtags = setOf("hans", "cn", "sg")
     private val roleAttribute = localAttribute("role")
     private val rubyAttribute = localAttribute("ruby")
 

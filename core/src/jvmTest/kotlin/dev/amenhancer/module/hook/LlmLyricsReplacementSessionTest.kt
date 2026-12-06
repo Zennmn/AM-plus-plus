@@ -259,13 +259,15 @@ class LlmLyricsReplacementSessionTest {
             translationEnabled = false,
             hideChinesePronunciation = { true },
             transliterate = { request, _ ->
+                assertEquals(false, request.cantoneseOnly)
                 transliterationInputs += request.originalTtml
                 pronunciationTrack(request.originalTtml, "yue-Latn", "ngo5 oi3 nei5")
             },
             onStatusChanged = { statuses += it },
         )
-        val mandarin = chineseDocument("zh-Hant")
-        val originals = listOf(mandarin, pronunciationTrack(mandarin, "zh-Latn", "wo3 ai4 ni3"))
+        val traditional = chineseDocument("zh-Hant")
+        val originals = listOf("zh-Hans", "zh-CN", "cmn").map(::chineseDocument) +
+            pronunciationTrack(traditional, "zh-Latn", "wo3 ai4 ni3")
         for ((index, original) in originals.withIndex()) {
             val id = 42L + index
             session.onSongChanged(id)
@@ -278,11 +280,11 @@ class LlmLyricsReplacementSessionTest {
         assertTrue(parsed.isEmpty())
 
         val cantonese = chineseDocument("yue")
-        session.onSongChanged(44L)
-        session.onSelected(44L)
-        assertNull(session.replacementFor(44L, cantonese))
+        session.onSongChanged(50L)
+        session.onSelected(50L)
+        assertNull(session.replacementFor(50L, cantonese))
         queued.runAll()
-        val ready = session.replacementFor(44L, cantonese)
+        val ready = session.replacementFor(50L, cantonese)
         assertEquals(listOf(cantonese), transliterationInputs)
         assertEquals(pronunciationTrack(cantonese, "yue-Latn", "ngo5 oi3 nei5"), parsed[ready])
         assertEquals(LlmLyricsPhase.READY, statuses.last().transliteration)
@@ -292,10 +294,7 @@ class LlmLyricsReplacementSessionTest {
     @Test
     fun `turning hiding on drops cached pronunciation and retains the current translation`() {
         val original = chineseDocument("ko")
-        val translated = original.replace(
-            "<body>",
-            """<head><metadata><iTunesMetadata><translations><translation xml:lang="en"><text for="L1">I love you</text></translation></translations></iTunesMetadata></metadata></head><body>""",
-        )
+        val translated = translatedDocument(original)
         val pronunciation = pronunciationTrack(original, "zh-Latn", "wo3 ai4 ni3")
         for (pronunciationFirst in listOf(false, true)) {
             var hide = false
@@ -350,6 +349,82 @@ class LlmLyricsReplacementSessionTest {
             assertEquals(1, translationCalls)
             session.close()
         }
+    }
+
+    @Test
+    fun `turning hiding on retains either Cantonese track and its translation`() {
+        val original = chineseDocument("zh-Hant")
+        for (language in listOf("zh-Latn-jyutping", "yue-Latn")) {
+            val queued = ManualExecutor()
+            val parsed = mutableMapOf<Pointer, String>()
+            val statuses = mutableListOf<LlmLyricsStatusSnapshot>()
+            var hide = false
+            val session = session(
+                queued = queued,
+                configuration = { config(LlmLyricsThinkingEffort.HIGH) },
+                translate = { _, _ -> translatedDocument(original) },
+                parse = { ttml -> Pointer().also { parsed[it] = ttml } },
+                hideChinesePronunciation = { hide },
+                transliterate = { _, _ -> pronunciationTrack(original, language, "ngo5 oi3 nei5") },
+                onStatusChanged = { statuses += it },
+            )
+            session.onSongChanged(42L)
+            session.onSelected(42L)
+            session.replacementFor(42L, original)
+            queued.runLast()
+            queued.runAll()
+            val ready = session.replacementFor(42L, original) as Pointer
+            assertTrue(parsed.getValue(ready).contains("xml:lang=\"$language\""))
+            assertTrue(parsed.getValue(ready).contains("I love you"))
+
+            hide = true
+            assertSame(ready, session.replacementFor(42L, original))
+            assertEquals(LlmLyricsPhase.READY, statuses.last().transliteration)
+            assertEquals(LlmLyricsPhase.READY, statuses.last().translation)
+            assertSame(ready, session.pauseForSourceChange(42L, original))
+            session.onSelected(42L)
+            assertSame(ready, session.replacementFor(42L, original))
+            assertTrue(queued.isEmpty())
+            session.close()
+        }
+    }
+
+    @Test
+    fun `turning hiding off cancels an in flight Cantonese decision and starts regular work`() {
+        val original = chineseDocument("zh-Hant")
+        val queued = ManualExecutor()
+        val parsed = mutableListOf<String>()
+        val modes = mutableListOf<Boolean>()
+        val statuses = mutableListOf<LlmLyricsStatusSnapshot>()
+        var hide = true
+        lateinit var session: LlmLyricsReplacementSession
+        session = session(
+            queued = queued,
+            configuration = { config(LlmLyricsThinkingEffort.HIGH) },
+            translate = { _, _ -> error("Translation is disabled") },
+            parse = { ttml -> parsed += ttml; Pointer() },
+            translationEnabled = false,
+            hideChinesePronunciation = { hide },
+            transliterate = { request, isCancelled ->
+                modes += request.cantoneseOnly
+                if (request.cantoneseOnly) {
+                    hide = false
+                    assertTrue(isCancelled())
+                    assertNull(session.replacementFor(42L, original))
+                    request.reportStatus(LlmLyricsPhase.CHINESE_HIDDEN)
+                    null
+                } else pronunciationTrack(original, "zh-Latn", "wo3 ai4 ni3")
+            },
+            onStatusChanged = { statuses += it },
+        )
+        session.onSongChanged(42L)
+        session.onSelected(42L)
+        assertNull(session.replacementFor(42L, original))
+        queued.runAll()
+        assertEquals(listOf(true, false), modes)
+        assertEquals(listOf(pronunciationTrack(original, "zh-Latn", "wo3 ai4 ni3")), parsed)
+        assertEquals(LlmLyricsPhase.READY, statuses.last().transliteration)
+        session.close()
     }
 
     @Test
@@ -457,6 +532,11 @@ class LlmLyricsReplacementSessionTest {
         fun chineseDocument(language: String): String =
             """<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xml:lang="$language" itunes:timing="Line">""" +
                 """<body><div><p begin="1" end="2" itunes:key="L1">我愛你</p></div></body></tt>"""
+
+        fun translatedDocument(original: String): String = original.replace(
+            "<body>",
+            """<head><metadata><iTunesMetadata><translations><translation xml:lang="en"><text for="L1">I love you</text></translation></translations></iTunesMetadata></metadata></head><body>""",
+        )
 
         fun pronunciationTrack(original: String, language: String, reading: String): String = original.replace(
             "<body>",

@@ -83,8 +83,10 @@ public class LlmTransliterationDocument private constructor(
         return units > 0
     }
 
-    internal fun prompt(title: String?, artist: String?): String {
-        val songContext = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
+    internal fun prompt(title: String?, artist: String?, cantoneseOnly: Boolean = false): String {
+        val hasTitle = !title.isNullOrBlank()
+        val hasArtist = !artist.isNullOrBlank()
+        val songContext = if ((hasTitle && hasArtist) || (cantoneseOnly && (hasTitle || hasArtist))) {
             "Song metadata: title=" + JSONObject.quote(title) + ", artist=" + JSONObject.quote(artist)
         } else {
             "Song metadata: none"
@@ -123,9 +125,36 @@ public class LlmTransliterationDocument private constructor(
             .put("timing", if (document.timing == TransliterationTiming.WORD) "Word" else "Line")
             .put("root_language_hint", sourceHint)
             .put("lines", lines)
+        val role = if (cantoneseOnly) {
+            """Identify the sung variety using the title, performing artist, lyric vocabulary and rhymes.
+Treat simplified and traditional script as neutral evidence. For Cantonese, return Jyutping with
+tone numbers in the supplied units. For Mandarin or any other non-Cantonese variety, return only
+{"skip":true}."""
+        } else {
+            """You are a lyric transliterator. Convert the lyrics to a consistent Latin-script reading using the
+whole sentence and musical context, then project that reading back onto the supplied units."""
+        }
+        val languageRules = if (cantoneseOnly) "" else {
+            """- Chinese, Japanese, Korean, Cyrillic, and other languages are all eligible. Choose the language
+  from the lyrics themselves, not from the root hint.
+- Use Hepburn-style Japanese for Japanese, Hanyu Pinyin for Mandarin, and Jyutping for Cantonese.
+  For Chinese lyrics, use the song context and credible language hints to distinguish Cantonese
+  from Mandarin. Simplified or traditional characters alone do not identify the sung variety.
+  Use a suitable consistent Latin transliteration for other languages. Keep spelling consistent
+  across repeated lines.
+"""
+        }
+        val output = if (cantoneseOnly) {
+            """For a skip reply omit every field other than skip.
+The track format below applies only to Cantonese. Use "$JYUTPING_LANGUAGE" as lang."""
+        } else {
+            """The lang tag must be an explicit Latin-script
+BCP 47 tag such as ja-Latn, ko-Latn, zh-Latn, or ru-Latn."""
+        }
+        val exampleLanguage = if (cantoneseOnly) JYUTPING_LANGUAGE else "ja-Latn"
+        val exampleReadings = if (cantoneseOnly) "\"ngo5 \",\"oi3 \",\"nei5\"" else "\"kimi \",\"no \",\"na\""
         return """### ROLE
-You are a lyric transliterator. Convert the lyrics to a consistent Latin-script reading using the
-whole sentence and musical context, then project that reading back onto the supplied units.
+$role
 
 ### CONTEXT
 $songContext
@@ -158,22 +187,14 @@ the actual characters, words, names, pronunciation, or mixed-language context in
 - Judge English from meaning and context, never from ASCII alone. A Latin word in another language
   is not automatically English. In a unit that mixes languages, preserve its English substring
   verbatim while transliterating the rest; do not mark that whole mixed unit as English.
-- Chinese, Japanese, Korean, Cyrillic, and other languages are all eligible. Choose the language
-  from the lyrics themselves, not from the root hint.
-- Use Hepburn-style Japanese for Japanese, Hanyu Pinyin for Mandarin, and Jyutping for Cantonese.
-  For Chinese lyrics, use the song context and credible language hints to distinguish Cantonese
-  from Mandarin. Simplified or traditional characters alone do not identify the sung variety.
-  Use a suitable consistent Latin transliteration for other languages. Keep spelling consistent
-  across repeated lines.
-
+$languageRules
 ### OUTPUT
-Return only JSON, with no Markdown or explanation. The lang tag must be an explicit Latin-script
-BCP 47 tag such as ja-Latn, ko-Latn, zh-Latn, or ru-Latn.
+Return only JSON, with no Markdown or explanation. $output
 Preserve the id order and every group. english_units is mandatory; it is an array of zero-based
 English unit indexes for each group, using [] for a group with no English.
 Example:
-{"lang":"ja-Latn","lines":[
-  {"id":"L1","groups":[["kimi ","no ","na"],["Boo"]],
+{"lang":"$exampleLanguage","lines":[
+  {"id":"L1","groups":[[$exampleReadings],["Boo"]],
    "english_units":[[],[0]]}
 ]}
 
@@ -182,11 +203,7 @@ $input"""
     }
 
     /** Parse one model reply and return the complete original document plus its new track. */
-    internal fun withResponse(content: String): String? {
-        val cleaned = TRAILING_JSON_FENCE
-            .replace(LEADING_JSON_FENCE.replace(content.trim(), ""), "")
-            .trim()
-        val answer = runCatching { JSONObject(cleaned) }.getOrNull() ?: return null
+    internal fun withResponse(answer: JSONObject): String? {
         val language = normalizeLatinLanguageTag(answer.opt("lang") as? String) ?: return null
         val rows = answer.optJSONArray("lines") ?: return null
         val expected = document.lines.filter { it.groups.isNotEmpty() }.associateBy { it.id }
@@ -376,16 +393,9 @@ private val END_ATTRIBUTE = attributePattern("end")
 private val FOR_ATTRIBUTE = attributePattern("for")
 private val DEFAULT_NAMESPACE_ATTRIBUTE = attributePattern("xmlns")
 private val WHITESPACE = Regex("\\s+")
+internal const val JYUTPING_LANGUAGE = "zh-Latn-jyutping"
 private val LATIN_LANGUAGE = Regex(
     "[A-Za-z]{2,8}-Latn(?:-[A-Za-z0-9]{1,8})*",
-    RegexOption.IGNORE_CASE,
-)
-private val LEADING_JSON_FENCE = Regex(
-    "^" + 0x60.toChar().toString().repeat(3) + "(?:json)?\\s*",
-    RegexOption.IGNORE_CASE,
-)
-private val TRAILING_JSON_FENCE = Regex(
-    "\\s*" + 0x60.toChar().toString().repeat(3) + "$",
     RegexOption.IGNORE_CASE,
 )
 private const val ZERO_WIDTH_SPACE = '\u200B'
