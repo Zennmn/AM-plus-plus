@@ -74,7 +74,10 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(models.contains("val phoneLiquidGlassMaterialStyle: GlassMaterialStyle"))
         val interfacePage = settings.substringAfter("EmbeddedSettingsPage.INTERFACE -> {")
             .substringBefore("EmbeddedSettingsPage.TITLE_REGION ->")
-        val glassRangeBranch = interfacePage.substringAfter("if (settings.phoneLiquidGlassEnabled)")
+        val glassRangeBranch = interfacePage.substringAfter(
+            "EmbeddedSettingVisibility(visible = settings.phoneLiquidGlassEnabled) {",
+            "",
+        )
         assertTrue(glassRangeBranch.contains("ModuleText.BOTTOM_BAR_HEIGHT"))
         assertTrue(glassRangeBranch.contains("ModuleText.GLASS_DIFFUSION"))
         assertTrue(glassRangeBranch.contains("ModuleText.GLASS_MATERIAL_STYLE"))
@@ -90,14 +93,17 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(models.contains("val phoneLiquidGlassExpandReboundPercent: Int"))
         assertTrue(models.contains("val phoneLiquidGlassMiniReboundPercent: Int"))
         assertTrue(models.contains("val phoneLiquidGlassMiniSinkBounceDp: Int"))
-        val disabledGlassAt = interfacePage.indexOf("if (!settings.phoneLiquidGlassEnabled)")
+        val disabledGlassAt = interfacePage.indexOf("EmbeddedSettingVisibility(visible = !settings.phoneLiquidGlassEnabled)")
         val compensationAt = interfacePage.indexOf("ModuleText.TABLET_BOTTOM_BAR_FIX", disabledGlassAt)
         val collapseGateAt = interfacePage.indexOf(
-            "} else if (nativeBridge.supportsGlassScrollCollapse(activity))",
+            "visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity)",
             disabledGlassAt,
         )
         val collapseRowAt = interfacePage.indexOf("ModuleText.BOTTOM_BAR_COLLAPSE", collapseGateAt)
-        val animationGateAt = interfacePage.indexOf("if (settings.phoneLiquidGlassCollapseEnabled)", collapseRowAt)
+        val animationGateAt = interfacePage.indexOf(
+            "EmbeddedSettingVisibility(visible = settings.phoneLiquidGlassCollapseEnabled)",
+            collapseRowAt,
+        )
         val animationEntryAt = interfacePage.indexOf("ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS", animationGateAt)
         assertTrue(
             "the compensation row and collapse controls must stay in their exclusive glass branches",
@@ -107,7 +113,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
                 collapseRowAt in 1 until animationGateAt &&
                 animationGateAt in 1 until animationEntryAt,
         )
-        assertTrue(settings.contains("EmbeddedAnimationSettingsPage(current)"))
+        assertTrue(Regex("EmbeddedAnimationSettingsPage\\(\\s*current\\b").containsMatchIn(settings))
         assertTrue(settings.contains("update(edit(draft.settings))"))
         assertTrue(animationSettings.contains("ModuleText.BOTTOM_BAR_COLLAPSE_REBOUND"))
         assertTrue(animationSettings.contains("ModuleText.BOTTOM_BAR_EXPAND_REBOUND"))
@@ -154,12 +160,13 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // rebound read as a vertical jolt instead of the control growing back.
         assertTrue(!models.contains("phoneLiquidGlassExpandLiftDp"))
         assertTrue(!schema.contains("phone_liquid_glass_expand_lift_dp"))
-        // Each gated row carries a small one-tap restore button for its own default.
-        assertTrue(widgets.contains("ModuleText.RESET_DEFAULT"))
+        // The exact-value dialog offers a per-setting restore when the value differs from its default.
+        val rangeInput = widgets.substringAfter("private fun EmbeddedSettingsHost.showEmbeddedRangeInputDialog(")
+        val resetAction = rangeInput.substringAfter("if (current != defaultValue)", "")
+        assertTrue(resetAction.contains("ModuleText.RESET_DEFAULT"))
+        assertTrue(resetAction.contains("onSelected(defaultValue)"))
         assertTrue(settings.contains("defaultValue = GlassPolicy.BOTTOM_DP"))
         assertTrue(settings.contains("defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT"))
-        // The restore button uses the AM++-authored SVG glyph, not the legacy drawable.
-        assertTrue(widgets.contains("EmbeddedSvgIcon.RestoreDefault"))
     }
 
     @Test

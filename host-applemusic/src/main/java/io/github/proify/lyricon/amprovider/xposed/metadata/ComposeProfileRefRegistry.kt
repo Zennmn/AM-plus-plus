@@ -47,7 +47,7 @@ internal class ComposeProfileRefRegistry {
 
     fun hasOwners(mediaId: String): Boolean = owners(mediaId).isNotEmpty()
 
-    fun unregister(owner: Any) = synchronized(lock) {
+    fun unregister(owner: Any): Unit = synchronized(lock) {
         expungeLocked()
         val ids = mediaIdsByOwner[owner] ?: return
         mediaIdsByOwner.remove(owner)

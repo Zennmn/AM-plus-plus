@@ -4,36 +4,42 @@ import android.app.Activity
 import android.app.Dialog
 import android.view.ViewTreeObserver
 import android.widget.Toast
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,45 +48,65 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
+import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.ref.WeakReference
+import kotlin.math.roundToInt
+import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
-import top.yukonga.miuix.kmp.basic.NavigationRail
-import top.yukonga.miuix.kmp.basic.NavigationRailItem
-import top.yukonga.miuix.kmp.basic.NavigationRailValue
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.ScrollBehavior
-import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.basic.rememberNavigationRailState
+import top.yukonga.miuix.kmp.blur.layerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassNavigationItem
+import top.yukonga.miuix.kmp.glass.GlassNavigationRail
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
+import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
+import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.glass.GlassTopAppBar
+import top.yukonga.miuix.kmp.glass.GlassTopAppBarDefaults
+import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.basic.Close
+import top.yukonga.miuix.kmp.icon.symbol.AddCircle
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Document
+import top.yukonga.miuix.kmp.icon.symbol.EditSubtitle
+import top.yukonga.miuix.kmp.icon.symbol.Layers
+import top.yukonga.miuix.kmp.icon.symbol.Settings
+import top.yukonga.miuix.kmp.icon.symbol.Sidebar
+import top.yukonga.miuix.kmp.icon.symbol.SoundWave
+import top.yukonga.miuix.kmp.icon.symbol.Translate
 import top.yukonga.miuix.kmp.nav.core.NavDisplay
 import top.yukonga.miuix.kmp.nav.core.navBackStackOf
 import top.yukonga.miuix.kmp.nav.transition.NavSwipeDirection
+import top.yukonga.miuix.kmp.nav.transition.NavTransitionCorners
 import top.yukonga.miuix.kmp.nav.transition.NavTransitions
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.nav.transition.navTransitionSource
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
@@ -176,7 +202,16 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
             } else {
                 NavSwipeDirection.LeftToRight
             }
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val surface = MiuixTheme.colorScheme.surface
+            val windowBackdrop = LocalEmbeddedWindowBackdrop.current
+            BoxWithConstraints(
+                Modifier.fillMaxSize()
+                    .then(windowBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
+                    .background(surface)
+                    .windowInsetsPadding(
+                        WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal),
+                    ),
+            ) {
                 val wide = maxWidth >= EMBEDDED_SETTINGS_RAIL_MIN_WIDTH_DP.dp
                 // Seed before rendering from the measured window, including an initial split screen.
                 val navigationStack = remember {
@@ -184,11 +219,32 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                         if (isEmpty()) add(if (wide) EmbeddedSettingsPage.CUSTOM_LYRICS else EmbeddedSettingsPage.MAIN)
                     }
                 }
-                val preferExpanded = maxWidth >= 1200.dp
-                val railState = rememberNavigationRailState(
-                    if (preferExpanded) NavigationRailValue.Expanded else NavigationRailValue.Collapsed,
-                )
-                val railScrollState = rememberScrollState()
+                val railLabels = if (wide) EmbeddedSettingsNavigationPages.map { localizedText(it.title) } else emptyList()
+                val compactRailLabels = if (wide) {
+                    EmbeddedSettingsNavigationPages.map { localizedText(it.compactTitle) }
+                } else emptyList()
+                val railLabelStyle = MiuixTheme.textStyles.body1
+                val canCollapse = if (wide && maxWidth >= 960.dp) {
+                    val density = LocalDensity.current
+                    val textMeasurer = rememberTextMeasurer()
+                    val labelWidth = remember(compactRailLabels, railLabelStyle, density, textMeasurer) {
+                        val pixels = compactRailLabels.sumOf {
+                            textMeasurer.measure(it, railLabelStyle).size.width
+                        }
+                        with(density) { pixels.toDp() }
+                    }
+                    // Allow for the toggle, capsule padding and the selection area around every label.
+                    labelWidth + 56.dp + 36.dp * compactRailLabels.size + EmbeddedRailSideClearance * 2 <= maxWidth
+                } else false
+                val railState = if (wide) {
+                    key(canCollapse) { rememberGlassNavigationRailState(initialExpanded = true) }
+                } else null
+                val railBackdrop = if (wide) rememberEmbeddedBackdrop() else null
+                val expandedWidth = if (maxWidth < 960.dp) 220.dp else GlassNavigationRailDefaults.ExpandedWidth
+                // Only the home rows bind sources. Entries without one use Miuix's slide transition.
+                val expansion = if (wide) null else remember(surface) {
+                    NavTransitions.expansion(containerColor = surface)
+                }
                 val focusManager = LocalFocusManager.current
                 val keyboardController = LocalSoftwareKeyboardController.current
                 val selectedCategory = when (val page = navigationStack.lastOrNull()) {
@@ -199,154 +255,165 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 LaunchedEffect(wide) {
                     adaptNavigationToWidth(wide)
                 }
-                LaunchedEffect(preferExpanded) {
-                    if (preferExpanded) railState.expand() else railState.collapse()
-                }
-                Row(
-                    Modifier.fillMaxSize().then(if (wide) Modifier.imePadding() else Modifier),
+                // The rail records the full pane. Only the page foreground yields to the panel.
+                Box(
+                    Modifier.fillMaxSize()
+                        .then(railBackdrop?.let { Modifier.layerBackdrop(it).background(surface) } ?: Modifier),
                 ) {
-                    if (wide) {
-                        NavigationRail(
-                            state = railState,
-                            modifier = Modifier.fillMaxHeight(),
-                            scrollState = railScrollState,
-                            expandContentDescription = localizedText(ModuleText.EXPAND_SETTINGS_NAVIGATION),
-                            collapseContentDescription = localizedText(ModuleText.COLLAPSE_SETTINGS_NAVIGATION),
-                        ) {
-                            EmbeddedSettingsNavigationPages.forEach { category ->
-                                NavigationRailItem(
-                                    selected = selectedCategory == category,
-                                    onClick = {
-                                        focusManager.clearFocus()
-                                        keyboardController?.hide()
-                                        selectCategory(category)
-                                    },
-                                    icon = EmbeddedSettingsSvgAssets.vector(category.navigationIcon),
-                                    label = localizedText(category.title),
-                                    enabled = auxiliaryDialogs.isEmpty(),
-                                )
-                            }
-                        }
-                    }
-                    // Keep this NavDisplay stable across resize, and contain its covered pages'
-                    // parallax inside the content pane rather than drawing over the rail.
-                    Box(
-                        Modifier.weight(1f).fillMaxSize().clipToBounds().then(
-                            if (wide) Modifier
-                                .consumeWindowInsets(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
-                                .consumeWindowInsets(WindowInsets.navigationBars.only(WindowInsetsSides.Start))
-                            else Modifier,
+                    NavDisplay(
+                        backStack = navigationStack,
+                        modifier = Modifier.fillMaxSize().then(
+                            if (railState == null) Modifier else Modifier.layout { measurable, constraints ->
+                                val inset = ((GlassNavigationRailDefaults.Margin + expandedWidth).toPx() *
+                                    railState.progress).roundToInt()
+                                val placeable = measurable.measure(constraints.offset(horizontal = -inset))
+                                layout(constraints.maxWidth, placeable.height) {
+                                    placeable.placeRelative(inset, 0)
+                                }
+                            }.clipToBounds(),
                         ),
+                        onBack = goBack,
+                        transition = NavTransitions.MiuixDefault,
                     ) {
-                        NavDisplay(
-                            backStack = navigationStack,
-                            modifier = Modifier.fillMaxSize(),
-                            onBack = goBack,
-                            transition = NavTransitions.MiuixDefault,
-                        ) {
-                            entry<EmbeddedSettingsPage>(swipeDismiss = swipeDirection) { page ->
-                                val active = navigationStack.lastOrNull() == page
-                                val current = settings
-                                val refresh = revision
-                                val scrollState = pageScrollStates.getOrPut(page) { ScrollState(0) }
-                                EmbeddedSettingsScreen(activity, page, current, wide, scrollState, goBack) {
-                                    when (page) {
-                                        EmbeddedSettingsPage.MAIN -> EmbeddedSettingsHome(activity, current, refresh, ::open)
-                                        EmbeddedSettingsPage.CUSTOM_LYRICS ->
-                                            EmbeddedCustomLyricsPage(activity, current, refresh, ::update, ::open)
-                                        EmbeddedSettingsPage.AUTOMATIC_LYRICS ->
-                                            EmbeddedAutomaticLyricsPage(activity, current, ::applySavedChange)
-                                        EmbeddedSettingsPage.CACHED_LYRICS ->
-                                            EmbeddedLyricsCachePage(activity, active = active)
-                                        EmbeddedSettingsPage.LLM_LYRICS ->
-                                            EmbeddedLlmLyricsPage(activity, current, ::update, active = active)
-                                        EmbeddedSettingsPage.PLUGINS ->
-                                            EmbeddedPluginManagementPage(activity, refresh, active, ::openPluginSettings)
-                                        EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION ->
-                                            EmbeddedAnimationSettingsPage(current) { edit -> update(edit(draft.settings)) }
-                                        else -> EmbeddedSettingsCategory(
-                                            activity, page, current, refresh,
-                                            onEdit = { edit -> update(edit(draft.settings)) },
-                                            onOpenAnimationSettings = { open(EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION) },
-                                        )
-                                    }
-                                }
-                            }
-                            // The route owns a View; state saving only sees its per-session string key.
-                            entry<EmbeddedPluginSettingsPage>(
-                                contentKey = { it.contentKey },
-                                swipeDismiss = swipeDirection,
-                            ) { page ->
-                                val scrollBehavior = MiuixScrollBehavior()
-                                val reportedScroll = page.supportsReportedScroll
-                                val scrollFraction = page.reportedScrollFraction
-                                val hostView = LocalView.current
-                                fun applyReportedScroll() {
-                                    if (!page.isClosed && page.supportsReportedScroll) {
-                                        val state = scrollBehavior.state
-                                        val limit = state.heightOffsetLimit
-                                        if (limit.isFinite() && limit > -Float.MAX_VALUE) {
-                                            val offset = limit * page.reportedScrollFraction
-                                            if (state.heightOffset != offset) state.heightOffset = offset
-                                        }
-                                    }
-                                }
-                                LaunchedEffect(page, reportedScroll, scrollFraction, scrollBehavior) {
-                                    applyReportedScroll()
-                                }
-                                DisposableEffect(page, reportedScroll, scrollBehavior, hostView) {
-                                    if (!reportedScroll) {
-                                        onDispose {}
-                                    } else {
-                                        // Miuix's measured limit is a plain field, so layout changes do not recompose us.
-                                        val observer = hostView.viewTreeObserver
-                                        val listener = ViewTreeObserver.OnPreDrawListener {
-                                            applyReportedScroll()
-                                            true
-                                        }
-                                        observer.addOnPreDrawListener(listener)
-                                        onDispose {
-                                            val current = if (observer.isAlive) observer else hostView.viewTreeObserver
-                                            if (current.isAlive) current.removeOnPreDrawListener(listener)
-                                        }
-                                    }
-                                }
-                                DisposableEffect(page) {
-                                    val nestedScrollingEnabled = page.view.isNestedScrollingEnabled
-                                    // AndroidView forwards nested scroll only while its root View enables it.
-                                    page.view.isNestedScrollingEnabled = true
-                                    PluginSettingsScrollBridge.bind(page)
-                                    onDispose {
-                                        page.view.isNestedScrollingEnabled = nestedScrollingEnabled
-                                        PluginSettingsScrollBridge.release(page)
-                                    }
-                                }
-                                EmbeddedSettingsScaffold(
-                                    title = page.title,
-                                    wide = wide,
-                                    navigation = {
-                                        EmbeddedSettingsIconAction(EmbeddedSvgIcon.Back, localizedText(ModuleText.BACK), onClick = goBack)
-                                    },
-                                    scrollBehavior = scrollBehavior,
-                                    largeTitle = page.largeTitle ?: page.title,
-                                ) { bottomPadding ->
-                                    // The plugin owns scrolling; non-cooperating Views keep a fixed title.
-                                    AndroidView(
-                                        factory = { page.view },
-                                        modifier = Modifier.fillMaxWidth()
-                                            .padding(bottom = bottomPadding)
-                                            .then(
-                                                if (reportedScroll) Modifier
-                                                else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
-                                            ),
+                        entry<EmbeddedSettingsPage>(
+                            transition = expansion,
+                            swipeDismiss = swipeDirection,
+                        ) { page ->
+                            val active = navigationStack.lastOrNull() == page
+                            val current = settings
+                            val refresh = revision
+                            val scrollState = pageScrollStates.getOrPut(page) { ScrollState(0) }
+                            EmbeddedSettingsScreen(activity, page, current, railState, scrollState, goBack) {
+                                when (page) {
+                                    EmbeddedSettingsPage.MAIN ->
+                                        EmbeddedSettingsHome(activity, current, refresh, !wide, ::open)
+                                    EmbeddedSettingsPage.CUSTOM_LYRICS ->
+                                        EmbeddedCustomLyricsPage(activity, current, refresh, ::update, ::open)
+                                    EmbeddedSettingsPage.AUTOMATIC_LYRICS ->
+                                        EmbeddedAutomaticLyricsPage(activity, current, ::applySavedChange)
+                                    EmbeddedSettingsPage.CACHED_LYRICS ->
+                                        EmbeddedLyricsCachePage(activity, active = active)
+                                    EmbeddedSettingsPage.LLM_LYRICS ->
+                                        EmbeddedLlmLyricsPage(activity, current, ::update, active = active)
+                                    EmbeddedSettingsPage.PLUGINS ->
+                                        EmbeddedPluginManagementPage(activity, refresh, active, ::openPluginSettings)
+                                    EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION ->
+                                        EmbeddedAnimationSettingsPage(current, activity) { edit -> update(edit(draft.settings)) }
+                                    else -> EmbeddedSettingsCategory(
+                                        activity, page, current, refresh,
+                                        onEdit = { edit -> update(edit(draft.settings)) },
+                                        onOpenAnimationSettings = { open(EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION) },
                                     )
                                 }
                             }
                         }
+                        // The route owns a View; state saving only sees its per-session string key.
+                        entry<EmbeddedPluginSettingsPage>(
+                            contentKey = { it.contentKey },
+                            swipeDismiss = swipeDirection,
+                        ) { page ->
+                            val scrollBehavior = MiuixScrollBehavior()
+                            val reportedScroll = page.supportsReportedScroll
+                            val scrollFraction = page.reportedScrollFraction
+                            val hostView = LocalView.current
+                            fun applyReportedScroll() {
+                                if (!page.isClosed && page.supportsReportedScroll) {
+                                    val state = scrollBehavior.state
+                                    val limit = state.heightOffsetLimit
+                                    if (limit.isFinite() && limit > -Float.MAX_VALUE) {
+                                        val fraction = page.reportedScrollFraction
+                                        val offset = limit * fraction
+                                        if (state.heightOffset != offset) state.heightOffset = offset
+                                        state.contentOffset = if (fraction > 0f) minOf(offset, -2f) else 0f
+                                    }
+                                }
+                            }
+                            LaunchedEffect(page, reportedScroll, scrollFraction, scrollBehavior) {
+                                applyReportedScroll()
+                            }
+                            DisposableEffect(page, reportedScroll, scrollBehavior, hostView) {
+                                if (!reportedScroll) {
+                                    onDispose {}
+                                } else {
+                                    // Miuix's measured limit is a plain field, so layout changes do not recompose us.
+                                    val observer = hostView.viewTreeObserver
+                                    val listener = ViewTreeObserver.OnPreDrawListener {
+                                        applyReportedScroll()
+                                        true
+                                    }
+                                    observer.addOnPreDrawListener(listener)
+                                    onDispose {
+                                        val current = if (observer.isAlive) observer else hostView.viewTreeObserver
+                                        if (current.isAlive) current.removeOnPreDrawListener(listener)
+                                    }
+                                }
+                            }
+                            DisposableEffect(page) {
+                                val nestedScrollingEnabled = page.view.isNestedScrollingEnabled
+                                // AndroidView forwards nested scroll only while its root View enables it.
+                                page.view.isNestedScrollingEnabled = true
+                                PluginSettingsScrollBridge.bind(page)
+                                onDispose {
+                                    page.view.isNestedScrollingEnabled = nestedScrollingEnabled
+                                    PluginSettingsScrollBridge.release(page)
+                                }
+                            }
+                            EmbeddedSettingsScaffold(
+                                title = page.title,
+                                railState = railState,
+                                navigation = {
+                                    EmbeddedSettingsIconAction(MiuixIcons.Symbol.Back, localizedText(ModuleText.BACK), onClick = goBack)
+                                },
+                                scrollBehavior = scrollBehavior,
+                                largeTitle = page.largeTitle ?: page.title,
+                            ) { padding ->
+                                // The plugin owns scrolling; non-cooperating Views keep a fixed title.
+                                AndroidView(
+                                    factory = { page.view },
+                                    modifier = Modifier.fillMaxWidth()
+                                        .padding(padding)
+                                        .then(
+                                            if (reportedScroll) Modifier
+                                            else Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+                                        ),
+                                )
+                            }
+                        }
                     }
                 }
-                EmbeddedSettingsOverlays()
+                if (railState != null) {
+                    val collapsedLabels = !railState.expanded
+                    val items = remember(railLabels, compactRailLabels, collapsedLabels) {
+                        EmbeddedSettingsNavigationPages.mapIndexed { index, category ->
+                            GlassNavigationItem(
+                                icon = category.navigationIcon.toImageVector(weight = SymbolWeights.Regular),
+                                label = if (collapsedLabels) compactRailLabels[index] else railLabels[index],
+                                contentDescription = railLabels[index],
+                            )
+                        }
+                    }
+                    GlassNavigationRail(
+                        items = items,
+                        selectedIndex = EmbeddedSettingsNavigationPages.indexOf(selectedCategory),
+                        onSelect = { index ->
+                            if (auxiliaryDialogs.isEmpty()) {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                selectCategory(EmbeddedSettingsNavigationPages[index])
+                            }
+                        },
+                        backdrop = railBackdrop,
+                        modifier = Modifier.imePadding(),
+                        state = railState,
+                        expandedWidth = expandedWidth,
+                        showToggle = canCollapse,
+                        labelStyle = railLabelStyle,
+                        expandContentDescription = localizedText(ModuleText.EXPAND_SETTINGS_NAVIGATION),
+                        collapseContentDescription = localizedText(ModuleText.COLLAPSE_SETTINGS_NAVIGATION),
+                    )
+                }
             }
+            EmbeddedSettingsOverlays()
         }
         dialog = opened
         dialogReference = WeakReference(opened)
@@ -367,29 +434,28 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
     activity: Activity,
     page: EmbeddedSettingsPage,
     settings: ModuleSettings,
-    wide: Boolean,
+    railState: GlassNavigationRailState?,
     scrollState: ScrollState,
     onBack: () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val title = localizedText(page.title)
+    val wide = railState != null
     val home = page == EmbeddedSettingsPage.MAIN
     val closeSettings = home || (wide && page in EmbeddedSettingsNavigationPages)
-    val contentSpacing = if (home) 16.dp else 12.dp
-    val scrollBehavior = MiuixScrollBehavior()
+    val pageMargin = 12.dp
+    val scrollBehavior = if (wide) MiuixScrollBehavior() else null
     val navigation: @Composable () -> Unit = {
         if (closeSettings) {
-            IconButton(onClick = onBack) {
-                Icon(MiuixIcons.Basic.Close, contentDescription = localizedText(ModuleText.CLOSE_SETTINGS))
-            }
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close1, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
         } else {
-            EmbeddedSettingsIconAction(EmbeddedSvgIcon.Back, localizedText(ModuleText.BACK), onClick = onBack)
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Back, localizedText(ModuleText.BACK), onClick = onBack)
         }
     }
     val actions: @Composable RowScope.() -> Unit = {
         if (page == EmbeddedSettingsPage.PLUGINS) {
             EmbeddedSettingsIconAction(
-                EmbeddedSvgIcon.AddCircle,
+                MiuixIcons.Symbol.AddCircle,
                 localizedText(ModuleText.IMPORT_ZIP),
                 enabled = plugins != null,
             ) {
@@ -399,77 +465,138 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
                 )
             }
         } else {
-            EmbeddedSettingsIconAction(EmbeddedSvgIcon.Document, localizedText(ModuleText.SETTINGS_DETAILS_ACTION)) {
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Document, localizedText(ModuleText.SETTINGS_DETAILS_ACTION)) {
                 showEmbeddedPageDetails(activity, page, settings)
             }
         }
     }
 
-    EmbeddedSettingsScaffold(title, wide, navigation, actions, scrollBehavior) { bottomPadding ->
+    EmbeddedSettingsScaffold(
+        title = title,
+        railState = railState,
+        navigation = navigation,
+        actions = actions,
+        scrollBehavior = scrollBehavior,
+        scrollState = scrollState,
+        inlineLargeTitle = !wide,
+    ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize()
-                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .then(if (scrollBehavior != null) Modifier.nestedScroll(scrollBehavior.nestedScrollConnection) else Modifier)
                 .verticalScroll(scrollState)
-                // Scroll behind the gesture area; keep only the final item clear of it.
+                // The top and bottom insets belong to the scroll content so the bars can sample it.
                 .padding(
-                    start = if (wide) 16.dp else 12.dp,
-                    top = contentSpacing,
-                    end = if (wide) 16.dp else 12.dp,
-                    bottom = 12.dp + bottomPadding,
+                    start = pageMargin,
+                    top = (if (!wide) 4.dp else 12.dp) + padding.calculateTopPadding(),
+                    end = pageMargin,
+                    bottom = 12.dp + padding.calculateBottomPadding(),
                 ),
-            verticalArrangement = Arrangement.spacedBy(contentSpacing),
-            content = content,
-        )
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            if (!wide) {
+                Text(
+                    text = title,
+                    modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 4.dp),
+                    style = MiuixTheme.textStyles.title1.copy(fontWeight = FontWeight.Bold),
+                    color = MiuixTheme.colorScheme.onBackground,
+                )
+            }
+            content()
+        }
     }
 }
 
 @Composable
 private fun EmbeddedSettingsScaffold(
     title: String,
-    wide: Boolean,
+    railState: GlassNavigationRailState?,
     navigation: @Composable () -> Unit,
     actions: @Composable RowScope.() -> Unit = {},
     scrollBehavior: ScrollBehavior? = null,
+    scrollState: ScrollState? = null,
     largeTitle: String = title,
-    content: @Composable (bottomPadding: Dp) -> Unit,
+    inlineLargeTitle: Boolean = false,
+    content: @Composable (PaddingValues) -> Unit,
 ) {
+    val pageBackdrop = rememberEmbeddedBackdrop()
+    val density = LocalDensity.current
+    val inlineTitleThresholdPx = remember(density) { with(density) { 44.dp.toPx() } }
+    val inlineTitleCollapsed by remember(inlineLargeTitle, scrollState, inlineTitleThresholdPx) {
+        derivedStateOf { inlineLargeTitle && (scrollState?.value ?: 0) > inlineTitleThresholdPx }
+    }
+    val inlineSmallTitleAlpha by animateFloatAsState(
+        targetValue = if (inlineTitleCollapsed) 1f else 0f,
+        animationSpec = tween(160),
+        label = "embeddedHomeSmallTitleAlpha",
+    )
+    val titleAlpha: () -> Float = {
+        when {
+            inlineLargeTitle -> inlineSmallTitleAlpha
+            railState != null -> ((railState.progress - 0.9f) / 0.1f).coerceIn(0f, 1f)
+            else -> 1f
+        }
+    }
+    val barNavigation: @Composable () -> Unit = if (railState == null) navigation else {
+        {
+            // The leading control crosses the rail's path as the capsule moves to the start edge.
+            val settled by remember(railState) {
+                derivedStateOf { railState.progress == 0f || railState.progress == 1f }
+            }
+            Box(Modifier.size(GlassTopAppBarDefaults.ButtonSize)) {
+                AnimatedVisibility(visible = settled, enter = fadeIn(tween(100)), exit = ExitTransition.None) {
+                    navigation()
+                }
+            }
+        }
+    }
+    val scrolled by remember(scrollState, scrollBehavior) {
+        derivedStateOf {
+            scrollState?.let { it.value > 0 }
+                ?: scrollBehavior?.state?.let { it.contentOffset < -1f || it.overscrollOffset < -1f }
+                ?: false
+        }
+    }
+    val bandAlpha by animateFloatAsState(
+        targetValue = if (scrolled) 1f else 0f,
+        animationSpec = tween(180),
+        label = "embeddedTopBarBandAlpha",
+    )
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        popupHost = {},
         topBar = {
-            if (wide) {
-                SmallTopAppBar(
-                    title = title,
-                    modifier = Modifier.fillMaxWidth(),
-                    navigationIcon = navigation,
-                    actions = actions,
-                    scrollBehavior = scrollBehavior,
-                )
-            } else {
-                TopAppBar(
-                    title = title,
-                    largeTitle = largeTitle,
-                    navigationIcon = navigation,
-                    actions = actions,
-                    scrollBehavior = scrollBehavior,
-                )
-            }
+            GlassTopAppBar(
+                title = title,
+                isContentScrolled = true,
+                largeTitle = largeTitle,
+                expandable = railState == null && !inlineLargeTitle,
+                backdrop = pageBackdrop,
+                progressiveBlur = pageBackdrop != null,
+                scrollBehavior = if (inlineLargeTitle) null else scrollBehavior,
+                titleAlpha = titleAlpha,
+                backgroundAlpha = { bandAlpha },
+                navigationIcon = barNavigation,
+                actions = actions,
+            )
         },
     ) { padding ->
-        val direction = LocalLayoutDirection.current
-        val viewportPadding = PaddingValues(
-            start = padding.calculateStartPadding(direction),
-            top = padding.calculateTopPadding(),
-            end = padding.calculateEndPadding(direction),
-        )
         Box(
-            Modifier.fillMaxSize().padding(viewportPadding).consumeWindowInsets(padding).imePadding(),
+            Modifier.fillMaxSize()
+                .then(pageBackdrop?.let { Modifier.layerBackdrop(it) } ?: Modifier)
+                .background(MiuixTheme.colorScheme.surface)
+                .consumeWindowInsets(padding)
+                .imePadding(),
         ) {
-            content(padding.calculateBottomPadding())
+            CompositionLocalProvider(LocalEmbeddedPageBackdrop provides pageBackdrop) {
+                content(padding)
+            }
         }
     }
 }
 
 private const val EMBEDDED_SETTINGS_RAIL_MIN_WIDTH_DP = 600
+// Miuix reserves this on each side of the collapsed capsule for the top bar controls.
+private val EmbeddedRailSideClearance = 81.dp
 
 private val EmbeddedSettingsNavigationPages = listOf(
     EmbeddedSettingsPage.CUSTOM_LYRICS,
@@ -491,19 +618,29 @@ private val EmbeddedSettingsPage.navigationCategory: EmbeddedSettingsPage
         else -> this
     }
 
-private val EmbeddedSettingsPage.navigationIcon: EmbeddedSvgIcon
+private val EmbeddedSettingsPage.navigationIcon: VariableSymbol
     get() = when (navigationCategory) {
-        EmbeddedSettingsPage.CUSTOM_LYRICS -> EmbeddedSvgIcon.CustomLyrics
-        EmbeddedSettingsPage.LYRICS_EFFECTS -> EmbeddedSvgIcon.LyricEffects
-        EmbeddedSettingsPage.INTERFACE -> EmbeddedSvgIcon.TabletDualPane
-        EmbeddedSettingsPage.TITLE_REGION -> EmbeddedSvgIcon.TitleMode
-        EmbeddedSettingsPage.PLUGINS -> EmbeddedSvgIcon.Plugins
-        else -> EmbeddedSvgIcon.Settings
+        EmbeddedSettingsPage.CUSTOM_LYRICS -> MiuixIcons.Symbol.EditSubtitle
+        EmbeddedSettingsPage.LYRICS_EFFECTS -> MiuixIcons.Symbol.SoundWave
+        EmbeddedSettingsPage.INTERFACE -> MiuixIcons.Symbol.Sidebar
+        EmbeddedSettingsPage.TITLE_REGION -> MiuixIcons.Symbol.Translate
+        EmbeddedSettingsPage.PLUGINS -> MiuixIcons.Symbol.Layers
+        else -> MiuixIcons.Symbol.Settings
+    }
+
+private val EmbeddedSettingsPage.compactTitle: ModuleText
+    get() = when (this) {
+        EmbeddedSettingsPage.CUSTOM_LYRICS -> ModuleText.COMPACT_LYRICS
+        EmbeddedSettingsPage.LYRICS_EFFECTS -> ModuleText.COMPACT_EFFECTS
+        EmbeddedSettingsPage.INTERFACE -> ModuleText.COMPACT_INTERFACE
+        EmbeddedSettingsPage.TITLE_REGION -> ModuleText.COMPACT_TITLES
+        EmbeddedSettingsPage.ADVANCED -> ModuleText.COMPACT_ADVANCED
+        else -> title
     }
 
 private val EmbeddedSettingsPage.title: ModuleText
     get() = when (this) {
-        EmbeddedSettingsPage.MAIN -> ModuleText.MODULE_SETTINGS
+        EmbeddedSettingsPage.MAIN -> ModuleText.SETTINGS_HOME_TITLE
         EmbeddedSettingsPage.CUSTOM_LYRICS -> ModuleText.CATEGORY_LYRICS_MANAGEMENT
         EmbeddedSettingsPage.AUTOMATIC_LYRICS -> ModuleText.AUTO_LYRICS
         EmbeddedSettingsPage.CACHED_LYRICS -> ModuleText.LYRICS_CACHE_MANAGEMENT
@@ -521,11 +658,12 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     activity: Activity,
     settings: ModuleSettings,
     revision: Int,
+    enableExpansion: Boolean,
     onOpen: (EmbeddedSettingsPage) -> Unit,
 ) {
     val lyricsCount = remember(revision) { runCatching { controller.lyricsEntries().size }.getOrDefault(0) }
     val font = remember(revision) { runCatching { controller.currentSettings().fontManifest }.getOrDefault(settings.fontManifest) }
-    val fontName = if (font.enabled) font.displayName else localizedText(ModuleText.ORIGINAL_FONT)
+    val fontLabel = localizedText(if (font.enabled) ModuleText.REPLACED_FONT else ModuleText.ORIGINAL_FONT)
     val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
     val hasLyricsComponent = nativeBridge.supportsLyricsComponent(activity)
     val effectCount = listOf(
@@ -535,51 +673,84 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
         usesLegacyLyrics && settings.lyricEffectsOptimizationEnabled,
     ).count { it }
     val lyricsEffectsSummary = if (usesLegacyLyrics || hasLyricsComponent) {
-        localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontName)
+        localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontLabel)
     } else localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE)
+    val interfaceSummary = buildList {
+        if (settings.dualPaneEnabled) add(localizedText(ModuleText.SUMMARY_DUAL_PANE))
+        if (settings.phoneLiquidGlassEnabled) add(localizedText(ModuleText.SUMMARY_GLASS_BAR))
+    }.ifEmpty { listOf(localizedText(ModuleText.STATE_OFF)) }.joinToString(" · ")
+    val titleRegionSummary = if (settings.titleCorrectionEnabled) {
+        localizedText(settings.titleCorrectionMode.displayText)
+    } else localizedText(ModuleText.STATE_OFF)
     val dpi = if (settings.appleMusicDpiOverrideDpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
         localizedText(ModuleText.SUMMARY_DPI_SYSTEM)
     } else settings.appleMusicDpiOverrideDpi.toString()
+    val advancedSummary = buildList {
+        add("DPI $dpi")
+        if (nativeBridge.supportsStartupPagePrewarm(activity) && settings.startupPagePrewarmEnabled) {
+            add(localizedText(ModuleText.SUMMARY_PREWARM))
+        }
+    }.joinToString(" · ")
 
     fun state(enabled: Boolean) = localizedText(if (enabled) ModuleText.STATE_ON else ModuleText.STATE_OFF)
+
+    val cardColor = MiuixTheme.colorScheme.surfaceContainer
+    val radius = CardDefaults.CornerRadius
+    val topCorners = NavTransitionCorners(radius, radius, 0.dp, 0.dp)
+    val middleCorners = NavTransitionCorners(0.dp)
+    val bottomCorners = NavTransitionCorners(0.dp, 0.dp, radius, radius)
+    fun source(page: EmbeddedSettingsPage, corners: NavTransitionCorners): Modifier =
+        if (enableExpansion) {
+            Modifier.navTransitionSource(page, containerColor = cardColor, corners = corners, sourceKey = page.name)
+        } else Modifier
 
     EmbeddedSettingsGroup {
         EmbeddedSettingLink(
             localizedText(ModuleText.CATEGORY_LYRICS_MANAGEMENT),
             localizedText(ModuleText.SUMMARY_LYRICS_MANAGEMENT, state(settings.customLyricsEnabled), lyricsCount),
-            EmbeddedSvgIcon.CustomLyrics,
+            EmbeddedSettingsPage.CUSTOM_LYRICS.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.CUSTOM_LYRICS, topCorners),
         ) { onOpen(EmbeddedSettingsPage.CUSTOM_LYRICS) }
         EmbeddedSettingLink(
             localizedText(ModuleText.CATEGORY_LYRICS_EFFECTS),
             lyricsEffectsSummary,
-            EmbeddedSvgIcon.LyricEffects,
+            EmbeddedSettingsPage.LYRICS_EFFECTS.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.LYRICS_EFFECTS, middleCorners),
         ) { onOpen(EmbeddedSettingsPage.LYRICS_EFFECTS) }
         EmbeddedSettingLink(
             localizedText(ModuleText.CATEGORY_INTERFACE),
-            localizedText(ModuleText.SUMMARY_INTERFACE, state(settings.dualPaneEnabled), state(settings.phoneLiquidGlassEnabled)),
-            EmbeddedSvgIcon.TabletDualPane,
+            interfaceSummary,
+            EmbeddedSettingsPage.INTERFACE.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.INTERFACE, middleCorners),
         ) { onOpen(EmbeddedSettingsPage.INTERFACE) }
         EmbeddedSettingLink(
             localizedText(ModuleText.CATEGORY_TITLE_REGION),
-            localizedText(ModuleText.SUMMARY_TITLE_REGION, state(settings.titleCorrectionEnabled),
-                localizedText(settings.titleCorrectionMode.displayText)),
-            EmbeddedSvgIcon.TitleMode,
+            titleRegionSummary,
+            EmbeddedSettingsPage.TITLE_REGION.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.TITLE_REGION, bottomCorners),
         ) { onOpen(EmbeddedSettingsPage.TITLE_REGION) }
     }
     EmbeddedSettingsGroup {
         EmbeddedSettingLink(
             localizedText(ModuleText.ADVANCED_SETTINGS),
-            if (nativeBridge.supportsStartupPagePrewarm(activity)) {
-                localizedText(ModuleText.SUMMARY_ADVANCED, dpi, state(settings.startupPagePrewarmEnabled))
-            } else "DPI · $dpi",
-            EmbeddedSvgIcon.Settings,
+            advancedSummary,
+            EmbeddedSettingsPage.ADVANCED.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.ADVANCED, topCorners),
         ) { onOpen(EmbeddedSettingsPage.ADVANCED) }
         EmbeddedSettingLink(
             localizedText(ModuleText.PLUGINS),
             localizedText(if (plugins == null) ModuleText.PLUGIN_RUNTIME_UNAVAILABLE else ModuleText.SUMMARY_PLUGINS),
-            EmbeddedSvgIcon.Plugins,
+            EmbeddedSettingsPage.PLUGINS.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.PLUGINS, bottomCorners),
         ) { onOpen(EmbeddedSettingsPage.PLUGINS) }
     }
+    Text(
+        text = "AM++ ${BuildConfig.VERSION_NAME}",
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
+        style = MiuixTheme.textStyles.footnote1,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
+        textAlign = TextAlign.Center,
+    )
 }
 
 @Composable
@@ -597,73 +768,111 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
         EmbeddedSettingsPage.INTERFACE -> {
             EmbeddedSettingsGroup {
                 Setting(ModuleText.TABLET_DUAL_PANE, ModuleText.TABLET_DUAL_PANE_SUMMARY,
-                    settings.dualPaneEnabled, EmbeddedSvgIcon.TabletDualPane) { value -> onEdit { it.copy(dualPaneEnabled = value) } }
-                if (settings.dualPaneEnabled) Setting(
-                    ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR, ModuleText.SHORT_DUAL_PANE_STATUS_SUMMARY,
-                    settings.dualPaneHideStatusBarEnabled, EmbeddedSvgIcon.HideStatusBar,
-                ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
+                    settings.dualPaneEnabled) { value -> onEdit { it.copy(dualPaneEnabled = value) } }
+                EmbeddedSettingVisibility(visible = settings.dualPaneEnabled) {
+                    Setting(
+                        ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR, ModuleText.SHORT_DUAL_PANE_STATUS_SUMMARY,
+                        settings.dualPaneHideStatusBarEnabled,
+                    ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
+                }
                 Setting(ModuleText.LIQUID_GLASS_NAVIGATION, ModuleText.SHORT_GLASS_SUMMARY,
-                    settings.phoneLiquidGlassEnabled, EmbeddedSvgIcon.Glass) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
-                if (!settings.phoneLiquidGlassEnabled) {
+                    settings.phoneLiquidGlassEnabled) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
+                EmbeddedSettingVisibility(visible = !settings.phoneLiquidGlassEnabled) {
                     Setting(ModuleText.TABLET_BOTTOM_BAR_FIX, ModuleText.TABLET_BOTTOM_BAR_FIX_SUMMARY,
-                        settings.navigationCompensationEnabled, EmbeddedSvgIcon.NavigationFix) {
+                        settings.navigationCompensationEnabled) {
                         value -> onEdit { it.copy(navigationCompensationEnabled = value) }
                     }
-                } else if (nativeBridge.supportsGlassScrollCollapse(activity)) {
+                }
+                EmbeddedSettingVisibility(
+                    visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity),
+                ) {
                     Setting(ModuleText.BOTTOM_BAR_COLLAPSE, ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY,
-                        settings.phoneLiquidGlassCollapseEnabled, EmbeddedSvgIcon.BarCollapse) {
+                        settings.phoneLiquidGlassCollapseEnabled) {
                         value -> onEdit { it.copy(phoneLiquidGlassCollapseEnabled = value) }
                     }
-                    if (settings.phoneLiquidGlassCollapseEnabled) EmbeddedSettingLink(
-                        localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS),
-                        localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY),
-                        EmbeddedSvgIcon.BarAnimation,
-                        onClick = onOpenAnimationSettings,
-                    )
+                    EmbeddedSettingVisibility(visible = settings.phoneLiquidGlassCollapseEnabled) {
+                        EmbeddedSettingLink(
+                            localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS),
+                            localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY),
+                            enabled = settings.phoneLiquidGlassEnabled && settings.phoneLiquidGlassCollapseEnabled,
+                            onClick = onOpenAnimationSettings,
+                        )
+                    }
                 }
             }
-            if (settings.phoneLiquidGlassEnabled) EmbeddedSettingsGroup {
-                Setting(ModuleText.GLASS_ADAPTIVE_FOREGROUND, ModuleText.GLASS_ADAPTIVE_FOREGROUND_SUMMARY,
-                    settings.glassAdaptiveForegroundEnabled, EmbeddedSvgIcon.Glass) { value ->
-                    onEdit { it.copy(glassAdaptiveForegroundEnabled = value) }
+            EmbeddedSettingVisibility(visible = settings.phoneLiquidGlassEnabled) {
+                val defaults = remember { ModuleSettings() }
+                val modified = settings.glassAdaptiveForegroundEnabled != defaults.glassAdaptiveForegroundEnabled ||
+                    settings.phoneLiquidGlassMaterialStyle != defaults.phoneLiquidGlassMaterialStyle ||
+                    settings.phoneLiquidGlassBottomGapDp != defaults.phoneLiquidGlassBottomGapDp ||
+                    settings.phoneLiquidGlassDiffusionPercent != defaults.phoneLiquidGlassDiffusionPercent
+                EmbeddedSettingsSection(
+                    title = localizedText(ModuleText.LIQUID_GLASS_NAVIGATION),
+                    endAction = if (modified) {
+                        {
+                            EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {
+                                onEdit {
+                                    it.copy(
+                                        glassAdaptiveForegroundEnabled = defaults.glassAdaptiveForegroundEnabled,
+                                        phoneLiquidGlassMaterialStyle = defaults.phoneLiquidGlassMaterialStyle,
+                                        phoneLiquidGlassBottomGapDp = defaults.phoneLiquidGlassBottomGapDp,
+                                        phoneLiquidGlassDiffusionPercent = defaults.phoneLiquidGlassDiffusionPercent,
+                                    )
+                                }
+                            }
+                        }
+                    } else null,
+                ) {
+                    EmbeddedSettingsGroup {
+                        Setting(ModuleText.GLASS_ADAPTIVE_FOREGROUND, ModuleText.GLASS_ADAPTIVE_FOREGROUND_SUMMARY,
+                            settings.glassAdaptiveForegroundEnabled) { value ->
+                            onEdit { it.copy(glassAdaptiveForegroundEnabled = value) }
+                        }
+                        val styles = GlassMaterialStyle.entries
+                        GlassDropdownPreference(
+                            backdrop = LocalEmbeddedPageBackdrop.current,
+                            enabled = settings.phoneLiquidGlassEnabled,
+                            items = styles.map { localizedText(it.displayText) },
+                            selectedIndex = styles.indexOf(settings.phoneLiquidGlassMaterialStyle),
+                            title = localizedText(ModuleText.GLASS_MATERIAL_STYLE),
+                            insideMargin = EmbeddedPreferencePadding,
+                            onSelectedIndexChange = { index -> onEdit { it.copy(phoneLiquidGlassMaterialStyle = styles[index]) } },
+                        )
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        EmbeddedSettingRange(
+                            activity = activity,
+                            title = localizedText(ModuleText.BOTTOM_BAR_HEIGHT),
+                            value = settings.phoneLiquidGlassBottomGapDp,
+                            range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP..ModuleSettings.MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
+                            unit = " dp",
+                            summary = localizedText(ModuleText.BOTTOM_BAR_HEIGHT_SUMMARY),
+                            defaultValue = GlassPolicy.BOTTOM_DP,
+                        ) { value -> onEdit { it.copy(phoneLiquidGlassBottomGapDp = value) } }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        EmbeddedSettingRange(
+                            activity = activity,
+                            title = localizedText(ModuleText.GLASS_DIFFUSION),
+                            value = settings.phoneLiquidGlassDiffusionPercent,
+                            range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT..ModuleSettings.MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
+                            unit = "%",
+                            summary = localizedText(ModuleText.GLASS_DIFFUSION_SUMMARY),
+                            defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
+                            step = 5,
+                        ) { value -> onEdit { it.copy(phoneLiquidGlassDiffusionPercent = value) } }
+                    }
                 }
-                EmbeddedSettingRange(
-                    title = localizedText(ModuleText.BOTTOM_BAR_HEIGHT),
-                    value = settings.phoneLiquidGlassBottomGapDp,
-                    range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP..ModuleSettings.MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
-                    unit = " dp",
-                    summary = localizedText(ModuleText.BOTTOM_BAR_HEIGHT_SUMMARY),
-                    defaultValue = GlassPolicy.BOTTOM_DP,
-                ) { value -> onEdit { it.copy(phoneLiquidGlassBottomGapDp = value) } }
-                val styles = GlassMaterialStyle.entries
-                OverlayDropdownPreference(
-                    items = styles.map { localizedText(it.displayText) },
-                    selectedIndex = styles.indexOf(settings.phoneLiquidGlassMaterialStyle),
-                    title = localizedText(ModuleText.GLASS_MATERIAL_STYLE),
-                    insideMargin = EmbeddedPreferencePadding,
-                    onSelectedIndexChange = { index -> onEdit { it.copy(phoneLiquidGlassMaterialStyle = styles[index]) } },
-                )
-                EmbeddedSettingRange(
-                    title = localizedText(ModuleText.GLASS_DIFFUSION),
-                    value = settings.phoneLiquidGlassDiffusionPercent,
-                    range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT..ModuleSettings.MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
-                    unit = "%",
-                    summary = localizedText(ModuleText.GLASS_DIFFUSION_SUMMARY),
-                    defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
-                    steps = 19,
-                ) { value -> onEdit { it.copy(phoneLiquidGlassDiffusionPercent = value) } }
             }
         }
         EmbeddedSettingsPage.TITLE_REGION -> EmbeddedSettingsGroup {
             Setting(ModuleText.TITLE_CORRECTION, ModuleText.TITLE_CORRECTION_SUMMARY,
-                settings.titleCorrectionEnabled, EmbeddedSvgIcon.TitleCorrection) { value -> onEdit { it.copy(titleCorrectionEnabled = value) } }
+                settings.titleCorrectionEnabled) { value -> onEdit { it.copy(titleCorrectionEnabled = value) } }
             val modes = TitleCorrectionMode.entries
-            OverlayDropdownPreference(
+            GlassDropdownPreference(
+                backdrop = LocalEmbeddedPageBackdrop.current,
                 items = modes.map { localizedText(it.displayText) },
                 selectedIndex = modes.indexOf(settings.titleCorrectionMode),
                 title = localizedText(ModuleText.TITLE_CORRECTION_MODE),
                 summary = localizedText(ModuleText.VALUE_RESTART_REQUIRED, localizedText(settings.titleCorrectionMode.displayText)),
-                startAction = { EmbeddedSettingsIcon(EmbeddedSvgIcon.TitleMode, modifier = Modifier.size(22.dp)) },
                 insideMargin = EmbeddedPreferencePadding,
                 showValue = false,
                 onSelectedIndexChange = { index -> onEdit { it.copy(titleCorrectionMode = modes[index]) } },
@@ -672,17 +881,16 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
         EmbeddedSettingsPage.ADVANCED -> EmbeddedSettingsGroup {
             if (nativeBridge.supportsStartupPagePrewarm(activity)) Setting(
                 ModuleText.STARTUP_PAGE_PREWARM, ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
-                settings.startupPagePrewarmEnabled, EmbeddedSvgIcon.StartupPrewarm,
+                settings.startupPagePrewarmEnabled,
             ) { value -> onEdit { it.copy(startupPagePrewarmEnabled = value) } }
             Setting(ModuleText.CELLULAR_SETTINGS, ModuleText.CELLULAR_SETTINGS_SUMMARY,
-                settings.forceCellularDataEntryEnabled, EmbeddedSvgIcon.Cellular) { value -> onEdit { it.copy(forceCellularDataEntryEnabled = value) } }
+                settings.forceCellularDataEntryEnabled) { value -> onEdit { it.copy(forceCellularDataEntryEnabled = value) } }
             val dpi = settings.appleMusicDpiOverrideDpi
             EmbeddedSettingLink(
                 localizedText(ModuleText.MUSIC_DPI),
                 if (dpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
                     localizedText(ModuleText.MUSIC_DPI_DEFAULT_SUMMARY).substringBefore(" ·")
                 } else localizedText(ModuleText.MUSIC_DPI_VALUE_SUMMARY, dpi).substringBefore(" ·"),
-                EmbeddedSvgIcon.DisplayDpi,
             ) {
                 showEmbeddedDpiDialog(activity, dpi) { value -> onEdit { it.copy(appleMusicDpiOverrideDpi = value) } }
             }
@@ -696,16 +904,15 @@ private fun EmbeddedSettingsHost.Setting(
     title: ModuleText,
     summary: ModuleText,
     checked: Boolean,
-    icon: EmbeddedSvgIcon,
     onCheckedChange: (Boolean) -> Unit,
-) = EmbeddedSettingSwitch(localizedText(title), localizedText(summary), checked, icon = icon, onCheckedChange = onCheckedChange)
+) = EmbeddedSettingSwitch(localizedText(title), localizedText(summary), checked, onCheckedChange = onCheckedChange)
 
 private fun EmbeddedSettingsHost.showEmbeddedDpiDialog(activity: Activity, current: Int, onSelected: (Int) -> Unit) {
     showEmbeddedMiuixDialog(activity, localizedText(ModuleText.MUSIC_DPI), maxWidth = 420.dp) { dismiss ->
         var input by remember { mutableStateOf(current.toString()) }
         var invalid by remember { mutableStateOf(false) }
-        Text(localizedText(ModuleText.MUSIC_DPI_NOTICE), style = MiuixTheme.textStyles.body2)
-        TextField(
+        EmbeddedDialogText(localizedText(ModuleText.MUSIC_DPI_NOTICE))
+        GlassTextField(
             value = input,
             onValueChange = { input = it; invalid = false },
             modifier = Modifier.fillMaxWidth(),
@@ -799,11 +1006,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
     showEmbeddedMiuixDialog(
         activity = activity,
         title = localizedText(heading),
-        footer = { dismiss ->
-            Column(Modifier.fillMaxWidth().padding(top = 16.dp)) {
-                EmbeddedDialogActions(localizedText(ModuleText.GOT_IT), dismiss)
-            }
-        },
+        footer = { dismiss -> EmbeddedDialogActions(localizedText(ModuleText.GOT_IT), dismiss) },
     ) {
         if (page == EmbeddedSettingsPage.MAIN) {
             listOf(ModuleText.PRIVATE_STORAGE_NOTICE, ModuleText.RESTART_NOTICE,

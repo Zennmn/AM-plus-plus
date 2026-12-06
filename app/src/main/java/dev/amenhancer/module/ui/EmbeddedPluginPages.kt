@@ -47,12 +47,7 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
     val manager = plugins
     val state = remember(manager) { EmbeddedPluginManagementState() }
     if (manager == null) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            EmbeddedSettingsNotice(localizedText(ModuleText.PLUGIN_RUNTIME_UNAVAILABLE))
-        }
+        EmbeddedSettingsNotice(localizedText(ModuleText.PLUGIN_RUNTIME_UNAVAILABLE))
         return
     }
 
@@ -106,7 +101,7 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
             )
         }
         showEmbeddedMiuixDialog(activity, localizedText(ModuleText.CONFLICT_DETAILS)) { dismiss ->
-            EmbeddedSettingsNotice(details)
+            EmbeddedDialogText(details)
             EmbeddedDialogActions(
                 dismissText = localizedText(ModuleText.CLOSE),
                 onDismiss = dismiss,
@@ -121,11 +116,12 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
             activity = activity,
             title = localizedText(ModuleText.DELETE_NAMED_ITEM, manifest.name),
         ) { dismiss ->
-            EmbeddedSettingsNotice(localizedText(ModuleText.PLUGIN_DELETE_NOTICE))
+            EmbeddedDialogText(localizedText(ModuleText.PLUGIN_DELETE_NOTICE))
             EmbeddedDialogActions(
                 dismissText = localizedText(ModuleText.CANCEL),
                 onDismiss = dismiss,
                 confirmText = localizedText(ModuleText.DELETE),
+                destructive = true,
                 onConfirm = {
                     dismiss()
                     action(manifest.id) { manager.store.delete(manifest.id) }
@@ -178,134 +174,123 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        EmbeddedSettingsGroup {
-            Text(
-                text = localizedText(ModuleText.PLUGIN_IMPORT_HINT) + "\n" +
-                    localizedText(ModuleText.PLUGIN_RESTART_NOTICE),
-                modifier = Modifier.fillMaxWidth().padding(EmbeddedPreferencePadding),
-                style = MiuixTheme.textStyles.body2,
-                fontWeight = FontWeight.Medium,
-                color = MiuixTheme.colorScheme.onSurfaceContainer,
-            )
+    EmbeddedSettingsGroup {
+        Text(
+            text = localizedText(ModuleText.PLUGIN_IMPORT_HINT) + "\n" +
+                localizedText(ModuleText.PLUGIN_RESTART_NOTICE),
+            modifier = Modifier.fillMaxWidth().padding(EmbeddedPreferencePadding),
+            style = MiuixTheme.textStyles.body2,
+            fontWeight = FontWeight.Medium,
+            color = MiuixTheme.colorScheme.onSurfaceContainer,
+        )
+    }
+    state.startupError?.let {
+        EmbeddedSettingsNotice(localizedText(ModuleText.LOAD_ERROR, it))
+    }
+    state.readError?.let { EmbeddedSettingsNotice(it) }
+    if (state.statuses == null && state.loading) {
+        EmbeddedSettingsNotice(localizedText(ModuleText.PROCESSING))
+    }
+    state.statuses?.let { statuses ->
+        if (statuses.isEmpty()) {
+            EmbeddedSettingsNotice(localizedText(ModuleText.NO_PLUGINS))
         }
-        state.startupError?.let {
-            EmbeddedSettingsNotice(localizedText(ModuleText.LOAD_ERROR, it))
-        }
-        state.readError?.let { EmbeddedSettingsNotice(it) }
-        if (state.statuses == null && state.loading) {
-            EmbeddedSettingsNotice(localizedText(ModuleText.PROCESSING))
-        }
-        state.statuses?.let { statuses ->
-            if (statuses.isEmpty()) {
-                EmbeddedSettingsNotice(localizedText(ModuleText.NO_PLUGINS))
+        statuses.forEach { status ->
+            val manifest = status.installed.manifest
+            val controlsEnabled = state.busyPluginId == null
+            val runtimeLabel = statusLabel(status.state)
+            val defaultMessage = when (status.state) {
+                PluginRunState.DISABLED -> ModuleText.PLUGIN_DISABLED
+                PluginRunState.LOADING -> ModuleText.PLUGIN_LOADING_MESSAGE
+                PluginRunState.ACTIVE -> ModuleText.PLUGIN_RUNNING_MESSAGE
+                else -> null
             }
-            statuses.forEach { status ->
-                val manifest = status.installed.manifest
-                val controlsEnabled = state.busyPluginId == null
-                val runtimeLabel = statusLabel(status.state)
-                val defaultMessage = when (status.state) {
-                    PluginRunState.DISABLED -> ModuleText.PLUGIN_DISABLED
-                    PluginRunState.LOADING -> ModuleText.PLUGIN_LOADING_MESSAGE
-                    PluginRunState.ACTIVE -> ModuleText.PLUGIN_RUNNING_MESSAGE
-                    else -> null
-                }
-                val diagnostic = status.message.trim().takeIf { message ->
-                    message.isNotEmpty() && message != runtimeLabel &&
-                        (defaultMessage == null ||
-                            (message != localizedText(defaultMessage) && message != defaultMessage.text()))
-                }
-                val statusColor = when (status.state) {
-                    PluginRunState.FAILED, PluginRunState.BLOCKED, PluginRunState.UNSUPPORTED ->
-                        MiuixTheme.colorScheme.error
-                    else -> MiuixTheme.colorScheme.onSurfaceContainer
-                }
-                EmbeddedSettingsGroup {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(EmbeddedPreferencePadding),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
+            val diagnostic = status.message.trim().takeIf { message ->
+                message.isNotEmpty() && message != runtimeLabel &&
+                    (defaultMessage == null ||
+                        (message != localizedText(defaultMessage) && message != defaultMessage.text()))
+            }
+            val statusColor = when (status.state) {
+                PluginRunState.FAILED, PluginRunState.BLOCKED, PluginRunState.UNSUPPORTED ->
+                    MiuixTheme.colorScheme.error
+                else -> MiuixTheme.colorScheme.onSurfaceContainer
+            }
+            EmbeddedSettingsGroup {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(EmbeddedPreferencePadding),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = manifest.name,
+                        modifier = Modifier.semantics { heading() },
+                        style = MiuixTheme.textStyles.title4,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MiuixTheme.colorScheme.onSurfaceContainer,
+                    )
+                    Text(
+                        text = listOf(manifest.author, manifest.versionName)
+                            .filter(String::isNotBlank).joinToString(" · "),
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        text = manifest.id,
+                        style = MiuixTheme.textStyles.body2,
+                        fontFamily = FontFamily.Monospace,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    Text(
+                        text = runtimeLabel + status.runningVersion?.let {
+                            localizedText(ModuleText.PLUGIN_RUNNING_VERSION, it)
+                        }.orEmpty(),
+                        modifier = Modifier.padding(top = 4.dp),
+                        style = MiuixTheme.textStyles.body2,
+                        color = statusColor,
+                    )
+                    diagnostic?.let { message ->
                         Text(
-                            text = manifest.name,
-                            modifier = Modifier.semantics { heading() },
-                            style = MiuixTheme.textStyles.title4,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MiuixTheme.colorScheme.onSurfaceContainer,
-                        )
-                        Text(
-                            text = listOf(manifest.author, manifest.versionName)
-                                .filter(String::isNotBlank).joinToString(" · "),
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Text(
-                            text = manifest.id,
-                            style = MiuixTheme.textStyles.body2,
-                            fontFamily = FontFamily.Monospace,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                        Text(
-                            text = runtimeLabel + status.runningVersion?.let {
-                                localizedText(ModuleText.PLUGIN_RUNNING_VERSION, it)
-                            }.orEmpty(),
-                            modifier = Modifier.padding(top = 4.dp),
+                            text = message,
                             style = MiuixTheme.textStyles.body2,
                             color = statusColor,
                         )
-                        diagnostic?.let { message ->
-                            Text(
-                                text = message,
-                                style = MiuixTheme.textStyles.body2,
-                                color = statusColor,
-                            )
+                    }
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                EmbeddedSettingSwitch(
+                    title = localizedText(ModuleText.ENABLE_NEXT_START),
+                    summary = if (status.pendingRestart) {
+                        localizedText(ModuleText.RESTART_PENDING)
+                    } else {
+                        null
+                    },
+                    checked = state.enabledOverrides[manifest.id] ?: status.installed.enabled,
+                    enabled = controlsEnabled,
+                    onCheckedChange = { enabled ->
+                        if (state.active && state.busyPluginId == null) {
+                            state.enabledOverrides = state.enabledOverrides + (manifest.id to enabled)
+                            action(manifest.id) { manager.store.setEnabled(manifest.id, enabled) }
                         }
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    EmbeddedSettingSwitch(
-                        title = localizedText(ModuleText.ENABLE_NEXT_START),
-                        summary = if (status.pendingRestart) {
-                            localizedText(ModuleText.RESTART_PENDING)
-                        } else {
-                            null
-                        },
-                        checked = state.enabledOverrides[manifest.id] ?: status.installed.enabled,
-                        enabled = controlsEnabled,
-                        onCheckedChange = { enabled ->
-                            if (state.active && state.busyPluginId == null) {
-                                state.enabledOverrides = state.enabledOverrides + (manifest.id to enabled)
-                                action(manifest.id) { manager.store.setEnabled(manifest.id, enabled) }
-                            }
-                        },
-                    )
-                    if (status.conflicts.isNotEmpty()) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        EmbeddedSettingLink(
-                            title = localizedText(ModuleText.CONFLICT_DETAILS),
-                            summary = localizedText(ModuleText.ITEM_COUNT, status.conflicts.size),
-                            icon = EmbeddedSvgIcon.Conflict,
-                            onClick = { showConflicts(status) },
-                        )
-                    }
-                    if (status.state == PluginRunState.ACTIVE) {
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        EmbeddedSettingLink(
-                            title = localizedText(ModuleText.PLUGIN_SETTINGS),
-                            icon = EmbeddedSvgIcon.Settings,
-                            enabled = controlsEnabled,
-                            onClick = { onOpenSettings(manifest.id, manifest.name) },
-                        )
-                    }
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    },
+                )
+                if (status.conflicts.isNotEmpty()) {
                     EmbeddedSettingLink(
-                        title = localizedText(ModuleText.DELETE),
-                        icon = EmbeddedSvgIcon.Delete,
-                        enabled = controlsEnabled,
-                        onClick = { showDeleteConfirmation(status) },
+                        title = localizedText(ModuleText.CONFLICT_DETAILS),
+                        summary = localizedText(ModuleText.ITEM_COUNT, status.conflicts.size),
+                        onClick = { showConflicts(status) },
                     )
                 }
+                if (status.state == PluginRunState.ACTIVE) {
+                    EmbeddedSettingLink(
+                        title = localizedText(ModuleText.PLUGIN_SETTINGS),
+                        enabled = controlsEnabled,
+                        onClick = { onOpenSettings(manifest.id, manifest.name) },
+                    )
+                }
+                EmbeddedSettingLink(
+                    title = localizedText(ModuleText.DELETE),
+                    enabled = controlsEnabled,
+                    onClick = { showDeleteConfirmation(status) },
+                )
             }
         }
     }
@@ -380,7 +365,7 @@ internal fun EmbeddedSettingsHost.importPluginZip(uri: Uri) {
                             title = title,
                             onDismiss = { if (!committed.get()) releasePrepared() },
                         ) { dismiss ->
-                            EmbeddedSettingsNotice(details)
+                            EmbeddedDialogText(details)
                             EmbeddedDialogActions(
                                 dismissText = localizedText(ModuleText.CANCEL),
                                 onDismiss = dismiss,

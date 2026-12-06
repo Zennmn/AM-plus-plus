@@ -64,13 +64,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
-import top.yukonga.miuix.kmp.basic.DropdownEntry
-import top.yukonga.miuix.kmp.basic.DropdownItem
-import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 /** Miuix content for the shared OpenAI-compatible translation and transliteration settings. */
@@ -117,16 +114,12 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
         onDispose { request.cancel() }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        LlmLyricsStatusSection(
-            settings = settings,
-            snapshot = liveLlmStatus,
-            currentAppleMusicId = currentSongAppleMusicId,
-        )
-        EmbeddedSettingsSection(title = localizedText(ModuleText.FEATURES))
+    LlmLyricsStatusSection(
+        settings = settings,
+        snapshot = liveLlmStatus,
+        currentAppleMusicId = currentSongAppleMusicId,
+    )
+    EmbeddedSettingsSection(title = localizedText(ModuleText.FEATURES)) {
         EmbeddedSettingsGroup {
             EmbeddedSettingSwitch(
                 title = localizedText(ModuleText.LLM_LYRICS_ENABLED),
@@ -136,17 +129,14 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                 ),
                 checked = settings.llmLyricsEnabled,
                 enabled = llmFallbackActive,
-                icon = EmbeddedSvgIcon.Translation,
                 onCheckedChange = { checked ->
                     currentOnSettingsChanged(currentSettings.copy(llmLyricsEnabled = checked))
                 },
             )
-            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
             EmbeddedSettingSwitch(
                 title = localizedText(ModuleText.LLM_LYRICS_TRANSLITERATION_ENABLED),
                 summary = localizedText(ModuleText.LLM_LYRICS_TRANSLITERATION_ENABLED_SUMMARY),
                 checked = settings.llmLyricsTransliterationEnabled,
-                icon = EmbeddedSvgIcon.Translation,
                 onCheckedChange = { checked ->
                     currentOnSettingsChanged(
                         currentSettings.copy(llmLyricsTransliterationEnabled = checked),
@@ -154,13 +144,14 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                 },
             )
         }
+    }
 
-        LlmLyricsCacheCard(activity, active)
+    LlmLyricsCacheCard(activity, active)
 
-        EmbeddedSettingsSection(
-            title = localizedText(ModuleText.LLM_LYRICS_API_SETTINGS),
-            summary = localizedText(ModuleText.LLM_LYRICS_SHARED_API_CONFIG),
-        )
+    EmbeddedSettingsSection(
+        title = localizedText(ModuleText.LLM_LYRICS_API_SETTINGS),
+        summary = localizedText(ModuleText.LLM_LYRICS_SHARED_API_CONFIG),
+    ) {
         EmbeddedSettingsGroup {
             LlmEditableField.entries.forEach { field ->
                 val value = settings.llmValue(field)
@@ -174,7 +165,6 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                         field.masked -> "••••••"
                         else -> value
                     },
-                    icon = field.icon,
                     onClick = {
                         host.showLlmFieldDialog(
                             activity = activity,
@@ -186,43 +176,23 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                 )
             }
             val thinkingFormats = LlmLyricsThinkingFormat.entries
-            OverlayDropdownPreference(
-                entry = DropdownEntry(
-                    items = thinkingFormats.map { choice ->
-                        DropdownItem(
-                            text = host.llmThinkingFormatLabel(choice),
-                            selected = choice == thinkingFormat,
-                            summary = localizedText(
-                                when (choice) {
-                                    LlmLyricsThinkingFormat.NONE ->
-                                        ModuleText.LLM_LYRICS_THINKING_EFFORT_DEFAULT
-                                    LlmLyricsThinkingFormat.THINKING_TYPE ->
-                                        ModuleText.LLM_LYRICS_THINKING_FORMAT_TYPE_HINT
-                                    LlmLyricsThinkingFormat.REASONING_EFFORT ->
-                                        ModuleText.LLM_LYRICS_THINKING_FORMAT_EFFORT_HINT
-                                },
-                            ),
-                            onClick = {
-                                currentOnSettingsChanged(
-                                    currentSettings.copy(llmLyricsThinkingFormat = choice),
-                                )
-                            },
-                        )
-                    },
-                ),
+            GlassDropdownPreference(
+                backdrop = LocalEmbeddedPageBackdrop.current,
+                items = thinkingFormats.map { host.llmThinkingFormatLabel(it) },
+                selectedIndex = thinkingFormats.indexOf(thinkingFormat),
+                onSelectedIndexChange = { index ->
+                    currentOnSettingsChanged(currentSettings.copy(llmLyricsThinkingFormat = thinkingFormats[index]))
+                },
                 title = localizedText(ModuleText.LLM_LYRICS_THINKING_FORMAT),
                 summary = localizedText(llmThinkingFormatSummary(thinkingFormat)),
-                startAction = {
-                    EmbeddedSettingsIcon(EmbeddedSvgIcon.Thinking, modifier = Modifier.size(22.dp))
-                },
                 insideMargin = EmbeddedPreferencePadding,
             )
-            if (hasThinkingSwitch) {
+            EmbeddedSettingVisibility(visible = hasThinkingSwitch) {
                 EmbeddedSettingSwitch(
                     title = localizedText(ModuleText.LLM_LYRICS_THINKING),
                     summary = localizedText(ModuleText.LLM_LYRICS_THINKING_SUMMARY),
                     checked = settings.llmLyricsThinkingEnabled,
-                    icon = EmbeddedSvgIcon.Thinking,
+                    enabled = hasThinkingSwitch,
                     onCheckedChange = { checked ->
                         currentOnSettingsChanged(
                             currentSettings.copy(llmLyricsThinkingEnabled = checked),
@@ -230,90 +200,76 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                     },
                 )
             }
-            if (thinkingFormat != LlmLyricsThinkingFormat.NONE) {
+            val showThinkingEffort = thinkingFormat != LlmLyricsThinkingFormat.NONE
+            EmbeddedSettingVisibility(visible = showThinkingEffort) {
                 val choices = LlmLyricsThinkingEffort.entries
                     .filter(thinkingFormat::supportsEffort)
-                OverlayDropdownPreference(
-                    entry = DropdownEntry(
-                        items = choices.map { effort ->
-                            DropdownItem(
-                                text = host.llmThinkingEffortLabel(effort),
-                                selected = effort == currentEffort,
-                                onClick = {
-                                    currentOnSettingsChanged(
-                                        currentSettings.copy(llmLyricsThinkingEffort = effort),
-                                    )
-                                },
-                            )
-                        },
-                    ),
-                    title = localizedText(ModuleText.LLM_LYRICS_THINKING_EFFORT),
-                    startAction = {
-                        EmbeddedSettingsIcon(EmbeddedSvgIcon.Thinking, modifier = Modifier.size(22.dp))
+                GlassDropdownPreference(
+                    backdrop = LocalEmbeddedPageBackdrop.current,
+                    items = choices.map { host.llmThinkingEffortLabel(it) },
+                    selectedIndex = choices.indexOf(currentEffort),
+                    onSelectedIndexChange = { index ->
+                        currentOnSettingsChanged(currentSettings.copy(llmLyricsThinkingEffort = choices[index]))
                     },
+                    title = localizedText(ModuleText.LLM_LYRICS_THINKING_EFFORT),
                     insideMargin = EmbeddedPreferencePadding,
-                    enabled = effortEnabled,
+                    enabled = showThinkingEffort && effortEnabled,
                 )
             }
         }
+    }
 
-        EmbeddedSettingsGroup {
-            TextButton(
-                text = localizedText(
-                    if (testingConnection) ModuleText.LLM_LYRICS_TEST_RUNNING
-                    else ModuleText.LLM_LYRICS_TEST_CONNECTION,
-                ),
-                onClick = {
-                    if (currentActive && !testingConnection) {
-                        testingConnection = true
-                        val requestId = request.begin()
-                        scope.launch {
-                            val result = try {
-                                withContext(Dispatchers.IO) {
-                                    runCatching {
-                                        LlmLyricsClient().testConnection(connectionConfig) {
-                                            request.isCancelled
-                                        }
-                                    }.getOrElse {
-                                        LlmLyricsClient.ConnectionResult("transport")
-                                    }
+    TextButton(
+        text = localizedText(
+            if (testingConnection) ModuleText.LLM_LYRICS_TEST_RUNNING
+            else ModuleText.LLM_LYRICS_TEST_CONNECTION,
+        ),
+        onClick = {
+            if (currentActive && !testingConnection) {
+                testingConnection = true
+                val requestId = request.begin()
+                scope.launch {
+                    val result = try {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                LlmLyricsClient().testConnection(connectionConfig) {
+                                    request.isCancelled
                                 }
-                            } catch (_: CancellationException) {
-                                return@launch
-                            } catch (_: Throwable) {
+                            }.getOrElse {
                                 LlmLyricsClient.ConnectionResult("transport")
                             }
-                            if (!currentActive ||
-                                !request.isCurrent(requestId) ||
-                                activity.isFinishing ||
-                                activity.isDestroyed ||
-                                host.currentActivity() !== activity
-                            ) {
-                                return@launch
-                            }
-                            testingConnection = false
-                            val title = localizedText(ModuleText.LLM_LYRICS_TEST_CONNECTION)
-                            host.showEmbeddedMiuixDialog(
-                                activity = activity,
-                                title = title,
-                            ) { dismiss ->
-                                EmbeddedSettingsNotice(
-                                    text = host.llmConnectionResultText(result),
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                EmbeddedDialogActions(
-                                    dismissText = localizedText(ModuleText.CLOSE),
-                                    onDismiss = dismiss,
-                                )
-                            }
                         }
+                    } catch (_: CancellationException) {
+                        return@launch
+                    } catch (_: Throwable) {
+                        LlmLyricsClient.ConnectionResult("transport")
                     }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = currentActive && !testingConnection,
-            )
-        }
-    }
+                    if (!currentActive ||
+                        !request.isCurrent(requestId) ||
+                        activity.isFinishing ||
+                        activity.isDestroyed ||
+                        host.currentActivity() !== activity
+                    ) {
+                        return@launch
+                    }
+                    testingConnection = false
+                    val title = localizedText(ModuleText.LLM_LYRICS_TEST_CONNECTION)
+                    host.showEmbeddedMiuixDialog(
+                        activity = activity,
+                        title = title,
+                    ) { dismiss ->
+                        EmbeddedDialogText(host.llmConnectionResultText(result))
+                        EmbeddedDialogActions(
+                            dismissText = localizedText(ModuleText.CLOSE),
+                            onDismiss = dismiss,
+                        )
+                    }
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        enabled = currentActive && !testingConnection,
+    )
 }
 
 @Composable
@@ -338,16 +294,17 @@ private fun EmbeddedSettingsHost.LlmLyricsCacheCard(activity: Activity, active: 
             insideMargin = EmbeddedPreferencePadding,
             endActions = if (playback == null || (usageBytes ?: 0L) <= 0L) null else {
                 {
-                    TextButton(
+                    EmbeddedCacheClearButton(
                         text = localizedText(ModuleText.LYRICS_CACHE_CLEAR),
                         enabled = active && !clearing,
                         onClick = {
                             showEmbeddedMiuixDialog(activity, title = localizedText(ModuleText.LYRICS_LLM_CACHE_CLEAR)) { dismiss ->
-                                EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_LLM_CACHE_CLEAR_CONFIRM))
+                                EmbeddedDialogText(localizedText(ModuleText.LYRICS_LLM_CACHE_CLEAR_CONFIRM))
                                 EmbeddedDialogActions(
                                     dismissText = localizedText(ModuleText.CANCEL),
                                     onDismiss = dismiss,
                                     confirmText = localizedText(ModuleText.DELETE),
+                                    destructive = true,
                                     onConfirm = {
                                         dismiss()
                                         clearing = true
@@ -379,7 +336,6 @@ internal fun LlmLyricsStatusSection(
     snapshot: LlmLyricsStatusSnapshot?,
     currentAppleMusicId: Long? = null,
     compact: Boolean = false,
-    modifier: Modifier = Modifier,
 ) {
     val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
     val config = remember(settings) { LlmLyricsConfig.fromSettings(settings) }
@@ -416,14 +372,9 @@ internal fun LlmLyricsStatusSection(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(bottom = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EmbeddedSettingsIcon(
-                    icon = EmbeddedSvgIcon.Model,
-                    modifier = Modifier.size(16.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
                 Text(
                     text = ModuleText.LLM_STATUS_TITLE.text(locale = locale),
                     style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
@@ -474,8 +425,7 @@ internal fun LlmLyricsStatusSection(
             }
         }
     }
-    if (compact) Box(modifier.fillMaxWidth()) { content() }
-    else EmbeddedSettingsGroup(modifier = modifier) { content() }
+    if (compact) content() else EmbeddedSettingsGroup { content() }
 }
 
 @Composable
@@ -493,13 +443,12 @@ private fun LlmLyricsStatusRow(
     ) {
         Text(
             text = label,
-            modifier = Modifier.weight(0.36f),
             style = MiuixTheme.textStyles.body2,
             color = MiuixTheme.colorScheme.onSurface,
         )
         AnimatedContent(
             targetState = phase,
-            modifier = Modifier.weight(0.64f).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
             transitionSpec = {
                 (fadeIn(tween(140)) togetherWith fadeOut(tween(90)))
                     .using(SizeTransform(clip = true))
@@ -631,7 +580,6 @@ private enum class LlmEditableField(
     val title: ModuleText,
     val summary: ModuleText,
     val hint: ModuleText,
-    val icon: EmbeddedSvgIcon,
     val maxLength: Int,
     val keyboardType: KeyboardType,
     val masked: Boolean = false,
@@ -640,7 +588,6 @@ private enum class LlmEditableField(
         title = ModuleText.LLM_LYRICS_BASE_URL,
         summary = ModuleText.LLM_LYRICS_BASE_URL_SUMMARY,
         hint = ModuleText.LLM_LYRICS_INPUT_HINT_BASE_URL,
-        icon = EmbeddedSvgIcon.ApiEndpoint,
         maxLength = ModuleSettings.MAX_LLM_LYRICS_BASE_URL_LENGTH,
         keyboardType = KeyboardType.Uri,
     ),
@@ -648,7 +595,6 @@ private enum class LlmEditableField(
         title = ModuleText.LLM_LYRICS_API_KEY,
         summary = ModuleText.LLM_LYRICS_API_KEY_SUMMARY,
         hint = ModuleText.LLM_LYRICS_INPUT_HINT_API_KEY,
-        icon = EmbeddedSvgIcon.ApiKey,
         maxLength = ModuleSettings.MAX_LLM_LYRICS_API_KEY_LENGTH,
         keyboardType = KeyboardType.Password,
         masked = true,
@@ -657,7 +603,6 @@ private enum class LlmEditableField(
         title = ModuleText.LLM_LYRICS_MODEL,
         summary = ModuleText.LLM_LYRICS_MODEL_SUMMARY,
         hint = ModuleText.LLM_LYRICS_INPUT_HINT_MODEL,
-        icon = EmbeddedSvgIcon.Model,
         maxLength = ModuleSettings.MAX_LLM_LYRICS_MODEL_LENGTH,
         keyboardType = KeyboardType.Text,
     ),
@@ -665,7 +610,6 @@ private enum class LlmEditableField(
         title = ModuleText.LLM_LYRICS_CUSTOM_HEADERS,
         summary = ModuleText.LLM_LYRICS_CUSTOM_HEADERS_SUMMARY,
         hint = ModuleText.LLM_LYRICS_INPUT_HINT_CUSTOM_HEADERS,
-        icon = EmbeddedSvgIcon.ApiEndpoint,
         maxLength = ModuleSettings.MAX_LLM_LYRICS_CUSTOM_HEADERS_LENGTH,
         keyboardType = KeyboardType.Text,
     ),
@@ -766,12 +710,9 @@ private fun EmbeddedSettingsHost.showLlmFieldDialog(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         } else {
-            EmbeddedSettingsNotice(
-                text = localizedText(field.summary),
-                modifier = Modifier.fillMaxWidth(),
-            )
+            EmbeddedDialogText(localizedText(field.summary))
         }
-        TextField(
+        GlassTextField(
             value = input,
             onValueChange = { value ->
                 input = value.take(field.maxLength)

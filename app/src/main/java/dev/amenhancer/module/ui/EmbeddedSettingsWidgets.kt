@@ -3,87 +3,143 @@ package dev.amenhancer.module.ui
 import android.app.Activity
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.calculateEndPadding
-import androidx.compose.foundation.layout.calculateStartPadding
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Icon
-import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.SliderDefaults
 import top.yukonga.miuix.kmp.basic.SmallTitle
-import top.yukonga.miuix.kmp.basic.SmallTitleDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
+import top.yukonga.miuix.kmp.glass.GlassIconButton
+import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Back
+import top.yukonga.miuix.kmp.icon.symbol.Next
 import top.yukonga.miuix.kmp.preference.ArrowPreference
-import top.yukonga.miuix.kmp.preference.SliderPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
+import top.yukonga.miuix.kmp.symbol.Symbol
+import top.yukonga.miuix.kmp.symbol.SymbolWeights
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
+import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 internal val EmbeddedPreferencePadding = BasicComponentDefaults.InsideMargin
+internal val EmbeddedDialogRowPadding = PaddingValues(vertical = 12.dp)
+internal val EmbeddedLyricsListControlPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+// Align a 24.dp glyph centred in the 40.dp action slot with the other row content.
+internal val EmbeddedLyricsListRowPadding = PaddingValues(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp)
 
 @Composable
-internal fun EmbeddedSettingsGroup(
-    modifier: Modifier = Modifier,
+internal fun EmbeddedSettingsGroup(content: @Composable ColumnScope.() -> Unit) =
+    Card(modifier = Modifier.fillMaxWidth(), content = content)
+
+@Composable
+internal fun EmbeddedSettingVisibility(
+    visible: Boolean,
     content: @Composable ColumnScope.() -> Unit,
-) = Card(modifier = modifier.fillMaxWidth(), content = content)
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(160)) + expandVertically(tween(200)),
+        exit = fadeOut(tween(140)) + shrinkVertically(tween(180)),
+    ) {
+        Column(content = content)
+    }
+}
 
 @Composable
 internal fun EmbeddedSettingsSection(
     title: String,
     summary: String? = null,
     endAction: (@Composable () -> Unit)? = null,
+    content: @Composable () -> Unit,
 ) {
-    val layoutDirection = LocalLayoutDirection.current
-    val titlePadding = SmallTitleDefaults.InsideMargin
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            SmallTitle(text = title)
-            if (summary != null) Text(
-                text = summary,
-                modifier = Modifier.padding(
-                    start = titlePadding.calculateStartPadding(layoutDirection),
-                    end = titlePadding.calculateEndPadding(layoutDirection),
-                    bottom = titlePadding.calculateBottomPadding(),
-                ),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            SmallTitle(
+                text = title,
+                modifier = Modifier.weight(1f).semantics { heading() },
+                insideMargin = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             )
+            if (endAction != null) {
+                Box(Modifier.padding(end = 16.dp)) { endAction() }
+            }
         }
-        if (endAction != null) {
-            Box(Modifier.padding(end = 8.dp)) { endAction() }
+        if (summary != null) {
+            EmbeddedDialogText(summary, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
         }
+        content()
     }
 }
 
@@ -93,7 +149,6 @@ internal fun EmbeddedSettingSwitch(
     summary: String? = null,
     checked: Boolean,
     enabled: Boolean = true,
-    icon: EmbeddedSvgIcon? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     SwitchPreference(
@@ -102,19 +157,6 @@ internal fun EmbeddedSettingSwitch(
         title = title,
         summary = summary,
         enabled = enabled,
-        startAction = if (icon == null) null else {
-            {
-                EmbeddedSettingsIcon(
-                    icon,
-                    modifier = Modifier.size(24.dp),
-                    tint = if (enabled) {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    } else {
-                        MiuixTheme.colorScheme.disabledOnSecondaryVariant
-                    },
-                )
-            }
-        },
     )
 }
 
@@ -122,15 +164,16 @@ internal fun EmbeddedSettingSwitch(
 internal fun EmbeddedSettingLink(
     title: String,
     summary: String? = null,
-    icon: EmbeddedSvgIcon? = null,
+    icon: VariableSymbol? = null,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    insideMargin: PaddingValues = EmbeddedPreferencePadding,
     onClick: () -> Unit,
 ) {
     val start: (@Composable () -> Unit)? = if (icon == null) null else {
         {
             EmbeddedSettingsIcon(
                 icon,
-                modifier = Modifier.size(24.dp),
                 tint = if (enabled) {
                     MiuixTheme.colorScheme.onSurfaceVariantSummary
                 } else {
@@ -140,62 +183,131 @@ internal fun EmbeddedSettingLink(
         }
     }
     ArrowPreference(
+        modifier = modifier,
         title = title,
         summary = summary,
         enabled = enabled,
         startAction = start,
+        insideMargin = insideMargin,
         onClick = onClick,
     )
 }
 
 @Composable
-internal fun EmbeddedSettingsNotice(text: String, modifier: Modifier = Modifier) {
+internal fun EmbeddedSettingsNotice(text: String) {
+    EmbeddedDialogText(text, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+}
+
+@Composable
+internal fun EmbeddedDialogText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+) {
     Text(
         text = text,
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        modifier = modifier.fillMaxWidth(),
         style = MiuixTheme.textStyles.body2,
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        color = color,
+    )
+}
+
+@Composable
+internal fun EmbeddedSettingsResetAction(text: String, onClick: () -> Unit) {
+    Text(
+        text = text,
+        modifier = Modifier.clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+        style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
+        color = MiuixTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+internal fun EmbeddedCacheClearButton(text: String, enabled: Boolean, onClick: () -> Unit) {
+    TextButton(
+        text = text,
+        onClick = onClick,
+        enabled = enabled,
+        minHeight = 34.dp,
+        cornerRadius = 17.dp,
+        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        textStyle = MiuixTheme.textStyles.body2,
     )
 }
 
 @Composable
 internal fun EmbeddedSettingsIcon(
-    icon: EmbeddedSvgIcon,
+    icon: VariableSymbol,
     contentDescription: String? = null,
     modifier: Modifier = Modifier,
     tint: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
 ) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val mirror = rtl && (icon == EmbeddedSvgIcon.Back || icon == EmbeddedSvgIcon.ChevronRight)
-    Icon(
-        imageVector = EmbeddedSettingsSvgAssets.vector(icon),
+    val mirror = rtl && icon == MiuixIcons.Symbol.Back
+    Symbol(
+        symbol = icon,
         contentDescription = contentDescription,
-        modifier = modifier.then(if (mirror) Modifier.graphicsLayer { scaleX = -1f } else Modifier),
+        modifier = modifier.size(24.dp).then(if (mirror) Modifier.graphicsLayer { scaleX = -1f } else Modifier),
+        weight = SymbolWeights.Regular,
         tint = tint,
     )
 }
 
 @Composable
+internal fun EmbeddedTrailingArrow(
+    contentDescription: String? = null,
+    enabled: Boolean = true,
+) {
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val tint = if (enabled) MiuixTheme.colorScheme.onSurfaceVariantActions
+    else MiuixTheme.colorScheme.disabledOnSecondaryVariant
+    Image(
+        painter = rememberSymbolPainter(MiuixIcons.Symbol.Next, weight = SymbolWeights.Light),
+        contentDescription = contentDescription,
+        modifier = Modifier.size(width = 10.dp, height = 16.dp)
+            .wrapContentSize(unbounded = true)
+            .size(width = 12.dp, height = 32.dp)
+            .then(if (rtl) Modifier.graphicsLayer { scaleX = -1f } else Modifier),
+        colorFilter = ColorFilter.tint(tint),
+    )
+}
+
+@Composable
 internal fun EmbeddedSettingsIconAction(
-    icon: EmbeddedSvgIcon,
+    icon: VariableSymbol,
     label: String,
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.semantics {
+    val buttonSemantics = if (enabled) {
+        Modifier.semantics {
             contentDescription = label
             role = Role.Button
-            if (!enabled) disabled()
-        },
+        }
+    } else {
+        Modifier
+            .focusProperties { canFocus = false }
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).consume()
+                }
+            }
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Button
+                disabled()
+            }
+    }
+    GlassIconButton(
+        onClick = { if (enabled) onClick() },
+        modifier = buttonSemantics,
     ) {
         EmbeddedSettingsIcon(
             icon = icon,
-            modifier = Modifier.size(24.dp),
             tint = if (enabled) {
-                MiuixTheme.colorScheme.onBackground
+                MiuixTheme.colorScheme.onSurface
             } else {
                 MiuixTheme.colorScheme.disabledOnSecondaryVariant
             },
@@ -209,65 +321,258 @@ internal fun EmbeddedDialogActions(
     onDismiss: () -> Unit,
     confirmText: String? = null,
     confirmEnabled: Boolean = true,
+    dismissEnabled: Boolean = true,
+    primarySingleAction: Boolean = false,
+    destructive: Boolean = false,
     onConfirm: (() -> Unit)? = null,
 ) {
-    val confirm = onConfirm
-    if (confirmText != null && confirm != null) {
+    val buttonPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+    val buttonStyle = MiuixTheme.textStyles.button
+    if (confirmText != null && onConfirm != null) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            TextButton(dismissText, onDismiss, Modifier.weight(1f))
-            Spacer(Modifier.width(20.dp))
-            TextButton(
-                confirmText,
-                confirm,
-                Modifier.weight(1f),
+            GlassDialogButton(
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                enabled = dismissEnabled,
+                role = GlassDialogButtonRole.Normal,
+                insideMargin = buttonPadding,
+            ) { Text(dismissText, style = buttonStyle, textAlign = TextAlign.Center) }
+            GlassDialogButton(
+                onClick = onConfirm,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 enabled = confirmEnabled,
-                colors = ButtonDefaults.textButtonColorsPrimary(),
-            )
+                role = if (destructive) GlassDialogButtonRole.Destructive else GlassDialogButtonRole.Primary,
+                insideMargin = buttonPadding,
+            ) { Text(confirmText, style = buttonStyle, textAlign = TextAlign.Center) }
         }
     } else {
-        TextButton(dismissText, onDismiss, Modifier.fillMaxWidth())
+        GlassDialogButton(
+            onClick = onDismiss,
+            modifier = Modifier.fillMaxWidth(),
+            enabled = dismissEnabled,
+            role = if (primarySingleAction) GlassDialogButtonRole.Primary else GlassDialogButtonRole.Normal,
+            insideMargin = buttonPadding,
+        ) { Text(dismissText, style = buttonStyle, textAlign = TextAlign.Center) }
     }
 }
 
 @Composable
 internal fun EmbeddedSettingsHost.EmbeddedSettingRange(
+    activity: Activity,
     title: String,
     value: Int,
     range: IntRange,
     unit: String,
-    summary: String? = null,
-    defaultValue: Int? = null,
-    defaultValueLabel: String? = null,
-    steps: Int = (range.last - range.first - 1).coerceAtLeast(0),
+    summary: String,
+    defaultValue: Int,
+    step: Int = 1,
+    signed: Boolean = false,
     onChanged: (Int) -> Unit,
 ) {
+    val haptic = LocalHapticFeedback.current
     var preview by remember(value, range) { mutableIntStateOf(value.coerceIn(range)) }
-    SliderPreference(
-        value = preview.toFloat(),
-        onValueChange = { preview = it.roundToInt().coerceIn(range) },
-        modifier = Modifier.fillMaxWidth(),
-        title = title,
-        summary = summary,
-        valueText = if (preview == defaultValue && defaultValueLabel != null) defaultValueLabel else "$preview$unit",
-        endActions = if (defaultValue == null) null else {
-            {
-                EmbeddedSettingsIconAction(
-                    EmbeddedSvgIcon.RestoreDefault,
-                    "$title, ${localizedText(ModuleText.RESET_DEFAULT)}",
+    val isDefault = preview == defaultValue
+    fun format(number: Int) = if (signed && number > 0) "+$number$unit" else "$number$unit"
+    val valueLabel = if (signed && isDefault) localizedText(ModuleText.LYRICS_TYPOGRAPHY_DEFAULT) else format(preview)
+    val valueTint by animateColorAsState(
+        MiuixTheme.colorScheme.primary.copy(alpha = if (isDefault) 0f else 0.14f),
+        tween(160),
+    )
+    val valueTextColor by animateColorAsState(
+        if (isDefault) MiuixTheme.colorScheme.onSurfaceVariantSummary else MiuixTheme.colorScheme.primary,
+        tween(160),
+    )
+    val sliderRange = range.first.toFloat()..range.last.toFloat()
+
+    fun commit(next: Int) {
+        preview = next
+        onChanged(next)
+    }
+
+    fun stepBy(delta: Int) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        commit((preview + delta).coerceIn(range))
+    }
+
+    fun snapToStep(target: Float): Int =
+        (range.first + ((target - range.first) / step).roundToInt() * step).coerceIn(range)
+
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, style = MiuixTheme.textStyles.headline1, color = MiuixTheme.colorScheme.onSurface)
+                Text(summary, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            }
+            Row(
+                modifier = Modifier.height(IntrinsicSize.Min)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MiuixTheme.colorScheme.secondaryContainer),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EmbeddedRangeStepButton(
+                    label = "−",
+                    description = localizedText(ModuleText.LYRICS_TYPOGRAPHY_OFFSET_DECREASE, title),
+                    enabled = preview > range.first,
+                    onClick = { stepBy(-step) },
+                )
+                val divider = Modifier.width(1.dp).height(14.dp)
+                    .background(MiuixTheme.colorScheme.dividerLine.copy(alpha = 0.6f))
+                Box(divider)
+                Box(
+                    modifier = Modifier.widthIn(min = 52.dp).fillMaxHeight()
+                        .background(valueTint)
+                        .semantics { contentDescription = "$title, $valueLabel" }
+                        .clickable(role = Role.Button) {
+                            showEmbeddedRangeInputDialog(activity, title, preview, range, unit, defaultValue, signed, ::commit)
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    preview = defaultValue
-                    onChanged(defaultValue)
+                    Text(
+                        text = valueLabel,
+                        style = MiuixTheme.textStyles.body2.copy(
+                            fontWeight = if (isDefault) FontWeight.Medium else FontWeight.SemiBold,
+                        ),
+                        color = valueTextColor,
+                    )
+                }
+                Box(divider)
+                EmbeddedRangeStepButton(
+                    label = "+",
+                    description = localizedText(ModuleText.LYRICS_TYPOGRAPHY_OFFSET_INCREASE, title),
+                    enabled = preview < range.last,
+                    onClick = { stepBy(step) },
+                )
+            }
+        }
+
+        Spacer(Modifier.height(12.dp))
+
+        // Miuix only applies the key-point magnet to continuous sliders. Quantize their output
+        // here so the drag keeps its configured step size and the default still snaps into place.
+        Slider(
+            value = preview.toFloat(),
+            onValueChange = { target ->
+                val next = snapToStep(target)
+                if (next != preview && next != defaultValue && next != range.first && next != range.last) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                preview = next
+            },
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = title
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    preview.toFloat(), sliderRange, ((range.last - range.first) / step - 1).coerceAtLeast(0),
+                )
+                setProgress { target ->
+                    val next = snapToStep(target)
+                    if (next == preview) false else {
+                        commit(next)
+                        true
+                    }
+                }
+            },
+            valueRange = sliderRange,
+            onValueChangeFinished = { onChanged(preview) },
+            hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+            showKeyPoints = true,
+            keyPoints = listOf(defaultValue.toFloat()),
+            magnetThreshold = 0.04f,
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val style = MiuixTheme.textStyles.footnote1
+            val color = MiuixTheme.colorScheme.onSurfaceVariantSummary
+            Text(format(range.first), style = style, color = color)
+            Text(format(range.last), style = style, color = color)
+        }
+    }
+}
+
+@Composable
+private fun EmbeddedRangeStepButton(label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+    Box(
+        modifier = Modifier.width(30.dp).heightIn(min = 32.dp).fillMaxHeight()
+            .semantics { contentDescription = description }
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Medium),
+            color = if (enabled) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
+        )
+    }
+}
+
+private fun EmbeddedSettingsHost.showEmbeddedRangeInputDialog(
+    activity: Activity,
+    title: String,
+    current: Int,
+    range: IntRange,
+    unit: String,
+    defaultValue: Int,
+    signed: Boolean,
+    onSelected: (Int) -> Unit,
+) {
+    showEmbeddedMiuixDialog(activity, title, maxWidth = 380.dp) { dismiss ->
+        var input by remember { mutableStateOf(current.toString()) }
+        var invalid by remember { mutableStateOf(false) }
+        val hint = if (signed) {
+            localizedText(ModuleText.LYRICS_OFFSET_INPUT_HINT, range.first, range.last, unit)
+        } else {
+            "${range.first}$unit – ${range.last}$unit"
+        }
+        val errorText = if (signed) {
+            localizedText(ModuleText.LYRICS_OFFSET_INPUT_INVALID, range.first, range.last)
+        } else {
+            hint
+        }
+        fun save() {
+            val parsed = input.trim().toIntOrNull()
+            if (parsed == null || parsed !in range) {
+                invalid = true
+            } else {
+                onSelected(parsed)
+                dismiss()
+            }
+        }
+
+        EmbeddedDialogText(
+            text = if (invalid) errorText else hint,
+            color = if (invalid) MiuixTheme.colorScheme.error else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+        )
+        GlassTextField(
+            value = input,
+            onValueChange = { input = it; invalid = false },
+            modifier = Modifier.fillMaxWidth().semantics { if (invalid) error(errorText) },
+            label = title,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (range.first < 0) KeyboardType.Text else KeyboardType.Number,
+                imeAction = ImeAction.Done,
+            ),
+            keyboardActions = KeyboardActions(onDone = { save() }),
+        )
+        if (current != defaultValue) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {
+                    onSelected(defaultValue)
+                    dismiss()
                 }
             }
-        },
-        valueRange = range.first.toFloat()..range.last.toFloat(),
-        steps = steps,
-        onValueChangeFinished = { onChanged(preview) },
-        showKeyPoints = false,
-    )
+        }
+        EmbeddedDialogActions(localizedText(ModuleText.CANCEL), dismiss, localizedText(ModuleText.SAVE), onConfirm = ::save)
+    }
 }
 
 // The legacy host entry is still a framework View.

@@ -2,7 +2,6 @@ package dev.amenhancer.module.ui
 
 import android.app.Activity
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -19,7 +17,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -28,13 +25,13 @@ import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.CustomLyricsMultiIdDraft
 import dev.amenhancer.module.lyrics.CustomLyricsOnlineImportResult
 import dev.amenhancer.module.model.CustomLyricsSources
-import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.DropdownArrowEndAction
 import top.yukonga.miuix.kmp.basic.DropdownEntry
 import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.glass.GlassDialogButton
+import top.yukonga.miuix.kmp.glass.GlassDialogButtonDefaults
+import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.menu.OverlayIconDropdownMenu
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
@@ -117,40 +114,17 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
         scrollContent = true,
         onDismiss = ::closeEditor,
         footer = { dismiss ->
-            Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                feedback?.let { message ->
-                    Text(
-                        text = message,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    TextButton(
-                        text = localizedText(ModuleText.CANCEL),
-                        onClick = {
-                            closeEditor()
-                            dismiss()
-                        },
-                        modifier = Modifier.weight(1f),
-                        minHeight = 48.dp,
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                    TextButton(
-                        text = localizedText(ModuleText.SAVE),
-                        onClick = { saveLyrics(dismiss) },
-                        modifier = Modifier.weight(1f),
-                        enabled = !saveSubmitted,
-                        minHeight = 48.dp,
-                        insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                        colors = ButtonDefaults.textButtonColorsPrimary(),
-                    )
-                }
-            }
+            feedback?.let { EmbeddedDialogText(it) }
+            EmbeddedDialogActions(
+                dismissText = localizedText(ModuleText.CANCEL),
+                onDismiss = {
+                    closeEditor()
+                    dismiss()
+                },
+                confirmText = localizedText(ModuleText.SAVE),
+                confirmEnabled = !saveSubmitted,
+                onConfirm = { saveLyrics(dismiss) },
+            )
         },
     ) { _ ->
         DisposableEffect(Unit) {
@@ -281,151 +255,44 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
         }
         val onlineImportText = localizedText(ModuleText.IMPORT_ONLINE)
 
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                EmbeddedSettingsIcon(EmbeddedSvgIcon.Music, modifier = Modifier.size(20.dp))
-                Text(
-                    text = songSummary,
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                TextButton(
-                    text = localizedText(ModuleText.GET_ID),
-                    onClick = ::captureCurrentSong,
-                    enabled = !saveSubmitted,
-                    minHeight = 48.dp,
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                    textStyle = MiuixTheme.textStyles.body2,
-                    colors = ButtonDefaults.textButtonColors(
-                        color = Color.Transparent,
-                        textColor = MiuixTheme.colorScheme.primary,
-                    ),
-                )
-            }
-            TextField(
-                value = appleMusicIds,
-                onValueChange = {
-                    appleMusicIds = it
-                    idError = null
-                    feedback = null
-                    onlineImportRevision += 1
-                    ttmlImportRevision += 1
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                insideMargin = DpSize(14.dp, 12.dp),
-                label = "Apple Music ID",
-                singleLine = true,
-            )
-            idHint?.let { message ->
-                Text(
-                    text = message,
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = if (idError == null) {
-                        MiuixTheme.colorScheme.onSurfaceVariantSummary
-                    } else {
-                        MiuixTheme.colorScheme.error
-                    },
-                    style = MiuixTheme.textStyles.body2,
-                )
-            }
-            TextField(
-                value = displayName,
-                onValueChange = {
-                    displayName = it
-                    feedback = null
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
-                insideMargin = DpSize(14.dp, 12.dp),
-                label = localizedText(ModuleText.DISPLAY_NAME),
-                singleLine = true,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    text = localizedText(ModuleText.IMPORT_TTML),
-                    onClick = ::importTtml,
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    enabled = !saveSubmitted,
-                    minHeight = 48.dp,
-                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    textStyle = MiuixTheme.textStyles.body2,
-                )
-                OverlayIconDropdownMenu(
-                    entry = DropdownEntry(
-                        items = listOf(
-                            DropdownItem(
-                                text = localizedText(ModuleText.IMPORT_FROM_AMLL),
-                                onClick = { importOnline(EmbeddedOnlineSource.AMLL) },
-                            ),
-                            DropdownItem(
-                                text = localizedText(ModuleText.IMPORT_FROM_LUNABEAT),
-                                onClick = { importOnline(EmbeddedOnlineSource.LUNABEAT) },
-                            ),
-                            DropdownItem(
-                                text = localizedText(ModuleText.IMPORT_FROM_AM_LYRICS),
-                                onClick = { importOnline(EmbeddedOnlineSource.AM_LYRICS) },
-                            ),
-                        ),
-                    ),
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    enabled = !saveSubmitted,
-                    backgroundColor = MiuixTheme.colorScheme.secondaryVariant,
-                    cornerRadius = ButtonDefaults.CornerRadius,
-                    minHeight = 48.dp,
-                    minWidth = 48.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().fillMaxHeight()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = onlineImportText,
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSecondaryVariant,
-                        )
-                        DropdownArrowEndAction(MiuixTheme.colorScheme.onSecondaryVariant)
-                    }
-                }
-            }
-            TextField(
-                value = ttml,
-                onValueChange = {
-                    ttml = it
-                    ttmlError = null
-                    feedback = null
-                    onlineImportRevision += 1
-                    ttmlImportRevision += 1
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 148.dp),
-                insideMargin = DpSize(14.dp, 12.dp),
-                label = localizedText(ModuleText.TTML_CONTENT),
-                useLabelAsPlaceholder = true,
-                textStyle = MiuixTheme.textStyles.body2,
-                minLines = 4,
-                maxLines = Int.MAX_VALUE,
-            )
             Text(
-                text = ttmlError ?: localizedText(
-                    ModuleText.CURRENT_SOURCE,
-                    host.embeddedLyricsSourceName(source),
-                ),
-                modifier = Modifier.padding(horizontal = 14.dp),
-                color = if (ttmlError == null) {
+                text = songSummary,
+                modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            GlassDialogButton(
+                onClick = ::captureCurrentSong,
+                enabled = !saveSubmitted,
+                minHeight = 48.dp,
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            ) { Text(localizedText(ModuleText.GET_ID), style = MiuixTheme.textStyles.body2) }
+        }
+        GlassTextField(
+            value = appleMusicIds,
+            onValueChange = {
+                appleMusicIds = it
+                idError = null
+                feedback = null
+                onlineImportRevision += 1
+                ttmlImportRevision += 1
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            insideMargin = DpSize(14.dp, 12.dp),
+            label = "Apple Music ID",
+            singleLine = true,
+        )
+        idHint?.let { message ->
+            Text(
+                text = message,
+                color = if (idError == null) {
                     MiuixTheme.colorScheme.onSurfaceVariantSummary
                 } else {
                     MiuixTheme.colorScheme.error
@@ -433,6 +300,104 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
                 style = MiuixTheme.textStyles.body2,
             )
         }
+        GlassTextField(
+            value = displayName,
+            onValueChange = {
+                displayName = it
+                feedback = null
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            insideMargin = DpSize(14.dp, 12.dp),
+            label = localizedText(ModuleText.DISPLAY_NAME),
+            singleLine = true,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassDialogButton(
+                onClick = ::importTtml,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                enabled = !saveSubmitted,
+                minHeight = 48.dp,
+                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            ) { Text(localizedText(ModuleText.IMPORT_TTML), style = MiuixTheme.textStyles.body2) }
+            val importButtonColors = GlassDialogButtonDefaults.buttonColors()
+            val importContentColor = if (!saveSubmitted) {
+                importButtonColors.contentColor
+            } else {
+                importButtonColors.disabledContentColor
+            }
+            OverlayIconDropdownMenu(
+                entry = DropdownEntry(
+                    items = listOf(
+                        DropdownItem(
+                            text = localizedText(ModuleText.IMPORT_FROM_AMLL),
+                            onClick = { importOnline(EmbeddedOnlineSource.AMLL) },
+                        ),
+                        DropdownItem(
+                            text = localizedText(ModuleText.IMPORT_FROM_LUNABEAT),
+                            onClick = { importOnline(EmbeddedOnlineSource.LUNABEAT) },
+                        ),
+                        DropdownItem(
+                            text = localizedText(ModuleText.IMPORT_FROM_AM_LYRICS),
+                            onClick = { importOnline(EmbeddedOnlineSource.AM_LYRICS) },
+                        ),
+                    ),
+                ),
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+                enabled = !saveSubmitted,
+                renderInRootScaffold = true,
+                backgroundColor = if (!saveSubmitted) importButtonColors.color else importButtonColors.disabledColor,
+                cornerRadius = GlassDialogButtonDefaults.CornerRadius,
+                minHeight = 48.dp,
+                minWidth = 48.dp,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().fillMaxHeight()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = onlineImportText,
+                        style = MiuixTheme.textStyles.body2,
+                        color = importContentColor,
+                    )
+                    DropdownArrowEndAction(importContentColor)
+                }
+            }
+        }
+        GlassTextField(
+            value = ttml,
+            onValueChange = {
+                ttml = it
+                ttmlError = null
+                feedback = null
+                onlineImportRevision += 1
+                ttmlImportRevision += 1
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 148.dp),
+            insideMargin = DpSize(14.dp, 12.dp),
+            label = localizedText(ModuleText.TTML_CONTENT),
+            useLabelAsPlaceholder = true,
+            textStyle = MiuixTheme.textStyles.body2,
+            minLines = 4,
+            maxLines = Int.MAX_VALUE,
+        )
+        Text(
+            text = ttmlError ?: localizedText(
+                ModuleText.CURRENT_SOURCE,
+                host.embeddedLyricsSourceName(source),
+            ),
+            color = if (ttmlError == null) {
+                MiuixTheme.colorScheme.onSurfaceVariantSummary
+            } else {
+                MiuixTheme.colorScheme.error
+            },
+            style = MiuixTheme.textStyles.body2,
+        )
     }
 }
 

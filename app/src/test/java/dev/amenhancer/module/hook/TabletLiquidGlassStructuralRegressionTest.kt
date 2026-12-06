@@ -131,10 +131,10 @@ class TabletLiquidGlassStructuralRegressionTest {
             .substringBefore("EmbeddedSettingsPage.TITLE_REGION ->")
         // The compensation toggle is native-bar-only; showing it while glass
         // owns the geometry would read as a live switch that does nothing.
-        val disabledGlassAt = interfacePage.indexOf("if (!settings.phoneLiquidGlassEnabled)")
+        val disabledGlassAt = interfacePage.indexOf("EmbeddedSettingVisibility(visible = !settings.phoneLiquidGlassEnabled)")
         val compensationAt = interfacePage.indexOf("ModuleText.TABLET_BOTTOM_BAR_FIX", disabledGlassAt)
         val disabledBranchEnd = interfacePage.indexOf(
-            "} else if (nativeBridge.supportsGlassScrollCollapse(activity))",
+            "visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity)",
             disabledGlassAt,
         )
         assertTrue(

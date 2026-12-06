@@ -30,7 +30,11 @@ val releaseSigningAvailable = listOf(
 android {
     buildFeatures { compose = true; buildConfig = true }
     namespace = "dev.amenhancer.module"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
@@ -89,10 +93,12 @@ dependencies {
     compileOnly("io.github.libxposed:api:102.0.0")
     compileOnly("io.github.libxposed:service:102.0.0")
     testCompileOnly("io.github.libxposed:service:102.0.0")
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.10")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.5.0")
     implementation("androidx.activity:activity:1.13.0")
-    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.4")
-    implementation("top.yukonga.miuix.kmp:miuix-nav:0.9.4")
+    implementation("top.yukonga.miuix.kmp:miuix-preference:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-nav:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-glass:0.9.5-rc05")
+    implementation("top.yukonga.miuix.kmp:miuix-icons-symbol:0.9.5-rc05")
     // HLE's exact Apple Music profile resolver uses DexKit only as a
     // compatibility fallback when a profiled class/member is absent.
     implementation("org.luckypray:dexkit:2.2.0")

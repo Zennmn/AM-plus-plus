@@ -16,6 +16,7 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -81,8 +82,15 @@ import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TextFieldDefaults
-import top.yukonga.miuix.kmp.basic.VerticalDivider
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.AddCircle
+import top.yukonga.miuix.kmp.icon.symbol.Backup
+import top.yukonga.miuix.kmp.icon.symbol.DrawerListHandle
+import top.yukonga.miuix.kmp.icon.symbol.Import
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.icon.symbol.Refresh
+import top.yukonga.miuix.kmp.icon.symbol.Search
+import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 @Composable
@@ -105,134 +113,111 @@ internal fun EmbeddedSettingsHost.EmbeddedCustomLyricsPage(
     val currentSettings by rememberUpdatedState(settings)
     val settingsChanged by rememberUpdatedState(onSettingsChanged)
     val focusManager = LocalFocusManager.current
-    val lyricsControlPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     val visibleGroups = remember(entries, searchText, listRevision) {
         lyricsState.update(entries, searchText)
         lyricsState.visibleGroups
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    EmbeddedSettingsGroup {
+        EmbeddedSettingSwitch(
+            title = localizedText(ModuleText.CUSTOM_LYRICS_REPLACEMENT),
+            summary = localizedText(ModuleText.CUSTOM_LYRICS_REPLACEMENT_SUMMARY),
+            checked = settings.customLyricsEnabled,
+            onCheckedChange = { enabled ->
+                settingsChanged(currentSettings.copy(customLyricsEnabled = enabled))
+                pageRefresh?.invoke()
+            },
+        )
+        EmbeddedSettingLink(
+            title = localizedText(ModuleText.AUTO_LYRICS),
+            summary = localizedText(ModuleText.SHORT_AUTO_LYRICS_SUMMARY),
+            onClick = { onOpenPage(EmbeddedSettingsPage.AUTOMATIC_LYRICS) },
+        )
+        EmbeddedSettingLink(
+            title = localizedText(ModuleText.LYRICS_CACHE_MANAGEMENT),
+            summary = localizedText(ModuleText.LYRICS_CACHE_MANAGEMENT_SUMMARY),
+            onClick = { onOpenPage(EmbeddedSettingsPage.CACHED_LYRICS) },
+        )
+        EmbeddedSettingLink(
+            title = localizedText(ModuleText.LLM_LYRICS_FALLBACK),
+            summary = localizedText(ModuleText.SHORT_LLM_LYRICS_SUMMARY),
+            onClick = { onOpenPage(EmbeddedSettingsPage.LLM_LYRICS) },
+        )
+    }
+
+    EmbeddedSettingsGroup {
+        CurrentSongRow(song)
+        SettingsDivider()
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LyricsActionButton(
+                title = localizedText(ModuleText.ADD_LYRICS),
+                shortLabel = localizedText(ModuleText.ADD),
+                icon = MiuixIcons.Symbol.AddCircle,
+                onClick = { showLyricsEditor(activity, null, song) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            LyricsActionButton(
+                title = localizedText(ModuleText.IMPORT_TTML),
+                shortLabel = "TTML",
+                icon = MiuixIcons.Symbol.Import,
+                onClick = {
+                    launchSafPicker(
+                        activity,
+                        EmbeddedSafOperation.Ttml,
+                        "application/xml",
+                        arrayOf("application/ttml+xml", "application/xml", "text/xml", "text/plain"),
+                    )
+                },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            LyricsActionButton(
+                title = localizedText(ModuleText.LYRICS_UPDATE),
+                shortLabel = localizedText(ModuleText.UPDATE),
+                icon = MiuixIcons.Symbol.Refresh,
+                onClick = { updateEmbeddedLyrics(activity) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+            LyricsActionButton(
+                title = localizedText(ModuleText.BACKUP_AND_RESTORE),
+                shortLabel = localizedText(ModuleText.BACKUP),
+                icon = MiuixIcons.Symbol.Backup,
+                onClick = { showBackupRestoreDialog(activity) },
+                modifier = Modifier.weight(1f).fillMaxHeight(),
+            )
+        }
+    }
+
+    EmbeddedSettingsSection(
+        title = localizedText(ModuleText.CONFIGURED),
+        summary = localizedText(ModuleText.SONG_COUNT, entries.size),
     ) {
         EmbeddedSettingsGroup {
-            EmbeddedSettingSwitch(
-                title = localizedText(ModuleText.CUSTOM_LYRICS_REPLACEMENT),
-                summary = localizedText(ModuleText.CUSTOM_LYRICS_REPLACEMENT_SUMMARY),
-                checked = settings.customLyricsEnabled,
-                icon = EmbeddedSvgIcon.CustomLyrics,
-                onCheckedChange = { enabled ->
-                    settingsChanged(currentSettings.copy(customLyricsEnabled = enabled))
-                    pageRefresh?.invoke()
+            TextField(
+                value = searchText,
+                onValueChange = { value ->
+                    searchText = value
+                    customLyricsSearchQuery = value
+                    lyricsState.setQuery(value)
+                    listRevision++
+                },
+                modifier = Modifier.fillMaxWidth().padding(EmbeddedLyricsListControlPadding),
+                label = localizedText(ModuleText.SEARCH_LYRICS),
+                useLabelAsPlaceholder = true,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                leadingIcon = {
+                    EmbeddedSettingsIcon(
+                        icon = MiuixIcons.Symbol.Search,
+                        modifier = Modifier.padding(start = 12.dp, end = 8.dp),
+                    )
                 },
             )
-            SettingsDivider()
-            EmbeddedSettingLink(
-                title = localizedText(ModuleText.AUTO_LYRICS),
-                summary = localizedText(ModuleText.SHORT_AUTO_LYRICS_SUMMARY),
-                icon = EmbeddedSvgIcon.AutomaticLyrics,
-                onClick = { onOpenPage(EmbeddedSettingsPage.AUTOMATIC_LYRICS) },
-            )
-            SettingsDivider()
-            EmbeddedSettingLink(
-                title = localizedText(ModuleText.LYRICS_CACHE_MANAGEMENT),
-                summary = localizedText(ModuleText.LYRICS_CACHE_MANAGEMENT_SUMMARY),
-                icon = EmbeddedSvgIcon.DocumentSearch,
-                onClick = { onOpenPage(EmbeddedSettingsPage.CACHED_LYRICS) },
-            )
-            SettingsDivider()
-            EmbeddedSettingLink(
-                title = localizedText(ModuleText.LLM_LYRICS_FALLBACK),
-                summary = localizedText(ModuleText.SHORT_LLM_LYRICS_SUMMARY),
-                icon = EmbeddedSvgIcon.Translation,
-                onClick = { onOpenPage(EmbeddedSettingsPage.LLM_LYRICS) },
-            )
-        }
-
-        EmbeddedSettingsGroup {
-            CurrentSongRow(song)
-            SettingsDivider()
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                LyricsActionButton(
-                    title = localizedText(ModuleText.ADD_LYRICS),
-                    shortLabel = localizedText(ModuleText.ADD),
-                    icon = EmbeddedSvgIcon.AddLyrics,
-                    onClick = { showLyricsEditor(activity, null, song) },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                VerticalDivider(Modifier.height(28.dp))
-                LyricsActionButton(
-                    title = localizedText(ModuleText.IMPORT_TTML),
-                    shortLabel = "TTML",
-                    icon = EmbeddedSvgIcon.ImportTtml,
-                    onClick = {
-                        launchSafPicker(
-                            activity,
-                            EmbeddedSafOperation.Ttml,
-                            "application/xml",
-                            arrayOf("application/ttml+xml", "application/xml", "text/xml", "text/plain"),
-                        )
-                    },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                VerticalDivider(Modifier.height(28.dp))
-                LyricsActionButton(
-                    title = localizedText(ModuleText.LYRICS_UPDATE),
-                    shortLabel = localizedText(ModuleText.UPDATE),
-                    icon = EmbeddedSvgIcon.Refresh,
-                    onClick = { updateEmbeddedLyrics(activity) },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-                VerticalDivider(Modifier.height(28.dp))
-                LyricsActionButton(
-                    title = localizedText(ModuleText.BACKUP_AND_RESTORE),
-                    shortLabel = localizedText(ModuleText.BACKUP),
-                    icon = EmbeddedSvgIcon.BackupRestore,
-                    onClick = { showBackupRestoreDialog(activity) },
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                )
-            }
-        }
-
-        EmbeddedSettingsSection(
-            title = localizedText(ModuleText.CONFIGURED),
-            summary = localizedText(ModuleText.SONG_COUNT, entries.size),
-        )
-
-        EmbeddedSettingsGroup {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(lyricsControlPadding),
-            ) {
-                TextField(
-                    value = searchText,
-                    onValueChange = { value ->
-                        searchText = value
-                        customLyricsSearchQuery = value
-                        lyricsState.setQuery(value)
-                        listRevision++
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = localizedText(ModuleText.SEARCH_LYRICS),
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    leadingIcon = {
-                        EmbeddedSettingsIcon(
-                            icon = EmbeddedSvgIcon.Search,
-                            modifier = Modifier.padding(start = 12.dp, end = 8.dp).size(20.dp),
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    },
-                )
-            }
             SettingsDivider()
             if (lyricsState.totalCount == 0) {
                 EmptyLyricsState(
@@ -260,7 +245,7 @@ internal fun EmbeddedSettingsHost.EmbeddedCustomLyricsPage(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(lyricsControlPadding),
+                        .padding(EmbeddedLyricsListControlPadding),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
@@ -269,7 +254,6 @@ internal fun EmbeddedSettingsHost.EmbeddedCustomLyricsPage(
                             lyricsState.visibleCount,
                             lyricsState.totalCount,
                         ),
-                        modifier = Modifier.padding(horizontal = 4.dp),
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -281,16 +265,6 @@ internal fun EmbeddedSettingsHost.EmbeddedCustomLyricsPage(
                                 listRevision++
                             },
                             modifier = Modifier.fillMaxWidth(),
-                            cornerRadius = TextFieldDefaults.CornerRadius,
-                            insideMargin = PaddingValues(
-                                horizontal = TextFieldDefaults.InsideMargin.width,
-                                vertical = TextFieldDefaults.InsideMargin.height,
-                            ),
-                            textStyle = MiuixTheme.textStyles.main,
-                            colors = ButtonDefaults.textButtonColors(
-                                color = MiuixTheme.colorScheme.secondaryContainer,
-                                textColor = MiuixTheme.colorScheme.onSurface,
-                            ),
                         )
                     }
                 }
@@ -310,36 +284,30 @@ internal fun EmbeddedSettingsHost.EmbeddedAutomaticLyricsPage(
         else Toast.makeText(activity, localizedText(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
         return saved
     }
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        EmbeddedSettingsGroup {
-            EmbeddedSettingSwitch(
-                title = localizedText(ModuleText.AUTO_LYRICS_ENABLED),
-                summary = localizedText(ModuleText.AUTO_LYRICS_SUMMARY),
-                checked = settings.automaticLyricsEnabled,
-                enabled = settings.customLyricsEnabled,
-                icon = EmbeddedSvgIcon.AutomaticLyrics,
-                onCheckedChange = { enabled ->
-                    val saved = applySettings(controller.saveAutomaticLyricsEnabled(enabled)) {
-                        it.copy(automaticLyricsEnabled = enabled)
-                    }
-                    if (saved) pageRefresh?.invoke()
-                },
-            )
-        }
-        AutomaticLyricsSourceOrderEditor(
-            order = settings.automaticLyricsSourceOrder,
-            localize = { key, arguments -> localizedText(key, *arguments) },
-            onOrderChanged = { nextOrder ->
-                applySettings(controller.saveAutomaticLyricsSourceOrder(nextOrder)) {
-                    it.copy(automaticLyricsSourceOrder = nextOrder)
+    EmbeddedSettingsGroup {
+        EmbeddedSettingSwitch(
+            title = localizedText(ModuleText.AUTO_LYRICS_ENABLED),
+            summary = localizedText(ModuleText.AUTO_LYRICS_SUMMARY),
+            checked = settings.automaticLyricsEnabled,
+            enabled = settings.customLyricsEnabled,
+            onCheckedChange = { enabled ->
+                val saved = applySettings(controller.saveAutomaticLyricsEnabled(enabled)) {
+                    it.copy(automaticLyricsEnabled = enabled)
                 }
+                if (saved) pageRefresh?.invoke()
             },
-            onReset = { pageRefresh?.invoke() },
         )
     }
+    AutomaticLyricsSourceOrderEditor(
+        order = settings.automaticLyricsSourceOrder,
+        localize = { key, arguments -> localizedText(key, *arguments) },
+        onOrderChanged = { nextOrder ->
+            applySettings(controller.saveAutomaticLyricsSourceOrder(nextOrder)) {
+                it.copy(automaticLyricsSourceOrder = nextOrder)
+            }
+        },
+        onReset = { pageRefresh?.invoke() },
+    )
 }
 
 /** Shared drag and accessibility rules for settings and the lyrics popup. */
@@ -546,86 +514,58 @@ internal fun AutomaticLyricsSourceOrderEditor(
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (compact) {
+    val sourceRows: @Composable ColumnScope.() -> Unit = {
+        visibleSources.forEachIndexed { index, source ->
+            key(source) {
+                val isDragging = draggingSource == source
+                AutomaticLyricsSourceRow(
+                    source = source,
+                    sourceName = automaticLyricsSourceName(source) { localizedText(it) },
+                    localize = localize,
+                    compact = compact,
+                    position = index,
+                    dragging = isDragging,
+                    released = dragSettleJob != null,
+                    offsetY = if (isDragging) dragDistancePx else dragYieldOffset(index),
+                    animateOffset = dragStartOrder != null && !isDragging,
+                    showDivider = index < visibleSources.lastIndex,
+                    canMoveUp = canMoveSource(index, index - 1),
+                    canMoveDown = canMoveSource(index, index + 1),
+                    onCenterPositioned = { center -> sourceCenters[source] = center },
+                    onStartDrag = { startDrag(source) },
+                    onDrag = { deltaY -> dragBy(source, deltaY) },
+                    onFinishDrag = ::finishDrag,
+                    onMoveForAccessibility = { offset -> moveForAccessibility(source, offset) },
+                )
+            }
+        }
+    }
+    val footnote = localizedText(ModuleText.LUNABEAT_AFTER_NATIVE)
+    val resetLabel = localizedText(ModuleText.RESET_DEFAULT)
+    if (compact) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = localizedText(ModuleText.DRAG_TO_REORDER),
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-                EmbeddedSettingsIconAction(
-                    EmbeddedSvgIcon.RestoreDefault,
-                    localizedText(ModuleText.RESET_DEFAULT),
-                    onClick = ::resetSourceOrder,
-                )
+                EmbeddedDialogText(localizedText(ModuleText.DRAG_TO_REORDER), Modifier.weight(1f))
+                EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder)
             }
-            Text(
-                text = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
-        } else {
-            EmbeddedSettingsSection(
-                title = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER),
-            ) {
-                EmbeddedSettingsIconAction(
-                    EmbeddedSvgIcon.RestoreDefault,
-                    localizedText(ModuleText.RESET_DEFAULT),
-                    onClick = ::resetSourceOrder,
-                )
-            }
-            Text(
-                text = buildString {
-                    append(localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL))
-                    append('\n')
-                    append(localizedText(ModuleText.DRAG_TO_REORDER))
-                },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                style = MiuixTheme.textStyles.body2,
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            )
+            EmbeddedDialogText(localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL))
+            Column(content = sourceRows)
+            EmbeddedDialogText(footnote)
         }
-
-        EmbeddedSettingsGroup {
-            visibleSources.forEachIndexed { index, source ->
-                key(source) {
-                    val isDragging = draggingSource == source
-                    AutomaticLyricsSourceRow(
-                        source = source,
-                        sourceName = automaticLyricsSourceName(source) { localizedText(it) },
-                        localize = localize,
-                        compact = compact,
-                        position = index,
-                        dragging = isDragging,
-                        released = dragSettleJob != null,
-                        offsetY = if (isDragging) dragDistancePx else dragYieldOffset(index),
-                        animateOffset = dragStartOrder != null && !isDragging,
-                        showDivider = index < visibleSources.lastIndex,
-                        canMoveUp = canMoveSource(index, index - 1),
-                        canMoveDown = canMoveSource(index, index + 1),
-                        onCenterPositioned = { center -> sourceCenters[source] = center },
-                        onStartDrag = { startDrag(source) },
-                        onDrag = { deltaY -> dragBy(source, deltaY) },
-                        onFinishDrag = ::finishDrag,
-                        onMoveForAccessibility = { offset -> moveForAccessibility(source, offset) },
-                    )
-                }
-            }
+    } else {
+        EmbeddedSettingsSection(
+            title = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER),
+            summary = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL) + "\n" +
+                localizedText(ModuleText.DRAG_TO_REORDER),
+            endAction = { EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder) },
+        ) {
+            EmbeddedSettingsGroup(content = sourceRows)
+            EmbeddedSettingsNotice(footnote)
         }
-        Text(
-            text = localizedText(ModuleText.LUNABEAT_AFTER_NATIVE),
-            modifier = Modifier.padding(horizontal = if (compact) 0.dp else 12.dp),
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
     }
 }
 
@@ -702,12 +642,6 @@ private fun EmbeddedSettingsHost.CurrentSongRow(song: CurrentSongDetails?) {
     BasicComponent(
         title = title,
         summary = summary,
-        startAction = {
-            EmbeddedSettingsIcon(
-                icon = EmbeddedSvgIcon.Music,
-                modifier = Modifier.size(24.dp),
-            )
-        },
         insideMargin = EmbeddedPreferencePadding,
     )
 }
@@ -716,7 +650,7 @@ private fun EmbeddedSettingsHost.CurrentSongRow(song: CurrentSongDetails?) {
 private fun LyricsActionButton(
     title: String,
     shortLabel: String,
-    icon: EmbeddedSvgIcon,
+    icon: VariableSymbol,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -741,7 +675,6 @@ private fun LyricsActionButton(
         ) {
             EmbeddedSettingsIcon(
                 icon = icon,
-                modifier = Modifier.size(22.dp),
                 tint = MiuixTheme.colorScheme.primary,
             )
             Text(
@@ -786,30 +719,28 @@ private fun EmbeddedSettingsHost.CustomLyricsEntryRow(
         modifier = Modifier.fillMaxWidth(),
         title = title,
         summary = secondary,
-        startAction = {
-            EmbeddedSettingsIcon(
-                icon = EmbeddedSvgIcon.CustomLyrics,
-                modifier = Modifier.size(24.dp),
-            )
-        },
         endActions = {
-            Switch(
-                checked = group.allEnabled,
-                onCheckedChange = onEnabledChange,
-                modifier = Modifier.semantics { contentDescription = switchDescription },
-            )
-            IconButton(
-                onClick = onOpenActions,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                EmbeddedSettingsIcon(
-                    icon = EmbeddedSvgIcon.MoreVertical,
-                    contentDescription = moreDescription,
-                    modifier = Modifier.size(22.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                Switch(
+                    checked = group.allEnabled,
+                    onCheckedChange = onEnabledChange,
+                    modifier = Modifier.semantics { contentDescription = switchDescription },
                 )
+                IconButton(
+                    onClick = onOpenActions,
+                ) {
+                    EmbeddedSettingsIcon(
+                        icon = MiuixIcons.Symbol.More,
+                        contentDescription = moreDescription,
+                        tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                }
             }
         },
-        insideMargin = EmbeddedPreferencePadding,
+        insideMargin = EmbeddedLyricsListRowPadding,
     )
 }
 
@@ -822,12 +753,6 @@ private fun EmbeddedSettingsHost.EmptyLyricsState(hasEntries: Boolean) {
         summary = localizedText(
             if (hasEntries) ModuleText.SEARCH_LYRICS_EMPTY_HINT else ModuleText.ADD_LYRICS_EMPTY_HINT,
         ),
-        startAction = {
-            EmbeddedSettingsIcon(
-                icon = if (hasEntries) EmbeddedSvgIcon.DocumentSearch else EmbeddedSvgIcon.CustomLyrics,
-                modifier = Modifier.size(24.dp),
-            )
-        },
         insideMargin = EmbeddedPreferencePadding,
     )
 }
@@ -884,7 +809,7 @@ private fun AutomaticLyricsSourceRow(
         label = "lyrics-source-scale",
     )
     val liftColor by animateColorAsState(
-        targetValue = if (lifted) MiuixTheme.colorScheme.secondaryContainerVariant else MiuixTheme.colorScheme.surfaceContainer,
+        targetValue = if (lifted) MiuixTheme.colorScheme.secondaryContainerVariant else if (compact) MiuixTheme.colorScheme.background else MiuixTheme.colorScheme.surfaceContainer,
         animationSpec = tween(160),
         label = "lyrics-source-lift-color",
     )
@@ -925,13 +850,11 @@ private fun AutomaticLyricsSourceRow(
                         style = MiuixTheme.textStyles.body2,
                         color = if (lifted) MiuixTheme.colorScheme.onSecondaryContainerVariant
                             else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        textAlign = TextAlign.Center,
+                        textAlign = TextAlign.Start,
                     )
                 },
                 endActions = {
-                    IconButton(
-                        onClick = {},
-                        enabled = false,
+                    Box(
                         modifier = Modifier
                             .size(44.dp)
                             .semantics {
@@ -950,10 +873,10 @@ private fun AutomaticLyricsSourceRow(
                                     },
                                 )
                             },
+                        contentAlignment = Alignment.CenterEnd,
                     ) {
                         EmbeddedSettingsIcon(
-                            icon = EmbeddedSvgIcon.DragHandle,
-                            modifier = Modifier.size(if (compact) 20.dp else 24.dp),
+                            icon = MiuixIcons.Symbol.DrawerListHandle,
                             tint = if (lifted) MiuixTheme.colorScheme.onSecondaryContainerVariant
                                 else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
@@ -995,21 +918,20 @@ private fun EmbeddedSettingsHost.showLyricsActionsDialog(
             }
         },
     ) { dismiss ->
-        EmbeddedSettingsGroup {
+        Column(Modifier.fillMaxWidth()) {
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.EDIT),
                 summary = entry.displayName.ifBlank { entry.appleMusicId.toString() },
-                icon = EmbeddedSvgIcon.Edit,
+                insideMargin = EmbeddedDialogRowPadding,
                 onClick = {
                     afterDismiss = { showLyricsEditor(activity, group, song) }
                     dismiss()
                 },
             )
-            SettingsDivider()
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.COPY_MUSIC_ID),
                 summary = group.appleMusicIds.joinToString(","),
-                icon = EmbeddedSvgIcon.Document,
+                insideMargin = EmbeddedDialogRowPadding,
                 onClick = {
                     val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                     clipboard?.setPrimaryClip(
@@ -1019,10 +941,9 @@ private fun EmbeddedSettingsHost.showLyricsActionsDialog(
                     dismiss()
                 },
             )
-            SettingsDivider()
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.DELETE),
-                icon = EmbeddedSvgIcon.Delete,
+                insideMargin = EmbeddedDialogRowPadding,
                 onClick = {
                     afterDismiss = { showDeleteLyricsDialog(activity, group) }
                     dismiss()
@@ -1051,7 +972,7 @@ private fun EmbeddedSettingsHost.showDeleteLyricsDialog(
             }
         },
     ) { dismiss ->
-        EmbeddedSettingsNotice(
+        EmbeddedDialogText(
             localizedText(
                 ModuleText.DELETE_LYRICS_CONFIRM,
                 entry.displayName.ifBlank { entry.appleMusicId.toString() },
@@ -1062,6 +983,7 @@ private fun EmbeddedSettingsHost.showDeleteLyricsDialog(
             dismissText = localizedText(ModuleText.CANCEL),
             onDismiss = dismiss,
             confirmText = localizedText(ModuleText.DELETE),
+            destructive = true,
             onConfirm = {
                 confirmed = true
                 dismiss()
@@ -1083,10 +1005,10 @@ private fun EmbeddedSettingsHost.showBackupRestoreDialog(activity: Activity) {
             }
         },
     ) { dismiss ->
-        EmbeddedSettingsGroup {
+        Column(Modifier.fillMaxWidth()) {
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.BACKUP_LYRICS),
-                icon = EmbeddedSvgIcon.BackupRestore,
+                insideMargin = EmbeddedDialogRowPadding,
                 onClick = {
                     afterDismiss = {
                         launchSafPicker(activity, EmbeddedSafOperation.Backup, "application/zip")
@@ -1094,10 +1016,9 @@ private fun EmbeddedSettingsHost.showBackupRestoreDialog(activity: Activity) {
                     dismiss()
                 },
             )
-            SettingsDivider()
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.RESTORE_BACKUP),
-                icon = EmbeddedSvgIcon.BackupRestore,
+                insideMargin = EmbeddedDialogRowPadding,
                 onClick = {
                     afterDismiss = {
                         launchSafPicker(

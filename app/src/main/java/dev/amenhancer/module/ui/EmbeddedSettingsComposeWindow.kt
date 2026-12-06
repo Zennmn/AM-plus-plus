@@ -33,6 +33,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
@@ -53,11 +54,26 @@ import dev.amenhancer.module.hook.ModernXposedRuntime
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.blur.LayerBackdrop
+import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
+import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
+import top.yukonga.miuix.kmp.glass.glassDialogSurface
+import top.yukonga.miuix.kmp.layout.DialogMotion
+import top.yukonga.miuix.kmp.material.isRuntimeShaderSupported
 import top.yukonga.miuix.kmp.nav.runtime.NavProgrammaticEasing
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
+
+internal val LocalEmbeddedWindowBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+internal val LocalEmbeddedPageBackdrop = staticCompositionLocalOf<LayerBackdrop?> { null }
+
+@Composable
+internal fun rememberEmbeddedBackdrop(): LayerBackdrop? {
+    if (!isRuntimeShaderSupported()) return null
+    return rememberLayerBackdrop(backgroundColor = MiuixTheme.colorScheme.surface)
+}
 
 /** The dialog owns the AndroidX view-tree owners; the host supplies its window token and configuration. */
 internal fun createEmbeddedSettingsDialog(
@@ -103,6 +119,7 @@ internal fun createEmbeddedSettingsDialog(
                 },
             ) {
                 MiuixTheme(controller = controller) {
+                    val windowBackdrop = if (overlayOnly) null else rememberEmbeddedBackdrop()
                     val progress = remember { Animatable(if (overlayOnly) 1f else 0f) }
                     val showing = visible.value
                     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -138,7 +155,9 @@ internal fun createEmbeddedSettingsDialog(
                             containerColor = if (overlayOnly) Color.Transparent else MiuixTheme.colorScheme.surface,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
-                            content(requestDismiss)
+                            CompositionLocalProvider(LocalEmbeddedWindowBackdrop provides windowBackdrop) {
+                                content(requestDismiss)
+                            }
                         }
                         if (!showing && !overlayOnly) {
                             Box(Modifier.matchParentSize().pointerInput(Unit) {
@@ -314,6 +333,7 @@ internal fun EmbeddedSettingsHost.EmbeddedSettingsOverlays() {
 
 @Composable
 private fun EmbeddedSettingsHost.EmbeddedMiuixOverlay(entry: EmbeddedMiuixDialogEntry) {
+    val windowBackdrop = LocalEmbeddedWindowBackdrop.current
     val dismiss = remember(entry) {
         { requestEmbeddedMiuixDialogDismiss(entry) }
     }
@@ -324,26 +344,38 @@ private fun EmbeddedSettingsHost.EmbeddedMiuixOverlay(entry: EmbeddedMiuixDialog
         show = entry.visible.value,
         title = entry.title,
         enableWindowDim = true,
+        dimColor = GlassDialogDefaults.ScrimColor,
+        motion = DialogMotion.Glass,
+        surface = glassDialogSurface(backdrop = windowBackdrop),
         onDismissRequest = if (entry.dismissOnOutside) dismiss else null,
         onDismissFinished = { releaseEmbeddedMiuixDialog(entry) },
         renderInRootScaffold = true,
         maxWidth = entry.maxWidth,
     ) {
         SideEffect { markEmbeddedMiuixDialogContentShown(entry) }
-        val scrollState = rememberScrollState()
-        Column(Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
-                    .then(if (entry.scrollContent) Modifier.verticalScroll(scrollState) else Modifier),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                entry.content(this, dismiss)
-            }
-            entry.footer?.let { footer ->
-                Column(Modifier.fillMaxWidth()) {
-                    footer(dismiss)
-                }
-            }
+        EmbeddedDialogLayout(
+            scrollContent = entry.scrollContent,
+            footer = { entry.footer?.invoke(this, dismiss) },
+        ) {
+            entry.content(this, dismiss)
         }
+    }
+}
+
+@Composable
+internal fun EmbeddedDialogLayout(
+    modifier: Modifier = Modifier,
+    scrollContent: Boolean = true,
+    footer: @Composable ColumnScope.() -> Unit = {},
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(
+            modifier = Modifier.weight(1f, fill = false).fillMaxWidth()
+                .then(if (scrollContent) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+        footer()
     }
 }

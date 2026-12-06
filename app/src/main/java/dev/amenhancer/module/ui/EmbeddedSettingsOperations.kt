@@ -21,7 +21,7 @@ internal fun EmbeddedSettingsHost.updateEmbeddedLyrics(activity: Activity) {
         dismissOnOutside = false,
         onDismiss = { cancelled.set(true) },
     ) { dismiss ->
-        EmbeddedSettingsNotice(progress.value)
+        EmbeddedDialogText(progress.value)
         EmbeddedDialogActions(
             dismissText = localizedText(ModuleText.CANCEL),
             onDismiss = {
@@ -177,23 +177,22 @@ internal fun EmbeddedSettingsHost.confirmEmbeddedRestore(activity: Activity, uri
         activity = activity,
         title = localizedText(ModuleText.RESTORE_LYRICS_BACKUP),
     ) { dismiss ->
-        EmbeddedSettingsNotice(localizedText(ModuleText.RESTORE_CONFLICT_NOTICE))
-        EmbeddedSettingsGroup {
-            EmbeddedSettingLink(
-                title = localizedText(ModuleText.KEEP_EXISTING),
-                icon = EmbeddedSvgIcon.BackupRestore,
-                onClick = {
-                    dismiss()
-                    runAsync(activity) {
-                        controller.restoreLyrics(uri, CustomLyricsRestorePolicy.KEEP_EXISTING)
-                    }
-                },
-            )
-        }
+        EmbeddedDialogText(localizedText(ModuleText.RESTORE_CONFLICT_NOTICE))
+        EmbeddedSettingLink(
+            title = localizedText(ModuleText.KEEP_EXISTING),
+            insideMargin = EmbeddedDialogRowPadding,
+            onClick = {
+                dismiss()
+                runAsync(activity) {
+                    controller.restoreLyrics(uri, CustomLyricsRestorePolicy.KEEP_EXISTING)
+                }
+            },
+        )
         EmbeddedDialogActions(
             dismissText = localizedText(ModuleText.CANCEL),
             onDismiss = dismiss,
             confirmText = localizedText(ModuleText.OVERWRITE),
+            destructive = true,
             onConfirm = {
                 dismiss()
                 runAsync(activity) {

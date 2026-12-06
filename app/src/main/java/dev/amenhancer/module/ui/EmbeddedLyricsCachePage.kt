@@ -20,6 +20,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -40,10 +41,14 @@ import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.IconButtonDefaults
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.preference.OverlayDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.icon.MiuixIcons
+import top.yukonga.miuix.kmp.icon.symbol.Delete
+import top.yukonga.miuix.kmp.icon.symbol.Search
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private enum class LyricsCacheSort {
@@ -274,196 +279,176 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsCachePage(
         visibleGroupCount = INITIAL_VISIBLE_CACHE_GROUPS
     }
 
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        EmbeddedSettingsGroup {
-            BasicComponent(
-                title = localizedText(ModuleText.LYRICS_THIRD_PARTY_CACHE),
-                summary = when {
-                    cache != null -> localizedText(
-                        ModuleText.LYRICS_CACHE_OVERVIEW,
-                        songs,
-                        cache.entries.size,
-                        formatLyricsCacheSize(cache.usageBytes),
-                    )
-                    state.loading -> localizedText(ModuleText.LYRICS_CACHE_LOADING)
-                    runtime == null -> localizedText(ModuleText.LYRICS_CACHE_UNAVAILABLE)
-                    else -> localizedText(ModuleText.LYRICS_CACHE_SIZE_UNAVAILABLE)
-                },
-                insideMargin = EmbeddedPreferencePadding,
-                endActions = if (cache == null || cache.usageBytes <= 0L) null else {
-                    {
-                        TextButton(
-                            text = localizedText(ModuleText.LYRICS_CACHE_CLEAR),
-                            onClick = {
-                                showLyricsCacheDeleteDialog(
-                                    activity = activity,
-                                    title = localizedText(ModuleText.LYRICS_CACHE_DELETE_ALL),
-                                    notice = cacheClearConfirmation(cache, songs),
-                                    onConfirm = state::clearAll,
-                                )
-                            },
-                            enabled = runtime != null && !state.busy,
-                        )
-                    }
-                },
-            )
-        }
-
-        if (cache != null && !cache.indexAvailable) EmbeddedSettingsNotice(
-            localizedText(ModuleText.LYRICS_CACHE_INDEX_UNAVAILABLE),
-        )
-        if (state.message != null && state.messageIsError) EmbeddedSettingsNotice(
-            localizedText(state.message!!),
-        )
-
-        EmbeddedSettingsGroup {
-            OverlayDropdownPreference(
-                items = listOf(localizedText(ModuleText.LYRICS_CACHE_ALL_SOURCES)) +
-                    sources.map { cacheSourceName(it) },
-                selectedIndex = sourceFilter?.let { sources.indexOf(it) + 1 } ?: 0,
-                title = localizedText(ModuleText.LYRICS_CACHE_FILTER_SOURCE),
-                summary = sourceFilter?.let { cacheSourceName(it) }
-                    ?: localizedText(ModuleText.LYRICS_CACHE_ALL_SOURCES),
-                startAction = {
-                    EmbeddedSettingsIcon(EmbeddedSvgIcon.DocumentSearch, modifier = Modifier.size(22.dp))
-                },
-                insideMargin = EmbeddedPreferencePadding,
-                showValue = false,
-                enabled = cache?.indexAvailable == true && sources.isNotEmpty(),
-                onSelectedIndexChange = { index ->
-                    sourceFilter = if (index <= 0) null else sources.getOrNull(index - 1)
-                },
-            )
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-            val order = LyricsCacheSort.entries
-            OverlayDropdownPreference(
-                items = order.map { lyricsCacheSortName(it) },
-                selectedIndex = order.indexOf(sort),
-                title = localizedText(ModuleText.LYRICS_CACHE_SORT),
-                summary = lyricsCacheSortName(sort),
-                startAction = {
-                    EmbeddedSettingsIcon(EmbeddedSvgIcon.AutomaticLyrics, modifier = Modifier.size(22.dp))
-                },
-                insideMargin = EmbeddedPreferencePadding,
-                showValue = false,
-                onSelectedIndexChange = { index -> order.getOrNull(index)?.let { sort = it } },
-            )
-        }
-
-        EmbeddedSettingsGroup {
-            Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-                TextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = localizedText(ModuleText.LYRICS_CACHE_SEARCH),
-                    useLabelAsPlaceholder = true,
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                    enabled = cache?.indexAvailable == true,
-                    leadingIcon = {
-                        EmbeddedSettingsIcon(
-                            icon = EmbeddedSvgIcon.Search,
-                            modifier = Modifier.padding(start = 12.dp, end = 8.dp).size(20.dp),
-                            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    },
+    EmbeddedSettingsGroup {
+        BasicComponent(
+            title = localizedText(ModuleText.LYRICS_THIRD_PARTY_CACHE),
+            summary = when {
+                cache != null -> localizedText(
+                    ModuleText.LYRICS_CACHE_OVERVIEW,
+                    songs,
+                    cache.entries.size,
+                    formatLyricsCacheSize(cache.usageBytes),
                 )
-            }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-
-            when {
-                state.loading -> LyricsCacheEmptyRow(ModuleText.LYRICS_CACHE_LOADING)
-                cache == null -> LyricsCacheEmptyRow(
-                    if (runtime == null) ModuleText.LYRICS_CACHE_UNAVAILABLE else ModuleText.LYRICS_CACHE_EMPTY,
-                )
-                groups.isEmpty() -> LyricsCacheEmptyRow(
-                    if (query.isBlank() && sourceFilter == null) ModuleText.LYRICS_CACHE_EMPTY
-                    else ModuleText.NO_SEARCH_RESULTS,
-                )
-                else -> visibleGroups.forEachIndexed { index, group ->
-                    key(group.appleMusicId) {
-                        val title = group.title ?: localizedText(ModuleText.LYRICS_CACHE_UNKNOWN_SONG, group.appleMusicId)
-                        val confirmDelete: (String?) -> Unit = { source ->
+                state.loading -> localizedText(ModuleText.LYRICS_CACHE_LOADING)
+                runtime == null -> localizedText(ModuleText.LYRICS_CACHE_UNAVAILABLE)
+                else -> localizedText(ModuleText.LYRICS_CACHE_SIZE_UNAVAILABLE)
+            },
+            insideMargin = EmbeddedPreferencePadding,
+            endActions = if (cache == null || cache.usageBytes <= 0L) null else {
+                {
+                    EmbeddedCacheClearButton(
+                        text = localizedText(ModuleText.LYRICS_CACHE_CLEAR),
+                        onClick = {
                             showLyricsCacheDeleteDialog(
                                 activity = activity,
-                                title = localizedText(
-                                    if (source == null) ModuleText.LYRICS_CACHE_DELETE_SONG
-                                    else ModuleText.LYRICS_CACHE_DELETE_SOURCE,
-                                ),
-                                notice = if (source == null) {
-                                    localizedText(ModuleText.LYRICS_CACHE_DELETE_SONG_CONFIRM, group.entries.size, title)
-                                } else {
-                                    localizedText(ModuleText.LYRICS_CACHE_DELETE_SOURCE_CONFIRM, cacheSourceName(source), title)
-                                },
-                                onConfirm = { state.delete(group.appleMusicId, source) },
-                            )
-                        }
-                        LyricsCacheSongRow(
-                            group = group,
-                            title = title,
-                            canDelete = cache.indexAvailable && !state.busy,
-                            onDelete = confirmDelete,
-                            onShowSources = {
-                                focusManager.clearFocus()
-                                showLyricsCacheSourcesDialog(
-                                    activity,
-                                    title,
-                                    group.entries,
-                                    canDelete = cache.indexAvailable && !state.busy,
-                                    onDelete = confirmDelete,
-                                )
-                            },
-                        )
-                    }
-                    if (index < visibleGroups.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                }
-            }
-
-            if (groups.size > visibleGroupCount) {
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = localizedText(
-                            ModuleText.LYRICS_VISIBLE_COUNT,
-                            minOf(groups.size, visibleGroupCount),
-                            groups.size,
-                        ),
-                        modifier = Modifier.padding(horizontal = 4.dp),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    )
-                    TextButton(
-                        text = localizedText(ModuleText.LOAD_MORE),
-                        onClick = {
-                            visibleGroupCount = minOf(
-                                groups.size,
-                                visibleGroupCount + ADDITIONAL_VISIBLE_CACHE_GROUPS,
+                                title = localizedText(ModuleText.LYRICS_CACHE_DELETE_ALL),
+                                notice = cacheClearConfirmation(cache, songs),
+                                onConfirm = state::clearAll,
                             )
                         },
-                        modifier = Modifier.fillMaxWidth(),
+                        enabled = runtime != null && !state.busy,
                     )
                 }
+            },
+        )
+    }
+
+    if (cache != null && !cache.indexAvailable) EmbeddedSettingsNotice(
+        localizedText(ModuleText.LYRICS_CACHE_INDEX_UNAVAILABLE),
+    )
+    if (state.message != null && state.messageIsError) EmbeddedSettingsNotice(
+        localizedText(state.message!!),
+    )
+
+    EmbeddedSettingsGroup {
+        GlassDropdownPreference(
+            backdrop = LocalEmbeddedPageBackdrop.current,
+            items = listOf(localizedText(ModuleText.LYRICS_CACHE_ALL_SOURCES)) +
+                sources.map { cacheSourceName(it) },
+            selectedIndex = sourceFilter?.let { sources.indexOf(it) + 1 } ?: 0,
+            title = localizedText(ModuleText.LYRICS_CACHE_FILTER_SOURCE),
+            summary = sourceFilter?.let { cacheSourceName(it) }
+                ?: localizedText(ModuleText.LYRICS_CACHE_ALL_SOURCES),
+            insideMargin = EmbeddedPreferencePadding,
+            showValue = false,
+            enabled = cache?.indexAvailable == true && sources.isNotEmpty(),
+            onSelectedIndexChange = { index ->
+                sourceFilter = if (index <= 0) null else sources.getOrNull(index - 1)
+            },
+        )
+        val order = LyricsCacheSort.entries
+        GlassDropdownPreference(
+            backdrop = LocalEmbeddedPageBackdrop.current,
+            items = order.map { lyricsCacheSortName(it) },
+            selectedIndex = order.indexOf(sort),
+            title = localizedText(ModuleText.LYRICS_CACHE_SORT),
+            summary = lyricsCacheSortName(sort),
+            insideMargin = EmbeddedPreferencePadding,
+            showValue = false,
+            onSelectedIndexChange = { index -> order.getOrNull(index)?.let { sort = it } },
+        )
+    }
+
+    EmbeddedSettingsGroup {
+        TextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth().padding(EmbeddedLyricsListControlPadding),
+            label = localizedText(ModuleText.LYRICS_CACHE_SEARCH),
+            useLabelAsPlaceholder = true,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+            enabled = cache?.indexAvailable == true,
+            leadingIcon = {
+                EmbeddedSettingsIcon(
+                    icon = MiuixIcons.Symbol.Search,
+                    modifier = Modifier.padding(start = 12.dp, end = 8.dp),
+                )
+            },
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+
+        when {
+            state.loading -> LyricsCacheEmptyRow(ModuleText.LYRICS_CACHE_LOADING)
+            cache == null -> LyricsCacheEmptyRow(
+                if (runtime == null) ModuleText.LYRICS_CACHE_UNAVAILABLE else ModuleText.LYRICS_CACHE_EMPTY,
+            )
+            groups.isEmpty() -> LyricsCacheEmptyRow(
+                if (query.isBlank() && sourceFilter == null) ModuleText.LYRICS_CACHE_EMPTY
+                else ModuleText.NO_SEARCH_RESULTS,
+            )
+            else -> visibleGroups.forEachIndexed { index, group ->
+                key(group.appleMusicId) {
+                    val title = group.title ?: localizedText(ModuleText.LYRICS_CACHE_UNKNOWN_SONG, group.appleMusicId)
+                    val confirmDelete: (String?) -> Unit = { source ->
+                        showLyricsCacheDeleteDialog(
+                            activity = activity,
+                            title = localizedText(
+                                if (source == null) ModuleText.LYRICS_CACHE_DELETE_SONG
+                                else ModuleText.LYRICS_CACHE_DELETE_SOURCE,
+                            ),
+                            notice = if (source == null) {
+                                localizedText(ModuleText.LYRICS_CACHE_DELETE_SONG_CONFIRM, group.entries.size, title)
+                            } else {
+                                localizedText(ModuleText.LYRICS_CACHE_DELETE_SOURCE_CONFIRM, cacheSourceName(source), title)
+                            },
+                            onConfirm = { state.delete(group.appleMusicId, source) },
+                        )
+                    }
+                    LyricsCacheSongRow(
+                        group = group,
+                        title = title,
+                        canDelete = cache.indexAvailable && !state.busy,
+                        onDelete = confirmDelete,
+                        onShowSources = {
+                            focusManager.clearFocus()
+                            showLyricsCacheSourcesDialog(
+                                activity,
+                                title,
+                                group.entries,
+                                canDelete = cache.indexAvailable && !state.busy,
+                                onDelete = confirmDelete,
+                            )
+                        },
+                    )
+                }
+                if (index < visibleGroups.lastIndex) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
             }
         }
 
-        if (state.message != null && !state.messageIsError) {
-            EmbeddedSettingsNotice(localizedText(state.message!!))
+        if (groups.size > visibleGroupCount) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(EmbeddedLyricsListControlPadding),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = localizedText(
+                        ModuleText.LYRICS_VISIBLE_COUNT,
+                        minOf(groups.size, visibleGroupCount),
+                        groups.size,
+                    ),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+                TextButton(
+                    text = localizedText(ModuleText.LOAD_MORE),
+                    onClick = {
+                        visibleGroupCount = minOf(
+                            groups.size,
+                            visibleGroupCount + ADDITIONAL_VISIBLE_CACHE_GROUPS,
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
         }
-        Text(
-            text = localizedText(ModuleText.LYRICS_CACHE_SIZE_NOTE),
-            modifier = Modifier.padding(horizontal = 16.dp),
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        )
     }
+
+    if (state.message != null && !state.messageIsError) {
+        EmbeddedSettingsNotice(localizedText(state.message!!))
+    }
+    EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_CACHE_SIZE_NOTE))
 }
 
 @Composable
@@ -489,16 +474,17 @@ private fun EmbeddedSettingsHost.LyricsCacheSongRow(
         ).joinToString(" · "),
         endActions = {
             if (source == null) {
-                EmbeddedSettingsIcon(
-                    icon = EmbeddedSvgIcon.ChevronRight,
-                    modifier = Modifier.size(18.dp),
-                    tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
+                Box(
+                    modifier = Modifier.size(IconButtonDefaults.MinWidth, IconButtonDefaults.MinHeight),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    EmbeddedTrailingArrow()
+                }
             } else {
                 LyricsCacheDeleteSourceButton(source, canDelete) { onDelete(source) }
             }
         },
-        insideMargin = EmbeddedPreferencePadding,
+        insideMargin = EmbeddedLyricsListRowPadding,
         onClick = onShowSources.takeIf { source == null },
     )
 }
@@ -511,9 +497,8 @@ private fun EmbeddedSettingsHost.LyricsCacheDeleteSourceButton(
 ) {
     IconButton(onClick = onDelete, enabled = enabled) {
         EmbeddedSettingsIcon(
-            icon = EmbeddedSvgIcon.Delete,
+            icon = MiuixIcons.Symbol.Delete,
             contentDescription = "${localizedText(ModuleText.LYRICS_CACHE_DELETE_SOURCE)} · ${cacheSourceName(source)}",
-            modifier = Modifier.size(21.dp),
             tint = if (enabled) MiuixTheme.colorScheme.onSurfaceVariantSummary
             else MiuixTheme.colorScheme.disabledOnSecondaryVariant,
         )
@@ -540,15 +525,15 @@ private fun EmbeddedSettingsHost.showLyricsCacheSourcesDialog(
             EmbeddedDialogActions(dismissText = localizedText(ModuleText.CLOSE), onDismiss = dismiss)
         },
     ) { dismiss ->
-        EmbeddedSettingsGroup {
+        Column(Modifier.fillMaxWidth()) {
             entries.forEachIndexed { index, item ->
-                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                if (index > 0) HorizontalDivider()
                 val entry = item.entry
                 val status = localizedText(ModuleText.LYRICS_CACHE_DISABLED).takeUnless { entry.enabled }
                 BasicComponent(
                     title = cacheSourceName(entry.source),
                     summary = listOfNotNull(formatLyricsCacheSize(entry.sizeBytes), status).joinToString(" · "),
-                    insideMargin = EmbeddedPreferencePadding,
+                    insideMargin = EmbeddedDialogRowPadding,
                     endActions = {
                         LyricsCacheDeleteSourceButton(entry.source, canDelete) {
                             deleteAction = { onDelete(entry.source) }
@@ -557,10 +542,10 @@ private fun EmbeddedSettingsHost.showLyricsCacheSourcesDialog(
                     },
                 )
             }
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+            HorizontalDivider()
             EmbeddedSettingLink(
                 title = localizedText(ModuleText.LYRICS_CACHE_DELETE_SONG),
-                icon = EmbeddedSvgIcon.Delete,
+                insideMargin = EmbeddedDialogRowPadding,
                 enabled = canDelete,
                 onClick = {
                     deleteAction = { onDelete(null) }
@@ -575,12 +560,6 @@ private fun EmbeddedSettingsHost.showLyricsCacheSourcesDialog(
 private fun EmbeddedSettingsHost.LyricsCacheEmptyRow(text: ModuleText) {
     BasicComponent(
         title = localizedText(text),
-        startAction = {
-            EmbeddedSettingsIcon(
-                icon = EmbeddedSvgIcon.DocumentSearch,
-                modifier = Modifier.size(24.dp),
-            )
-        },
         insideMargin = EmbeddedPreferencePadding,
     )
 }
@@ -601,12 +580,13 @@ private fun EmbeddedSettingsHost.showLyricsCacheDeleteDialog(
             }
         },
     ) { dismiss ->
-        EmbeddedSettingsNotice(notice)
-        EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_CACHE_REDOWNLOAD_NOTICE))
+        EmbeddedDialogText(notice)
+        EmbeddedDialogText(localizedText(ModuleText.LYRICS_CACHE_REDOWNLOAD_NOTICE))
         EmbeddedDialogActions(
             dismissText = localizedText(ModuleText.CANCEL),
             onDismiss = dismiss,
             confirmText = localizedText(ModuleText.DELETE),
+            destructive = true,
             onConfirm = {
                 confirmed = true
                 dismiss()

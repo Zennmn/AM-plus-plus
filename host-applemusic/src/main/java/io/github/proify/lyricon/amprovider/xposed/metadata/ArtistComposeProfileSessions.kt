@@ -90,7 +90,7 @@ internal class ArtistComposeProfileSessions(
         liveSessions.remove(session)
     }
 
-    override fun close() = synchronized(lock) {
+    override fun close(): Unit = synchronized(lock) {
         if (closed) return
         closed = true
         liveSessions.toList().forEach { session ->
