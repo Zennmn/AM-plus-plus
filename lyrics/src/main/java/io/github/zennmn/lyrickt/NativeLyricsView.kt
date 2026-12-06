@@ -272,6 +272,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var gapDismissal: GapDismissal? = null
     private var installedFocus = NO_ID
     private var installedFocusPosition = NO_POSITION
+    private var overlapFocusFloor: Int? = null
     private var move: Move? = null
     private var anyMoving = false
     private var movingLayoutSpace: MotionLayoutSpace? = null
@@ -650,6 +651,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun applyDocument(value: PreparedSong?) {
         generation++
+        overlapFocusFloor = null
         document = value?.document
         displayLines = value?.document?.lines.orEmpty()
         timeline = value?.timeline?.newCursor()
@@ -788,6 +790,10 @@ open class NativeLyricsView @JvmOverloads constructor(
 
                 position = time
                 snapshot = next
+                if (next.isTimeJumped || next.isFocusOnInterlude || next.isEndOfSong ||
+                    overlapFocusFloor?.let { next.scrollToIndex >= it } == true) {
+                    overlapFocusFloor = null
+                }
                 setGap(gap, dismiss = animate && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
                 if (!keepBrowse && (first || next.hasChanged || resetFocus || gapChanged)) {
                     updateFocus(engine, next, previous, now, first, gapChanged)
@@ -796,6 +802,9 @@ open class NativeLyricsView @JvmOverloads constructor(
                 resetFocus = false
                 intro = false
             }
+        }
+        if (!keepBrowse && engine != null) {
+            snapshot?.let { updateOverlapFocus(engine, it, now) }
         }
 
         // A click that needs a new layout will render its final attached window in
@@ -847,46 +856,54 @@ open class NativeLyricsView @JvmOverloads constructor(
         now: Long,
         first: Boolean,
         gapChanged: Boolean,
+        viewportTarget: Int? = null,
     ) {
         frameWork?.let { it.focusUpdates++ }
         if (engine.lines.isEmpty()) return
         val gap = showingGap
         // Keep one layout handoff when the dots yield to the next lyric group.
         val inGap = gap != null
+        val floor = overlapFocusFloor
+        // The timeline can still contain older voices after a viewport-driven move.
+        val lyricFocus = viewportTarget ?: floor?.let { minimum ->
+            next.highlightedLineIndices.firstOrNull { it >= minimum } ?: minimum
+        } ?: next.scrollToIndex
+        val resumingFollow = browsing && !resetFocus
+        val canResume = resumingFollow && !inGap && !touched && scrollState == SCROLL_STATE_IDLE &&
+            now - idleSince >= 500L && (next.enteredLineIndices.isNotEmpty() ||
+                previous?.activeInterlude != null && next.activeInterlude == null)
+        // The browsing window may contain neither lyric. Test the space at the
+        // normal anchor before capturing or aligning to the final destination.
+        val browsePromotion = next.latestHighlightedIndex?.takeIf { latest ->
+            canResume && latest > lyricFocus &&
+                ink.overlapExceedsViewport(lyricFocus, latest, next.expandedBackgroundLineIndices, now)
+        }?.let { nextOverlapFocus(next, lyricFocus, it, now) }
         val line = (next.activeInterlude?.nextLineIndex
-            ?.takeIf { next.isFocusOnInterlude && !inGap } ?: next.scrollToIndex)
+            ?.takeIf { next.isFocusOnInterlude && !inGap } ?: browsePromotion ?: lyricFocus)
             .coerceIn(0, engine.lines.lastIndex)
         val target = gap?.nextLineIndex ?: adapterPosition(line)
         val id = rows.getOrNull(target)?.id ?: return
         val focusChanged = id != installedFocus
         val interval = if (line > 0) engine.lines[line].entryAt - engine.lines[line - 1].entryAt else null
+        val seekingBrowseReturn = canResume && (browsePromotion != null || !visible(target))
         val spring = LyricSpring.scroll(
-            resetFocus || next.isTimeJumped || next.activeInterlude != null,
+            resetFocus || next.isTimeJumped || next.activeInterlude != null || seekingBrowseReturn,
             interval,
             next.isEndOfSong,
         )
         // Refresh the AMLL parameters even when the active row does not need to scroll.
         scrollParameters = spring
-        val resumingFollow = browsing && !resetFocus
-        var resumingOffscreen = false
-        if (resumingFollow) {
-            val entered = !inGap && (next.enteredLineIndices.isNotEmpty() ||
-                previous?.activeInterlude != null && next.activeInterlude == null)
-            if (!entered || touched || scrollState != SCROLL_STATE_IDLE || now - idleSince < 500L) return
-            resumingOffscreen = !visible(target)
-            browsing = false
-        }
+        if (resumingFollow && !canResume) return
+        if (canResume) browsing = false
         val reanchorInterlude = inGap && resetFocus
         // Removing the old dots can move the focused lyric even after focus has left the gap.
         val sameFocus = !focusChanged && !first && !reanchorInterlude
         if (touched && !resetFocus || sameFocus && !gapChanged && !resumingFollow) return
-        val focusSpring = if (resumingOffscreen) {
-            LyricSpring.scroll(true, interval, next.isEndOfSong).also { scrollParameters = it }
-        } else spring
-        val previousLine = previous?.scrollToIndex
-        val seeking = resetFocus || next.isTimeJumped || resumingOffscreen
+        val previousLine = rows.getOrNull(installedFocusPosition)?.line ?: previous?.scrollToIndex
+        val seeking = resetFocus || next.isTimeJumped || seekingBrowseReturn
         val useIntro = first && intro && animate && !touched
         val useMove = animate && (!first || useIntro)
+        if (!inGap && (viewportTarget != null || browsePromotion != null || floor != null)) overlapFocusFloor = line
         installedFocus = id
         installedFocusPosition = target
         val targetView = if (first) null else attachedRowAt(target)
@@ -895,7 +912,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             // Enter from the direction of travel when no old row can supply a measured displacement.
             val fallback = when {
                 useIntro -> .8f
-                resumingOffscreen -> browseReturnFallback(target)
+                seekingBrowseReturn -> browseReturnFallback(target)
                 !next.isTimeJumped -> 0f
                 previousLine == null -> 0f
                 line > previousLine -> .65f
@@ -911,7 +928,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                     captureLayout(now, delta ?: 0f, interludeSlotPixels())
                 } else captureLayout(now, delta)
             }
-            move = Move(focusSpring, !seeking && !sameFocus, fallback,
+            move = Move(spring, !seeking && !sameFocus, fallback,
                 restartFromBelow = move?.restartFromBelow == true,
                 seeking = seeking && !useIntro, layoutSpace = layoutSpace)
         } else finishMoves()
@@ -922,6 +939,54 @@ open class NativeLyricsView @JvmOverloads constructor(
         layout.scrollToPositionWithOffset(target, offset)
     }
 
+    private fun laterHighlightedLine(current: LyricTimeline.Snapshot): Int? =
+        current.latestHighlightedIndex?.takeIf { it > (overlapFocusFloor ?: current.scrollToIndex) }
+
+    private fun updateOverlapFocus(engine: LyricTimeline, current: LyricTimeline.Snapshot, now: Long) {
+        val latest = laterHighlightedLine(current) ?: return
+        if (showingGap != null || current.isFocusOnInterlude || current.isEndOfSong ||
+            browsing || touched || scrollState != SCROLL_STATE_IDLE) return
+        val floor = overlapFocusFloor
+        val viewportTarget = if (floor != null && floor !in current.highlightedLineIndices) {
+            // A touch can defer the normal move to the earliest remaining highlight.
+            null
+        } else {
+            val focus = floor ?: current.scrollToIndex
+            // Measure from the installed anchor once its pending scroll or reflow is applied.
+            if (focusAdapterPosition() != adapterPosition(focus) || isLayoutRequested || hasPendingAdapterUpdates()) return
+            if (!outsideLyricViewport(adapterPosition(latest))) return
+            nextOverlapFocus(current, focus, latest, now)
+        }
+        updateFocus(engine, current, previous = null, now, first = false, gapChanged = false, viewportTarget = viewportTarget)
+    }
+
+    private fun nextOverlapFocus(current: LyricTimeline.Snapshot, focus: Int, latest: Int, now: Long): Int {
+        val playing = current.playingLineIndices
+        val candidates = if (playing.any { it > focus && it <= latest }) playing else current.highlightedLineIndices
+        // The timeline's sets are ordered by display index.
+        return candidates.firstOrNull { candidate ->
+            candidate > focus && candidate < latest &&
+                !ink.overlapExceedsViewport(
+                    candidate, latest, current.expandedBackgroundLineIndices, now, requireFullLatest = true,
+                )
+        } ?: latest
+    }
+
+    private fun outsideLyricViewport(position: Int): Boolean {
+        val bottom = visibleBottom
+        if (bottom <= 0f) return false
+        val row = attachedRowAt(position)
+        if (row != null) return row.isLaidOut && rowOutsideLyricViewport(row.top, row.bottom, bottom)
+        val last = layout.getChildAt(layout.childCount - 1) ?: return false
+        val lastPosition = getChildAdapterPosition(last)
+        return lastPosition != NO_POSITION && position > lastPosition
+    }
+
+    private fun rowOutsideLyricViewport(top: Int, bottom: Int, viewportBottom: Float): Boolean =
+        // A row taller than the viewport can only be partially visible.
+        if (bottom - top > viewportBottom) bottom <= 0 || top >= viewportBottom
+        else top < 0 || bottom > viewportBottom
+
     private fun interludeSlotPixels(): Float {
         val metrics = resources.displayMetrics
         val fontPx = typography.timedMainTextPx(metrics)
@@ -929,8 +994,10 @@ open class NativeLyricsView @JvmOverloads constructor(
         return interludeSlotHeight(fontPx, viewportHeight.toFloat())
     }
 
-    private fun focusTop(view: View): Float = focusCenter
-        ?.let { it.coerceIn(0f, height.toFloat()) - view.height * .5f }
+    private fun focusTop(view: View): Float = focusTop(view.height)
+
+    private fun focusTop(rowHeight: Int): Float = focusCenter
+        ?.let { it.coerceIn(0f, height.toFloat()) - rowHeight * .5f }
         ?: paddingTop.toFloat()
 
     private fun motionLayoutSpace(move: Move, viewportHeight: Int): MotionLayoutSpace? =
@@ -1068,6 +1135,9 @@ open class NativeLyricsView @JvmOverloads constructor(
         val pending = move
         if (pending == null) {
             rebaseActiveSprings(now)
+            // Reflow can push an overlap out of view even when the media time is unchanged.
+            // Run the focus check after this layout so it can safely request another one.
+            if (snapshot?.let { laterHighlightedLine(it) } != null) scheduleFrame()
             return
         }
         startMove(pending, now)
@@ -1396,13 +1466,19 @@ open class NativeLyricsView @JvmOverloads constructor(
         val view = holder.itemView as LyricInkView
         val current = snapshot
         val line = row.line
-        val emphasized = line != null && current != null && line in current.highlightedLineIndices
-        val tail = line != null && current != null && line in current.sweepTailLineIndices
-        val background = line != null && current != null && line in current.expandedBackgroundLineIndices
+        val floor = overlapFocusFloor
+        // Intervening lines can finish their sweep behind the focus until they stop playing.
+        val activeLine = line?.takeIf {
+            floor == null || it >= floor ||
+                (current != null && it > current.scrollToIndex && it in current.playingLineIndices)
+        }
+        val emphasized = activeLine != null && current != null && activeLine in current.highlightedLineIndices
+        val tail = activeLine != null && current != null && activeLine in current.sweepTailLineIndices
+        val background = activeLine != null && current != null && activeLine in current.expandedBackgroundLineIndices
         val foregroundActive = emphasized || tail
         val latest = current?.latestHighlightedIndex
         val inActiveRange = line != null && current != null && latest != null &&
-            line >= current.scrollToIndex && line < latest
+            line >= (floor ?: current.scrollToIndex) && line < latest
         val previewFocus = positioned && clickPreviewDeadline != 0L && seekPreview != null &&
             foregroundActive && row.id == installedFocus
         if (previewFocus) {
@@ -1474,11 +1550,14 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         // AMLL measures the footer's distance from the focus as the row after the last lyric.
         val line = row.line ?: displayLines.size
-        val latest = current?.latestHighlightedIndex ?: current?.scrollToIndex ?: line
+        val focus = current?.let { overlapFocusFloor ?: it.scrollToIndex }
         val density = resources.displayMetrics.density
         val target = when {
-            lightweightMode || !distanceBlurEnabled || current == null || browsing || !inViewport || visuallyActive -> 0f
-            else -> (amllBlurLevel(line, current, latest) + distanceBlurOffsetPx / density).coerceAtLeast(0f)
+            lightweightMode || !distanceBlurEnabled || focus == null || browsing || !inViewport || visuallyActive -> 0f
+            else -> {
+                val latest = current.latestHighlightedIndex ?: focus
+                (amllBlurLevel(line, focus, latest) + distanceBlurOffsetPx / density).coerceAtLeast(0f)
+            }
         }
         if (target != holder.blurTo) {
             holder.blurFrom = holder.blur
@@ -1502,11 +1581,11 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun amllBlurLevel(
         line: Int,
-        current: LyricTimeline.Snapshot,
+        focus: Int,
         latest: Int,
     ): Float {
-        val distance = if (line < current.scrollToIndex) {
-            abs(current.scrollToIndex - line) + 1
+        val distance = if (line < focus) {
+            focus - line + 1
         } else {
             abs(line - latest)
         }
@@ -1617,6 +1696,50 @@ open class NativeLyricsView @JvmOverloads constructor(
 
         override fun onBindViewHolder(holder: InkHolder, position: Int) = bind(holder, position, keepMotion = false)
 
+        fun overlapExceedsViewport(
+            focus: Int, latest: Int, expanded: Set<Int>, now: Long, requireFullLatest: Boolean = false,
+        ): Boolean {
+            val viewportBottom = visibleBottom
+            val rowWidth = width - paddingLeft - paddingRight
+            if (viewportBottom <= 0f || rowWidth <= 0) return false
+            val timing = document?.timing ?: return false
+            val widthSpec = MeasureSpec.makeMeasureSpec(rowWidth, MeasureSpec.EXACTLY)
+            val heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            val reuseLayout = !hasPendingAdapterUpdates() && !isLayoutRequested
+            val probe by lazy(LazyThreadSafetyMode.NONE) {
+                LyricInkView(context, theme, glyphInk).apply {
+                    layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+                }
+            }
+            var nextTop = paddingTop
+            // Overlap focus checks run without an interlude row. Measure only as far as the
+            // viewport allows, using a detached row for unknown or changing heights.
+            for (index in focus..latest) {
+                if (index != focus && nextTop >= viewportBottom) return true
+                val attached = if (reuseLayout && timeline?.lines?.getOrNull(index)?.hasBackground == false) {
+                    attachedRowAt(index)
+                } else null
+                val row = attached?.takeIf { it.isLaidOut && !it.isLayoutRequested && it.width == rowWidth }
+                    ?: probe.apply {
+                        applyRowTypography(this, index)
+                        bindLyric(this, index, timing)
+                        setLinePresentation(emphasized = false, snap = true, now = now, backgroundExpanded = index in expanded)
+                        measure(widthSpec, heightSpec)
+                    }
+                val margins = row.layoutParams as LayoutParams
+                val top = if (index == focus && focusCenter != null) {
+                    nextTop - (nextTop - focusTop(row.measuredHeight)).roundToInt()
+                } else nextTop + margins.topMargin
+                val bottom = top + row.measuredHeight
+                if (index == latest) {
+                    return (requireFullLatest && row.measuredHeight > viewportBottom) ||
+                        rowOutsideLyricViewport(top, bottom, viewportBottom)
+                }
+                nextTop = bottom + margins.bottomMargin
+            }
+            return false
+        }
+
         private fun applyRowTypography(view: View, position: Int) {
             when (view) {
                 is LyricInkView -> {
@@ -1659,6 +1782,14 @@ open class NativeLyricsView @JvmOverloads constructor(
             }
         }
 
+        private fun bindLyric(view: LyricInkView, index: Int?, timing: String): LyricLine? {
+            val line = index?.let(displayLines::getOrNull)
+            view.bind(line, timing, if (index == null) credits else "", if (index == null) attribution else "", false,
+                translation, pronunciation, lyricFontWeight,
+                backgroundAbove = index?.let { timeline?.lines?.getOrNull(it)?.backgroundAbove } == true)
+            return line
+        }
+
         private fun bind(
             holder: InkHolder,
             position: Int,
@@ -1687,14 +1818,9 @@ open class NativeLyricsView @JvmOverloads constructor(
                 view.translationY = 0f
             }
             if (view is LyricInkView) {
-                val index = row.line
-                val line = index?.let(displayLines::getOrNull)
                 val timed = document?.timing ?: "None"
-                val isCredit = index == null
+                val line = bindLyric(view, row.line, timed)
                 val serial = generation
-                view.bind(line, timed, if (isCredit) credits else "", if (isCredit) attribution else "", false,
-                    translation, pronunciation, lyricFontWeight,
-                    backgroundAbove = index?.let { timeline?.lines?.getOrNull(it)?.backgroundAbove } == true)
                 if (line != null && timed != "None") {
                     view.setOnClickListener {
                         val callback = onSeek
