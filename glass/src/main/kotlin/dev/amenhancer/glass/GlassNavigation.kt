@@ -20,6 +20,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -55,9 +56,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -143,9 +142,7 @@ fun GlassNavigation(
     val inCapsule = tabs
     val progress: () -> Float = collapseProgress ?: { 0f }
     val liveProgress = rememberUpdatedState(progress)
-    val expandedInteractive by remember {
-        derivedStateOf { GlassBarCollapsePolicy.expandedInteractive(liveProgress.value()) }
-    }
+    fun expandedInteractive() = GlassBarCollapsePolicy.expandedInteractive(liveProgress.value())
     val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground)
     val sampledForeground = contrast?.foreground
     val labelColor = sampledForeground ?: foreground
@@ -175,7 +172,7 @@ fun GlassNavigation(
                         LiquidBottomTab(
                             shape = GlassCollapseShapes.capsule(collapseProgress != null),
                             cellIndex = tabIndex,
-                            onClick = if (refraction) null else { { if (expandedInteractive) request(tab) } },
+                            onClick = if (refraction) null else { { if (expandedInteractive()) request(tab) } },
                             modifier = if (refraction) Modifier else Modifier.semantics {
                                 selected = tab.id == selectedId
                                 contentDescription = tab.title
@@ -202,9 +199,9 @@ fun GlassNavigation(
                     selectedTabIndex = selection,
                     // The drag path navigates too, so it takes the same gate as the tap path.
                     onTabSelected = { i ->
-                        if (expandedInteractive) inCapsule.getOrNull(i)?.let { if (it.id != confirmedId.value) request(it) }
+                        if (expandedInteractive()) inCapsule.getOrNull(i)?.let { if (it.id != confirmedId.value) request(it) }
                     },
-                    onSelectedTabClick = { i -> if (expandedInteractive) inCapsule.getOrNull(i)?.let(::request) },
+                    onSelectedTabClick = { i -> if (expandedInteractive()) inCapsule.getOrNull(i)?.let(::request) },
                     isTabEnabled = { i -> inCapsule.getOrNull(i)?.enabled == true },
                     backdrop = backdrop,
                     tabsCount = inCapsule.size,
@@ -353,14 +350,12 @@ private fun BoxScope.DetachedSearchControl(
     val searchAlpha = remember {
         derivedStateOf { GlassBarCollapsePolicy.searchAlpha(liveProgress.value()) }
     }
-    val interactive by remember {
+    val interactive = remember {
         derivedStateOf { GlassBarCollapsePolicy.searchInteractive(liveProgress.value()) }
     }
-    val reserveLayer by remember {
-        derivedStateOf {
-            val progress = liveProgress.value()
-            progress != 0f && progress != 1f
-        }
+    val hideSemantics = remember {
+        // Search is only placed with accessible content at the collapsed endpoint.
+        derivedStateOf { liveProgress.value() != 1f }
     }
     val isDark = isSystemInDarkTheme()
     val selected = tab.id == selectedId
@@ -384,9 +379,6 @@ private fun BoxScope.DetachedSearchControl(
         }
         val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground && !selected && tab.icon != null) {
             feedback.isInteracting
-        }
-        DisposableEffect(interactive, feedback) {
-            onDispose { feedback.releasePress() }
         }
         val materialModifier = remember(backdrop, diffusion, clear, isDark, minLayerSize, contrast, feedback) {
             Modifier.regularGlass(
@@ -416,7 +408,7 @@ private fun BoxScope.DetachedSearchControl(
                 )
             }
         }
-        Box(
+        DetachedSearchButton(
             Modifier
                 .align(Alignment.TopEnd)
                 // The native hit test uses this same geometry. Read the spring in measurement,
@@ -438,24 +430,46 @@ private fun BoxScope.DetachedSearchControl(
                     // Group alpha keeps its offscreen bounds wide enough for the exterior shadow.
                     outsets = LayerOutsets(17.dp)
                 }
-                .onSizeChanged { longSizeDp.floatValue = maxOf(it.width, it.height) / density.density }
-                .then(if (interactive) feedback.gestureModifier else Modifier)
-                .then(materialModifier)
-                // Keep native hit ownership through the cross-fade and publish accessibility
-                // geometry only for the settled search control.
-                .then(if (reserveLayer) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier)
-                .then(
-                    if (interactive) {
-                        Modifier
-                            .clickable(role = Role.Button, onClick = onSelect)
-                            .semantics { contentDescription = tab.title; this.selected = selected }
-                    } else Modifier.clearAndSetSemantics {}
-                ),
-            contentAlignment = Alignment.Center,
+                .onSizeChanged { longSizeDp.floatValue = maxOf(it.width, it.height) / density.density },
+            material = materialModifier.clearSemanticsWhen(hideSemantics),
+            interactive = interactive,
+            feedback = feedback,
+            title = tab.title,
+            selected = selected,
+            onSelect = onSelect,
         ) {
             NavigationIcon(tab.icon, if (selected) accent else contrast?.foreground)
         }
     }
+}
+
+@Composable
+private fun DetachedSearchButton(
+    modifier: Modifier,
+    material: Modifier,
+    interactive: State<Boolean>,
+    feedback: InteractiveHighlight,
+    title: String,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val acceptsInput = interactive.value
+    DisposableEffect(acceptsInput, feedback) {
+        onDispose { feedback.releasePress() }
+    }
+    Box(
+        modifier
+            .then(if (acceptsInput) feedback.gestureModifier else Modifier)
+            .then(material)
+            .then(
+                if (acceptsInput) Modifier.clickable(role = Role.Button, onClick = onSelect)
+                    .semantics { contentDescription = title; this.selected = selected }
+                else Modifier
+            ),
+        contentAlignment = Alignment.Center,
+        content = content,
+    )
 }
 
 /**

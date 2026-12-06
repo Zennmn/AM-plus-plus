@@ -10,6 +10,9 @@ package com.kyant.backdrop.regular
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -31,32 +34,17 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     private val mipEffectChains = mutableListOf<RenderEffect>()
     private var atlas: NativeGlassMipAtlas? = null
 
-    fun prepare(base: IntSize, maximumLod: Float): NativeGlassMipAtlas {
-        val requested = ceil(maximumLod).toInt()
-        val sizes = mutableListOf(base)
-        while (sizes.last() != IntSize(1, 1) && sizes.size <= requested) {
-            val previous = sizes.last()
-            sizes += IntSize((previous.width / 2).coerceAtLeast(1), (previous.height / 2).coerceAtLeast(1))
-        }
+    fun prepare(base: IntSize, maximumLod: Float, reserved: Boolean): NativeGlassMipAtlas {
+        val rectCount = nativeGlassMipRectCount(base, maximumLod)
         val previous = atlas
-        if (previous != null && previous.base == base && previous.rectCount == sizes.size) return previous
-
-        val row = base.width <= base.height
-        var offset = 0
-        val rects = sizes.mapIndexed { index, size ->
-            if (index == 0) return@mapIndexed IntRect(0, 0, size.width, size.height)
-            val x = if (row) offset else base.width
-            val y = if (row) base.height else offset
-            offset += if (row) size.width else size.height
-            IntRect(x, y, x + size.width, y + size.height)
-        }
-        val next = NativeGlassMipAtlas(base, rects)
+        if (previous?.matches(base, rectCount, reserved) == true) return previous
+        val next = NativeGlassMipAtlas(base, rectCount, reserved)
         // A fixed base determines every prefix rectangle, even if the LOD count changes.
-        if (previous?.base != base) mipEffectChains.clear()
-        while (mipEffectChains.size >= rects.size) mipEffectChains.removeAt(mipEffectChains.lastIndex)
-        for (index in mipEffectChains.size + 1 until rects.size) {
-            val key = "Glasmio.Regular.Compute13TapAtlas.$index"
-            val program = scope.cachedResource("$key.source") { compute13TapAtlas(index) }
+        if (previous?.base != base || previous.reserved != reserved) mipEffectChains.clear()
+        while (mipEffectChains.size >= rectCount) mipEffectChains.removeAt(mipEffectChains.lastIndex)
+        for (index in mipEffectChains.size + 1 until rectCount) {
+            val key = "Glasmio.Regular.Compute13TapAtlas.$index.$reserved"
+            val program = scope.cachedResource("$key.source") { compute13TapAtlas(index, reserved) }
             val shader = scope.obtainRuntimeShader(key, program).asAndroidRuntimeShader()
             next.configureMipStep(shader, index)
             val step = RenderEffect.createRuntimeShaderEffect(shader, "content")
@@ -67,10 +55,27 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
         return next.also { atlas = it }
     }
 
-    fun record(source: DrawScope.() -> Unit): GraphicsLayer {
+    fun record(rawBase: IntSize, source: DrawScope.() -> Unit): GraphicsLayer {
         val atlas = checkNotNull(atlas)
         atlasLayer.record(scope.sourceDensity, scope.layoutDirection, atlas.size) {
-            clipRect(0f, 0f, atlas.base.width.toFloat(), atlas.base.height.toFloat()) { source() }
+            clipRect(0f, 0f, atlas.base.width.toFloat(), atlas.base.height.toFloat()) {
+                // ViewBackdrop checks this clip against its shared source strip.
+                if (rawBase == atlas.base) source()
+                else clipRect(0f, 0f, rawBase.width.toFloat(), rawBase.height.toFloat(), block = source)
+            }
+            if (atlas.recordsSourceSize) {
+                // RenderEffect snapshots shader uniforms. Pass the live dimensions to the reused
+                // chain in four alpha bytes beyond the mip tiles, independent of the color space.
+                for (index in 0..3) {
+                    val dimension = if (index < 2) rawBase.width else rawBase.height
+                    val byte = (dimension shr (8 * (index % 2))) and 0xff
+                    drawRect(
+                        Color.White.copy(alpha = byte / 255f),
+                        topLeft = Offset(index.toFloat(), atlas.sourceInfoRow.toFloat()),
+                        size = Size(1f, 1f),
+                    )
+                }
+            }
         }
         return atlasLayer
     }
@@ -82,10 +87,32 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     }
 }
 
+internal fun nativeGlassMipRectCount(base: IntSize, maximumLod: Float): Int {
+    val levelsUntilSinglePixel = Int.SIZE_BITS - maxOf(base.width, base.height).countLeadingZeroBits()
+    return minOf(ceil(maximumLod).toInt() + 1, levelsUntilSinglePixel)
+}
+
+private fun IntSize.halfMipSize(): IntSize =
+    IntSize((width / 2).coerceAtLeast(1), (height / 2).coerceAtLeast(1))
+
 @RequiresApi(33)
-internal class NativeGlassMipAtlas(val base: IntSize, val rects: List<IntRect>) {
-    val rectCount get() = rects.size
-    val size = IntSize(rects.maxOf { it.right }, rects.maxOf { it.bottom })
+internal class NativeGlassMipAtlas(val base: IntSize, val rectCount: Int, val reserved: Boolean) {
+    private val rects = run {
+        val row = base.width <= base.height
+        var levelSize = base
+        var offset = 0
+        List(rectCount) { index ->
+            if (index == 0) return@List IntRect(0, 0, base.width, base.height)
+            levelSize = levelSize.halfMipSize()
+            val x = if (row) offset else base.width
+            val y = if (row) base.height else offset
+            offset += if (row) levelSize.width else levelSize.height
+            IntRect(x, y, x + levelSize.width, y + levelSize.height)
+        }
+    }
+    val recordsSourceSize = reserved && rectCount > 1
+    val sourceInfoRow = rects.maxOf { it.bottom }
+    val size = IntSize(rects.maxOf { it.right }, sourceInfoRow + if (recordsSourceSize) 1 else 0)
     private val rectUniforms = FloatArray(rectCount * 4).also { coordinates ->
         rects.forEachIndexed { index, rect ->
             coordinates[index * 4] = rect.left.toFloat()
@@ -94,9 +121,14 @@ internal class NativeGlassMipAtlas(val base: IntSize, val rects: List<IntRect>) 
             coordinates[index * 4 + 3] = rect.height.toFloat()
         }
     }
+    private val samplingRects = if (reserved) rectUniforms.copyOf() else rectUniforms
+
+    fun matches(base: IntSize, rectCount: Int, reserved: Boolean): Boolean =
+        this.base == base && this.rectCount == rectCount && this.reserved == reserved
 
     fun configureMipStep(shader: RuntimeShader, index: Int) {
         shader.setFloatUniform("mipRects", rectUniforms.copyOf((index + 1) * 4))
+        if (reserved) shader.setFloatUniform("mipSourceRow", sourceInfoRow.toFloat())
     }
 
     fun samplingShader(): String = buildString {
@@ -111,30 +143,38 @@ float4 nativeAtlasRect(int level) {
         for (level in 1 until rectCount) appendLine("    if (level == $level) return nativeAtlasRects[$level];")
         appendLine("    return nativeAtlasRects[0];")
         appendLine("}")
-        append(NativeAtlasHardwareLinearBilinear)
+        append(nativeAtlasHardwareLinearBilinear(reserved))
         append(NativeAtlasHardwareLinearLodFunctions)
         append(NativeAtlasLodFromRadius)
     }
 
-    fun configure(shader: RuntimeShader) {
+    fun configure(shader: RuntimeShader, rawBase: IntSize) {
+        if (reserved) {
+            var levelSize = rawBase
+            for (index in 0 until rectCount) {
+                samplingRects[index * 4 + 2] = levelSize.width.toFloat()
+                samplingRects[index * 4 + 3] = levelSize.height.toFloat()
+                levelSize = levelSize.halfMipSize()
+            }
+        }
         shader.setFloatUniform("nativeAtlasBaseSize", base.width.toFloat(), base.height.toFloat())
         shader.setFloatUniform("nativeAtlasLastLevel", rects.lastIndex.toFloat())
-        shader.setFloatUniform("nativeAtlasRects", rectUniforms)
+        shader.setFloatUniform("nativeAtlasRects", samplingRects)
     }
 }
 
 private const val NativeMipHalfKernelBody = """
-    half4 axisInner = half4(nativeMipBilinear(center + float2(0.0, -inner.y))) + half4(nativeMipBilinear(center + float2(-inner.x, 0.0)));
-    axisInner = axisInner + half4(nativeMipBilinear(center + float2(0.0, inner.y)));
-    axisInner = axisInner + half4(nativeMipBilinear(center + float2(inner.x, 0.0)));
-    half4 value = axisInner * half(.0902099609375) + half4(nativeMipBilinear(center)) * half(.10546875);
-    half4 diagonal = half4(nativeMipBilinear(center - inner)) + half4(nativeMipBilinear(center + float2(-inner.x, inner.y)));
-    diagonal = diagonal + half4(nativeMipBilinear(center + float2(inner.x, -inner.y)));
-    diagonal = diagonal + half4(nativeMipBilinear(center + inner));
+    half4 axisInner = half4(nativeMipBilinear(srcRect, center + float2(0.0, -inner.y))) + half4(nativeMipBilinear(srcRect, center + float2(-inner.x, 0.0)));
+    axisInner = axisInner + half4(nativeMipBilinear(srcRect, center + float2(0.0, inner.y)));
+    axisInner = axisInner + half4(nativeMipBilinear(srcRect, center + float2(inner.x, 0.0)));
+    half4 value = axisInner * half(.0902099609375) + half4(nativeMipBilinear(srcRect, center)) * half(.10546875);
+    half4 diagonal = half4(nativeMipBilinear(srcRect, center - inner)) + half4(nativeMipBilinear(srcRect, center + float2(-inner.x, inner.y)));
+    diagonal = diagonal + half4(nativeMipBilinear(srcRect, center + float2(inner.x, -inner.y)));
+    diagonal = diagonal + half4(nativeMipBilinear(srcRect, center + inner));
     value = value + diagonal * half(.07708740234375);
-    half4 axisOuter = half4(nativeMipBilinear(center + float2(-outer.x, 0.0))) + half4(nativeMipBilinear(center + float2(0.0, -outer.y)));
-    axisOuter = axisOuter + half4(nativeMipBilinear(center + float2(0.0, outer.y)));
-    axisOuter = axisOuter + half4(nativeMipBilinear(center + float2(outer.x, 0.0)));
+    half4 axisOuter = half4(nativeMipBilinear(srcRect, center + float2(-outer.x, 0.0))) + half4(nativeMipBilinear(srcRect, center + float2(0.0, -outer.y)));
+    axisOuter = axisOuter + half4(nativeMipBilinear(srcRect, center + float2(0.0, outer.y)));
+    axisOuter = axisOuter + half4(nativeMipBilinear(srcRect, center + float2(outer.x, 0.0)));
     value = value + axisOuter * half(.05633544921875);
 """
 
@@ -144,24 +184,40 @@ private const val NativeMipHalfKernelFlush = """
         abs(float(value.b)) < .00010001659393310547 ? 0.0 : float(value.b));
 """
 
-private fun compute13TapAtlas(index: Int): String = buildString {
+private const val NativeMipSourceSize = """
+uniform float mipSourceRow;
+float2 nativeMipSourceSize() {
+    float y = mipSourceRow + .5;
+    float4 bytes = floor(float4(content.eval(float2(.5, y)).a, content.eval(float2(1.5, y)).a,
+        content.eval(float2(2.5, y)).a, content.eval(float2(3.5, y)).a) * 255.0 + .5);
+    return bytes.xz + bytes.yw * 256.0;
+}
+"""
+
+private fun compute13TapAtlas(index: Int, reserved: Boolean): String = buildString {
     append("""
 uniform shader content;
 uniform float4 mipRects[${index + 1}];
+${if (reserved) NativeMipSourceSize else ""}
 bool nativeMipContains(float2 p, float4 rect) {
     float2 local = p - rect.xy;
     return local.x >= 0.0 && local.y >= 0.0 && local.x < rect.z && local.y < rect.w;
 }
-float4 nativeMipBilinear(float2 coordinate) {
-    float4 srcRect = mipRects[${index - 1}];
+float4 nativeMipBilinear(float4 srcRect, float2 coordinate) {
     return float4(content.eval(clamp(srcRect.xy + coordinate, srcRect.xy + .5, srcRect.xy + srcRect.zw - .5)));
 }
 half4 main(float2 p) {
     if (nativeMipContains(p, mipRects[0])) return content.eval(p);
+    ${if (reserved) "if (p.y >= mipSourceRow) return content.eval(p);" else ""}
     float4 dstRect = mipRects[$index];
     if (nativeMipContains(p, dstRect)) {
         float4 srcRect = mipRects[${index - 1}];
         float2 local = p - dstRect.xy;
+${if (reserved) """
+        srcRect.zw = max(floor(nativeMipSourceSize() / ${1 shl (index - 1)}.0), float2(1.0));
+        dstRect.zw = max(floor(srcRect.zw * .5), float2(1.0));
+        if (!nativeMipContains(p, dstRect)) return half4(0.0);
+""" else ""}
         float2 inner = srcRect.zw / dstRect.zw;
         float2 outer = 2.0 * inner;
         float2 center = (floor(local) + .5) * inner;
@@ -177,9 +233,10 @@ half4 main(float2 p) {
     appendLine("}")
 }
 
-private const val NativeAtlasHardwareLinearBilinear = """float4 nativeAtlasBilinear(float2 coordinate, int level) {
+private fun nativeAtlasHardwareLinearBilinear(reserved: Boolean) = """float4 nativeAtlasBilinear(float2 coordinate, int level) {
     float4 rect = nativeAtlasRect(level);
-    float2 pixel = clamp(coordinate / nativeAtlasBaseSize * rect.zw - .5, float2(0.0), rect.zw - 1.0);
+    float2 baseSize = ${if (reserved) "min(nativeAtlasBaseSize, nativeAtlasRects[0].zw)" else "nativeAtlasBaseSize"};
+    float2 pixel = clamp(coordinate / baseSize * rect.zw - .5, float2(0.0), rect.zw - 1.0);
     return float4(content.eval(rect.xy + pixel + .5));
 }
 """

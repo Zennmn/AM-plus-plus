@@ -63,7 +63,7 @@ fun Modifier.regularGlass(
     return drawMaterialBackdrop(
         backdrop = backdrop,
         shape = shape,
-        effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow),
+        effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize),
         samplingScale = RegularCaptureScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
@@ -88,10 +88,13 @@ private data class RegularGlassEffects(
     val tint: Color,
     val exteriorShadow: Boolean,
     val pressGlow: ((Size) -> GlassPressGlow?)?,
+    val minLayerSize: IntSize,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
-            (this as BackdropEffectScopeImpl).navigationGlassFilter(diffusion, clear, isDark, tint, exteriorShadow, pressGlow)
+            (this as BackdropEffectScopeImpl).navigationGlassFilter(
+                diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize,
+            )
         } else {
             blur(navigationGlassFallbackBlur(diffusion, clear).toPx())
         }

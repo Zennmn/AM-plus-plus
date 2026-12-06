@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.BackdropEffectScopeImpl
 import com.kyant.backdrop.asAndroidRuntimeShader
 import kotlin.math.ceil
@@ -29,6 +30,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     tint: Color,
     exteriorShadow: Boolean,
     pressGlow: ((Size) -> GlassPressGlow?)?,
+    minLayerSize: IntSize,
 ) {
     if (fullSize.isEmpty()) return
     val extent = fullSize.minDimension / sourceDensity.density
@@ -49,26 +51,33 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     val normal = if (clear) upper else if (belowMidpoint) .5f * lower else .5f + .5f * upper
     val maximumLod = nativeNavigationGlassLod(maxOf(radius, fillRadius))
     padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard)
-    val baseSize = IntSize(ceil(size.width + 2f * padding).toInt(), ceil(size.height + 2f * padding).toInt())
+    val rawBase = paddedCaptureSize(size, padding)
+    val reserved = minLayerSize.width > 0 && minLayerSize.height > 0
+    val atlasBase = navigationGlassAtlasBaseSize(
+        rawBase, minLayerSize, extent, sourceDensity.density, samplingScale, maximumLod, clear, exteriorShadow,
+    )
+    val outputSize = navigationGlassOutputSize(
+        fullSize, minLayerSize, extent, sourceDensity.density, guard, clear, exteriorShadow,
+    )
     val pyramid = cachedResource("Glasmio.Regular.Mip", NativeGlassMipPyramid::release) {
         NativeGlassMipPyramid(this)
     }
-    val atlas = pyramid.prepare(baseSize, maximumLod)
+    val atlas = pyramid.prepare(atlasBase, maximumLod, reserved)
     materializedMipAtlas = { source, _ ->
-        val recorded = pyramid.record(source)
+        val recorded = pyramid.record(rawBase, source)
         val replay: androidx.compose.ui.graphics.drawscope.DrawScope.() -> Unit = { drawLayer(recorded) }
         replay
     }
     effectTextureSize = atlas.size
 
-    val key = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}"
+    val key = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}.$reserved"
     fun completion(pressed: Boolean): android.graphics.RuntimeShader {
         val shaderKey = if (pressed) "$key.press" else key
         val program = cachedResource("$shaderKey.source") {
             nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed)
         }
         val shader = obtainRuntimeShader(shaderKey, program).asAndroidRuntimeShader()
-        atlas.configure(shader)
+        atlas.configure(shader, rawBase)
         shader.setFloatUniform("size", size.width, size.height)
         shader.setFloatUniform("cornerRadii", glassCornerRadii(shape, size, layoutDirection, this))
         shader.setFloatUniform("pointScale", density)
@@ -78,7 +87,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
             1f / (profile.outerHeight * density), profile.outerAmount * density)
         shader.setFloatUniform("nativeAtlasFillWeights", if (isDark) minMax else 0f, if (isDark) 0f else minMax, normal)
         shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
-        configureNativeGlassCompletion(shader, material, shadow, guard, isDark, clear)
+        configureNativeGlassCompletion(shader, material, shadow, guard, isDark, clear, outputSize)
         return shader
     }
     val idle = RenderEffect.createRuntimeShaderEffect(completion(false), "content").asComposeRenderEffect()
@@ -98,6 +107,51 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     }
 }
 
+internal fun navigationGlassAtlasBaseSize(
+    rawBase: IntSize,
+    minLayerSize: IntSize,
+    extent: Float,
+    sourceDensity: Float,
+    samplingScale: Float,
+    maximumLod: Float,
+    clear: Boolean,
+    exteriorShadow: Boolean,
+): IntSize {
+    if (minLayerSize.width <= 0 || minLayerSize.height <= 0) return rawBase
+    // Reserve padding at the largest short edge, including any allowed rebound.
+    val floorExtent = maxOf(extent, minOf(minLayerSize.width, minLayerSize.height) / sourceDensity)
+    val floorProfile = navigationGlassGeometry(floorExtent, clear)
+    val floorShadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(floorExtent) else null
+    val floorPadding = regularCapturePadding(
+        floorProfile, sourceDensity * samplingScale, samplingScale, maximumLod, regularOutputGuard(sourceDensity, floorShadow),
+    )
+    val floorBase = paddedCaptureSize(minLayerSize.toSize() * samplingScale, floorPadding)
+    return IntSize(maxOf(rawBase.width, floorBase.width), maxOf(rawBase.height, floorBase.height))
+}
+
+internal fun navigationGlassOutputSize(
+    fullSize: Size,
+    minLayerSize: IntSize,
+    extent: Float,
+    sourceDensity: Float,
+    guard: Float,
+    clear: Boolean,
+    exteriorShadow: Boolean,
+): IntSize {
+    val live = IntSize(ceil(fullSize.width + 2f * guard).toInt(), ceil(fullSize.height + 2f * guard).toInt())
+    if (minLayerSize.width <= 0 || minLayerSize.height <= 0) return live
+    val floorExtent = maxOf(extent, minOf(minLayerSize.width, minLayerSize.height) / sourceDensity)
+    val floorShadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(floorExtent) else null
+    val floorGuard = regularOutputGuard(sourceDensity, floorShadow)
+    return IntSize(
+        maxOf(live.width, ceil(minLayerSize.width + 2f * floorGuard).toInt()),
+        maxOf(live.height, ceil(minLayerSize.height + 2f * floorGuard).toInt()),
+    )
+}
+
+private fun paddedCaptureSize(size: Size, padding: Float): IntSize =
+    IntSize(ceil(size.width + 2f * padding).toInt(), ceil(size.height + 2f * padding).toInt())
+
 /** Source-local outset covering both styles and all diffusion values at this size. */
 fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float): Float {
     val extent = shortEdgePx / density
@@ -111,10 +165,10 @@ fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float): Float {
     ) / scale
 }
 
-private fun regularOutputGuard(density: Float, shadow: NativeNavigationShadowProfile?): Float =
+internal fun regularOutputGuard(density: Float, shadow: NativeNavigationShadowProfile?): Float =
     ceil(maxOf(.5333333333333333f * density + 1f, navigationShadowSupport(shadow?.radius ?: 0f, density)))
 
-private fun regularCapturePadding(
+internal fun regularCapturePadding(
     profile: NavigationGlassGeometry,
     textureDensity: Float,
     samplingScale: Float,

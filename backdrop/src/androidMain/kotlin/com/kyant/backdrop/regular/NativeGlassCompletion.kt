@@ -27,13 +27,14 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     guard: Float,
     isDark: Boolean,
     clear: Boolean,
+    outputSize: IntSize = IntSize(
+        ceil(fullSize.width + 2f * guard).toInt(),
+        ceil(fullSize.height + 2f * guard).toInt(),
+    ),
 ) {
     val outputDensity = sourceDensity.density
     materialOutputOrigin = Offset(guard, guard)
-    materialOutputSize = IntSize(
-        ceil(fullSize.width + 2f * guard).toInt(),
-        ceil(fullSize.height + 2f * guard).toInt(),
-    )
+    materialOutputSize = outputSize
     nativeMaterialCompleted = true
 
     shader.setFloatUniform("nativeOutputOrigin", guard, guard)

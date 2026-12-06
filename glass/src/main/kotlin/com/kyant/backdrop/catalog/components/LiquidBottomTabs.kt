@@ -41,6 +41,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -102,6 +103,7 @@ import com.kyant.backdrop.regular.regularGlass
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.glass.collapseSize
 import dev.amenhancer.glass.collapseAlpha
+import dev.amenhancer.glass.clearSemanticsWhen
 import dev.amenhancer.glass.GlassCollapseShapes
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.drop
@@ -249,14 +251,18 @@ fun LiquidBottomTabs(
         val gates = remember(readFrame) {
             derivedStateOf {
                 val current = readFrame()
-                CollapseGates(current.expandedAlpha > 0.001f, current.compactAlpha > 0.001f,
-                    dev.amenhancer.glass.GlassBarCollapsePolicy.compactInteractive(current.progress),
-                    current.progress != 0f && current.progress != 1f)
+                CollapseGates(current.expandedAlpha > 0.001f, current.compactAlpha > 0.001f)
             }
         }
-        // Only accessibility follows the moving gate. The backing floor follows the window.
-        val reserveLayer = optimizeCollapseRendering && gates.value.reserveLayer
-        val movingSemantics = if (reserveLayer) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier
+        val movingSemantics = if (optimizeCollapseRendering) {
+            val moving = remember {
+                derivedStateOf {
+                    val progress = collapseProgressState.value()
+                    progress != 0f && progress != 1f
+                }
+            }
+            Modifier.clearSemanticsWhen(moving)
+        } else Modifier
         val expandedCellLayouts = remember(optimizeCollapseRendering, expandedWidthPx, expandedPanelHeightPx, density, leadingPx, tabsCount) {
             if (optimizeCollapseRendering) with(density) {
                 val inset = 4.dp.roundToPx() * 2
@@ -280,10 +286,15 @@ fun LiquidBottomTabs(
                 }
             } else emptyList()
         }
-        val panelLayerSize = if (optimizeCollapseRendering) IntSize(
-            (expandedWidthPx + dev.amenhancer.glass.GlassBarCollapsePolicy.GAP_DP * density.density).fastRoundToInt(),
-            expandedPanelHeightPx.fastRoundToInt(),
-        ) else IntSize.Zero
+        val panelLayerSize = if (optimizeCollapseRendering) with(density) {
+            val policy = dev.amenhancer.glass.GlassBarCollapsePolicy
+            // Reserve the required height of the expand rebound as well as the resting panel.
+            val maxHeight = policy.capsuleHeight(expandedPanelHeightPx, controlPx, -policy.SPRING_OVERSHOOT_LIMIT)
+            IntSize(
+                (expandedWidthPx + policy.GAP_DP * density.density).toDp().roundToPx(),
+                maxHeight.toDp().roundToPx(),
+            )
+        } else IntSize.Zero
         val selectionLayerSize = if (optimizeCollapseRendering) IntSize(
             dev.amenhancer.glass.GlassTabGeometry(expandedWidthPx, panelInset, leadingPx, tabsCount)
                 .tabWidth.fastRoundToInt().coerceAtLeast(1),
@@ -406,13 +417,12 @@ fun LiquidBottomTabs(
             animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
         }
 
-        val expandedVisible = gates.value.expandedVisible
         val tabMotion = remember(dampedDragAnimation, offsetAnimation) {
             derivedStateOf {
                 dampedDragAnimation.isInMotion || offsetAnimation.isRunning || offsetAnimation.value != 0f
             }
         }
-        val lensActive = expandedVisible && tabMotion.value
+        val lensActive = tabMotion.value && gates.value.expandedVisible
         val lensDrawState = rememberUpdatedState(lensActive)
         val idleAccentIndex = if (!lensActive) dampedDragAnimation.value.fastRoundToInt() else null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && backdrop is ViewBackdrop) {
@@ -432,7 +442,10 @@ fun LiquidBottomTabs(
                     }
                 }
             }
-        } else onSampleMaterial.takeIf { expandedVisible || (sampleCompactForeground && gates.value.compactVisible) }
+        } else onSampleMaterial.takeIf {
+            val visibility = gates.value
+            visibility.expandedVisible || (sampleCompactForeground && visibility.compactVisible)
+        }
         val panelScale = remember(readFrame, density, expandedWidthPx, expandedPanelHeightPx, controlPx, interactiveHighlight) {
             {
                 GlassPressGeometry.platterScale(Size(expandedWidthPx, expandedPanelHeightPx), controlPx,
@@ -597,7 +610,7 @@ fun LiquidBottomTabs(
         }
 
         // The selection indicator withdraws with the tab row, including its own shadow.
-        if (optimizeCollapseRendering || expandedVisible) {
+        if (optimizeCollapseRendering || gates.value.expandedVisible) {
             val selectionBackdrop = rememberCombinedBackdrop(backdrop, panelBackdrop)
             val thumbMaterial = remember(selectionBackdrop, tabsBackdrop, shape, dampedDragAnimation,
                 isLightTheme, selectionLayerSize, panelScale, readFrame, lensOffset) {
@@ -664,9 +677,12 @@ fun LiquidBottomTabs(
         // tap once it is the visible affordance. Drawn above the fading tab row.
         if (compactContent != null && (optimizeCollapseRendering || gates.value.compactVisible)) {
             // Keep the compact face concentric with the backplate and gate its capsule indication.
-            val interactive = onExpandRequest != null &&
-                gates.value.compactInteractive
-            Box(
+            val interactive = remember(readFrame) {
+                derivedStateOf {
+                    dev.amenhancer.glass.GlassBarCollapsePolicy.compactInteractive(readFrame().progress)
+                }
+            }
+            CompactBottomTab(
                 Modifier
                     .then(compactLayout)
                     // Share the backplate's CenterStart alignment and bottom-anchoring translation.
@@ -680,16 +696,31 @@ fun LiquidBottomTabs(
                     .graphicsLayer { translationY = readFrame().drop }
                     // Clip before clickable so the indication shares the material's capsule.
                     .clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))
-                    .then(movingSemantics)
-                    .then(
-                        if (interactive) interactiveHighlight.gestureModifier.clickable(onClick = onExpandRequest)
-                        else Modifier
-                    ),
-                contentAlignment = Alignment.Center,
-                content = { compactContent() }
+                    .then(movingSemantics),
+                interactive = interactive,
+                highlight = interactiveHighlight,
+                onExpandRequest = onExpandRequest,
+                content = compactContent,
             )
         }
     }
+}
+
+@Composable
+private fun CompactBottomTab(
+    modifier: Modifier,
+    interactive: State<Boolean>,
+    highlight: InteractiveHighlight,
+    onExpandRequest: (() -> Unit)?,
+    content: @Composable () -> Unit,
+) {
+    val input = if (onExpandRequest != null && interactive.value) {
+        highlight.gestureModifier.clickable(onClick = onExpandRequest)
+    } else Modifier
+    Box(
+        modifier.then(input),
+        contentAlignment = Alignment.Center,
+    ) { content() }
 }
 
 private fun Modifier.placeWhen(visible: () -> Boolean): Modifier = layout { measurable, constraints ->
@@ -712,8 +743,6 @@ private data class CollapseFrame(
 private data class CollapseGates(
     val expandedVisible: Boolean,
     val compactVisible: Boolean,
-    val compactInteractive: Boolean,
-    val reserveLayer: Boolean,
 )
 
 /** The pressed light reads the same current frame as the panel and its selected thumb. */
