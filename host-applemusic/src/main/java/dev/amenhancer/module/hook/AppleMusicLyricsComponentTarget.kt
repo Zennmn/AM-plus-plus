@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import io.github.zennmn.lyrickt.DefaultLyricInkTheme
@@ -60,6 +61,7 @@ internal class AppleMusicLyricsComponentTarget(
     private data class Prepared(
         val song: NativeLyricsView.PreparedSong,
         val annotations: LyricsComponentPresentation.Annotations,
+        val chinesePronunciation: Boolean,
         val direct: Boolean,
         val plainText: Boolean,
     )
@@ -387,6 +389,8 @@ internal class AppleMusicLyricsComponentTarget(
         private var appliedViewport = HANDSET_VIEWPORT
         private var showingPlainText = false
         private var typographyOverrides = LyricsTypographyOverrides()
+        private var displayedDocument: Prepared? = null
+        private var hideChinesePronunciation = false
         private var waitingForViewport: ViewTreeObserver? = null
         private val viewportLayout = ViewTreeObserver.OnGlobalLayoutListener { scheduleViewportRefresh() }
         private val refreshViewport = Runnable {
@@ -524,8 +528,13 @@ internal class AppleMusicLyricsComponentTarget(
         }
 
         private fun setPresentation(document: Prepared) {
+            displayedDocument = document
+            hideChinesePronunciation = TargetConfigClient.currentSettings().hideChinesePronunciation
             val fragment = fragmentRef.get() ?: return
-            presentation?.apply(fragment, document.annotations, document.direct)
+            val annotations = if (hideChinesePronunciation && document.chinesePronunciation) {
+                document.annotations.copy(pronunciation = false)
+            } else document.annotations
+            presentation?.apply(fragment, annotations, document.direct)
             syncNativeAnnotations()
         }
 
@@ -558,6 +567,7 @@ internal class AppleMusicLyricsComponentTarget(
                         Prepared(
                             NativeLyricsView.prepareSong(song),
                             LyricsComponentPresentation.Annotations(translation, pronunciation),
+                            chinesePronunciation = pronunciation && ChineseLyricsPronunciation.shouldHide(xml),
                             direct = next.direct != null,
                             plainText = song.timing == "None",
                         )
@@ -829,6 +839,7 @@ internal class AppleMusicLyricsComponentTarget(
             stopWaitingForViewport()
             cancelQueuedSeek()
             nativePositionSupplier = null
+            displayedDocument = null
             presentation?.let { presentation ->
                 fragmentRef.get()?.let(presentation::restore)
             }
@@ -871,7 +882,11 @@ internal class AppleMusicLyricsComponentTarget(
 
         private fun applyConfiguration() {
             val settings = TargetConfigClient.currentSettings()
-            syncNativeAnnotations()
+            val changed = hideChinesePronunciation != settings.hideChinesePronunciation
+            hideChinesePronunciation = settings.hideChinesePronunciation
+            val document = displayedDocument
+            if (changed && document?.chinesePronunciation == true) setPresentation(document)
+            else syncNativeAnnotations()
             component.setLightweightMode(settings.lyricsLightweightMode)
             component.setDistanceBlur(settings.futureBlurEnabled, settings.lyricBlurRadiusOffsetPx)
             typographyOverrides = settings.lyricsTypography
@@ -892,7 +907,8 @@ internal class AppleMusicLyricsComponentTarget(
                 val adapter = playback.nativeAdapter.get(fragment) ?: return
                 component.showAnnotations(
                     translation = playback.translationSelected.getBoolean(adapter),
-                    pronunciation = playback.pronunciationSelected.getBoolean(adapter),
+                    pronunciation = !(hideChinesePronunciation && displayedDocument?.chinesePronunciation == true) &&
+                        playback.pronunciationSelected.getBoolean(adapter),
                 )
             }
         }

@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.os.Trace
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
+import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.lyrics.CustomLyricsFilePolicy
 import dev.amenhancer.module.lyrics.CustomLyricsFileReader
 import dev.amenhancer.module.model.CustomLyricsEntry
@@ -61,18 +62,20 @@ internal class AppleMusicCustomLyricsTarget(
             check(ModernXposedRuntime.hookMethod(method, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val ttml = param.args.getOrNull(0) as? String ?: return
+                    if (!legacyLyrics) return
                     runCatching {
-                        // Custom lyrics may still need this hook for observation while repair is off.
-                        if (!legacyLyrics || !config.settings().lyricEffectsOptimizationEnabled ||
-                            !isSimplifiedLyricsLocale(Locale.getDefault())
-                        ) return@runCatching
-                        val repaired = AmllTtmlFormatConverter.repairSimplifiedReplacementBackgrounds(ttml)
-                        if (repaired != ttml) {
+                        val settings = config.settings()
+                        var display = ttml
+                        if (settings.lyricEffectsOptimizationEnabled && isSimplifiedLyricsLocale(Locale.getDefault())) {
+                            display = AmllTtmlFormatConverter.repairSimplifiedReplacementBackgrounds(display)
+                        }
+                        if (settings.hideChinesePronunciation) display = ChineseLyricsPronunciation.strip(display)
+                        if (display != ttml) {
                             param.extras["originalTtml"] = ttml
-                            param.args[0] = repaired
+                            param.args[0] = display
                         }
                     }.onFailure { error ->
-                        ModernXposedRuntime.log("native TTML background repair failed: $error")
+                        ModernXposedRuntime.log("native TTML preparation failed: $error")
                     }
                 }
 

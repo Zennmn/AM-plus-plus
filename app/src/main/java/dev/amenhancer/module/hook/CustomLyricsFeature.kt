@@ -27,10 +27,6 @@ internal class LyricsComponentFeature : FeatureHook {
 internal class LyricsParserFeature : FeatureHook {
     override val key: String = ModuleConstants.FEATURE_LYRICS_PARSER
 
-    override fun install(context: HookContext): FeatureInstallResult {
-        if (!context.config.settings().lyricEffectsOptimizationEnabled) {
-            return FeatureInstallResult.disabled("歌词效果优化已关闭")
-        }
-        return context.target.lyricsParser.install().toFeatureInstallResult()
-    }
+    override fun install(context: HookContext): FeatureInstallResult =
+        context.target.lyricsParser.install().toFeatureInstallResult()
 }

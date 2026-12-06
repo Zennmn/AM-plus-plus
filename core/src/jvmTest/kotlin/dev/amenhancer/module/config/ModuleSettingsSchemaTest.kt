@@ -13,6 +13,20 @@ import org.junit.Test
 
 class ModuleSettingsSchemaTest {
     @Test
+    fun `hiding Chinese pronunciation defaults off and is recognized as an ordinary setting`() {
+        val key = "hide_chinese_pronunciation"
+        assertFalse(ModuleSettings().hideChinesePronunciation)
+        assertFalse(ModuleSettingsSchema.decode(emptyMap<String, Any>()).hideChinesePronunciation)
+        for (hide in listOf(false, true)) {
+            val values = ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(hideChinesePronunciation = hide))
+            assertEquals(hide, values[key])
+            assertEquals(hide, ModuleSettingsSchema.decodeOrdinarySettings(values).hideChinesePronunciation)
+        }
+        val upgraded = ModuleSettingsSchema.upgrade(mapOf(key to true), mapOf(key to false))
+        assertEquals(true, upgraded?.get(key))
+    }
+
+    @Test
     fun `dual pane status bar hiding defaults off and round trips`() {
         assertFalse(ModuleSettings().dualPaneHideStatusBarEnabled)
         assertFalse(ModuleSettingsSchema.decode(emptyMap<String, Any>()).dualPaneHideStatusBarEnabled)
@@ -113,6 +127,7 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
+                "hide_chinese_pronunciation" to false,
                 "lyrics_typography_text_size_offset_sp" to 0,
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,
@@ -179,6 +194,7 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to true,
                 "lyrics_lightweight_mode" to false,
+                "hide_chinese_pronunciation" to false,
                 "lyrics_typography_text_size_offset_sp" to 0,
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,

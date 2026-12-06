@@ -611,6 +611,7 @@ private fun llmStatusText(
         LlmLyricsPhase.EXISTS -> existsText
         LlmLyricsPhase.NOT_NEEDED -> if (existsText == ModuleText.LLM_STATUS_EXISTS_TRANSLITERATION)
             ModuleText.LLM_STATUS_NO_TRANSLITERATION_NEEDED else ModuleText.LLM_STATUS_NOT_NEEDED
+        LlmLyricsPhase.CHINESE_HIDDEN -> ModuleText.LLM_STATUS_CHINESE_TRANSLITERATION_HIDDEN
         LlmLyricsPhase.UNSUPPORTED -> ModuleText.LLM_STATUS_UNSUPPORTED
         LlmLyricsPhase.QUEUED -> ModuleText.LLM_STATUS_QUEUED
         LlmLyricsPhase.GENERATING -> ModuleText.LLM_STATUS_GENERATING

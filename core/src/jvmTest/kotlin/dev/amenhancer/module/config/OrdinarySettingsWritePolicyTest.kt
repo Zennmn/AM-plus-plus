@@ -118,6 +118,7 @@ class OrdinarySettingsWritePolicyTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
+                "hide_chinese_pronunciation" to false,
                 "lyrics_typography_text_size_offset_sp" to 0,
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,

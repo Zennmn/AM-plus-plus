@@ -170,6 +170,13 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
                 onCheckedChange = { value -> onEdit { it.copy(lyricsLightweightMode = value) } },
             )
         }
+        EmbeddedSettingSwitch(
+            title = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION),
+            summary = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY),
+            checked = settings.hideChinesePronunciation,
+            icon = EmbeddedSvgIcon.LyricEffects,
+            onCheckedChange = { value -> onEdit { it.copy(hideChinesePronunciation = value) } },
+        )
         AnimatedVisibility(
             visible = blurEffective,
             enter = fadeIn(tween(180)) + expandVertically(tween(220)),

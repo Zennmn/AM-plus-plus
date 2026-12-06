@@ -248,7 +248,13 @@ object AppleMusicHostFactory {
                 if (legacyLyrics) AppleMusicLyricsTypefaceTarget(resolver, typefaceSession).install() else nativeOnly
             },
             customLyrics = customLyrics,
-            lyricsParser = LyricsParserTarget { if (legacyLyrics) lyricRepairs else nativeOnly },
+            lyricsParser = LyricsParserTarget {
+                when {
+                    !legacyLyrics -> nativeOnly
+                    config.settings().lyricEffectsOptimizationEnabled -> lyricRepairs
+                    else -> customLyrics.installParserRepair()
+                }
+            },
             lyricsComponent = LyricsComponentTarget { componentWithDocumentFeed },
             currentSongIdentity = AppleMusicCurrentSongIdentityTarget(
                 resolver,

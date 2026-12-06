@@ -245,6 +245,7 @@ internal fun createAutoLyricsRuntime(
             configuration().let { it.customLyricsEnabled && it.automaticLyricsEnabled && it.llmLyricsEnabled }
         },
         transliterationEnabled = { configuration().llmLyricsTransliterationEnabled },
+        hideChinesePronunciation = { configuration().hideChinesePronunciation },
         transliterate = transliterate@{ request, isCancelled ->
             if (isCancelled()) return@transliterate null
             val document = LlmTransliterationDocument.prepare(request.originalTtml) ?: run {

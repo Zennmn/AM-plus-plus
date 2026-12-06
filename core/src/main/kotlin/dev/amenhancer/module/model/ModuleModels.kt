@@ -60,6 +60,7 @@ data class ModuleSettings(
     val phoneLiquidGlassMiniSinkBounceDp: Int = EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
     val futureBlurEnabled: Boolean = true,
     val lyricsLightweightMode: Boolean = false,
+    val hideChinesePronunciation: Boolean = false,
     val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
     val cjkKaraokeAnimationEnabled: Boolean = true,
     val lyricEffectsOptimizationEnabled: Boolean = true,

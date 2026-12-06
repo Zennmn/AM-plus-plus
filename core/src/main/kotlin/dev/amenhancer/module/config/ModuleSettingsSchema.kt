@@ -85,6 +85,7 @@ object ModuleSettingsSchema {
             ) ?: EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
         futureBlurEnabled = values.boolean(KEY_FUTURE_BLUR, default = true),
         lyricsLightweightMode = values.boolean(KEY_LYRICS_LIGHTWEIGHT_MODE, default = false),
+        hideChinesePronunciation = values.boolean(KEY_HIDE_CHINESE_PRONUNCIATION, default = false),
         lyricsTypography = values.lyricsTypography(),
         cjkKaraokeAnimationEnabled = values.boolean(KEY_CJK_KARAOKE_ANIMATION_ENABLED, default = true),
         lyricEffectsOptimizationEnabled = values.boolean(KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED, default = true),
@@ -177,6 +178,7 @@ object ModuleSettingsSchema {
                 ),
             KEY_FUTURE_BLUR to settings.futureBlurEnabled,
             KEY_LYRICS_LIGHTWEIGHT_MODE to settings.lyricsLightweightMode,
+            KEY_HIDE_CHINESE_PRONUNCIATION to settings.hideChinesePronunciation,
             KEY_CJK_KARAOKE_ANIMATION_ENABLED to settings.cjkKaraokeAnimationEnabled,
             KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED to settings.lyricEffectsOptimizationEnabled,
             KEY_NAVIGATION_COMPENSATION to settings.navigationCompensationEnabled,
@@ -460,6 +462,7 @@ object ModuleSettingsSchema {
         KEY_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
         KEY_FUTURE_BLUR,
         KEY_LYRICS_LIGHTWEIGHT_MODE,
+        KEY_HIDE_CHINESE_PRONUNCIATION,
         KEY_CJK_KARAOKE_ANIMATION_ENABLED,
         KEY_LYRIC_EFFECTS_OPTIMIZATION_ENABLED,
         KEY_LYRICS_TEXT_SIZE_OFFSET,
@@ -525,6 +528,7 @@ object ModuleSettingsSchema {
         "phone_liquid_glass_mini_sink_bounce_dp"
     private const val KEY_FUTURE_BLUR = "future_blur_enabled"
     private const val KEY_LYRICS_LIGHTWEIGHT_MODE = "lyrics_lightweight_mode"
+    private const val KEY_HIDE_CHINESE_PRONUNCIATION = "hide_chinese_pronunciation"
     private const val KEY_LYRICS_TEXT_SIZE_OFFSET = "lyrics_typography_text_size_offset_sp"
     private const val KEY_LYRICS_LINE_SPACING_OFFSET = "lyrics_typography_line_spacing_offset_dp"
     private const val KEY_LYRICS_MAIN_SIZE = "lyrics_typography_main_size_sp"
