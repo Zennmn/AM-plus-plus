@@ -170,6 +170,23 @@ class LlmLyricsClientTest {
     }
 
     @Test
+    fun `JSON replies tolerate thinking blocks fences and surrounding prose`() {
+        val translation = "你好 {朋友} ```"
+        val reply = translatedLines(translation)
+        val answers = listOf(
+            "<THINK>\n{\"draft\":true}\n</THINK>\nThe answer is:\n$reply\nDone.<think>{other draft}</think>",
+            "Example {not the answer}\n```JSON\n$reply\n```\nNote {also not the answer}",
+            "Here is the result:\n```\n$reply\n```\nDone.",
+            "```json $reply ``` (summary {not part of the answer})",
+        )
+        val client = LlmLyricsClient()
+        for (answer in answers) {
+            content = answer
+            assertEquals(answer, lines(translation), client.translate(config(), lines("Hello")))
+        }
+    }
+
+    @Test
     fun `invalid JSON or invalid line IDs never produce a translation`() {
         val input = mapOf(
             "L1" to LlmLyricsLine("Hello", mapOf("L1.bg1" to "oh")),
@@ -179,6 +196,11 @@ class LlmLyricsClientTest {
         val second = """{"id":"L2","translation":"再见","background":[{"id":"L2.bg1","translation":"啊"}]}"""
         val invalidAnswers = listOf(
             "not JSON",
+            """Here is the answer: {"lines":[$first,$second]""",
+            """{"lines":[$first,$second}""",
+            """{"lines":[$first,$second]} {"lines":[$first,$second]}""",
+            """[{"lines":[$first,$second]}]""",
+            "```json\n[{\"lines\":[$first,$second]}]\n```",
             """{"lines":[$first]}""",
             """{"lines":[$first,$first]}""",
             """{"lines":[$first,$second,$second]}""",

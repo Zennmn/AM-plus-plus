@@ -17,6 +17,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 
 /**
  * User-provided OpenAI-compatible endpoint. The key is optional because local
@@ -517,10 +518,25 @@ $input"""
     }
 
     private fun parseAnswer(content: String): JSONObject? {
-        val cleaned = TRAILING_JSON_FENCE
-            .replace(LEADING_JSON_FENCE.replace(content.trim(), ""), "")
-            .trim()
-        return runCatching { JSONObject(cleaned) }.getOrNull()
+        val cleaned = THINK_BLOCK.replace(content, "").trim()
+        val fence = JSON_FENCE_START.find(cleaned)
+        val json = if (fence != null) {
+            cleaned.substring(fence.range.last + 1)
+        } else {
+            val first = cleaned.indexOf('{')
+            val last = cleaned.lastIndexOf('}')
+            if (first < 0 || last < first || cleaned.startsWith('[')) return null
+            cleaned.substring(first, last + 1)
+        }
+        return runCatching {
+            val tokens = JSONTokener(json)
+            val answer = JSONObject(tokens)
+            when (tokens.nextClean()) {
+                '\u0000' -> answer
+                '`' -> answer.takeIf { fence != null && tokens.next(2) == "``" }
+                else -> null
+            }
+        }.getOrNull()
     }
 
     /** Accepts a reordered reply only when every requested vocal is covered under the right main ID. */
@@ -610,7 +626,10 @@ $input"""
             "Transliterate song lyrics. Return only the requested JSON and copy every vocal ID exactly."
         private const val CANTONESE_ONLY_SYSTEM_PROMPT =
             "Identify Cantonese lyrics and return the requested Jyutping or skip JSON."
-        private val LEADING_JSON_FENCE = Regex("^```(?:json)?\\s*", RegexOption.IGNORE_CASE)
-        private val TRAILING_JSON_FENCE = Regex("\\s*```$", RegexOption.IGNORE_CASE)
+        private val THINK_BLOCK = Regex("<think>.*?</think>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        private val JSON_FENCE_START = Regex(
+            "^[ \\t]*```(?:json)?\\s*(?=[\\[{])",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+        )
     }
 }
