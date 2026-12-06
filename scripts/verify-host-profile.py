@@ -2,7 +2,8 @@
 
 Every check below is an evidence claim taken from the adaptation record: the DEX class name, the
 complete method signature (owner, static/instance descriptor and return type) and, where the
-adaptation pinned one, the field name. No APK code is executed and no file is written.
+adaptation pinned one, the field name or instruction sequence. No APK code is executed and no
+file is written.
 
 Usage:
     python scripts/verify-host-profile.py apple-music-6-5-3.xapk \
@@ -33,7 +34,37 @@ def _uleb(data, offset):
     raise ValueError("Invalid ULEB128")
 
 
-def dex_classes(data):
+# DEX instruction widths in 16-bit code units. Unlisted opcodes use one code unit.
+DEX_WIDTHS = {
+    **dict.fromkeys((0x02, 0x05, 0x08, 0x13, 0x15, 0x16, 0x19, 0x1a, 0x1c, 0x1f, 0x20,
+                     0x22, 0x23, 0x29, *range(0x2d, 0x3e), *range(0x44, 0x6e),
+                     *range(0x90, 0xb0), *range(0xd0, 0xe3), 0xfe, 0xff), 2),
+    **dict.fromkeys((0x03, 0x06, 0x09, 0x14, 0x17, 0x1b, 0x24, 0x25, 0x26, 0x2a, 0x2b, 0x2c,
+                     *range(0x6e, 0x73), *range(0x74, 0x79), 0xfc, 0xfd), 3),
+    0xfa: 4, 0xfb: 4, 0x18: 5,
+}
+
+
+def dex_instructions(data, code_offset):
+    size = struct.unpack_from('<I', data, code_offset + 12)[0]
+    words = struct.unpack_from(f'<{size}H', data, code_offset + 16)
+    offset = 0
+    while offset < size:
+        word = words[offset]
+        if word == 0x0100:  # packed-switch payload
+            width = 4 + 2 * words[offset + 1]
+        elif word == 0x0200:  # sparse-switch payload
+            width = 2 + 4 * words[offset + 1]
+        elif word == 0x0300:  # fill-array-data payload
+            elements = words[offset + 2] | (words[offset + 3] << 16)
+            width = 4 + (elements * words[offset + 1] + 1) // 2
+        else:
+            width = DEX_WIDTHS.get(word & 0xff, 1)
+        yield words[offset:offset + width]
+        offset += width
+
+
+def dex_classes(data, code_owners=()):
     """Return class descriptors, inherited interfaces, methods and fields."""
     if not data.startswith(b"dex\n"):
         raise ValueError("Not a DEX file")
@@ -59,12 +90,12 @@ def dex_classes(data):
         protos.append("(" + params + ")" + types[u32(base + 4)])
     field_defs = []
     for i in range(u32(80)):
-        _, type_idx, name_idx = struct.unpack_from("<HHI", data, u32(84) + i * 8)
-        field_defs.append((strings[name_idx], types[type_idx]))
+        owner_idx, type_idx, name_idx = struct.unpack_from("<HHI", data, u32(84) + i * 8)
+        field_defs.append((types[owner_idx], strings[name_idx], types[type_idx]))
     method_defs = []
     for i in range(u32(88)):
-        _, proto_idx, name_idx = struct.unpack_from("<HHI", data, u32(92) + i * 8)
-        method_defs.append(strings[name_idx] + protos[proto_idx])
+        owner_idx, proto_idx, name_idx = struct.unpack_from("<HHI", data, u32(92) + i * 8)
+        method_defs.append((types[owner_idx], strings[name_idx] + protos[proto_idx]))
     classes = {}
     for i in range(u32(96)):
         base = u32(100) + i * 32
@@ -79,6 +110,7 @@ def dex_classes(data):
         fields = {}
         method_access = {}
         field_access = {}
+        code = {}
         if offset:
             counts = []
             for _ in range(4):
@@ -90,17 +122,21 @@ def dex_classes(data):
                     delta, offset = _uleb(data, offset)
                     index += delta
                     flags, offset = _uleb(data, offset)
-                    fields[field_defs[index][0]] = field_defs[index][1]
-                    field_access[field_defs[index][0]] = flags
+                    _, name, field_type = field_defs[index]
+                    fields[name] = field_type
+                    field_access[name] = flags
             for section in counts[2:]:
                 index = 0
                 for _ in range(section):
                     delta, offset = _uleb(data, offset)
                     index += delta
                     flags, offset = _uleb(data, offset)
-                    _, offset = _uleb(data, offset)
-                    methods.add(method_defs[index])
-                    method_access[method_defs[index]] = flags
+                    code_offset, offset = _uleb(data, offset)
+                    _, signature = method_defs[index]
+                    methods.add(signature)
+                    method_access[signature] = flags
+                    if code_offset and class_name in code_owners:
+                        code[signature] = list(dex_instructions(data, code_offset))
         classes[class_name] = {
             "super": types[superclass] if superclass != 0xFFFFFFFF else None,
             "interfaces": interfaces,
@@ -109,6 +145,8 @@ def dex_classes(data):
             "method_access": method_access,
             "field_access": field_access,
         }
+        if code:
+            classes[class_name].update(code=code, method_refs=method_defs, field_refs=field_defs)
     return classes
 
 
@@ -136,6 +174,95 @@ def find_method(classes, owner, signature):
             return current
         current = classes[current]["super"]
     return None
+
+
+def collection_roles(document):
+    return {target['runtimeMemberNames']['COLLECTION_RUNTIME_ROLE']: target
+            for target in document['hookTargets'].get('COLLECTION_SURFACE_CLASSES', ())}
+
+
+def class_descriptor(name):
+    return 'L' + name.replace('.', '/') + ';'
+
+
+def opcode(instruction):
+    return instruction[0] & 0xff
+
+
+def virtual_call(native, instruction):
+    if opcode(instruction) in (0x6e, 0x74):  # invoke-virtual[/range]
+        return native['method_refs'][instruction[1]]
+    return '', ''
+
+
+def playlist_artist_fields(controller, row_owners):
+    artist_getter = ('Lcom/apple/android/music/mediaapi/models/internals/Attributes;',
+                     'getArtistName()Ljava/lang/String;')
+    for body in controller.get('code', {}).values():
+        for i, call in enumerate(body[:-2]):
+            if virtual_call(controller, call) != artist_getter or opcode(body[i + 1]) != 0x0c:
+                continue  # move-result-object
+            artist_register = body[i + 1][0] >> 8
+            # The result may be null-checked and guarded by Epoxy's mutation check before the store.
+            for instruction in body[i + 2:i + 5]:
+                is_null_check = opcode(instruction) == 0x38 and instruction[0] >> 8 == artist_register
+                is_mutation_check = virtual_call(controller, instruction)[1].endswith('()V')
+                if is_null_check or is_mutation_check:
+                    continue
+                if opcode(instruction) == 0x5b and ((instruction[0] >> 8) & 0xf) == artist_register:
+                    owner, field, field_type = controller['field_refs'][instruction[1]]
+                    if owner in row_owners and field_type == 'Ljava/lang/String;':
+                        yield field
+                break
+
+
+def opens_start_drawer(native, owner, method):
+    code = native.get('code', {})
+    body = code.get(method + '()V', ())
+    # Both open and close look up START (0x00800003). Require the delegate that sets OPENING.
+    if not any(opcode(instruction) == 0x14 and instruction[1:] == (0x0003, 0x0080) for instruction in body):
+        return False
+    calls = [virtual_call(native, instruction) for instruction in body]
+    if not any(callee == owner and signature.endswith('(I)Landroid/view/View;') for callee, signature in calls):
+        return False
+    for callee, signature in calls:
+        if callee != owner or not signature.endswith('(Landroid/view/View;)V'):
+            continue
+        delegate = code.get(signature, ())
+        for flag, store in zip(delegate, delegate[1:]):
+            # or-int/lit8 OPENING (2), followed by iput to DrawerLayout.LayoutParams.
+            if opcode(flag) == 0xde and flag[1] >> 8 == 2 and opcode(store) == 0x59:
+                params, _, field_type = native['field_refs'][store[1]]
+                same_register = flag[0] >> 8 == ((store[0] >> 8) & 0xf)
+                if same_register and params.startswith(owner[:-1] + '$') and field_type == 'I':
+                    return True
+    return False
+
+
+def verify_playlist_and_drawer_contracts(document, classes, failures):
+    checks = 0
+    roles = collection_roles(document)
+    if 'playlist_row_model' in roles:
+        checks += 1
+        row = roles['playlist_row_model']
+        owner = class_descriptor(row['className'])
+        row_owners = set()
+        while owner in classes:
+            row_owners.add(owner)
+            owner = classes[owner]['super']
+        controller = class_descriptor(roles['playlist_controller']['className'])
+        fields = set(playlist_artist_fields(classes.get(controller, {}), row_owners))
+        mapped = row['runtimeMemberNames'].get('COLLECTION_PLAYLIST_SUBTITLE_FIELD')
+        if fields != {mapped}:
+            failures.append(f'COLLECTION_PLAYLIST_SUBTITLE_FIELD: {mapped!r} does not match '
+                            f'getArtistName stores {sorted(fields)}')
+    if 'fragmentChrome' in document:
+        checks += 1
+        opening = document['fragmentChrome']['members']['methods']['drawerOpen']
+        owner = class_descriptor(opening['owner'])
+        if not opens_start_drawer(classes.get(owner, {}), owner, opening['name']):
+            failures.append(f"fragmentChrome.drawerOpen: {opening['name']}() does not open the START drawer")
+    return checks
 
 
 def verify_fragment_contracts(document, classes, failures):
@@ -655,13 +782,26 @@ def main():
                 % (version_name, version_code, profile["version_code"]),
             )
 
+        if document is None:
+            candidate = PROFILE_DIRECTORY / f"{actual_name}-{actual_code}.json"
+            if candidate.is_file():
+                document = json.loads(candidate.read_text(encoding="utf-8"))
+        code_owners = set()
+        if document:
+            controller = collection_roles(document).get('playlist_controller')
+            if controller:
+                code_owners.add(class_descriptor(controller['className']))
+            if 'fragmentChrome' in document:
+                opening = document['fragmentChrome']['members']['methods']['drawerOpen']
+                code_owners.add(class_descriptor(opening['owner']))
+
         ALIASED_TYPES = profile.get("aliases", {})
         GLASS_METHODS = profile.get("glass_methods", {})
         LAYOUTS = profile.get("layouts", [])
         classes = {}
         for name in apk.namelist():
             if name.endswith(".dex"):
-                classes.update(dex_classes(apk.read(name)))
+                classes.update(dex_classes(apk.read(name), code_owners))
         available_layouts = set(apk.namelist())
         for split_name in names:
             if not split_name.endswith(".apk") or split_name == base_name:
@@ -670,17 +810,14 @@ def main():
                 available_layouts.update(split.namelist())
                 for name in split.namelist():
                     if name.endswith(".dex"):
-                        classes.update(dex_classes(split.read(name)))
+                        classes.update(dex_classes(split.read(name), code_owners))
 
         failures = []
         checks = 0
 
-        if document is None:
-            candidate = PROFILE_DIRECTORY / f"{actual_name}-{actual_code}.json"
-            if candidate.is_file():
-                document = json.loads(candidate.read_text(encoding="utf-8"))
         if document:
             checks += verify_fragment_contracts(document, classes, failures)
+            checks += verify_playlist_and_drawer_contracts(document, classes, failures)
             checks += verify_artist_compose_contract(document, classes, failures)
             checks += verify_lyric_blur_contract(document, classes, failures)
             checks += verify_lyric_result_submission(document, classes, failures)

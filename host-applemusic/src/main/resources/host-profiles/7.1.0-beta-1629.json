@@ -1941,7 +1941,7 @@
         "requiredInvokedMethodDescriptors": [],
         "className": "fn3",
         "runtimeMemberNames": {
-          "COLLECTION_PLAYLIST_SUBTITLE_FIELD": "Q",
+          "COLLECTION_PLAYLIST_SUBTITLE_FIELD": "P",
           "COLLECTION_RUNTIME_ROLE": "playlist_row_model",
           "COLLECTION_PLAYLIST_TITLE_FIELD": "M"
         },
@@ -3048,7 +3048,7 @@
     },
     "activityClass": "com.apple.android.music.common.MainActivity",
     "drawerOf": "e1",
-    "drawerOpen": "close",
+    "drawerOpen": "m",
     "libraryViewModel": "q1",
     "tablet": {
       "miniBottomGapDimension": "miniplayer_to_navtabs_spacing",
@@ -3264,7 +3264,7 @@
         },
         "drawerOpen": {
           "owner": "androidx.drawerlayout.widget.DrawerLayout",
-          "name": "close",
+          "name": "m",
           "parameters": [],
           "returns": "void",
           "static": false

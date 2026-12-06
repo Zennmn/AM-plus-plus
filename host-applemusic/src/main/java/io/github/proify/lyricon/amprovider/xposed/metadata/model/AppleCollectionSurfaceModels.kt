@@ -106,14 +106,15 @@ internal class CollectionPageMetadataPreloadState {
     }
 }
 
-internal data class InAppPlaylistRowRef(
+internal class InAppPlaylistRowRef(
     val root: WeakReference<View>,
     val title: WeakReference<TextView>?,
     val subtitle: WeakReference<TextView>?,
     val entity: WeakReference<Any>,
-    val originalSubtitle: String?,
     val originalArtist: String?,
-)
+) {
+    val originalSubtitle = subtitle?.get()?.text?.toString()
+}
 
 internal data class AlbumPageBuildData(
     val album: Any,

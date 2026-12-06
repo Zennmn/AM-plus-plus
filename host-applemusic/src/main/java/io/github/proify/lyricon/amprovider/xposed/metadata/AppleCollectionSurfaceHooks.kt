@@ -684,13 +684,12 @@ internal class AppleCollectionSurfaceHooks(
         val refs = playlistRowRefs.getOrPut(mediaId) { WeakIdentityMap() }
         val rowRef = refs[root]?.takeIf { ref ->
             ref.entity.get() === entity && ref.title?.get() === titleView && ref.subtitle?.get() === subtitleView &&
-                ref.originalSubtitle == modelSubtitle && ref.originalArtist == accountArtist
+                TextUtils.equals(ref.originalSubtitle, subtitleView?.text) && ref.originalArtist == accountArtist
         } ?: InAppPlaylistRowRef(
             root = WeakReference(root),
             title = titleView?.let(::WeakReference),
             subtitle = subtitleView?.let(::WeakReference),
             entity = WeakReference(entity),
-            originalSubtitle = modelSubtitle,
             originalArtist = accountArtist,
         ).also { refs[root] = it }
         host.effectiveAlias(mediaId)?.let { applyAliasToPlaylistRow(mediaId, rowRef, it) }

@@ -28,6 +28,15 @@ def main():
         assert profile['schemaVersion'] == 1
         assert profile['family'] in ('legacy-activity', 'fragment-content')
         assert profile['verification']['version_code'] == str(key[2])
+        if 'fragmentChrome' in profile:
+            chrome = profile['fragmentChrome']
+            for role in ('drawerOf', 'drawerOpen'):
+                assert chrome[role] == chrome['members']['methods'][role]['name'], (
+                    f'inconsistent fragmentChrome.{role}: {filename}'
+                )
+            assert chrome['drawerOpen'] not in ('close', 'closeDrawer', 'closeDrawers'), (
+                f'drawerOpen maps to a closing method: {filename}'
+            )
         legacy_lyrics = profile['family'] == 'legacy-activity' or 'lyricsComponent' not in profile
         component_sections = {'lyricsComponent', 'lyricsComponentLocalClock',
                               'lyricsDirectEntry', 'lyricsComponentPresentation'}
