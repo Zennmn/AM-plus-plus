@@ -127,16 +127,21 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
     }
 
     @Test
-    fun `official lyrics bypass the automatic display wait but LLM waits for the lookup`() {
+    fun `native display uses the automatic wait budget while LLM waits for source selection`() {
         val target = projectFile(
             "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
         )
         val selector = target.substringAfter("val selectDocument:").substringBefore("resultBridge =")
             .replace(Regex("\\s+"), " ")
+        assertTrue(selector.contains(
+            "waitingForAutomatic = automaticPending && (native == null || " +
+                "activeAutoSession.shouldHoldNative(id) { delayMs, isCurrent -> " +
+                "resultBridge.onReplacementPublished(id, delayMs, isCurrent) })",
+        ))
         val waiting = selector.substringAfter("val waitingForSource =").substringBefore("val nativeSelected").trim()
         assertEquals(
             "explicit == null && manual == null && automatic == null && " +
-                "(native == null && automaticPending || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)",
+                "(waitingForAutomatic || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)",
             waiting,
         )
         assertTrue(

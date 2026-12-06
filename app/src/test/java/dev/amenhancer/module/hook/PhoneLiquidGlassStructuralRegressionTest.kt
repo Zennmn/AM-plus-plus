@@ -444,7 +444,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(!session.contains("miniRoot?.translationY ="))
         // The retained selection droplet stops drawing and is unplaced once the row fades.
         assertTrue(tabs.contains("current.expandedAlpha > 0.001f"))
-        assertTrue(tabs.contains("val lensActive = expandedVisible && tabMotion.value"))
+        assertTrue(tabs.contains("val lensActive = tabMotion.value && gates.value.expandedVisible"))
         assertTrue(tabs.contains("active = { lensDrawState.value }"))
         assertTrue(tabs.contains("Modifier.placeWhen { gates.value.expandedVisible }"))
         assertTrue(tabs.contains("else layout(0, 0) {}"))
@@ -478,17 +478,20 @@ class PhoneLiquidGlassStructuralRegressionTest {
     }
 
     @Test
-    fun `the collapsed capsule press feedback is a capsule, not the stock ripple`() {
+    fun `clips collapsed press feedback to the capsule`() {
         val tabs = projectFile("glass/src/main/kotlin/com/kyant/backdrop/catalog/components/LiquidBottomTabs.kt")
         // The compact face is the panel's full bounding SQUARE, so the stock rectangular ripple
         // drew a square highlight over a round button — and because the box is dropped by
         // `collapseDropPx` while the ripple is inset from its own bounds, the square also read as
         // offset from the circle. `clip` must sit before `clickable` so it bounds the indication.
-        assertTrue(tabs.contains(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))"))
-        // `clip` must come after the drop and before `clickable`, so it bounds the indication.
-        val clipAt = tabs.indexOf(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))")
-        val clickableAt = tabs.indexOf("if (interactive) interactiveHighlight.gestureModifier.clickable(onClick = onExpandRequest)")
-        assertTrue("the clip must precede the clickable it clips", clipAt in 1 until clickableAt)
+        val capsule = tabs.substringAfter("            CompactBottomTab(").substringBefore("private fun CompactBottomTab(")
+        val dropAt = capsule.indexOf(".graphicsLayer { translationY = readFrame().drop }")
+        val clipAt = capsule.indexOf(".clip(GlassCollapseShapes.capsule(optimizeCollapseRendering))")
+        assertTrue("the compact tab receives the clip after the drop", dropAt >= 0 && clipAt > dropAt)
+        val compactTab = tabs.substringAfter("private fun CompactBottomTab(").substringBefore("private fun Modifier.placeWhen")
+        assertTrue(compactTab.contains("onExpandRequest != null && interactive.value"))
+        assertTrue(compactTab.contains("highlight.gestureModifier.clickable(onClick = onExpandRequest)"))
+        assertTrue("the clipped modifier precedes the clickable input", compactTab.contains("modifier.then(input)"))
         // The panel's fused press glow uses the material's coverage in both widths.
         val panel = tabs.substringAfter("val panelMaterial =").substringBefore("var visibleCoordinates")
         assertTrue(tabs.contains("val shape = remember(optimizeCollapseRendering) { { GlassCollapseShapes.capsule(optimizeCollapseRendering) } }"))
