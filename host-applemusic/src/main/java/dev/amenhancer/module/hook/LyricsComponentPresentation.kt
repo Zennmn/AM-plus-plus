@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.view.View
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import org.json.JSONObject
 import java.lang.reflect.Method
 import java.util.WeakHashMap
 
@@ -11,7 +12,12 @@ internal class LyricsComponentPresentation private constructor(
     private val members: FragmentProfileMembers,
     private val menu: FragmentProfileMembers,
 ) {
-    data class Annotations(val translation: Boolean, val pronunciation: Boolean)
+    data class Annotations(val translation: Boolean, val pronunciation: Boolean) {
+        fun pronunciationAsPrimary(option: Enum<*>?): Boolean = pronunciation && when (option?.name) {
+            "TRANSLITERATION", "PRONUNCIATION" -> true
+            else -> false
+        }
+    }
 
     private data class Presentation(
         val direct: Boolean,
@@ -20,6 +26,7 @@ internal class LyricsComponentPresentation private constructor(
         var nativePronunciation: Boolean?,
         var nativeAnchorVisibility: Int,
         var nativeEmptyVisibility: Int,
+        var pronunciationLayout: Enum<*>?,
     )
 
     private val displayed = WeakHashMap<Any, Presentation>()
@@ -37,8 +44,16 @@ internal class LyricsComponentPresentation private constructor(
     private val pronunciationPreference = members.method("pronunciationPreference")
     private val setTranslationPreference = members.method("setTranslationPreference")
     private val setPronunciationPreference = members.method("setPronunciationPreference")
+    private var pronunciationLayoutGetter: Method? = null
 
     fun annotations(fragment: Any): Annotations? = displayed[fragment]?.annotations
+
+    fun pronunciationAsPrimary(fragment: Any): Boolean =
+        displayed[fragment]?.let { it.annotations.pronunciationAsPrimary(it.pronunciationLayout) } == true
+
+    fun syncPronunciationLayout(fragment: Any) {
+        displayed[fragment]?.let { it.pronunciationLayout = readPronunciationLayout() }
+    }
 
     fun translationSelected(fragment: Any): Boolean? = selected(fragment, translationPreference)
     fun pronunciationSelected(fragment: Any): Boolean? = selected(fragment, pronunciationPreference)
@@ -68,6 +83,7 @@ internal class LyricsComponentPresentation private constructor(
                 value(pronunciationAvailable.invoke(vm)),
                 anchor.visibility,
                 empty.visibility,
+                readPronunciationLayout(),
             )
         }
         state.annotations = annotations
@@ -102,6 +118,8 @@ internal class LyricsComponentPresentation private constructor(
         viewModel.get(fragment)?.let { value(preference.invoke(it)) }
 
     private fun value(result: Any?): Boolean? = result?.let { liveValue.invoke(it) as? Boolean }
+
+    private fun readPronunciationLayout(): Enum<*>? = pronunciationLayoutGetter?.invoke(null) as? Enum<*>
 
     private fun publish(result: Any?, next: Boolean?) {
         if (result != null && value(result) != next) setLiveValue.invoke(result, next)
@@ -162,6 +180,34 @@ internal class LyricsComponentPresentation private constructor(
         }, scope)) { "Native lyric loading hook was rejected" }
     }
 
+    private fun registerPronunciationLayout(
+        loader: ClassLoader,
+        names: JSONObject,
+        scope: HookRegistrationScope,
+        onLayoutChanged: (Any) -> Unit,
+    ) {
+        val members = FragmentProfileMembers(
+            loader, names, "$SECTION.pronunciationLayout",
+            FragmentMemberRequirements(
+                methods = setOf("getOption", "optionChanged"),
+                fields = setOf("observerFragment"),
+            ),
+        )
+        val getOption = members.method("getOption")
+        val observerFragment = members.field("observerFragment")
+        check(ModernXposedRuntime.hookMethod(members.method("optionChanged"), object : ModernMethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                if (param.throwable != null) return
+                val fragment = observerFragment.get(param.thisObject) ?: return
+                val state = displayed[fragment] ?: return
+                val previous = state.annotations.pronunciationAsPrimary(state.pronunciationLayout)
+                state.pronunciationLayout = param.args[0] as? Enum<*>
+                if (previous != pronunciationAsPrimary(fragment)) onLayoutChanged(fragment)
+            }
+        }, scope)) { "Native lyric pronunciation layout hook was rejected" }
+        pronunciationLayoutGetter = getOption
+    }
+
     companion object {
         private const val SECTION = "lyricsComponentPresentation"
 
@@ -169,6 +215,7 @@ internal class LyricsComponentPresentation private constructor(
             profile: AppleMusicHostProfile,
             loader: ClassLoader,
             scope: HookRegistrationScope,
+            onLayoutChanged: (Any) -> Unit,
         ): LyricsComponentPresentation? {
             val names = profile.document.optJSONObject(SECTION) ?: return null
             return runCatching {
@@ -188,7 +235,16 @@ internal class LyricsComponentPresentation private constructor(
                         methods = setOf("evaluate"), fields = setOf("fragmentBinding", "menuAnchor"),
                     ),
                 )
-                LyricsComponentPresentation(members, menu).also { it.register(scope) }
+                val layout = names.optJSONObject("pronunciationLayout").takeIf {
+                    names.optInt("contractVersion") == 2
+                }
+                LyricsComponentPresentation(members, menu).also { presentation ->
+                    presentation.register(scope)
+                    if (layout != null) {
+                        runCatching { presentation.registerPronunciationLayout(loader, layout, scope, onLayoutChanged) }
+                            .onFailure { ModernXposedRuntime.log("Fantastic lyric pronunciation layout unavailable", it) }
+                    }
+                }
             }.onFailure { ModernXposedRuntime.log("Fantastic lyric presentation contract failed", it) }
                 .getOrNull()
         }

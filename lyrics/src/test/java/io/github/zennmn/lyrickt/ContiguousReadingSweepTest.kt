@@ -10,6 +10,7 @@ import android.util.TypedValue
 import android.view.View.MeasureSpec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +19,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
+import java.time.Duration
 import kotlin.math.abs
 
 @RunWith(RobolectricTestRunner::class)
@@ -25,7 +28,7 @@ import kotlin.math.abs
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ContiguousReadingSweepTest {
     @Test
-    fun adjacentInlineReadingsKeepOneMonotonicSweepAtTheHandoff() {
+    fun bothInlineLayersKeepMonotonicInkAtTheHandoff() {
         val row = inlineRow(LyricLine(
             1_000L,
             2_000L,
@@ -44,24 +47,19 @@ class ContiguousReadingSweepTest {
         val gap = readings[1].left - readings[0].right
         assertTrue("adjacent wide readings ran together: advance gap was $gap px", gap >= readingEm * .25f)
 
-        // Pause exactly at the first word's end and the second word's beginning. The first
-        // reading must be at least as bright on its trailing edge as the next reading is on
-        // its leading edge; resetting the mask at the next cell produced a visible relight.
         val bitmap = row.frame(1_500L)
-        val firstTrailing = bitmap.peakAlpha(readings[0], from = .80f, to = 1f)
-        val secondLeading = bitmap.peakAlpha(readings[1], from = 0f, to = .20f)
-        assertTrue(
-            "adjacent reading handoff relit from $firstTrailing to $secondLeading",
-            secondLeading <= firstTrailing + ALPHA_TOLERANCE,
-        )
-
-        val beforeSweep = row.frame(0L).peakAlpha(readings[1], from = 0f, to = .20f)
-        val afterHandoff = row.frame(1_525L).peakAlpha(readings[1], from = 0f, to = .20f)
-        assertTrue("the shared feather must already reach the next word at the handoff", secondLeading > beforeSweep)
-        assertTrue("the leading edge darkened when its word started singing", afterHandoff >= secondLeading)
-
-        assertNonIncreasingAcross(bitmap, readings[0])
-        assertNonIncreasingAcross(bitmap, readings[1])
+        val resting = row.frame(0L)
+        val after = row.frame(1_525L)
+        for ((first, second) in listOf(row.inkBounds(pronunciation = false), readings)) {
+            val firstTrailing = bitmap.peakAlpha(first, from = .80f, to = 1f)
+            val secondLeading = bitmap.peakAlpha(second, from = 0f, to = .20f)
+            assertTrue("handoff relit from $firstTrailing to $secondLeading",
+                secondLeading <= firstTrailing + ALPHA_TOLERANCE)
+            assertTrue(secondLeading > resting.peakAlpha(second, 0f, .20f))
+            assertTrue(after.peakAlpha(second, 0f, .20f) >= secondLeading)
+            assertNonIncreasingAcross(bitmap, first)
+            assertNonIncreasingAcross(bitmap, second)
+        }
     }
 
     @Test
@@ -81,34 +79,52 @@ class ContiguousReadingSweepTest {
     }
 
     @Test
-    fun amllInlineReadingsShareOneSweepAcrossAdjacentWords() {
+    fun untimedPunctuationJoinsTheBodySweepWithoutLengtheningTheReadingSweep() {
         val row = inlineRow(LyricLine(1_000L, 2_000L, LyricVoice(tokens = listOf(
-            LyricToken(1_000L, 1_500L, "別", pronunciation = " betsu "),
-            LyricToken(1_500L, 2_000L, "々", pronunciation = " betsu "),
-        ))), InlinePronunciationLayout.AMLL)
-        val track = row.sweepTrack()
-        val readings = row.inkBounds(pronunciation = true)
-        val beforeHandoff = row.sweepCenters(track.sample(1_450L))
-        val atHandoff = row.sweepCenters(track.sample(1_500L))
-        val afterHandoff = row.sweepCenters(track.sample(1_550L))
+            LyricToken(1_000L, 1_500L, "天", pronunciation = "tian"),
+            LyricToken(0L, 0L, "！", spaceAfter = true),
+            LyricToken(1_500L, 2_000L, "地", pronunciation = "di"),
+        ))))
+        val body = row.inkBounds(pronunciation = false)
+        val reading = row.inkBounds(pronunciation = true)
+        assertEquals(3, body.size)
+        assertEquals(2, reading.size)
+        assertEquals(body[0].width() + body[1].width(), row.sweepTrack().sample(1_500L).distance, .01f)
+        assertEquals(reading[0].width(), row.sweepTrack(pronunciation = true).sample(1_500L).distance, .01f)
+        assertEquals(body[1].right, row.sweepCenters(1_500L, pronunciation = false)[1], .01f)
+        assertEquals(body[2].left, row.sweepCenters(1_500L, pronunciation = false)[2], .01f)
+    }
 
-        assertTrue(beforeHandoff.first() < atHandoff.first())
-        assertEquals(readings[1].left, atHandoff.first(), .01f)
-        assertTrue(atHandoff.first() < afterHandoff.first())
-        for (centers in listOf(beforeHandoff, atHandoff, afterHandoff)) {
-            assertEquals(4, centers.size)
-            centers.forEach { assertEquals(centers.first(), it, .01f) }
-        }
-
-        val opening = row.frame(1_000L)
-        val ending = row.frame(2_000L)
-        for (reading in readings) {
-            assertTrue(ending.peakAlpha(reading, 0f, 1f) > opening.peakAlpha(reading, 0f, 1f))
+    @Test
+    fun eachInlineLayerSweepsItsOwnInkWidthOnTheSameWordBoundaries() {
+        val line = LyricLine(1_000L, 3_000L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_000L, "短 ", pronunciation = " longromanization "),
+            LyricToken(2_000L, 3_000L, "longoriginal", pronunciation = " a "),
+        )))
+        for (layout in InlinePronunciationLayout.entries) {
+            val row = inlineRow(line, layout)
+            assertNotSame(row.sweepTrack(), row.sweepTrack(pronunciation = true))
+            val body = row.inkBounds(pronunciation = false)
+            val reading = row.inkBounds(pronunciation = true)
+            assertTrue(body.first().width() < reading.first().width())
+            assertTrue(body.last().width() > reading.last().width())
+            for (pronunciation in listOf(false, true)) {
+                val track = row.sweepTrack(pronunciation)
+                val (first, second) = if (pronunciation) reading else body
+                assertEquals(0f, track.sample(1_000L).distance, .01f)
+                assertEquals(first.width() * .5f, track.sample(1_500L).distance, .01f)
+                assertEquals(first.width(), track.sample(2_000L).distance, .01f)
+                assertEquals(first.width() + second.width() * .5f, track.sample(2_500L).distance, .01f)
+                assertEquals(first.width() + second.width(), track.sample(3_000L).distance, .01f)
+                val (end, begin) = row.sweepCenters(2_000L, pronunciation)
+                assertEquals(first.right, end, .01f)
+                assertEquals(second.left, begin, .01f)
+            }
         }
     }
 
     @Test
-    fun amllMultiCharacterWordAlignsItsSweepAndLiftWithItsReading() {
+    fun cjkLiftFollowsTheBodySweepInEitherAlignment() {
         val line = LyricLine(1_000L, 2_800L, LyricVoice(tokens = listOf(
             LyricToken(1_000L, 2_200L, "天地", pronunciation = " longromanization "),
             LyricToken(2_200L, 2_800L, "空", pronunciation = "sora"),
@@ -126,19 +142,17 @@ class ContiguousReadingSweepTest {
             centered.inkBounds(pronunciation = false).first().left)
         assertEquals(centered.height, amll.height)
         assertEquals(centeredSweeps.halfFeather, amllSweeps.halfFeather, .01f)
-        for (time in listOf(1_000L, 1_400L, 1_600L, 2_200L, 2_800L)) {
-            val centers = amll.sweepCenters(amll.sweepTrack().sample(time))
-            assertEquals(4, centers.size)
-            centers.forEach { assertEquals(centers.first(), it, .01f) }
-        }
         val centeredGlyphs = (field(centeredBand, "glyphs") as List<*>).filterNotNull()
         val amllGlyphs = (field(amllBand, "glyphs") as List<*>).filterNotNull()
         assertEquals(2, amllGlyphs.size)
         val centeredFirstLift = field(centeredGlyphs[0], "liftStart") as Double
         val amllFirstLift = field(amllGlyphs[0], "liftStart") as Double
         val amllSecondLift = field(amllGlyphs[1], "liftStart") as Double
-        assertTrue(amllFirstLift < centeredFirstLift)
+        assertEquals(centeredFirstLift, amllFirstLift, .01)
         assertTrue(amllFirstLift < amllSecondLift)
+        val firstWidth = field(amllGlyphs[0], "width") as Float
+        assertEquals(firstWidth, amll.sweepTrack().sample(1_600L).distance, .01f)
+        assertEquals(amll.sweepTrack().firstTimeAt(firstWidth, amllSweeps.halfFeather * 2f)!!, amllSecondLift, .01)
         assertEquals(centeredGlyphs.map { field(it, "liftDuration") }, amllGlyphs.map { field(it, "liftDuration") })
     }
 
@@ -159,11 +173,34 @@ class ContiguousReadingSweepTest {
 
         assertTrue(bodyShift < 0f)
         assertEquals(bodyShift, rubyShift, .01f)
-        for (time in listOf(1_000L, 1_200L, 1_400L, 1_800L, 2_200L)) {
-            val centers = amll.sweepCenters(amll.sweepTrack().sample(time))
-            assertEquals(3, centers.size)
-            centers.forEach { assertEquals(centers.first(), it, .01f) }
-        }
+        val (rubyBounds, bodyBounds) = amll.inkBounds(pronunciation = false)
+        val track = amll.sweepTrack()
+        val reading = amll.sweepTrack(pronunciation = true)
+        assertEquals(bodyBounds.width() * .5f, track.sample(1_400L).distance, .01f)
+        assertEquals(amll.inkBounds(pronunciation = true).single().width() / 3f, reading.sample(1_400L).distance, .01f)
+        val atRubyBoundary = track.sample(1_400L).copy(featherOffset = 0f)
+        val rubySweep = field(ruby.singleBand(), "sweep") as LyricSweepBand
+        assertEquals(rubyBounds.centerX(), (field(ruby, "x") as Float) + rubySweep.center(atRubyBoundary), .01f)
+    }
+
+    @Test
+    fun inlineReadingContinuesThroughItsBandsBeforeTheNextWord() {
+        val row = inlineRow(LyricLine(1_000L, 3_000L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_200L, "漢", pronunciation = "first\nsecond", ruby = listOf(LyricRuby("かな"))),
+            LyricToken(2_200L, 3_000L, "次", pronunciation = "next"),
+        ))))
+        val reading = row.blocks().first { field(it, "pronunciation") == true }
+        val (first, second) = (field(reading, "bands") as List<*>).filterNotNull()
+        val firstWidth = field(checkNotNull(field(first, "inkBounds")), "width") as Float
+        val secondBounds = checkNotNull(field(second, "inkBounds"))
+        val secondWidth = field(secondBounds, "width") as Float
+        val secondLeft = field(secondBounds, "left") as Float
+        val track = row.sweepTrack(pronunciation = true)
+        val sample = track.sample(2_200L)
+        assertEquals(firstWidth + secondWidth, sample.distance, .01f)
+        val secondSweep = field(second, "sweep") as LyricSweepBand
+        assertEquals(secondLeft + secondWidth, secondSweep.center(sample), .01f)
+        assertTrue(secondSweep.center(track.sample(2_100L)) < secondLeft + secondWidth)
     }
 
     @Test
@@ -185,7 +222,7 @@ class ContiguousReadingSweepTest {
         assertSweepProgress(row, reading.first().first().bounds, reading.last().last().bounds)
 
         row.measureAndLayout(1000)
-        assertNull(field(row, "mainReadingSweep"))
+        assertNotSame(row.sweepTrack(), row.sweepTrack(pronunciation = true))
     }
 
     @Test
@@ -235,6 +272,28 @@ class ContiguousReadingSweepTest {
 
         assertAbove(body, reading)
         assertRowEdges(body + reading, row.width - row.contentInset, rightAligned = true)
+    }
+
+    @Test
+    fun promotedOverwideReadingKeepsTheOriginalRightEdgeAndBothSweeps() {
+        val tokens = listOf(
+            LyricToken(1_000L, 4_000L, "مرحبا", spaceAfter = true, pronunciation = LONG_READING),
+            LyricToken(4_000L, 4_500L, "بكم", pronunciation = "bikum"),
+        )
+        for (duet in listOf(null, true)) {
+            val row = inlineRow(LyricLine(1_000L, 4_500L, LyricVoice(tokens = tokens), duetRightAligned = duet),
+                width = 400, readingSize = 18f, pronunciationAsPrimary = true)
+            val body = row.lyricRows(pronunciation = false)
+            val original = row.lyricRows(pronunciation = true)
+            assertTrue(body.size > 1)
+            assertAbove(body, original)
+            assertRowEdges(body + original, row.width - row.contentInset, rightAligned = true)
+            assertEquals(listOf("بكم", "مرحبا"), original.single().map { it.text.trim() })
+            val first = original.single().last().bounds
+            val last = original.single().first().bounds
+            assertSweepProgress(row, first, last)
+            assertSweepProgress(row, body.first().first().bounds, body.last().last().bounds)
+        }
     }
 
     @Test
@@ -301,7 +360,7 @@ class ContiguousReadingSweepTest {
         assertEquals(listOf("xiang wen ni", "zai", MERGED_READING, "nai", "ba"), reading.map { it.text })
         assertAbove(listOf(body), listOf(reading))
         assertEquals(body[2].bounds.centerX(), reading[2].bounds.centerX(), 1f)
-        assertNull(field(row, "mainReadingSweep"))
+        assertNotSame(row.sweepTrack(), row.sweepTrack(pronunciation = true))
 
         val mergedBlock = row.blocks().single { field(it, "text") == MERGED_TEXT }
         val layout = field(mergedBlock, "layout") as StaticLayout
@@ -367,7 +426,7 @@ class ContiguousReadingSweepTest {
             assertAbove(body.take(1), reading.take(1))
             assertAbove(reading.take(1), body.takeLast(1))
             assertAbove(body.takeLast(1), reading.takeLast(1))
-            assertNull(field(row, "mainReadingSweep"))
+            assertNotSame(row.sweepTrack(), row.sweepTrack(pronunciation = true))
         }
     }
 
@@ -383,7 +442,7 @@ class ContiguousReadingSweepTest {
             val body = row.lyricRows(pronunciation = false, backing = true)
             val reading = row.lyricRows(pronunciation = true, backing = true)
             assertAbove(body, reading)
-            assertNull(field(row, "mainReadingSweep"))
+            assertNotSame(row.sweepTrack(), row.sweepTrack(pronunciation = true))
             assertNotNull(field(row, "backingReadingSweep"))
             assertEquals(expanded, field(row, "expandedContentHeight"))
             assertEquals(above, (field(row, "backgroundAboveHeightPx") as Float) > 0f)
@@ -393,7 +452,33 @@ class ContiguousReadingSweepTest {
             row.measureAndLayout(400)
             assertTrue(row.measuredHeight < expanded)
             assertNull(field(row, "backingReadingSweep"))
+
+            row.setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
+            row.measureAndLayout(400)
+            assertNotNull(field(row, "backingReadingSweep"))
         }
+    }
+
+    @Test
+    fun inlineBackingSweepLivesThroughTheExitAndIsRebuiltOnReopening() {
+        val main = LyricVoice(tokens = listOf(LyricToken(1_000L, 2_000L, "主", pronunciation = "lead")))
+        val backing = LyricVoice(tokens = listOf(LyricToken(1_000L, 2_000L, "声", pronunciation = "harmony")))
+        val row = inlineRow(LyricLine(1_000L, 2_000L, main, background = backing), backgroundAbove = true)
+        val originalTrack = field(row, "backingReadingSweep")
+        assertNotNull(originalTrack)
+        row.reduceMotion = false
+        row.setLinePresentation(emphasized = false, snap = false, now = SystemClock.uptimeMillis())
+        assertEquals(originalTrack, field(row, "backingReadingSweep"))
+
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+        row.frame(1_500L)
+        assertNull(field(row, "backingReadingSweep"))
+        assertNotNull(field(row, "mainReadingSweep"))
+
+        row.setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
+        row.measureAndLayout(720)
+        assertNotNull(field(row, "backingReadingSweep"))
+        assertNotSame(originalTrack, field(row, "backingReadingSweep"))
     }
 
     private data class TextPiece(val text: String, val bounds: RectF, val baseline: Float)
@@ -460,18 +545,21 @@ class ContiguousReadingSweepTest {
     private fun flowRow(line: LyricLine, backgroundAbove: Boolean = false) =
         inlineRow(line, width = 400, readingSize = 18f, backgroundAbove = backgroundAbove)
 
-    private fun LyricInkView.sweepTrack(): LyricSweepTrack = field(this, "mainSweep") as LyricSweepTrack
+    private fun LyricInkView.sweepTrack(pronunciation: Boolean = false): LyricSweepTrack =
+        field(this, if (pronunciation) "mainReadingSweep" else "mainSweep") as LyricSweepTrack
 
     private fun LyricInkView.blocks(): List<Any> = (field(this, "blocks") as List<*>).filterNotNull()
 
     private fun Any.singleBand(): Any = checkNotNull((field(this, "bands") as List<*>).single())
 
-    private fun LyricInkView.sweepCenters(sample: LyricSweepSample): List<Float> =
-        blocks().map { block ->
+    private fun LyricInkView.sweepCenters(time: Long, pronunciation: Boolean): List<Float> {
+        val sample = sweepTrack(pronunciation).sample(time)
+        return blocks().filter { field(it, "pronunciation") == pronunciation }.map { block ->
             val band = block.singleBand()
             val sweep = field(band, "sweep") as LyricSweepBand
             (field(block, "x") as Float) + sweep.center(sample) * (field(block, "scaleX") as Float)
         }
+    }
 
     private fun inlineRow(
         line: LyricLine,
@@ -479,11 +567,13 @@ class ContiguousReadingSweepTest {
         width: Int = 720,
         readingSize: Float = READING_SIZE_SP,
         backgroundAbove: Boolean = false,
+        pronunciationAsPrimary: Boolean = false,
     ) = LyricInkView(RuntimeEnvironment.getApplication()).apply {
         setTypography(LyricTypography(
             mainTextSizeSp = 34f,
             pronunciationTextSizeSp = readingSize,
             inlinePronunciationLayout = layout,
+            pronunciationAsPrimary = pronunciationAsPrimary,
         ))
         bind(line, timing = "Word", credits = "", attribution = "", interlude = false,
             translation = false, pronunciation = true, fontWeight = 0, backgroundAbove = backgroundAbove)

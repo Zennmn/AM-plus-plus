@@ -20,6 +20,9 @@ public enum class InlinePronunciationLayout {
  * [inheritBackgroundAnnotationSizes] lets the backing voice use explicitly set lead
  * annotation sizes when it has no override of its own.
  * [inlinePronunciationLayout] applies to timed pronunciation in both voices.
+ * [pronunciationAsPrimary] gives timed word readings or a line reading the primary
+ * text style. The pronunciation annotation toggle then shows the original as small text
+ * for each voice where a reading is promoted.
  */
 public data class LyricTypography(
     val mainTextSizeSp: Float? = null,
@@ -35,6 +38,7 @@ public data class LyricTypography(
     val inheritBackgroundAnnotationSizes: Boolean = true,
     val textSizeOffsetSp: Float = 0f,
     val lineSpacingOffsetDp: Float = 0f,
+    val pronunciationAsPrimary: Boolean = false,
 ) {
     init {
         require(listOfNotNull(mainTextSizeSp, backgroundTextSizeSp, translationTextSizeSp,

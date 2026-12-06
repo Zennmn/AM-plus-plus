@@ -45,18 +45,33 @@ class LyricSweepMathTest {
     }
 
     @Test
-    fun wideInlineReadingReachesItsEndContinuouslyAtTheSameMediaTime() {
-        val track = track(word(1000L, 2000L, 40f), word(2000L, 3000L, 40f))
-        val main = LyricSweepBand(30f, 40f, 20f, 1f)
-        val reading = LyricSweepBand(0f, 40f, 20f, .5f)
-        assertEquals(main.halfFeather * 2f, reading.halfFeather, .001f)
-        assertEquals(0f, reading.center(track.sample(2000L)), .001f)
-        val previous = reading.center(track.sample(2999L))
-        val end = reading.center(track.sample(3000L))
+    fun differentWidthsReachTheirOwnEdgesContinuouslyAtTheSameMediaTime() {
+        val mainTrack = track(word(1000L, 2000L, 20f), word(2000L, 3000L, 40f))
+        val readingTrack = track(word(1000L, 2000L, 60f), word(2000L, 3000L, 80f))
+        val main = LyricSweepBand(30f, 20f, 20f, 1f)
+        val reading = LyricSweepBand(0f, 60f, 12f, 1f)
+        assertEquals(0f, reading.center(readingTrack.sample(2000L)), .001f)
+        val previous = reading.center(readingTrack.sample(2999L))
+        val end = reading.center(readingTrack.sample(3000L))
         assertEquals(80f, end - reading.halfFeather, .001f)
         assertTrue(end - previous in 0f..0.11f)
-        assertEquals(end, reading.center(track.sample(3050L)), .001f)
-        assertEquals(70f, main.center(track.sample(3000L)) - main.halfFeather, .001f)
+        assertEquals(end, reading.center(readingTrack.sample(3050L)), .001f)
+        assertEquals(30f, main.center(mainTrack.sample(2000L)), .001f)
+        assertEquals(70f, main.center(mainTrack.sample(3000L)) - main.halfFeather, .001f)
+    }
+
+    @Test
+    fun missingReadingKeepsTheOverlappingWordClockWithoutMovingItsSweep() {
+        val lead = word(1000L, 1500L, 20f)
+        val end = word(1600L, 1900L, 40f)
+        val main = track(lead, word(1300L, 1700L, 30f), end)
+        val reading = track(lead, word(1300L, 1700L), end)
+        for (time in listOf(1500L, 1700L, 1899L, 1900L)) {
+            assertEquals(20f, reading.sample(time).distance, .001f)
+        }
+        assertEquals(50f, main.sample(1900L).distance, .001f)
+        assertEquals(40f, reading.sample(2050L).distance, .001f)
+        assertEquals(70f, main.sample(2050L).distance, .001f)
     }
 
     @Test

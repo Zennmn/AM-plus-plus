@@ -10,11 +10,14 @@ import android.util.TypedValue
 import android.view.View
 import androidx.recyclerview.widget.LinearLayoutManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -267,6 +270,164 @@ class NativeLyricsTypographyTest {
         }
     }
 
+    @Test
+    fun wordVoicesWithoutTimedReadingsKeepTheirOriginalSweep() {
+        val model = line().let { it.copy(main = it.main.copy(pronunciation = "", translation = "main")) }
+        val row = pronunciationRow(model, timing = "Word")
+        assertEquals("MAIN", row.block(backing = false).text)
+        assertEquals("HARMONY", row.block(backing = true).text)
+        assertEquals("HARMONY READING", row.block(backing = true, pronunciation = true).text)
+        assertNotNull(row.field("mainSweep"))
+        assertNotNull(row.field("backingSweep"))
+        assertNull(row.field("mainReadingSweep"))
+        assertNull(row.field("backingReadingSweep"))
+        assertEquals("MAIN，HARMONY，HARMONY TRANSLATION，HARMONY READING", row.contentDescription.toString())
+
+        row.setAnnotations(translation = true, pronunciation = false)
+        row.layoutForTest(width = 680)
+        assertEquals("MAIN，HARMONY，HARMONY TRANSLATION", row.contentDescription.toString())
+        assertTrue(row.blocks().none { it.pronunciation })
+        assertNotNull(row.field("backingSweep"))
+    }
+
+    @Test
+    fun timedPromotionKeepsFallbackWordsOriginalSpacesAndBothVoiceTracks() {
+        val tokens = listOf(
+            LyricToken(1_000L, 1_600L, "漢", pronunciation = "kan", ruby = listOf(LyricRuby("かん"))),
+            LyricToken(1_600L, 2_300L, "字", spaceAfter = true, pronunciation = "ji"),
+            LyricToken(2_300L, 2_900L, "hello", spaceAfter = true),
+            LyricToken(2_900L, 3_500L, "world", pronunciation = "sekai"),
+        )
+        val voice = LyricVoice(text = "漢字 hello world", tokens = tokens,
+            translation = "kan ji hello sekai", pronunciation = "whole-line reading")
+        val harmony = LyricVoice(tokens = listOf(LyricToken(1_000L, 3_500L, "声", pronunciation = "koe")))
+        val row = pronunciationRow(LyricLine(1_000L, 3_500L, voice, background = harmony), timing = "Word")
+        val lead = row.blocks().filter { !it.backing && !it.translation && !it.pronunciation }
+        val original = row.blocks().filter { !it.backing && it.pronunciation }
+        assertEquals(listOf("kan", "ji", "hello", "sekai"), lead.map { it.text })
+        assertEquals(listOf("漢", "字", "hello", "world"), original.map { it.text.trim() })
+        assertTrue(lead.all { it.animated })
+        assertTrue(original.none { it.animated })
+        assertBlockSize(row, backing = false, sizeSp = LyricMotion.karaokeMainSp)
+        assertBlockSize(row, backing = false, pronunciation = true, sizeSp = LyricMotion.karaokePronunciationSp)
+        assertEquals("koe", row.block(backing = true).text)
+        assertEquals("声", row.block(backing = true, pronunciation = true).text)
+        assertEquals("kan ji hello sekai", row.block(backing = false, translation = true).text)
+        assertEquals("kan ji hello sekai，漢字 hello world，kan ji hello sekai，koe，声", row.contentDescription.toString())
+        for (name in listOf("mainSweep", "mainReadingSweep", "backingSweep", "backingReadingSweep")) {
+            assertNotNull(name, row.field(name))
+        }
+
+        val times = listOf(1_600L, 2_300L, 2_900L, 3_500L)
+        val before = times.map { row.sweepDistance(it) }
+        row.setAnnotations(translation = true, pronunciation = false)
+        row.layoutForTest(width = 680)
+        assertEquals("kan ji hello sekai，kan ji hello sekai，koe", row.contentDescription.toString())
+        assertTrue(row.blocks().none { it.pronunciation })
+        assertEquals(before, times.map { row.sweepDistance(it) })
+        assertNull(row.field("mainReadingSweep"))
+        assertNull(row.field("backingReadingSweep"))
+        assertEquals("kan", tokens.first().pronunciation)
+        assertEquals("かん", tokens.first().ruby.single().text)
+    }
+
+    @Test
+    fun lineAndStaticModesPromoteWholeReadingsAndCanHideBothOriginals() {
+        val model = line().let {
+            it.copy(main = it.main.copy(
+                text = "stale line text",
+                tokens = listOf(LyricToken(1_000L, 5_000L, "COMPLETE ORIGINAL")),
+                pronunciation = "one two three four five six seven eight nine ten ".repeat(3).trim(),
+            ), background = it.background.copy(translation = "harmony"))
+        }
+        for (timing in listOf("Line", "None")) {
+            val row = pronunciationRow(model, timing)
+            val static = timing == "None"
+            assertBlockSize(row, backing = false, sizeSp = if (static) LyricMotion.staticMainSp else LyricMotion.karaokeMainSp)
+            val promoted = row.block(backing = false)
+            assertEquals(model.main.pronunciation, promoted.text.replace(Regex("\\s+"), " ").trim())
+            assertTrue(promoted.lineCount > 1)
+            assertEquals("COMPLETE ORIGINAL", row.block(backing = false, pronunciation = true).text)
+            assertEquals("HARMONY READING", row.block(backing = true).text)
+            assertEquals("HARMONY", row.block(backing = true, pronunciation = true).text)
+            assertNull(row.field("mainSweep"))
+            assertNull(row.field("backingSweep"))
+            assertTrue(row.blocks().none { it.backing && it.translation })
+            row.setAnnotations(translation = true, pronunciation = false)
+            row.layoutForTest(width = 680)
+            assertEquals("HARMONY READING", row.block(backing = true).text)
+            assertTrue(row.blocks().none { it.pronunciation })
+            assertEquals("${model.main.pronunciation}，MAIN TRANSLATION，HARMONY READING", row.contentDescription.toString())
+        }
+    }
+
+    @Test
+    fun togglingPronunciationAsPrimaryKeepsThePausedBrowseAnchorAndCanRevert() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(view)
+            val song = browseSong().let { song ->
+                song.copy(lines = song.lines.map { line ->
+                    val voice = line.main
+                    line.copy(main = voice.copy(tokens = listOf(
+                        voice.tokens.single().copy(pronunciation = voice.pronunciation),
+                    )))
+                })
+            }
+            val paused = 4_000L
+            view.showAnnotations(translation = false, pronunciation = true)
+            view.setSong(song, positionMs = paused, playing = false)
+            view.layoutForTest()
+            view.setManualBrowseForTest()
+            (view.layoutManager as LinearLayoutManager).scrollToPositionWithOffset(3, 72)
+            view.layoutForTest()
+            val clipped = view.firstVisibleLyric()
+            assertTrue(clipped.y < 0f)
+            val anchor = checkNotNull(view.findViewHolderForAdapterPosition(3)).itemView
+            assertTrue(anchor.y >= 0f)
+            val anchorPosition = view.getChildAdapterPosition(anchor)
+            val anchorTop = anchor.y
+            val focus = view.focusedAdapterPositionForTest()
+            val original = anchor.contentDescription.toString()
+            fun row(): LyricInkView {
+                val holder = checkNotNull(view.findViewHolderForAdapterPosition(anchorPosition)) {
+                    val visible = (0 until view.childCount).map { index ->
+                        view.getChildAdapterPosition(view.getChildAt(index))
+                    }
+                    "Expected anchored row $anchorPosition at $anchorTop, attached rows $visible"
+                }
+                return holder.itemView as LyricInkView
+            }
+
+            view.setTypography(LyricTypography(pronunciationAsPrimary = true))
+            view.layoutForTest()
+            assertTrue(row().contentDescription.startsWith("reading "))
+            assertEquals(anchorTop, row().y, 1f)
+            assertEquals(paused, row().position)
+            assertEquals(paused, view.mediaPositionForTest())
+            assertEquals(focus, view.focusedAdapterPositionForTest())
+
+            view.showAnnotations(translation = false, pronunciation = false)
+            view.layoutForTest()
+            assertTrue(row().blocks().none { it.pronunciation })
+            assertTrue(row().contentDescription.startsWith("reading "))
+            view.showAnnotations(translation = false, pronunciation = true)
+            view.setTypography(LyricTypography())
+            view.layoutForTest()
+            assertEquals(original, row().contentDescription.toString())
+            assertEquals(paused, view.mediaPositionForTest())
+        }
+    }
+
+    private fun pronunciationRow(line: LyricLine, timing: String) =
+        LyricInkView(RuntimeEnvironment.getApplication()).apply {
+            setTypography(LyricTypography(pronunciationAsPrimary = true))
+            bind(line, timing, credits = "", attribution = "", interlude = false,
+                translation = true, pronunciation = true, fontWeight = 0)
+            setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
+            layoutForTest(width = 680)
+        }
+
     private fun line() = LyricLine(
         1_000L, 5_000L,
         LyricVoice(
@@ -338,6 +499,10 @@ class NativeLyricsTypographyTest {
             val block = checkNotNull(value)
             val paint = block.field("paint") as TextPaint
             BlockProbe(
+                text = block.field("text") as String,
+                animated = (block.field("bands") as List<*>).filterNotNull().any { band ->
+                    (band.field("glyphs") as List<*>).filterNotNull().any { it.field("animated") == true }
+                },
                 textSize = paint.textSize,
                 typeface = paint.typeface,
                 x = block.field("x") as Float,
@@ -397,6 +562,8 @@ class NativeLyricsTypographyTest {
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, view.resources.displayMetrics)
 
     private data class BlockProbe(
+        val text: String,
+        val animated: Boolean,
         val textSize: Float,
         val typeface: Typeface?,
         val x: Float,

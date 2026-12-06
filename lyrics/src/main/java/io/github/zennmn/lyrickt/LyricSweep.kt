@@ -1,7 +1,7 @@
 package io.github.zennmn.lyrickt
 
 /**
- * One AMLL sweep per voice. Each timed word advances the same cursor by its measured
+ * One sweep per timed text layer. Each timed word advances its cursor by its measured
  * width, so the feather can straddle adjacent words or cross a physical line break.
  * All positions are in singing order. A band maps them back to the Canvas.
  */
@@ -69,10 +69,16 @@ internal class LyricSweepTrack private constructor(private val steps: List<Step>
 
             for (word in words) {
                 val duration = (word.end - word.begin).coerceAtLeast(0L).toDouble()
-                if (word.widths.isEmpty() && word.segments.isEmpty()) continue
                 if (duration == 0.0) {
                     pendingWidth += if (word.segments.isEmpty()) word.widths.sum()
                         else word.segments.sumOf { it.width.toDouble() }.toFloat()
+                    continue
+                }
+                if (word.widths.isEmpty() && word.segments.isEmpty()) {
+                    // A layer can omit a word. Keep the same clock as the other
+                    // layer through gaps and overlaps without introducing a feather step.
+                    cursorTime += (word.begin - sourceTime).coerceAtLeast(0L) + duration
+                    sourceTime = word.end
                     continue
                 }
                 // Like WebMaskAnimator, gaps hold the previous position. Source spans

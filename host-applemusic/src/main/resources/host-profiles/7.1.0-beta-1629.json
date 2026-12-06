@@ -4838,7 +4838,34 @@
     }
   },
   "lyricsComponentPresentation": {
-    "contractVersion": 1,
+    "contractVersion": 2,
+    "pronunciationLayout": {
+      "methods": {
+        "getOption": {
+          "owner": "h7c",
+          "name": "c",
+          "parameters": [],
+          "returns": "s6c",
+          "static": true
+        },
+        "optionChanged": {
+          "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$40",
+          "name": "onChanged",
+          "parameters": [
+            "s6c"
+          ],
+          "returns": "void",
+          "static": false
+        }
+      },
+      "fields": {
+        "observerFragment": {
+          "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment$40",
+          "name": "this$0",
+          "type": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment"
+        }
+      }
+    },
     "methods": {
       "liveValue": {
         "owner": "hzb",

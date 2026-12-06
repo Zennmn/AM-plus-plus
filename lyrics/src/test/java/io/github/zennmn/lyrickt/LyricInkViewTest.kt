@@ -273,7 +273,7 @@ class LyricInkViewTest {
     }
 
     @Test
-    fun rubyRendersAboveItsWordAndKeepsTheSharedSweepStillBetweenNotes() {
+    fun rubyAndBaseHoldBetweenNotesWhileTheReadingKeepsSweeping() {
         val token = LyricToken(
             1_000L, 3_000L, "漢字", pronunciation = "kanji",
             ruby = listOf(LyricRuby("かん", 1_000L, 1_400L), LyricRuby("じ", 2_100L, 3_000L)),
@@ -294,9 +294,13 @@ class LyricInkViewTest {
         }
         assertTrue(baselines.getValue("かんじ") < baselines.getValue("漢字"))
         assertTrue(baselines.getValue("漢字") < baselines.getValue("kanji"))
+        val readingTop = baselines.getValue("kanji").toInt()
+        fun Bitmap.bodyAndRuby() = Bitmap.createBitmap(this, 0, 0, width, readingTop)
         val firstNoteEnd = view.frame(1_400L)
-        assertTrue(firstNoteEnd.sameAs(view.frame(2_099L)))
-        assertFalse(firstNoteEnd.sameAs(view.frame(2_600L)))
+        val betweenNotes = view.frame(2_099L)
+        assertTrue(firstNoteEnd.bodyAndRuby().sameAs(betweenNotes.bodyAndRuby()))
+        assertFalse(firstNoteEnd.sameAs(betweenNotes))
+        assertFalse(firstNoteEnd.bodyAndRuby().sameAs(view.frame(2_600L).bodyAndRuby()))
     }
 
     @Test

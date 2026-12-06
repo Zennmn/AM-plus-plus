@@ -245,7 +245,10 @@ internal class AppleMusicLyricsMenuTarget(
         val rows = ArrayList<TextView>(2)
         if (annotations.pronunciation) {
             val row = annotationRow(
-                container.context, "pronunciation", presentation.pronunciationSelected(fragment) == true,
+                container.context,
+                iconTrack = "pronunciation",
+                selected = presentation.pronunciationSelected(fragment) == true,
+                labelTrack = if (presentation.pronunciationAsPrimary(fragment)) "original" else "pronunciation",
             ) {
                 presentation.togglePronunciation(fragment)
                 popup.dismiss()
@@ -268,14 +271,20 @@ internal class AppleMusicLyricsMenuTarget(
         }
     }
 
-    private fun annotationRow(context: Context, track: String, selected: Boolean, toggle: () -> Unit): TextView? {
+    private fun annotationRow(
+        context: Context,
+        iconTrack: String,
+        selected: Boolean,
+        labelTrack: String = iconTrack,
+        toggle: () -> Unit,
+    ): TextView? {
         val row = inflateRow(context) ?: return null
         val action = if (selected) "hide" else "show"
-        val labelName = "lyrics_" + action + "_" + track
+        val labelName = "lyrics_" + action + "_" + labelTrack
         val label = context.resources.getIdentifier(labelName, "string", profile.packageName)
         if (label == 0) return null
         row.setText(label)
-        val iconName = if (selected) "ic_hide_" + track else "ic_" + track
+        val iconName = if (selected) "ic_hide_" + iconTrack else "ic_" + iconTrack
         val icon = context.resources.getIdentifier(iconName, "drawable", profile.packageName)
         if (icon != 0) row.setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, icon, 0)
         row.minimumHeight = maxOf(

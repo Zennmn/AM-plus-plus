@@ -185,7 +185,9 @@ internal class AppleMusicLyricsComponentTarget(
             }
             val presentationScope = HookRegistrationScope()
             scope.onClose(presentationScope::close)
-            val candidate = LyricsComponentPresentation.create(profile, loader, presentationScope)
+            val candidate = LyricsComponentPresentation.create(profile, loader, presentationScope) { fragment ->
+                onMain { sessions[fragment]?.pronunciationLayoutChanged() }
+            }
             if (candidate != null) {
                 val menu = installMenu(presentationScope, candidate)
                 if (menu is TargetCapabilityInstall.Active) {
@@ -475,6 +477,10 @@ internal class AppleMusicLyricsComponentTarget(
             if (delivery?.ttml != null || prepared != null || pendingSeek != null) schedule()
         }
 
+        fun pronunciationLayoutChanged() {
+            if (mounted) applyViewport(appliedViewport)
+        }
+
         fun updateNativeVisibility() {
             if ((!ownsDisplay && nativeHoldSongId == null) || nativeList.visibility == View.GONE) return
             nativeVisibility = nativeList.visibility
@@ -536,6 +542,7 @@ internal class AppleMusicLyricsComponentTarget(
             } else document.annotations
             presentation?.apply(fragment, annotations, document.direct)
             syncNativeAnnotations()
+            if (mounted) applyViewport(appliedViewport, document.plainText)
         }
 
         fun submit(next: Delivery) {
@@ -691,7 +698,6 @@ internal class AppleMusicLyricsComponentTarget(
                 }
                 prepared = null
                 setPresentation(document)
-                if (showingPlainText != document.plainText) applyViewport(appliedViewport, document.plainText)
                 component.replacePreparedSong(document.song)
             }
             if (!mounted || !ownsDisplay) {
@@ -884,13 +890,18 @@ internal class AppleMusicLyricsComponentTarget(
             val settings = TargetConfigClient.currentSettings()
             val changed = hideChinesePronunciation != settings.hideChinesePronunciation
             hideChinesePronunciation = settings.hideChinesePronunciation
-            val document = displayedDocument
-            if (changed && document?.chinesePronunciation == true) setPresentation(document)
-            else syncNativeAnnotations()
             component.setLightweightMode(settings.lyricsLightweightMode)
             component.setDistanceBlur(settings.futureBlurEnabled, settings.lyricBlurRadiusOffsetPx)
             typographyOverrides = settings.lyricsTypography
             component.setFontWeight(typographyOverrides.fontWeight)
+            fragmentRef.get()?.let { presentation?.syncPronunciationLayout(it) }
+            val document = displayedDocument
+            if (changed && document?.chinesePronunciation == true) {
+                setPresentation(document)
+            } else {
+                syncNativeAnnotations()
+                pronunciationLayoutChanged()
+            }
         }
 
         private fun syncNativeAnnotations() {
@@ -984,6 +995,7 @@ internal class AppleMusicLyricsComponentTarget(
                 textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),
                 lineSpacingOffsetDp = overrides.lineSpacingOffsetDp.toFloat(),
                 inheritBackgroundAnnotationSizes = false,
+                pronunciationAsPrimary = fragmentRef.get()?.let { presentation?.pronunciationAsPrimary(it) } == true,
                 inlinePronunciationLayout = when (overrides.inlinePronunciationAlignment) {
                     LyricsInlinePronunciationAlignment.CENTERED -> InlinePronunciationLayout.CENTERED
                     LyricsInlinePronunciationAlignment.ALIGNED -> InlinePronunciationLayout.AMLL

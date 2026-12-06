@@ -49,6 +49,20 @@ def main():
             assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
                 f'component profile must declare only the official pronunciation request: {filename}'
             )
+            if profile['versionCode'] >= 1614:
+                presentation = profile.get('lyricsComponentPresentation', {})
+                assert presentation.get('contractVersion') == 2, f'missing lyrics presentation v2: {filename}'
+                layout = presentation.get('pronunciationLayout', {})
+                getter = layout.get('methods', {}).get('getOption', {})
+                observer = layout.get('methods', {}).get('optionChanged', {})
+                fragment = layout.get('fields', {}).get('observerFragment', {})
+                assert getter.get('owner') and getter.get('name') and getter.get('returns'), filename
+                assert getter.get('static') is True and getter.get('parameters') == [], filename
+                assert observer.get('owner') and observer.get('name') == 'onChanged', filename
+                assert observer.get('static') is False and observer.get('returns') == 'void', filename
+                assert observer.get('parameters') == [getter['returns']], filename
+                assert fragment.get('owner') == observer['owner'] and fragment.get('static', False) is False, filename
+                assert fragment.get('name') and fragment.get('type') == presentation['fields']['viewModel']['owner'], filename
         if 'lyricWrapSweep' in profile:
             wrap = profile['lyricWrapSweep']
             assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'

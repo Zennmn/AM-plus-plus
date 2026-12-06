@@ -311,7 +311,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         val focusChanged = focusCenter != requestedFocusCenter
         val typographyChanged = typography != requestedTypography
         if (!focusChanged && !typographyChanged) return@Runnable
-        val anchor = browsingAnchorForReflow()
+        val pronunciationRoleChanged = typography.pronunciationAsPrimary != requestedTypography.pronunciationAsPrimary
+        val anchor = browsingAnchorForReflow(preferVisibleTop = pronunciationRoleChanged)
         focusCenter = requestedFocusCenter
         typography = requestedTypography
         if (focusChanged) updateViewport()
@@ -495,6 +496,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     /** Reflows existing lyrics using host dimensions. Pass [LyricTypography] defaults to reset. */
     fun setTypography(value: LyricTypography) = setViewport(requestedFocusCenter, value)
 
+    /** Shows secondary text. For a promoted pronunciation, the toggle shows its original lyrics. */
     fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
         if (this.translation == translation && this.pronunciation == pronunciation) return
         val timing = document?.timing
@@ -521,13 +523,17 @@ open class NativeLyricsView @JvmOverloads constructor(
         ink.notifyItemRangeChanged(0, rows.size, payload)
     }
 
-    private fun browsingAnchorForReflow(): View? {
+    private fun browsingAnchorForReflow(preferVisibleTop: Boolean = false): View? {
         if (!browsing && !touched && document?.timing != "None") return null
+        var clipped: View? = null
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            if (getChildAdapterPosition(child) != NO_POSITION && isInViewport(child)) return child
+            if (getChildAdapterPosition(child) == NO_POSITION || !isInViewport(child)) continue
+            // Swapping text roles can shrink a clipped row past the top of the viewport.
+            if (!preferVisibleTop || child.y >= 0f) return child
+            if (clipped == null) clipped = child
         }
-        return null
+        return clipped
     }
 
     private fun alignAfterReflow(anchor: View?) {

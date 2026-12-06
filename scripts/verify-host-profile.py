@@ -328,7 +328,7 @@ def verify_fragment_contracts(document, classes, failures):
             sections['lyricsDirectEntry'] = direct_entry
     component_presentation = document.get('lyricsComponentPresentation')
     if component_presentation is not None:
-        if not isinstance(component_presentation, dict) or component_presentation.get('contractVersion') != 1:
+        if not isinstance(component_presentation, dict) or component_presentation.get('contractVersion') not in (1, 2):
             failures.append('lyricsComponentPresentation: missing versioned contract')
         else:
             required = {
@@ -342,6 +342,29 @@ def verify_fragment_contracts(document, classes, failures):
                 for role in sorted(roles - (entries.keys() if isinstance(entries, dict) else set())):
                     failures.append(f'lyricsComponentPresentation.{group}.{role}: missing required role')
             sections['lyricsComponentPresentation'] = component_presentation
+            if component_presentation['contractVersion'] == 2:
+                section = 'lyricsComponentPresentation.pronunciationLayout'
+                layout = component_presentation.get('pronunciationLayout')
+                sections[section] = layout
+                try:
+                    getter = layout['methods']['getOption']
+                    observer = layout['methods']['optionChanged']
+                    fragment = layout['fields']['observerFragment']
+                    enum_type = descriptor(getter['returns'])
+                    if (getter['parameters'] != [] or getter['static'] is not True or
+                            observer['parameters'] != [getter['returns']] or observer['name'] != 'onChanged' or
+                            observer['returns'] != 'void' or observer['static'] is not False or
+                            observer['owner'] != fragment['owner'] or fragment.get('static', False) or
+                            fragment['type'] != component_presentation['fields']['viewModel']['owner']):
+                        failures.append(f'{section}: invalid getter/observer relationship')
+                    native_enum = classes.get(enum_type, {})
+                    constants = {name for name, flags in native_enum.get('field_access', {}).items()
+                                 if flags & 0x4008 == 0x4008 and native_enum['fields'][name] == enum_type}
+                    if (native_enum.get('super') != 'Ljava/lang/Enum;' or 'LYRICS' not in constants or
+                            not constants.intersection({'TRANSLITERATION', 'PRONUNCIATION'})):
+                        failures.append(f'{section}: {enum_type} lacks the native layout enum constants')
+                except (KeyError, AttributeError, TypeError) as error:
+                    failures.append(f'{section}: incomplete layout contract ({error})')
     pronunciation = document.get('lyricPronunciation')
     if pronunciation is None and lyrics_component is not None:
         failures.append('lyricPronunciation.methods.requestLyrics: missing official pronunciation request')
