@@ -22,12 +22,19 @@ import java.util.IdentityHashMap
 internal object FragmentGlassRuntime {
     private val sessions = IdentityHashMap<Any, FragmentGlassSessionLifecycle>()
     private val firstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
+    private val translationSurfaces = HashSet<TabletTranslationGlassSession>()
     private var installation: HostSubscription? = null
     private var registered = false
     private var failedInstall = false
 
     fun updateGlassMaterial(settings: ModuleSettings) {
         sessions.values.forEach { it.updateGlassMaterial(settings) }
+        translationSurfaces.toList().forEach { it.updateMaterial(settings) }
+    }
+
+    fun tabletTranslation(player: ViewGroup, config: TargetConfigClient): TabletTranslationGlass? {
+        if (Build.VERSION.SDK_INT < 33 || !config.settings().phoneLiquidGlassEnabled) return null
+        return TabletTranslationGlassSession(player, config, translationSurfaces::remove).also { translationSurfaces += it }
     }
 
     fun discover(view: View, config: TargetConfigClient) {

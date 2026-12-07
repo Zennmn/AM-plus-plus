@@ -5,6 +5,9 @@ internal class FragmentDualPaneTarget(
     private val symbols: TargetSymbolResolver,
     private val targetBuild: TargetBuild,
     private val directLyricsReady: (Any) -> Boolean,
+    private val translationActive: (Any) -> Boolean,
+    private val lyricsMenu: () -> AppleMusicLyricsMenuTarget?,
+    private val createTranslationGlass: (android.view.ViewGroup) -> TabletTranslationGlass?,
 ) : DualPaneTarget {
     private val registration = HookRegistrationScope()
     private var installed: TargetCapabilityInstall? = null
@@ -15,7 +18,8 @@ internal class FragmentDualPaneTarget(
                 targetBuild.packageName, targetBuild.versionName, targetBuild.versionCode))
             check(profile.productionEnabled && profile.family == "fragment-content" && profile.document.has("fragmentDualPane"))
             val create = checkNotNull(symbols.resolve(AppleMusicSymbols.PlayerControllerCreateView).valueOrNull())
-            FragmentTabletDualPaneCoordinator.install(checkNotNull(create.declaringClass.classLoader), targetBuild, registration, directLyricsReady)
+            FragmentTabletDualPaneCoordinator.install(checkNotNull(create.declaringClass.classLoader),
+                targetBuild, registration, directLyricsReady, translationActive, lyricsMenu, createTranslationGlass)
             TargetCapabilityInstall.Active("${targetBuild.displayName} player: native SONG/QUEUE left, native lyrics right, native artwork/video animation")
         }.getOrElse { error ->
             registration.close()

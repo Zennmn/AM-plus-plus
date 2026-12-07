@@ -78,8 +78,10 @@ internal class FragmentDualPaneContract(val profile: AppleMusicHostProfile, priv
     fun nativeCover(controller: Any): View? = (if (nativeCoverStatic) nativeCover.invoke(null, controller)
         else nativeCover.invoke(controller)) as? View
 
+    fun playbackItem(controller: Any): Any? = currentItem.get(controller)
+
     fun lyricsAvailability(controller: Any, context: Context, directLyricsReady: (Any) -> Boolean) = FragmentTabletLyricsAvailability(
-        { currentItem.get(controller)?.takeIf(offlineLyrics.declaringClass::isInstance) },
+        { playbackItem(controller)?.takeIf(offlineLyrics.declaringClass::isInstance) },
         { supportsLyrics.invoke(null, it) == true },
         { online.invoke(null, context) == true },
         { offlineLyrics.invoke(it) == true },

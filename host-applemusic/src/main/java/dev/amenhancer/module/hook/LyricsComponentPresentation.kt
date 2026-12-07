@@ -58,6 +58,19 @@ internal class LyricsComponentPresentation private constructor(
     fun translationSelected(fragment: Any): Boolean? = selected(fragment, translationPreference)
     fun pronunciationSelected(fragment: Any): Boolean? = selected(fragment, pronunciationPreference)
 
+    fun translationAvailable(fragment: Any): Boolean =
+        (annotations(fragment)?.translation ?: selected(fragment, translationAvailable)) == true
+
+    fun pronunciationAvailable(fragment: Any): Boolean =
+        (annotations(fragment)?.pronunciation ?: selected(fragment, pronunciationAvailable)) == true
+
+    fun nativePronunciationAsPrimary(): Boolean =
+        readPronunciationLayout()?.name?.let { it != "LYRICS" } == true
+
+    fun translationActive(fragment: Any): Boolean =
+        annotationsActive(translationAvailable(fragment), translationSelected(fragment),
+            pronunciationAvailable(fragment), pronunciationSelected(fragment))
+
     fun toggleTranslation(fragment: Any) {
         if (annotations(fragment)?.translation != true) return
         setTranslationPreference.invoke(null, translationSelected(fragment) != true)
@@ -210,6 +223,38 @@ internal class LyricsComponentPresentation private constructor(
 
     companion object {
         private const val SECTION = "lyricsComponentPresentation"
+
+        fun annotationsActive(
+            translationAvailable: Boolean,
+            translationSelected: Boolean?,
+            pronunciationAvailable: Boolean,
+            pronunciationSelected: Boolean?,
+        ): Boolean = (translationAvailable && translationSelected == true) ||
+            (pronunciationAvailable && pronunciationSelected == true)
+
+        fun nativeTranslationState(profile: AppleMusicHostProfile, loader: ClassLoader): ((Any) -> Boolean)? {
+            val names = profile.document.optJSONObject(SECTION) ?: return null
+            return runCatching {
+                val members = FragmentProfileMembers(loader, names, SECTION, FragmentMemberRequirements(
+                    fields = setOf("viewModel"),
+                    methods = setOf("liveValue", "translationAvailable", "translationPreference",
+                        "pronunciationAvailable", "pronunciationPreference"),
+                ))
+                val viewModel = members.field("viewModel")
+                val translationAvailable = members.method("translationAvailable")
+                val translationPreference = members.method("translationPreference")
+                val pronunciationAvailable = members.method("pronunciationAvailable")
+                val pronunciationPreference = members.method("pronunciationPreference")
+                val value = members.method("liveValue")
+                val active: (Any) -> Boolean = { fragment ->
+                    val vm = viewModel.get(fragment)
+                    fun flag(method: Method) = method.invoke(vm)?.let { value.invoke(it) } == true
+                    vm != null && annotationsActive(flag(translationAvailable), flag(translationPreference),
+                        flag(pronunciationAvailable), flag(pronunciationPreference))
+                }
+                active
+            }.onFailure { ModernXposedRuntime.log("Tablet translation state unavailable", it) }.getOrNull()
+        }
 
         fun create(
             profile: AppleMusicHostProfile,

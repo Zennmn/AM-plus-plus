@@ -9,6 +9,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import dev.amenhancer.module.ModuleConstants
+import dev.amenhancer.module.hook.TabletLyricVisualPolicy
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
@@ -19,19 +20,25 @@ internal class TabletPlayerComponents(
     private val lyricsExpanded: () -> Boolean, private val lyricsClick: () -> Unit,
     private val currentLyricsAvailability: (() -> Boolean?)? = null,
     private val referenceControls: () -> Boolean = { false },
+    private val translationActive: () -> Boolean = { false },
 ) : AutoCloseable {
     private val overlay = FrameLayout(root.context).apply { clipChildren = false; clipToPadding = false }
     private val rows = TabletNativeControlRows()
     private val point = IntArray(2)
     private val origin = IntArray(2)
     private val ids = HashMap<String, Int>()
-    private fun id(name: String) = ids.getOrPut(name) { root.resources.getIdentifier(name, "id", ModuleConstants.TARGET_PACKAGE) }
+    private fun id(name: String, type: String = "id") =
+        ids.getOrPut(name) { root.resources.getIdentifier(name, type, ModuleConstants.TARGET_PACKAGE) }
     private fun find(parent: View, name: String): View? = id(name).takeIf { it != 0 }?.let { parent.findViewById(it) }
     private val progressContent = TabletProgressContent(::find)
     private fun dp(value: Int) = (value * root.resources.displayMetrics.density).roundToInt()
     private data class Hidden(val alpha: Float, val visibility: Int, val clickable: Boolean, val accessibility: Int)
     private val hidden = IdentityHashMap<View, Hidden>()
     private val translations = IdentityHashMap<View, Pair<Float, Float>>()
+    private var translationButton: TabletTranslationButton? = null
+    val translationAnchor get() = translationButton?.view?.takeIf { it.isShown && it.isEnabled }
+    private var vocalBodyHeight = 0
+    private val vocalRestSize get() = dp(36)
     private var closed = false
     private var placed = false
     private var songFooterBottomGap: Int? = null
@@ -195,9 +202,100 @@ internal class TabletPlayerComponents(
         translations.remove(view)?.let { (x, y) -> view.translationX = x; view.translationY = y }
     }
 
+    private fun restoreTranslationButton() {
+        translationButton?.let {
+            restoreTranslation(it.view)
+            it.close()
+        }
+        translationButton = null
+    }
+
+    var lyricRightClearance = 0
+        private set
+
+    private fun updateLyricViewport(gradients: View?, toolsEdge: Int) {
+        if (gradients == null) {
+            lyricRightClearance = 0
+            rows.lyricRightPadding(null, 0)
+            return
+        }
+        rows.lyricViewport(gradients, 0, 0)
+        val vocal = find(rightHost, "vocal_ctrl")
+        val translation = find(rightHost, "translations_button")
+        val restVocalWidth = vocal?.let { it.paddingLeft + vocalRestSize + it.paddingRight } ?: 0
+        val translationTouch = dp(TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP)
+        val restTranslationWidth = if (translation == null) 0 else if (vocal == null) translationTouch
+            else vocal.paddingRight + vocalRestSize / 2 + translationTouch / 2
+        val width = maxOf(restVocalWidth, restTranslationWidth)
+        // Use resting bounds even when a native button temporarily hides or stretches during a drag.
+        val right = location(gradients).first + gradients.width
+        lyricRightClearance = if (width == 0) 0 else
+            (right - (toolsEdge - width) + dp(8)).coerceIn(0, (gradients.width - dp(96)).coerceAtLeast(0))
+        // 1614's tightest timed row already reserves 3.5dp margin and 12dp text padding.
+        val rowInset = (15.5f * root.resources.displayMetrics.density).roundToInt()
+        rows.lyricRightPadding(find(gradients, "lyrics_main_content"),
+            (lyricRightClearance - gradients.paddingRight - rowInset).coerceAtLeast(0))
+    }
+
+    private fun updateRightTools(visible: Boolean, edge: Int) {
+        val vocalView = find(rightHost, "vocal_ctrl")
+        val vocal = vocalView?.takeIf { it.isShown && it.width > 0 }
+        val limits = vocal?.let { find(rightHost, "vocal_ctrl_drag_limits") }
+        val topInset = if (Build.VERSION.SDK_INT >= 30)
+            root.rootWindowInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())?.top ?: 0 else 0
+        val toolsTop = (topInset - origin[1]).coerceAtLeast(0) + dp(12)
+        vocal?.let {
+            move(it, edge - it.width, toolsTop)
+            limits?.let { limit ->
+                val delta = translations.getValue(it)
+                val saved = translations.getOrPut(limit) { limit.translationX to limit.translationY }
+                limit.translationX = saved.first + it.translationX - delta.first
+                limit.translationY = saved.second + it.translationY - delta.second
+            }
+        }
+        val translation = (find(rightHost, "translations_button") as? ImageView)
+            ?.takeIf { visible && it.isShown && it.width > 0 }
+        if (translationButton?.view !== translation) restoreTranslationButton()
+        val circleSize = dp(TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP)
+        if (translation != null && translationButton == null) {
+            val glyph = id("ic_navbar_translate_24x24", "drawable")
+            if (glyph != 0) translationButton = TabletTranslationButton(translation, glyph,
+                dp(TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP), circleSize, dp(TabletLyricVisualPolicy.TRANSLATION_ICON_DP))
+        }
+        val translationControl = translationButton
+        translationControl?.let {
+            it.show(translationActive())
+            if (it.view.width != it.size || it.view.height != it.size) {
+                layoutAt(it.view, it.view.left, it.view.top, it.size, it.size)
+            }
+            val centerX = vocalView?.let { anchor ->
+                // An unmeasured GONE singing control still has padding and a 36dp resting glyph.
+                val width = anchor.width.takeIf { width -> width > 0 }
+                    ?: (vocalRestSize + anchor.paddingLeft + anchor.paddingRight)
+                val contentWidth = (width - anchor.paddingLeft - anchor.paddingRight).coerceAtLeast(0)
+                if (contentWidth > 0) edge - anchor.paddingRight - contentWidth / 2 else edge - width / 2
+            } ?: (edge - it.size / 2)
+            if (vocal != null) vocalBodyHeight = vocal.height - vocal.paddingTop - vocal.paddingBottom
+            val vocalBody = vocalBodyHeight.takeIf { height -> height > 0 } ?: vocalRestSize
+            val translationTop = toolsTop + (vocalView?.paddingTop ?: 0) + vocalBody + dp(13) -
+                (it.size - circleSize) / 2
+            move(it.view, centerX - it.size / 2, translationTop)
+        }
+        translations.keys.toList().filter { it !== vocal && it !== limits && it !== translationControl?.view }
+            .forEach(::restoreTranslation)
+    }
+
     fun update(expansion: Float, transitioning: Boolean, lyricsAvailable: Boolean?) {
         if (closed) return
         val visible = root.isShown && expansion > .001f
+        val rightInset = if (Build.VERSION.SDK_INT >= 30)
+            root.rootWindowInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())?.right ?: 0
+            else 0
+        val edge = root.width - rightInset - dp(24)
+        val gradients = find(rightHost, "recycler_view_gradients")
+        root.getLocationInWindow(origin)
+        updateLyricViewport(gradients, edge)
+        updateRightTools(visible, edge)
         if (referenceControls()) { volume.visibility = View.INVISIBLE; volume.setPageVisible(false) }
         if (placed && expansion > .001f && expansion < .999f) {
             // Media updates can re-show retained footer views during crossfade.
@@ -245,13 +343,6 @@ internal class TabletPlayerComponents(
         overlay.z = maxOf(songHost.z, rightHost.z) + dp(2)
         overlay.alpha = alpha(group)
         val size = dp(44)
-        val rightInset: Int
-        if (Build.VERSION.SDK_INT >= 30) {
-            val systemInsets = root.rootWindowInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.systemBars())
-            rightInset = systemInsets?.right ?: 0
-        } else {
-            rightInset = 0
-        }
         val queueLeft = root.width - rightInset - dp(44) - size
         val lyricsLeft = queueLeft - dp(8) - size
         val pairFits = lyricsLeft >= column.first + group.width + dp(16)
@@ -285,29 +376,6 @@ internal class TabletPlayerComponents(
         else if (slot != null) place(volume, slot.left, slot.top, slot.width, slot.height)
         else volume.visibility = View.INVISIBLE
         volume.setPageVisible(visible && expansion >= .999f && volume.visibility == View.VISIBLE)
-        val vocal = find(rightHost, "vocal_ctrl")?.takeIf { it.isShown && it.width > 0 }
-        val limits = vocal?.let { find(rightHost, "vocal_ctrl_drag_limits") }
-        val topInset = if (Build.VERSION.SDK_INT >= 30)
-            root.rootWindowInsets?.getInsetsIgnoringVisibility(android.view.WindowInsets.Type.statusBars())?.top ?: 0 else 0
-        var top = (topInset - origin[1]).coerceAtLeast(0) + dp(12)
-        val edge = root.width - rightInset - dp(24)
-        vocal?.let {
-            move(it, edge - it.width, top)
-            limits?.let { limit ->
-                val delta = translations.getValue(it)
-                val saved = translations.getOrPut(limit) { limit.translationX to limit.translationY }
-                limit.translationX = saved.first + it.translationX - delta.first
-                limit.translationY = saved.second + it.translationY - delta.second
-            }
-            top += it.height + dp(4)
-        }
-        val gradients = find(rightHost, "recycler_view_gradients")
-        if (gradients != null && rightHost.isShown) {
-            val parentTop = location(gradients.parent as View).second
-            rows.lyricViewport(gradients, if (vocal != null) (top + dp(8) - parentTop).coerceAtLeast(0) else 0,
-                0)
-        }
-        translations.keys.toList().filter { it !== vocal && it !== limits }.forEach(::restoreTranslation)
         // Keep every retained pane prepared, including the collapsed sheet and outgoing queue.
         val retained = nativeGroups.mapNotNull(::percentTarget)
         rows.retain(retained + listOfNotNull(gradients))
@@ -316,6 +384,7 @@ internal class TabletPlayerComponents(
     }
     private fun restore() {
         overlay.visibility = View.INVISIBLE; placed = false; volume.setPageVisible(false)
+        restoreTranslationButton()
         hidden.keys.toList().forEach(::restoreSource); translations.keys.toList().forEach(::restoreTranslation)
         rows.close()
         transportRipple.close()

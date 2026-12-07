@@ -27,7 +27,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +42,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.CurrentSongIdentityCache
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.hook.ModernXposedRuntime
@@ -72,6 +72,7 @@ import top.yukonga.miuix.kmp.utils.MiuixIndication
 
 private const val LYRICS_MENU_OFFSET_STEP_MS = 100
 private val LyricsMenuFeedbackShape = RoundedCornerShape(12.dp)
+private val activeLyricsMenuHosts = mutableSetOf<View>()
 
 private enum class LyricsMenuDetail { OFFSET, SOURCE_ORDER }
 
@@ -98,11 +99,13 @@ internal fun showEmbeddedLyricsMenu(
         showFailure()
         return
     }
+    val hostView = activity.window.decorView
+    if (!activeLyricsMenuHosts.add(hostView)) return
+    val initialSong = songs.current()?.details
     val worker = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "ampp-lyrics-menu").apply { isDaemon = true }
     }
-    val hostView = activity.window.decorView
-    val menuVisible = mutableStateOf(false)
+    val menuVisible = mutableStateOf(true)
     val visibleDetail = mutableStateOf<LyricsMenuDetail?>(null)
     var presented = false
     var closing = false
@@ -110,11 +113,16 @@ internal fun showEmbeddedLyricsMenu(
         if (closing) return
         closing = true
         visibleDetail.value = null
+        menuVisible.value = false
         // An overlay that never reached the popup host has no exit to wait for.
-        if (presented) menuVisible.value = false else closeWindow()
+        if (!presented) closeWindow()
     }
     var hostWindowListener: View.OnAttachStateChangeListener? = null
+    var released = false
     fun release() {
+        if (released) return
+        released = true
+        activeLyricsMenuHosts.remove(hostView)
         hostWindowListener?.let(hostView::removeOnAttachStateChangeListener)
         hostWindowListener = null
         worker.shutdown()
@@ -128,12 +136,10 @@ internal fun showEmbeddedLyricsMenu(
                 if (visibleDetail.value != null) visibleDetail.value = null else requestDismiss(closeWindow)
             },
         ) { closeWindow ->
-            LaunchedEffect(Unit) {
-                if (!closing) menuVisible.value = true
-            }
             EmbeddedLyricsMenuDialog(
                 activity = activity,
                 songs = songs,
+                initialSong = initialSong,
                 controls = controls,
                 worker = worker,
                 show = menuVisible.value,
@@ -171,6 +177,7 @@ internal fun showEmbeddedLyricsMenu(
 private fun EmbeddedLyricsMenuDialog(
     activity: Activity,
     songs: CurrentSongIdentityCache,
+    initialSong: CurrentSongDetails?,
     controls: LyricsPlaybackControls,
     worker: java.util.concurrent.ExecutorService,
     show: Boolean,
@@ -183,10 +190,10 @@ private fun EmbeddedLyricsMenuDialog(
     onDismissFinished: () -> Unit,
 ) {
     val locale = remember(activity) { menuLocale(activity) }
-    val llmStatus by LyricsPlaybackRuntimeRegistry.llmStatus.collectAsState()
+    var llmStatus by remember { mutableStateOf(LyricsPlaybackRuntimeRegistry.llmStatus.value) }
     fun text(key: ModuleText, vararg arguments: Any?): String = key.text(*arguments, locale = locale)
 
-    var song by remember(songs) { mutableStateOf(songs.current()?.details) }
+    var song by remember(songs) { mutableStateOf(initialSong) }
     val appleMusicId = song?.appleMusicId ?: 0L
     val initial = remember(appleMusicId, controls) {
         appleMusicId.takeIf { it > 0L }?.let { id ->
@@ -235,12 +242,17 @@ private fun EmbeddedLyricsMenuDialog(
         ?.let { text(ModuleText.LYRICS_OFFSET_SOURCE, sourceLabel(it, locale)) }
         ?: text(ModuleText.LYRICS_OFFSET_DISABLED)
 
-    LaunchedEffect(show, appleMusicId, llmStatus) {
-        if (show) menuSettings = runCatching(readSettings).getOrNull()
+    LaunchedEffect(show) {
+        if (!show) return@LaunchedEffect
+        LyricsPlaybackRuntimeRegistry.llmStatus.collect { status ->
+            if (status != llmStatus) {
+                llmStatus = status
+                menuSettings = runCatching(readSettings).getOrNull()
+            }
+        }
     }
 
-    fun refreshSnapshot() {
-        val latest = songs.current()?.details
+    fun refreshSnapshot(latest: CurrentSongDetails? = songs.current()?.details) {
         // Metadata can briefly disappear while the player refreshes. Only a different
         // verified song should close this menu; keep the current controls disabled meanwhile.
         if (latest == null) {
@@ -343,15 +355,22 @@ private fun EmbeddedLyricsMenuDialog(
         }
     }
 
-    LaunchedEffect(appleMusicId, controls) {
-        refreshFromRuntime()
+    LaunchedEffect(cacheStatus) {
+        cacheStatus.refresh()
     }
     DisposableEffect(appleMusicId, controls, songs) {
         var active = true
-        val subscription = runCatching { controls.observe { if (active) refreshFromRuntime() } }.getOrNull()
-        val songSubscription = songs.addListener {
-            mainHandler.post { if (active) refreshSnapshot() }
+        var observedSong = song
+        fun refreshSong() {
+            val latest = songs.current()?.details
+            if (active && latest != observedSong) {
+                observedSong = latest
+                refreshSnapshot(latest)
+            }
         }
+        val subscription = runCatching { controls.observe { if (active) refreshFromRuntime() } }.getOrNull()
+        val songSubscription = songs.addListener { mainHandler.post(::refreshSong) }
+        refreshSong()
         onDispose {
             active = false
             songSubscription.close()

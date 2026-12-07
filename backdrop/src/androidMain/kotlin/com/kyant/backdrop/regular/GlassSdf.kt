@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Reuse the existing Shapes outlines and retain only the single rounded field.
+ * AM++ changes: Reuse Shapes outlines and supply a separate analytic two-lobe menu variant.
  */
 
 package com.kyant.backdrop.regular
@@ -115,5 +115,29 @@ float radiusAt(float2 p) {
 }
 float3 glassField(float2 p, float normalMix) {
     return nativeGlassRoundedField(p - size * 0.5, size * 0.5, float2(radiusAt(p)), normalMix);
+}
+"""
+
+/** Facing surfaces blend, while parallel edges keep their original boundary. */
+internal const val GlassLobeUnionShader = NativeGlassSdfFunctions + """
+uniform float4 primaryLobe;
+uniform float4 secondaryLobe;
+uniform float4 lobeRadii;
+uniform float2 lobeBlend;
+float3 glassField(float2 p, float normalMix) {
+    float3 a = nativeGlassRoundedField(p - primaryLobe.xy, primaryLobe.zw, lobeRadii.xy, normalMix);
+    if (lobeBlend.x < 0.5) return a;
+    float3 b = nativeGlassRoundedField(p - secondaryLobe.xy, secondaryLobe.zw, lobeRadii.zw, normalMix);
+    float3 nearest = a.x <= b.x ? a : b;
+    float difference = a.x - b.x;
+    if (abs(difference) >= lobeBlend.y) return nearest;
+    float2 na = nativeGlassSafeNormal(a.yz);
+    float2 nb = nativeGlassSafeNormal(b.yz);
+    float smoothing = lobeBlend.y * clamp(0.5 - 0.5 * dot(na, nb), 0.0, 1.0);
+    if (smoothing <= 0.000001 || abs(difference) >= smoothing) return nearest;
+    float w = clamp(0.5 + 0.5 * difference / smoothing, 0.0, 1.0);
+    float2 normal = mix(a.yz, b.yz, w);
+    // Opposite normals cancel at the saddle. Keep the displacement continuous through zero.
+    return float3(mix(a.x, b.x, w) - smoothing * w * (1.0 - w), normal);
 }
 """

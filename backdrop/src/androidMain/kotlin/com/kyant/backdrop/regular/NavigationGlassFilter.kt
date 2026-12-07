@@ -2,12 +2,13 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Keep the default rounded-field optical program and a single hardware-linear Atlas producer.
+ * AM++ changes: Keep one hardware-linear atlas producer and add opt-in menu completion.
  */
 
 package com.kyant.backdrop.regular
 
 import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -31,6 +32,8 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     exteriorShadow: Boolean,
     pressGlow: ((Size) -> GlassPressGlow?)?,
     minLayerSize: IntSize,
+    lobeUnion: (() -> GlassLobeUnion)? = null,
+    maxLensDisplacementPx: Float = 0f,
 ) {
     if (fullSize.isEmpty()) return
     val extent = fullSize.minDimension / sourceDensity.density
@@ -50,7 +53,8 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     val minMax = if (clear) 0f else .9f * (if (belowMidpoint) .75f + .25f * lower else 1f)
     val normal = if (clear) upper else if (belowMidpoint) .5f * lower else .5f + .5f * upper
     val maximumLod = nativeNavigationGlassLod(maxOf(radius, fillRadius))
-    padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard)
+    padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard,
+        maxLensDisplacementPx / sourceDensity.density)
     val rawBase = paddedCaptureSize(size, padding)
     val reserved = minLayerSize.width > 0 && minLayerSize.height > 0
     val atlasBase = navigationGlassAtlasBaseSize(
@@ -70,16 +74,21 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     }
     effectTextureSize = atlas.size
 
-    val key = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}.$reserved"
+    val regularKey = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}.$reserved"
+    val key = if (lobeUnion == null) regularKey else "$regularKey.menu"
+    val outputDensity = sourceDensity.density
+    val textureDensity = density
     fun completion(pressed: Boolean): android.graphics.RuntimeShader {
         val shaderKey = if (pressed) "$key.press" else key
         val program = cachedResource("$shaderKey.source") {
-            nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed)
+            nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed, lobeUnion != null)
         }
         val shader = obtainRuntimeShader(shaderKey, program).asAndroidRuntimeShader()
         atlas.configure(shader, rawBase)
-        shader.setFloatUniform("size", size.width, size.height)
-        shader.setFloatUniform("cornerRadii", glassCornerRadii(shape, size, layoutDirection, this))
+        if (lobeUnion == null) {
+            shader.setFloatUniform("size", size.width, size.height)
+            shader.setFloatUniform("cornerRadii", glassCornerRadii(shape, size, layoutDirection, this))
+        }
         shader.setFloatUniform("pointScale", density)
         shader.setFloatUniform("nativeAtlasRadii", radius, fillRadius)
         shader.setFloatUniform("nativeAtlasBlurParameters", profile.mainBlurDistance0, profile.mainBlurAlpha0, profile.mainBlurAlpha1)
@@ -89,6 +98,49 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
         configureNativeGlassCompletion(shader, material, shadow, guard, isDark, clear, outputSize)
         return shader
+    }
+    if (lobeUnion != null) {
+        var lastUnion: GlassLobeUnion? = null
+        var lastPress: GlassPressGlow? = null
+        var idleShader: RuntimeShader? = null
+        var pressedShader: RuntimeShader? = null
+        updateCompletion = update@{
+            val union = lobeUnion()
+            val press = pressGlow?.invoke(fullSize)?.takeIf { it.progress > 0f }
+            if (union == lastUnion && press == lastPress) return@update null
+            lastUnion = union
+            lastPress = press
+            val shader = if (press == null) idleShader ?: completion(false).also { idleShader = it }
+                else pressedShader ?: completion(true).also { pressedShader = it }
+            shader.configureUnion(union, samplingScale, guard)
+            val progress = union.lensProgress
+            val face = union.primary.bounds
+            val source = union.secondary?.bounds ?: face
+            val liveExtent = (minOf(source.width, source.height) * (1f - union.contentProgress) +
+                minOf(face.width, face.height) * union.contentProgress) / outputDensity
+            val liveProfile = navigationGlassGeometry(liveExtent, clear)
+            val height = liveProfile.innerHeight * textureDensity * (1f - progress) + union.lensHeight * samplingScale * progress
+            val amount = -liveProfile.innerAmount * textureDensity * (1f - progress) + union.lensAmount * samplingScale * progress
+            shader.setFloatUniform("nativeAtlasLensParameters", 1f / height.coerceAtLeast(.001f), amount,
+                1f / (liveProfile.outerHeight * textureDensity), liveProfile.outerAmount * textureDensity)
+            shader.setFloatUniform("nativeAtlasBlurParameters",
+                liveProfile.mainBlurDistance0, liveProfile.mainBlurAlpha0, liveProfile.mainBlurAlpha1)
+            // The shared configurator boosts preset tint alpha by 1.25. Keep menu tint
+            // literal so a bright white source still reveals its refracted backing.
+            val menuTint = if (union.tint == Color.Unspecified) tint else union.tint.copy(alpha = union.tint.alpha / 1.25f)
+            configureNavigationMaterial(shader, NavigationGlassMaterial.resolve(liveExtent, isDark, menuTint, diffusion, clear))
+            if (shadow != null) {
+                val liveShadow = navigationNativeShadowProfile(liveExtent)
+                shader.setFloatUniform("nativeShadow", liveShadow.radius * outputDensity, liveShadow.opacity)
+            }
+            if (press != null) {
+                configurePressGlow(shader, press.copy(position = press.position - source.topLeft),
+                    source.size, outputDensity, isDark, menuTint, clear)
+                shader.setFloatUniform("pressCenter", press.position.x, press.position.y)
+            }
+            RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        }
+        return
     }
     val idle = RenderEffect.createRuntimeShaderEffect(completion(false), "content").asComposeRenderEffect()
     renderEffect = idle
@@ -105,6 +157,25 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
             RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         }
     }
+}
+
+private fun RuntimeShader.configureUnion(union: GlassLobeUnion, scale: Float, guard: Float) {
+    val primary = union.primary
+    val secondary = union.secondary ?: primary
+    fun bounds(name: String, lobe: GlassLobe) {
+        val b = lobe.bounds
+        setFloatUniform(name, b.center.x * scale, b.center.y * scale, b.width * .5f * scale, b.height * .5f * scale)
+    }
+    bounds("primaryLobe", primary)
+    bounds("secondaryLobe", secondary)
+    setFloatUniform("lobeRadii", primary.radii.x * scale, primary.radii.y * scale,
+        secondary.radii.x * scale, secondary.radii.y * scale)
+    setFloatUniform("lobeBlend", if (union.secondary == null) 0f else 1f, union.smoothing * scale)
+    val a = primary.bounds
+    val b = secondary.bounds
+    val outset = guard + union.smoothing * .25f * maxOf(primary.cornerAspect, secondary.cornerAspect) + 1f
+    setFloatUniform("lobeOutputBounds", minOf(a.left, b.left) - outset, minOf(a.top, b.top) - outset,
+        maxOf(a.right, b.right) + outset, maxOf(a.bottom, b.bottom) + outset)
 }
 
 internal fun navigationGlassAtlasBaseSize(
@@ -153,15 +224,17 @@ private fun paddedCaptureSize(size: Size, padding: Float): IntSize =
     IntSize(ceil(size.width + 2f * padding).toInt(), ceil(size.height + 2f * padding).toInt())
 
 /** Source-local outset covering both styles and all diffusion values at this size. */
-fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float): Float {
+fun regularGlassCaptureOutsetPx(shortEdgePx: Float, density: Float, maxLensDisplacementPx: Float = 0f): Float {
     val extent = shortEdgePx / density
     val scale = navigationGlassCaptureScale(extent, density)
     val textureDensity = density * scale
     val lod = nativeNavigationGlassLod(maxOf(RegularGlassFrostDp * textureDensity * (8f / 5f), 8f * textureDensity))
     val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
     return maxOf(
-        regularCapturePadding(navigationGlassGeometry(extent, clear = false), textureDensity, scale, lod, guard),
-        regularCapturePadding(navigationGlassGeometry(extent, clear = true), textureDensity, scale, lod, guard),
+        regularCapturePadding(navigationGlassGeometry(extent, clear = false), textureDensity, scale, lod, guard,
+            maxLensDisplacementPx / density),
+        regularCapturePadding(navigationGlassGeometry(extent, clear = true), textureDensity, scale, lod, guard,
+            maxLensDisplacementPx / density),
     ) / scale
 }
 
@@ -174,9 +247,10 @@ internal fun regularCapturePadding(
     samplingScale: Float,
     maximumLod: Float,
     guard: Float,
+    lensOutsetDp: Float = 0f,
 ): Float {
     val mipPadding = ceil(
-        navigationGlassMipSupport(maximumLod) + maxOf(profile.innerAmount, profile.outerAmount) * textureDensity
+        navigationGlassMipSupport(maximumLod) + maxOf(profile.innerAmount, profile.outerAmount, lensOutsetDp) * textureDensity
     )
     // Exterior pixels can sample L0 for the shadow; only the face needs the recursive mip margin.
     val margin = maxOf(mipPadding / samplingScale, guard + 2f)

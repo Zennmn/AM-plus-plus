@@ -38,8 +38,10 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(source.contains("anchorTopToParent"))
         assertTrue(source.contains("configureVerticalGradientEdges"))
         assertTrue(source.contains("TOP_EDGE_FRACTION = 0.15f"))
-        assertTrue(source.contains("TOP_CLEAR_FRACTION = 0.075f"))
         assertTrue(source.contains("TOP_CLEAR_WITHIN_FADE_FRACTION = 0.25f"))
+        assertTrue(source.contains("gradients.height * TOP_EDGE_FRACTION"))
+        assertTrue(source.contains("val topFadeColors = intArrayOf("))
+        assertTrue(source.contains("val topFadePositions = floatArrayOf("))
         assertTrue(source.contains("BOTTOM_EDGE_FRACTION = 0.15f"))
         assertTrue(source.contains("val bottomFadeColors = intArrayOf("))
         assertTrue(source.contains("val bottomFadePositions = floatArrayOf("))
@@ -127,11 +129,125 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(paneSource.contains("View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)"))
         assertTrue(paneSource.contains("measureResult.isFailure"))
         assertTrue(paneSource.contains("popup.overlapAnchor"))
-        assertTrue(paneSource.contains("if (overlapAnchor) 0 else anchor.height"))
+        assertTrue(paneSource.contains("contentView.measuredWidth"))
+        assertTrue(paneSource.contains("Gravity.getAbsoluteGravity"))
+        assertTrue(paneSource.contains("param.args[1] = popupXOffset"))
+        assertTrue(paneSource.contains("if (overlapAnchor) 0 else anchorHeight"))
         assertTrue(paneSource.contains("param.args[2]"))
         assertFalse(paneSource.contains("PLAYER_CONTROLS_HEIGHT_PERCENT"))
         assertFalse(paneSource.contains("sheetHeight"))
         assertFalse(paneSource.contains("TypedValue"))
+    }
+
+    @Test
+    fun `keeps the translation surface above the sampled player with scoped input ownership`() {
+        val appHook = sequenceOf(File("src/main/java/dev/amenhancer/module/hook"),
+            File("app/src/main/java/dev/amenhancer/module/hook")).first(File::isDirectory)
+        val surface = File(appHook, "TabletTranslationGlassSession.kt").readText()
+        assertTrue(surface.contains("player.parent as? ViewGroup"))
+        assertTrue(surface.contains("parent.addView(view, parent.indexOfChild(player) + 1"))
+        assertTrue(surface.contains("ViewBackdrop(player, onFailure"))
+        assertTrue(surface.contains("regularGlassCaptureOutsetPx"))
+        assertTrue(surface.contains("LiquidTranslationBounds.place(touch, viewport, density,"))
+        assertTrue(surface.contains("source.setCaptureStrip(strip)"))
+        assertTrue(surface.indexOf("source.ready") < surface.indexOf("alpha?.set(0f)"))
+        assertTrue(surface.contains("clickable?.set(false)"))
+        assertTrue(surface.contains("alpha?.close()"))
+        assertTrue(surface.contains("geometry.touch.contains(point) || (expanded && geometry.menu.contains(point))"))
+        assertTrue(surface.contains("if (!expanded && !inside) return false"))
+        assertFalse(Regex("""anchor\.visibility\s*=(?!=)""").containsMatchIn(surface))
+    }
+
+    @Test
+    fun `forwards a native annotation through the suppressed popup and its bound row`() {
+        val hostHook = sequenceOf(File("../host-applemusic/src/main/java/dev/amenhancer/module/hook"),
+            File("host-applemusic/src/main/java/dev/amenhancer/module/hook")).first(File::isDirectory)
+        val menu = File(hostHook, "AppleMusicLyricsMenuTarget.kt").readText()
+        val popup = File(hostHook, "DualPaneResourceBindings.kt").readText()
+        assertTrue(menu.contains("prepareWithoutShowing(anchor, { anchor.performClick() })"))
+        assertTrue(menu.indexOf("bind(row)") < menu.indexOf("row.performClick()"))
+        assertTrue(menu.contains("popupField.set(fragment, null)"))
+        assertTrue(menu.contains("state.toggleTranslation(fragment)"))
+        assertTrue(menu.contains("state.togglePronunciation(fragment)"))
+        assertTrue(popup.contains("if (anchor === preparing?.anchor)"))
+        assertTrue(popup.contains("param.result = null"))
+        assertTrue(popup.contains("active.installDismiss?.run()"))
+        assertTrue(popup.contains("active.dismiss?.onDismiss()"))
+    }
+
+    @Test
+    fun `draws one translation surface with a reserved expansion envelope`() {
+        val fileName = "glass/src/main/kotlin/dev/amenhancer/glass/LiquidTranslationMenu.kt"
+        val glass = sequenceOf(File(fileName), File("../" + fileName)).first(File::isFile).readText()
+        assertTrue(Regex("""Modifier\.regularGlass\(""").findAll(glass).count() == 1)
+        assertTrue(glass.contains("minLayerSize = reservedSize"))
+        assertTrue(glass.contains("lockCaptureScaleToMinLayerSize = true"))
+        assertTrue(glass.contains("IntOffset(bounds.envelope.left, bounds.envelope.top)"))
+        assertTrue(glass.contains("lobeUnion = {"))
+        assertTrue(glass.contains("motion.retarget(expanded)"))
+        assertTrue(glass.contains("onSampleMaterial = contrast?.sampleMaterial"))
+        assertTrue(glass.contains("motion.isRunning || press.isInteracting"))
+        assertTrue(glass.contains("val circleSize = with(density) { bounds.circle.width.toDp() }"))
+        assertTrue(glass.contains("TRANSLATION_ICON_DP.dp.roundToPx()"))
+        assertTrue(glass.contains("translationButtonTint(active.value, frame.contentProgress)"))
+        assertTrue(glass.contains("lerp(Color(0xFF202020), foreground, motion.frame.contentProgress)"))
+        assertTrue(glass.contains("alpha = frame.sourceOpacity * (1f - frame.contentProgress)"))
+        assertTrue(glass.contains("renderEffect = layerBlur(frame.sourceBlur)"))
+        assertTrue(glass.contains("renderEffect = layerBlur(frame.contentBlur)"))
+        assertFalse(glass.contains("drawCircle("))
+    }
+
+    @Test
+    fun `keeps the full lyric viewport and shares physical right clearance`() {
+        val hostPath = "host-applemusic/src/main/java/dev/amenhancer/module/hook"
+        val host = sequenceOf(File(hostPath), File("../" + hostPath)).first(File::isDirectory)
+        val components = File(host, "tabletmedia/TabletPlayerComponents.kt").readText()
+        val component = File(host, "AppleMusicLyricsComponentTarget.kt").readText()
+        assertTrue(components.contains("rows.lyricViewport(gradients, 0, 0)"))
+        assertTrue(components.contains("rows.lyricRightPadding(find(gradients, \"lyrics_main_content\")"))
+        assertTrue(component.contains("pane.lyricRightClearance - hostContainer.paddingRight"))
+        assertTrue(component.contains("viewport.rightClearance / density"))
+    }
+
+    @Test
+    fun `uses one analytic field for menu coverage refraction and shadow`() {
+        val path = "backdrop/src/androidMain/kotlin/com/kyant/backdrop/regular"
+        val regular = sequenceOf(File(path), File("../" + path)).first(File::isDirectory)
+        val completion = File(regular, "NativeGlassCompletion.kt").readText()
+        val sdf = File(regular, "GlassSdf.kt").readText()
+        val filter = File(regular, "NavigationGlassFilter.kt").readText()
+        assertTrue(completion.contains("if (lobeUnion) GlassLobeUnionShader else GlassSdfShader"))
+        assertTrue(completion.contains("nativeAtlasFiltered(address, rawField)"))
+        assertTrue(completion.contains("glassField(shifted, 0.0)"))
+        assertTrue(sdf.contains("if (lobeBlend.x < 0.5) return a"))
+        assertTrue(sdf.contains("if (abs(difference) >= lobeBlend.y) return nearest"))
+        assertTrue(filter.contains("shader.configureUnion(union, samplingScale, guard)"))
+        assertTrue(filter.contains("union.tint.alpha / 1.25f"))
+        assertTrue(filter.contains("NavigationGlassMaterial.resolve(liveExtent, isDark, menuTint, diffusion, clear)"))
+        assertTrue(completion.indexOf("coverage * nativeTint.a") in 0 until completion.indexOf("if (highlight > 0.0)"))
+    }
+
+    @Test
+    fun `dispatches a glass menu selection during collapse and opens at most one lyrics window`() {
+        val appSource = sequenceOf(File("src/main/java/dev/amenhancer/module"),
+            File("app/src/main/java/dev/amenhancer/module")).first(File::isDirectory)
+        val surface = File(appSource, "hook/TabletTranslationGlassSession.kt").readText()
+        val action = surface.substringAfter("onSelect = { index ->").substringBefore("private fun routeTouch")
+        assertTrue(action.contains("if (active && expanded)"))
+        assertTrue(action.indexOf("collapse()") in 0 until action.indexOf("action?.invoke(state.rows[index].action)"))
+        assertFalse(surface.contains("pendingMenu"))
+        assertFalse(surface.contains("onCollapsed"))
+
+        val window = File(appSource, "ui/EmbeddedLyricsMenu.kt").readText()
+        assertTrue(window.contains("if (!activeLyricsMenuHosts.add(hostView)) return"))
+        assertTrue(window.contains("activeLyricsMenuHosts.remove(hostView)"))
+        assertTrue(window.contains("val menuVisible = mutableStateOf(true)"))
+        assertTrue(window.contains("if (!presented) closeWindow()"))
+        assertTrue(window.contains("onDismissFinished = { if (closing) closeWindow() }"))
+        assertTrue(window.contains("initialSong = initialSong"))
+        assertTrue(window.contains("latest.appleMusicId != currentAppleMusicId"))
+        assertTrue(window.contains("if (active && latest != observedSong)"))
+        assertFalse(window.contains("menuVisible.value = true"))
     }
 
     @Test

@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -30,14 +31,16 @@ import kotlin.math.pow
 internal fun rememberGlassTextContrast(
     backdrop: Backdrop,
     enabled: Boolean = true,
+    sampleBounds: (() -> Rect)? = null,
     paused: () -> Boolean = { false },
 ): GlassTextContrast? {
     if (!enabled) return null
     val layer = rememberGraphicsLayer()
     val scope = rememberCoroutineScope()
     val latestPause = rememberUpdatedState(paused)
+    val latestBounds = rememberUpdatedState(sampleBounds)
     return remember(layer, scope, backdrop) {
-        GlassTextContrast(layer, scope, backdrop as? ViewBackdrop) { latestPause.value() }
+        GlassTextContrast(layer, scope, backdrop as? ViewBackdrop, { latestBounds.value?.invoke() }) { latestPause.value() }
     }
 }
 
@@ -46,6 +49,7 @@ internal class GlassTextContrast(
     private val layer: GraphicsLayer,
     private val scope: CoroutineScope,
     private val backdrop: ViewBackdrop?,
+    private val sampleBounds: () -> Rect?,
     private val paused: () -> Boolean,
 ) {
     var foreground by mutableStateOf<Color?>(null)
@@ -71,7 +75,8 @@ internal class GlassTextContrast(
         if (revision == attemptedRevision) return@sample
 
         val panel = size
-        if (panel.width < SAMPLE_SIZE || panel.height < SAMPLE_SIZE) return@sample
+        val face = sampleBounds() ?: Rect(Offset.Zero, panel)
+        if (face.width < SAMPLE_SIZE || face.height < SAMPLE_SIZE) return@sample
         val now = SystemClock.uptimeMillis()
         if (revision != latestRevision) {
             if (latestRevision == attemptedRevision) pendingSince = now
@@ -101,8 +106,8 @@ internal class GlassTextContrast(
             val sampleSize = size
             // Replay the middle of the panel into the tiny target, clear of rounded edges.
             withTransform({
-                scale(sampleSize.width / (panel.width * .7f), sampleSize.height / (panel.height * .5f), Offset.Zero)
-                translate(-panel.width * .15f, -panel.height * .25f)
+                scale(sampleSize.width / (face.width * .7f), sampleSize.height / (face.height * .5f), Offset.Zero)
+                translate(-face.left - face.width * .15f, -face.top - face.height * .25f)
             }) {
                 drawContext.size = panel
                 try {

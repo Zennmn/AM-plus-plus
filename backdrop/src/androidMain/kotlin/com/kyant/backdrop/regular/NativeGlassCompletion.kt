@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Keep rounded-field SDR completion and integrate the PressHighlightRenderer transfer in the active completion variant.
+ * AM++ changes: Fuse SDR completion and press highlights, with an opt-in dual-field variant.
  */
 
 package com.kyant.backdrop.regular
@@ -49,8 +49,10 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     if (shadow != null) shader.setFloatUniform("nativeShadow", shadow.radius * outputDensity, shadow.opacity)
 }
 
-internal fun nativeGlassCompletionProgram(atlasSampler: String, shadow: Boolean, pressed: Boolean): String =
-    GlassSdfShader + atlasSampler + NativeAtlasMaterialFunctions + NativeGlassEdgeFunctions +
+internal fun nativeGlassCompletionProgram(atlasSampler: String, shadow: Boolean, pressed: Boolean,
+    lobeUnion: Boolean = false): String =
+    (if (lobeUnion) GlassLobeUnionShader else GlassSdfShader) +
+        atlasSampler + NativeAtlasMaterialFunctions + NativeGlassEdgeFunctions +
         NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + NavigationMaterialShaderFunctions +
         (if (shadow) NativeExteriorShadowMain else "") + (if (pressed) NativePressGlow else "") + """
 uniform float2 nativeOutputOrigin;
@@ -60,12 +62,17 @@ uniform float nativeOutputDensity;
 uniform float2 nativeTextureOrigin;
 uniform float nativeKeyThreshold;
 uniform float nativeClear;
+${if (lobeUnion) "uniform float4 lobeOutputBounds;" else ""}
 half4 main(float2 coordinate) {
     if (coordinate.x < 0.0 || coordinate.y < 0.0 ||
         coordinate.x >= nativeOutputSize.x + 2.0 * nativeOutputOrigin.x ||
         coordinate.y >= nativeOutputSize.y + 2.0 * nativeOutputOrigin.y) return half4(0.0);
 
     float2 p = coordinate - nativeOutputOrigin;
+    ${if (lobeUnion) """
+    if (p.x < lobeOutputBounds.x || p.y < lobeOutputBounds.y ||
+        p.x > lobeOutputBounds.z || p.y > lobeOutputBounds.w) return half4(0.0);
+    """ else ""}
     float2 texturePoint = p * nativeOutputScale;
     float3 rawField = glassField(texturePoint, 0.0);
     float3 field = float3(rawField.x / nativeOutputScale, rawField.yz);

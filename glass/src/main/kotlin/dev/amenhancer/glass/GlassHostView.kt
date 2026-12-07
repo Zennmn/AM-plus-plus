@@ -2,6 +2,7 @@ package dev.amenhancer.glass
 
 import android.content.Context
 import android.graphics.Canvas
+import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.runtime.Composable
@@ -53,6 +54,11 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
         set(value) {
             compose.alpha = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         }
+
+    var routeTouch: ((MotionEvent) -> Boolean?)? = null
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean =
+        routeTouch?.invoke(event) ?: super.dispatchTouchEvent(event)
 
     init {
         clipChildren = false

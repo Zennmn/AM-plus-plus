@@ -72,6 +72,7 @@ internal class AppleMusicLyricsComponentTarget(
         val playerWidth: Int,
         val playerHeight: Int,
         val lyricWidth: Int,
+        val rightClearance: Int,
         val density: Float,
         val fontScale: Float,
     )
@@ -79,6 +80,7 @@ internal class AppleMusicLyricsComponentTarget(
     private val main = Handler(Looper.getMainLooper())
     private val parserScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var presentation: LyricsComponentPresentation? = null
+    private val nativeTranslationState by lazy { LyricsComponentPresentation.nativeTranslationState(profile, loader) }
     private val lyricTheme = AppleMusicLyricsTypefaceTheme(typefaceSession)
     private val sessions = WeakHashMap<Any, Session>()
     private val deliveries = WeakHashMap<Any, Delivery>()
@@ -210,6 +212,9 @@ internal class AppleMusicLyricsComponentTarget(
             ).also { installedResult = it }
         }
     }
+
+    fun translationActive(fragment: Any): Boolean =
+        presentation?.translationActive(fragment) ?: (nativeTranslationState?.invoke(fragment) == true)
 
     /** Called on the main thread with the final selected native or replacement TTML. */
     fun onInstalled(fragment: Any, appleMusicId: Long?, ttml: String?) {
@@ -977,7 +982,9 @@ internal class AppleMusicLyricsComponentTarget(
             val focusCenter = Math.round(center).toFloat().coerceIn(0f, height.toFloat())
             val resources = component.resources
             val metrics = TabletTypographyMetrics(
-                player.width, player.height, width, resources.displayMetrics.density, resources.configuration.fontScale,
+                player.width, player.height, width,
+                (pane.lyricRightClearance - hostContainer.paddingRight).coerceAtLeast(0),
+                resources.displayMetrics.density, resources.configuration.fontScale,
             )
             val typography = if (typographyMetrics == metrics) appliedViewport.typography else tabletTypography(metrics)
             typographyMetrics = metrics
@@ -1031,7 +1038,8 @@ internal class AppleMusicLyricsComponentTarget(
                 // AMLL's row wrapper adds .4em at each end. The timed native row already includes 12dp.
                 lineSpacingDp = (mainDp * .8f - 12f).coerceAtLeast(0f),
                 leftContentInsetDp = mainDp,
-                rightContentInsetDp = mainDp + viewport.lyricWidth / density * rightPadding,
+                rightContentInsetDp = maxOf(mainDp + viewport.lyricWidth / density * rightPadding,
+                    viewport.rightClearance / density),
             )
         }
 

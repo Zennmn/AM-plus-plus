@@ -2,7 +2,7 @@
  * Copyright 2026 NEORUAA and Glasmio contributors.
  * SPDX-License-Identifier: Apache-2.0
  * Adapted from Glasmio, commit 611819e.
- * AM++ changes: Expose the Regular-only entry through the existing backdrop node.
+ * AM++ changes: Expose Regular and its opt-in menu field through the existing backdrop node.
  */
 
 package com.kyant.backdrop.regular
@@ -11,6 +11,7 @@ import androidx.compose.foundation.shape.CornerBasedShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.RectangleShape
@@ -20,6 +21,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.BackdropEffectScopeImpl
@@ -32,6 +34,27 @@ import com.kyant.shapes.RoundedRectangularShape
 
 /** Local pixel centre and independent appearance/dissipation progress for a Regular face. */
 data class GlassPressGlow(val position: Offset, val progress: Float, val dissipation: Float = 0f)
+
+/** Physical geometry in the fixed material layer's local pixels. */
+data class GlassLobe(val bounds: Rect, val radii: Offset) {
+    internal val cornerAspect: Float
+        get() {
+            val shortRadius = minOf(radii.x, radii.y)
+            return if (shortRadius <= .001f) 1f else maxOf(radii.x, radii.y) / shortRadius
+        }
+}
+
+data class GlassLobeUnion(
+    val primary: GlassLobe,
+    val secondary: GlassLobe?,
+    val smoothing: Float,
+    val contentProgress: Float = 1f,
+    val lensProgress: Float = 0f,
+    val lensHeight: Float = 0f,
+    val lensAmount: Float = 0f,
+    /** Material tint with a literal alpha for the menu's source-to-panel handoff. */
+    val tint: Color = Color.Unspecified,
+)
 
 /**
  * Draw an SDR glass face, Regular by default. Geometry providers run in the draw and layer phases.
@@ -52,6 +75,10 @@ fun Modifier.regularGlass(
     clipContent: Boolean = true,
     onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
     pressGlow: ((Size) -> GlassPressGlow?)? = null,
+    /** Keep the reserved mip atlas on one sampling grid during bounded size animation. */
+    lockCaptureScaleToMinLayerSize: Boolean = false,
+    lobeUnion: (() -> GlassLobeUnion)? = null,
+    maxLensDisplacementPx: Float = 0f,
 ): Modifier {
     val native = isRuntimeShaderSupported()
     val surface: (DrawScope.() -> Unit)? = if (tint.alpha > 0f) {
@@ -60,11 +87,15 @@ fun Modifier.regularGlass(
             onDrawSurface?.invoke(this)
         }
     } else onDrawSurface
+    val samplingScale = if (lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0) {
+        { _: Size, density: Density, outline: Shape -> RegularCaptureScale(minLayerSize.toSize(), density, outline) }
+    } else RegularCaptureScale
     return drawMaterialBackdrop(
         backdrop = backdrop,
         shape = shape,
-        effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize),
-        samplingScale = RegularCaptureScale,
+        effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow,
+            minLayerSize, lobeUnion, maxLensDisplacementPx),
+        samplingScale = samplingScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
         exportedBackdrop = exportedBackdrop,
@@ -89,11 +120,14 @@ private data class RegularGlassEffects(
     val exteriorShadow: Boolean,
     val pressGlow: ((Size) -> GlassPressGlow?)?,
     val minLayerSize: IntSize,
+    val lobeUnion: (() -> GlassLobeUnion)?,
+    val maxLensDisplacementPx: Float,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
             (this as BackdropEffectScopeImpl).navigationGlassFilter(
-                diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize,
+                diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize, lobeUnion,
+                maxLensDisplacementPx,
             )
         } else {
             blur(navigationGlassFallbackBlur(diffusion, clear).toPx())

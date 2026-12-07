@@ -21,8 +21,13 @@ internal object FragmentTabletDualPaneCoordinator {
         val drawer = context.resources.getIdentifier("useNavigationDrawer", "bool", ModuleConstants.TARGET_PACKAGE)
         return c.screenWidthDp >= 600 && c.screenWidthDp > c.screenHeightDp && drawer != 0 && context.resources.getBoolean(drawer)
     }
-    fun install(loader: ClassLoader, build: TargetBuild, registration: HookRegistrationScope, directLyricsReady: (Any) -> Boolean) {
+    fun install(loader: ClassLoader, build: TargetBuild, registration: HookRegistrationScope,
+        directLyricsReady: (Any) -> Boolean, translationActive: (Any) -> Boolean,
+        lyricsMenu: () -> AppleMusicLyricsMenuTarget?, createTranslationGlass: (ViewGroup) -> TabletTranslationGlass?) {
         this.directLyricsReady = directLyricsReady
+        this.translationActive = translationActive
+        this.lyricsMenu = lyricsMenu
+        this.createTranslationGlass = createTranslationGlass
         this.registration = registration
         registration.onClose { sessions.values.toList().forEach { it.destroy() }; sessions.clear(); roots.clear(); failed.clear(); progressValues.clear() }
         val profile = checkNotNull(dev.amenhancer.host.applemusic.AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode))
@@ -113,8 +118,13 @@ internal object FragmentTabletDualPaneCoordinator {
     private lateinit var videoContract: FragmentTabletVideoContract
     private var songLayoutRuntime: FragmentTabletSongLayoutRuntime? = null
 
+    private lateinit var translationActive: (Any) -> Boolean
+    private lateinit var lyricsMenu: () -> AppleMusicLyricsMenuTarget?
+    private lateinit var createTranslationGlass: (ViewGroup) -> TabletTranslationGlass?
+
     private fun newSession(owner: Any, root: ViewGroup) =
-        FragmentTabletDualPaneSession(owner, root, contract, songLayoutRuntime, videoContract, directLyricsReady)
+        FragmentTabletDualPaneSession(owner, root, contract, songLayoutRuntime, videoContract, directLyricsReady,
+            translationActive, lyricsMenu, createTranslationGlass)
 
     private fun hook(method: java.lang.reflect.Method, callback: ModernMethodHook) {
         check(ModernXposedRuntime.hookMethod(method, callback, registration)) { "Reference dual-pane hook failed: $method" }

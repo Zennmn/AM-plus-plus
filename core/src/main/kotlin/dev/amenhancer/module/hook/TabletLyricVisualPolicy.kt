@@ -7,6 +7,9 @@ import kotlin.math.min
 object TabletLyricVisualPolicy {
     const val ITEM_SPACING_EXTRA_DP = 4
     const val EDGE_TRANSITION_FRACTION = 0.10f
+    const val TRANSLATION_CIRCLE_DP = 42
+    const val TRANSLATION_TOUCH_DP = 48
+    const val TRANSLATION_ICON_DP = 26
     private const val FONT_HEIGHT_FRACTION = 0.05f
     private const val FONT_WIDTH_FRACTION = 0.025f
     private const val MIN_FONT_PX = 12f

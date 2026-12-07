@@ -12,6 +12,7 @@ import android.widget.PopupWindow
 import android.widget.TextView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.hook.TabletTranslationAction.*
 import kotlin.math.roundToInt
 
 /**
@@ -24,8 +25,10 @@ internal class AppleMusicLyricsMenuTarget(
     private val onOpen: (Activity) -> Unit,
     private val presentation: LyricsComponentPresentation?,
     private val showCustomEntry: () -> Boolean = { true },
+    private val songId: () -> Long? = { null },
 ) {
     private val rowTag = Any()
+    private val iconIds = HashMap<String, Int>()
     private val rowResources = profile.document.optJSONObject("lyricsMenu")
         ?.optJSONObject("resources")
     private val layoutName: String = rowResources?.optString("rowLayout").orEmpty()
@@ -40,6 +43,7 @@ internal class AppleMusicLyricsMenuTarget(
 
     @Volatile
     private var enabled = false
+    private var menuMembers: FragmentProfileMembers? = null
 
     @Synchronized
     fun install(registration: HookRegistrationScope): TargetCapabilityInstall {
@@ -87,7 +91,7 @@ internal class AppleMusicLyricsMenuTarget(
                             if (!enabled || param.throwable != null) return
                             val listener = param.args.firstOrNull() ?: return
                             if (!members.field("listenerFragment").declaringClass.isInstance(listener)) return
-                            runCatching { appendRow(listener, members) }.onFailure { error ->
+                            runCatching { appendRow(listener, members, param.thisObject as? Runnable) }.onFailure { error ->
                                 ModernXposedRuntime.log("Lyrics menu row append failed", error)
                             }
                         }
@@ -147,6 +151,7 @@ internal class AppleMusicLyricsMenuTarget(
                 ),
             ) { "Native lyrics menu resume hook was rejected" }
 
+            menuMembers = members
             enabled = true
             TargetCapabilityInstall.Active(
                 "Native lyrics menu entry installed; ${profile.id}",
@@ -165,14 +170,101 @@ internal class AppleMusicLyricsMenuTarget(
             }
             popup = null
             enabled = false
+            menuMembers = null
         }
         installedResult = result
         return result
     }
 
-    private fun appendRow(listener: Any, members: FragmentProfileMembers) {
+    fun glassMenu(fragment: Any, anchor: View, canBindNativeRow: Boolean): TabletTranslationMenu? {
+        val state = presentation ?: return null
+        val members = menuMembers ?: return null
+        val binding = members.field("fragmentBinding").get(fragment) ?: return null
+        if (members.field("menuAnchor").get(binding) !== anchor) return null
+        if ((members.field("fragmentPopup").get(fragment) as? PopupWindow)?.isShowing == true) return null
+        val component = state.annotations(fragment) != null
+        if (!component && (!canBindNativeRow || !TranslationsPopupOffsetHook.canSuppress ||
+                !anchor.hasOnClickListeners() ||
+                !Runnable::class.java.isAssignableFrom(members.constructor("menuReadyCallback").declaringClass))) return null
+
+        val translationSelected = state.translationSelected(fragment) == true
+        val translation = state.translationAvailable(fragment)
+        val pronunciation = state.pronunciationAvailable(fragment)
+        val pronunciationSelected = state.pronunciationSelected(fragment) == true
+        val rows = buildList {
+            if (pronunciation) {
+                val primary = if (component) state.pronunciationAsPrimary(fragment) else state.nativePronunciationAsPrimary()
+                annotationLabel(anchor.context, if (primary) "original" else "pronunciation", pronunciationSelected)?.let {
+                    val icon = iconId(anchor.context, if (pronunciationSelected) "ic_hide_pronunciation" else "ic_pronunciation")
+                    add(TabletTranslationMenu.Row(PRONUNCIATION, it, icon))
+                }
+            }
+            if (translation) annotationLabel(anchor.context, "translation", translationSelected)?.let {
+                val icon = iconId(anchor.context, if (translationSelected) "ic_hide_translation" else "ic_translation")
+                add(TabletTranslationMenu.Row(TRANSLATION, it, icon))
+            }
+            if (showCustomEntry()) {
+                val icon = endIconName.takeIf { it.isNotBlank() }?.let { iconId(anchor.context, it) } ?: 0
+                add(TabletTranslationMenu.Row(LYRICS_MENU, ModuleText.LYRICS_MENU.text(), icon))
+            }
+        }
+        val active = LyricsComponentPresentation.annotationsActive(translation, translationSelected,
+            pronunciation, pronunciationSelected)
+        return rows.takeIf { it.isNotEmpty() }?.let { TabletTranslationMenu(songId(), active, it) }
+    }
+
+    fun performGlassAction(
+        fragment: Any, anchor: View, expectedSong: Long?, action: TabletTranslationAction,
+        bindNativeRow: ((View) -> Unit)?,
+    ) {
+        val state = presentation ?: return
+        val members = menuMembers ?: return
+        val menu = glassMenu(fragment, anchor, bindNativeRow != null) ?: return
+        if (menu.songId != expectedSong || !anchor.isShown) return
+        val row = menu.rows.firstOrNull { it.action == action } ?: return
+        when {
+            action == LYRICS_MENU -> open(fragment, members, stillCurrent = { songId() == expectedSong && anchor.isShown })
+            state.annotations(fragment) != null -> when (action) {
+                PRONUNCIATION -> state.togglePronunciation(fragment)
+                TRANSLATION -> state.toggleTranslation(fragment)
+                LYRICS_MENU -> Unit
+            }
+            bindNativeRow != null -> clickNativeRow(fragment, anchor, members, row.label, bindNativeRow)
+        }
+    }
+
+    private fun clickNativeRow(
+        fragment: Any, anchor: View, members: FragmentProfileMembers, label: String, bind: (View) -> Unit,
+    ) {
+        val popupField = members.field("fragmentPopup")
+        val previous = popupField.get(fragment)
+        try {
+            TranslationsPopupOffsetHook.prepareWithoutShowing(anchor, { anchor.performClick() }) { prepared ->
+                val container = prepared.contentView as? LinearLayout ?: return@prepareWithoutShowing
+                for (index in 0 until container.childCount) {
+                    val row = container.getChildAt(index) as? TextView ?: continue
+                    bind(row)
+                    if (row.text.toString() == label && row.performClick()) break
+                }
+            }
+        } finally {
+            val prepared = popupField.get(fragment) as? PopupWindow
+            if (prepared != null && prepared !== previous) {
+                prepared.dismiss()
+                if (popup === prepared) popup = null
+                if (popupField.get(fragment) === prepared) popupField.set(fragment, null)
+            }
+        }
+    }
+
+    private fun appendRow(listener: Any, members: FragmentProfileMembers, menuReady: Runnable?) {
         val fragment = members.field("listenerFragment").get(listener) ?: return
         val nativePopup = members.field("fragmentPopup").get(fragment) as? PopupWindow ?: return
+        if (menuReady != null) {
+            val binding = members.field("fragmentBinding").get(fragment) ?: return
+            val anchor = members.field("menuAnchor").get(binding) as? View ?: return
+            if (TranslationsPopupOffsetHook.capturePreparation(anchor, nativePopup, menuReady)) return
+        }
         // Native rows are complete here, before either the first show or the
         // tablet offset hook measures them. Never grow an already visible popup.
         if (nativePopup.isShowing) return
@@ -200,30 +292,35 @@ internal class AppleMusicLyricsMenuTarget(
         )
         row.isFocusable = true
         row.tag = rowTag
-        row.setOnClickListener {
-            val activity = runCatching {
-                members.method("getActivity").invoke(fragment) as? Activity
-            }.onFailure { error ->
-                ModernXposedRuntime.log("Lyrics menu activity lookup failed", error)
-            }.getOrNull()
-            if (activity == null || activity.isFinishing || activity.isDestroyed) return@setOnClickListener
+        row.setOnClickListener { open(fragment, members) {
             runCatching { nativePopup.dismiss() }.onFailure { error ->
                 ModernXposedRuntime.log("Lyrics menu popup dismissal failed", error)
             }
             if (popup === nativePopup) popup = null
-            activity.window.decorView.post {
-                if (enabled && !activity.isFinishing && !activity.isDestroyed) {
-                    runCatching { onOpen(activity) }.onFailure { error ->
-                        ModernXposedRuntime.log("Lyrics menu open callback failed", error)
-                    }
-                }
-            }
-        }
+        } }
 
         // Like the native rows, take the vertical container's default MATCH_PARENT width.
         // Giving only this row a WRAP_CONTENT width makes LinearLayout size the popup to it.
         if (container.childCount > 0) applySeparator(row)
         container.addView(row)
+    }
+
+    private fun open(
+        fragment: Any, members: FragmentProfileMembers, stillCurrent: () -> Boolean = { true },
+        dismiss: () -> Unit = {},
+    ) {
+        val activity = runCatching {
+            members.method("getActivity").invoke(fragment) as? Activity
+        }.onFailure { ModernXposedRuntime.log("Lyrics menu activity lookup failed", it) }.getOrNull()
+        if (activity == null || activity.isFinishing || activity.isDestroyed) return
+        dismiss()
+        activity.window.decorView.post {
+            if (enabled && !activity.isFinishing && !activity.isDestroyed && stillCurrent()) {
+                runCatching { onOpen(activity) }.onFailure {
+                    ModernXposedRuntime.log("Lyrics menu open callback failed", it)
+                }
+            }
+        }
     }
 
     private fun ensureVisible(fragment: Any, members: FragmentProfileMembers) {
@@ -279,10 +376,7 @@ internal class AppleMusicLyricsMenuTarget(
         toggle: () -> Unit,
     ): TextView? {
         val row = inflateRow(context) ?: return null
-        val action = if (selected) "hide" else "show"
-        val labelName = "lyrics_" + action + "_" + labelTrack
-        val label = context.resources.getIdentifier(labelName, "string", profile.packageName)
-        if (label == 0) return null
+        val label = annotationLabel(context, labelTrack, selected) ?: return null
         row.setText(label)
         val iconName = if (selected) "ic_hide_" + iconTrack else "ic_" + iconTrack
         val icon = context.resources.getIdentifier(iconName, "drawable", profile.packageName)
@@ -294,6 +388,15 @@ internal class AppleMusicLyricsMenuTarget(
         row.isFocusable = true
         row.setOnClickListener { toggle() }
         return row
+    }
+
+    private fun iconId(context: Context, name: String): Int =
+        iconIds.getOrPut(name) { context.resources.getIdentifier(name, "drawable", profile.packageName) }
+
+    private fun annotationLabel(context: Context, track: String, selected: Boolean): String? {
+        val action = if (selected) "hide" else "show"
+        val label = context.resources.getIdentifier("lyrics_" + action + "_" + track, "string", profile.packageName)
+        return label.takeIf { it != 0 }?.let(context::getString)
     }
 
     private fun inflateRow(context: Context): TextView? {

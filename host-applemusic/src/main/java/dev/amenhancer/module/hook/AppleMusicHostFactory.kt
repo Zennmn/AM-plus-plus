@@ -106,6 +106,7 @@ object AppleMusicHostFactory {
         currentSong: CurrentSongIdentityCache = CurrentSongIdentityCache(),
         autoLyricsRuntime: AutoLyricsRuntime? = null,
         onOpenLyricsMenu: (Activity) -> Unit = {},
+        createTabletTranslationGlass: (android.view.ViewGroup) -> TabletTranslationGlass? = { null },
     ): TargetAdaptation {
         val build = targetBuild(application)
         val profile = checkNotNull(dev.amenhancer.host.applemusic.AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode))
@@ -120,14 +121,20 @@ object AppleMusicHostFactory {
         val settings = config.settings()
         val legacyLyrics = profile.usesLegacyLyrics
         LyricsPronunciationMatching.install(profile, classLoader)
+        var lyricsMenuTarget: AppleMusicLyricsMenuTarget? = null
         fun installLyricsMenu(
             registration: HookRegistrationScope,
             presentation: LyricsComponentPresentation?,
-        ): TargetCapabilityInstall =
-            AppleMusicLyricsMenuTarget(
+        ): TargetCapabilityInstall {
+            val target = AppleMusicLyricsMenuTarget(
                 profile, classLoader, onOpenLyricsMenu, presentation,
                 { config.settings().customLyricsEnabled },
-            ).install(registration)
+                { currentSong.current()?.details?.appleMusicId },
+            )
+            return target.install(registration).also {
+                if (it is TargetCapabilityInstall.Active) lyricsMenuTarget = target
+            }
+        }
         val lyricsComponent = if (profile.supportsLyricsComponent) {
             AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, ::installLyricsMenu)
         } else null
@@ -215,6 +222,9 @@ object AppleMusicHostFactory {
             ),
             dualPane = if (profile.family == "fragment-content") FragmentDualPaneTarget(
                 resolver, build, directLyricsReady = customLyrics::isDirectLyricsReady,
+                translationActive = { lyricsComponent?.translationActive(it) == true },
+                lyricsMenu = { lyricsMenuTarget },
+                createTranslationGlass = createTabletTranslationGlass,
             )
                 else AppleMusicDualPaneTarget(resolver, build),
             editorialVideo = editorialVideoTargetForFamily(profile.family) {

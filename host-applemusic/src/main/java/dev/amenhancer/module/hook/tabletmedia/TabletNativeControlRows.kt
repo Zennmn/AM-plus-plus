@@ -13,6 +13,45 @@ internal class TabletNativeControlRows : AutoCloseable {
     private val originals = IdentityHashMap<View, Original>()
     private data class Percent(val params: ViewGroup.LayoutParams, val field: Field, val value: Float)
     private val percentages = IdentityHashMap<View, Percent>()
+    private data class Padding(val start: Int, val top: Int, val end: Int, val bottom: Int, val relative: Boolean) {
+        fun apply(view: View) {
+            if (relative) view.setPaddingRelative(start, top, end, bottom)
+            else view.setPadding(start, top, end, bottom)
+        }
+    }
+    private var paddedList: View? = null
+    private var nativePadding: Padding? = null
+    private var appliedPadding: Padding? = null
+
+    private fun readPadding(view: View): Padding =
+        Padding(view.paddingStart, view.paddingTop, view.paddingEnd, view.paddingBottom, true)
+            .takeIf { view.isPaddingRelative }
+            ?: Padding(view.paddingLeft, view.paddingTop, view.paddingRight, view.paddingBottom, false)
+
+    fun lyricRightPadding(view: View?, right: Int) {
+        if (view !== paddedList) restoreLyricPadding()
+        if (view == null) return
+        val current = readPadding(view)
+        val native = if (current == appliedPadding) checkNotNull(nativePadding) else current
+        val rtl = native.relative && view.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val nativeRight = if (rtl) native.start else native.end
+        if (right <= nativeRight) {
+            restoreLyricPadding()
+            return
+        }
+        val next = Padding(if (rtl) native.end else native.start, native.top, right, native.bottom, false)
+        paddedList = view
+        nativePadding = native
+        appliedPadding = next
+        if (current != next) next.apply(view)
+    }
+
+    private fun restoreLyricPadding() {
+        paddedList?.let { if (readPadding(it) == appliedPadding) nativePadding?.apply(it) }
+        paddedList = null
+        nativePadding = null
+        appliedPadding = null
+    }
     private fun anchors(params: ViewGroup.LayoutParams): List<Field> {
         val fields = listOf("topToTop", "topToBottom", "bottomToTop", "bottomToBottom")
         val obfuscated = listOf("i", "j", "k", "l")
@@ -71,6 +110,7 @@ internal class TabletNativeControlRows : AutoCloseable {
         saved.field.setFloat(saved.params, saved.value); view.layoutParams = saved.params
     }
     override fun close() {
+        restoreLyricPadding()
         originals.keys.toList().forEach(::restore)
         percentages.keys.toList().forEach(::restorePercent)
     }

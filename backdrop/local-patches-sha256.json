@@ -1,4 +1,5 @@
 {
+  "src/androidMain/kotlin/com/kyant/backdrop/internal/Paint.kt": "9e4e81ff0611f8ee286f6ae3e633982d0d635f1842ee40c87fcbb1480a713800",
   "src/androidMain/kotlin/com/kyant/backdrop/Platform.kt": "339fcc752e3ad9d3b62dfee81108d924b2e49db75b09c81c0216a215d2ead960",
   "src/commonMain/kotlin/com/kyant/backdrop/BackdropEffectScope.kt": "eade00562bf22269f60fe4366121b576ac9ccb8d216db0c552cc2dbe578f128b",
   "src/commonMain/kotlin/com/kyant/backdrop/DrawBackdropModifier.kt": "bc0ef4ae8467704acd113288a551b40f0edf06308306e55d883f6155465099bf",
@@ -8,5 +9,9 @@
   "src/commonMain/kotlin/com/kyant/backdrop/backdrops/LayerBackdropModifier.kt": "0874f96cfbebcc3a2007ea9928b4ea748295b834c816f5f67932ee04ce7b863a",
   "src/commonMain/kotlin/com/kyant/backdrop/effects/Blur.kt": "a7fd691ff325415b48506b668efbf42fd971a37c1040ab18177ed9130e19f10c",
   "src/commonMain/kotlin/com/kyant/backdrop/internal/Shaders.kt": "084bd94af25ba523c4345d18dec79868a357146b87ce5d6b8edc279eef737171",
-  "src/commonMain/kotlin/com/kyant/backdrop/internal/ShapeProvider.kt": "323613e47d55453c9f7f600d4eb56d9964b6408405aa5956d2e86d0f9e5e8eab"
+  "src/commonMain/kotlin/com/kyant/backdrop/internal/ShapeProvider.kt": "323613e47d55453c9f7f600d4eb56d9964b6408405aa5956d2e86d0f9e5e8eab",
+  "src/androidMain/kotlin/com/kyant/backdrop/regular/GlassSdf.kt": "ec313779cf43fa9ee35c39daecab74daf496624c512128cb587da07a8bc2a43f",
+  "src/androidMain/kotlin/com/kyant/backdrop/regular/NativeGlassCompletion.kt": "4821175cfe432be8475d33ef1b68fc0be79b896f0ba1942c3e238a0452c9fb8c",
+  "src/androidMain/kotlin/com/kyant/backdrop/regular/NavigationGlassFilter.kt": "0d7693b1f0d8bae86baa7a038a7e6a9406d7d37027707113073be785079aa10b",
+  "src/androidMain/kotlin/com/kyant/backdrop/regular/RegularGlass.kt": "c7d429ac866ab8b7a325abfb496db1f22f308eba5424146a028ed51bbc8c4a2d"
 }

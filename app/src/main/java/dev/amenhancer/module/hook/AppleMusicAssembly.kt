@@ -28,5 +28,6 @@ internal fun assembleAppleMusicTarget(
                 writeAutomaticLyricsEnabled = settingsController::saveAutomaticLyricsEnabled,
             )
         },
+        createTabletTranslationGlass = { player -> FragmentGlassRuntime.tabletTranslation(player, config) },
     )
 }

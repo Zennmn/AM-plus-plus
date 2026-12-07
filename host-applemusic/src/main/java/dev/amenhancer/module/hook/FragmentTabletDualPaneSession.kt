@@ -23,7 +23,10 @@ import android.util.Size
 internal class FragmentTabletDualPaneSession(val controller: Any, val root: ViewGroup,
     private val native: FragmentDualPaneContract, private val songRuntime: FragmentTabletSongLayoutRuntime?,
     private val video: FragmentTabletVideoContract,
-    directLyricsReady: (Any) -> Boolean) : ViewTreeObserver.OnPreDrawListener {
+    directLyricsReady: (Any) -> Boolean,
+    private val translationActive: (Any) -> Boolean,
+    private val lyricsMenu: () -> AppleMusicLyricsMenuTarget?,
+    private val createTranslationGlass: (ViewGroup) -> TabletTranslationGlass?) : ViewTreeObserver.OnPreDrawListener {
     private val ids = HashMap<String, Int>()
     private val progressContent = TabletProgressContent(::find)
     val player = find(root, "player_root") as ViewGroup
@@ -83,6 +86,8 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
     private var songBaselineLease: FragmentTabletSongLayoutSession? = null
     private var components: TabletPlayerComponents? = null
+    private var translationGlass: TabletTranslationGlass? = null
+    private var translationGlassItem: Any? = null
     private var songColumn: TabletSongColumnLayout? = null
     private var componentsFailed = false
     private var controlsDirty = true
@@ -221,6 +226,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         if (tracing) Trace.beginSection("AM++.tablet.preDraw")
         try {
             if (!FragmentTabletDualPaneCoordinator.eligible(root.context)) {
+                releaseTranslationGlass()
                 songColumn?.fullscreen(false)
                 root.post { restore() }
                 return true
@@ -274,11 +280,17 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
                 val transitioning = switchingField.getBoolean(controller) || transitionField.getBoolean(controller)
                 val pane = (paneField.get(controller) as? Enum<*>)?.name
                 components?.let {
+                    val previousClearance = it.lyricRightClearance
                     it.update(slide, transitioning, if (it === currentComponents) lyricsAvailable else it.lyricsAvailable())
+                    if (previousClearance != it.lyricRightClearance) requestViewportUpdate()
                 }
                 songColumn?.present(slide, transitioning, pane == "SONG", queueVisible = pane == "QUEUE")
             }.onFailure { error ->
                 disableComponents("Tablet media components failed; retaining native dual pane", error)
+            }
+            runCatching(::updateTranslationGlass).onFailure {
+                releaseTranslationGlass()
+                ModernXposedRuntime.log("Tablet translation glass restored native button", it)
             }
         } catch (error: Throwable) {
             FragmentTabletDualPaneCoordinator.fail(controller, error)
@@ -303,10 +315,49 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         val settled = progress != slide && (progress <= .001f || progress >= .999f)
         if (settled) controlsDirty = true
         slide = progress.coerceIn(0f, 1f)
+        if (slide < .999f) releaseTranslationGlass()
         songColumn?.fullscreenForProgress(slide)
         applyTransition()
         applyPanePresentation()
         if (settled) requestViewportUpdate()
+    }
+
+    private fun updateTranslationGlass() {
+        val anchor = components?.translationAnchor?.takeIf {
+            slide >= .999f && lyricsExpanded && right.isShown && right.alpha > 0f
+        }
+        val fragment = anchor?.let { fragment("LYRICS") }
+        val target = fragment?.let { lyricsMenu() }
+        if (anchor == null || fragment == null || target == null) {
+            releaseTranslationGlass()
+            return
+        }
+        val item = native.playbackItem(controller)
+        if (translationGlass != null && item !== translationGlassItem) {
+            releaseTranslationGlass()
+            return
+        }
+        val glass = translationGlass ?: createTranslationGlass(player)?.also { translationGlass = it } ?: return
+        translationGlassItem = item
+        val bindingForView = native.songLayout?.bindingForView
+        val menu = target.glassMenu(fragment, anchor, bindingForView != null)
+        if (menu == null || !glass.update(anchor, menu) { action ->
+                if (translationGlass === glass && slide >= .999f && lyricsExpanded && anchor.isShown &&
+                    components?.translationAnchor === anchor && fragment("LYRICS") === fragment &&
+                    native.playbackItem(controller) === item) {
+                    runCatching {
+                        target.performGlassAction(fragment, anchor, menu.songId, action, bindingForView?.let { lookup ->
+                            { row -> lookup.invoke(null, row)?.let { native.executeBinding.invoke(it) } }
+                        })
+                    }.onFailure { ModernXposedRuntime.log("Tablet translation menu action failed", it) }
+                }
+            }) releaseTranslationGlass()
+    }
+
+    private fun releaseTranslationGlass() {
+        translationGlass?.close()
+        translationGlass = null
+        translationGlassItem = null
     }
 
     fun prepareNativeCoverFrame() {
@@ -320,6 +371,8 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         viewportListeners += listener
         return AutoCloseable { viewportListeners -= listener }
     }
+
+    val lyricRightClearance: Int get() = components?.lyricRightClearance ?: 0
 
     private fun requestViewportUpdate() {
         if (destroyed || closing || viewportListeners.isEmpty() || viewportUpdatePosted) return
@@ -399,6 +452,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
             { (paneField.get(controller) as? Enum<*>)?.name == "SONG" },
             { lyricsExpanded }, ::toggleLyrics,
             currentLyricsAvailability = lyricsAvailability::available,
+            translationActive = { fragment("LYRICS")?.let(translationActive) == true },
             referenceControls = { songColumn?.readyForPane((paneField.get(controller) as? Enum<*>)?.name == "SONG") == true })
     }
 
@@ -638,6 +692,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
 
     private fun restoreDecorations() {
+        releaseTranslationGlass()
         bottomDividerVisibility?.close()
         songColumn?.close(); songColumn = null
         components?.close(); components = null
@@ -662,6 +717,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
     }
     fun destroy() {
         destroyed = true; stopObserver()
+        releaseTranslationGlass()
         viewportListeners.clear()
         viewportUpdatePosted = false
         bottomDividerVisibility?.close()

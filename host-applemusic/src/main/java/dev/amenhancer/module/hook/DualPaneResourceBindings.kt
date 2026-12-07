@@ -1,9 +1,12 @@
 package dev.amenhancer.module.hook
 
 import android.graphics.Color
+import android.graphics.Rect
 import android.os.SystemClock
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.PopupWindow
 import dev.amenhancer.module.hook.ModernMethodHook as XC_MethodHook
 import dev.amenhancer.module.ModuleConstants
 import java.util.concurrent.atomic.AtomicBoolean
@@ -70,7 +73,6 @@ internal object RightLyricsPaneLayout {
     private const val ALPHA_GRADIENT_FRAME_LAYOUT =
         "com.apple.android.music.common.views.AlphaGradientFrameLayout"
     private const val TOP_EDGE_FRACTION = 0.15f
-    private const val TOP_CLEAR_FRACTION = 0.075f
     private const val TOP_CLEAR_WITHIN_FADE_FRACTION = 0.25f
     private const val BOTTOM_EDGE_FRACTION = 0.15f
 
@@ -191,20 +193,8 @@ internal object RightLyricsPaneLayout {
 }
 
 /**
- * Apple shows the translations popup synchronously from the button onClick as
- * PopupWindow.showAsDropDown(anchor, x, y). With the dual-pane landscape
- * controls strip hidden the lyrics sheet reaches the bottom edge, so the
- * stock popup would open below the visible sheet and clip black. This
- * framework hook shifts only the popup's own y offset by the popup's own
- * measured height plus the anchor button's height (unless overlapAnchor is
- * set, in which case the framework already counts the anchor), so the popup's
- * bottom edge lands on the button's top edge; the anchor view,
- * ConstraintLayout, lyrics metrics and bottom-bar boundary are never touched.
- * Matching is strict (popup content id + lyrics-sheet ancestor + tablet
- * predicate), so every other PopupWindow in the target process passes through
- * unchanged. The four-argument showAsDropDown is hooked because the one- and
- * three-argument overloads both delegate to it, so one hook covers every
- * entry point without double-shifting.
+ * Choose the vertical direction of the native translations menu from its actual
+ * anchor. All showAsDropDown overloads reach the four-argument hook.
  */
 internal object TranslationsPopupOffsetHook {
     private const val TRANSLATIONS_POPUP_MENU = "translations_popup_menu"
@@ -213,6 +203,14 @@ internal object TranslationsPopupOffsetHook {
     private const val SPARSE_DEBUG_INTERVAL_MS = 60_000L
 
     private val installed = AtomicBoolean(false)
+    @Volatile var canSuppress = false
+        private set
+    private class MenuPreparation(val anchor: View) {
+        var popup: PopupWindow? = null
+        var installDismiss: Runnable? = null
+        var dismiss: PopupWindow.OnDismissListener? = null
+    }
+    private var preparing: MenuPreparation? = null
     @Volatile
     private var lastDebugUptime = 0L
 
@@ -230,9 +228,17 @@ internal object TranslationsPopupOffsetHook {
                 Int::class.javaPrimitiveType,
                 Int::class.javaPrimitiveType,
             )
-            ModernXposedRuntime.hookMethod(showAsDropDown, object : XC_MethodHook() {
+            val showHook = ModernXposedRuntime.hookMethod(showAsDropDown, object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: XC_MethodHook.MethodHookParam) {
                     shiftTranslationsPopupOffset(param)
+                }
+            })
+            val dismissHook = PopupWindow::class.java.getDeclaredMethod("setOnDismissListener",
+                PopupWindow.OnDismissListener::class.java)
+            canSuppress = showHook && ModernXposedRuntime.hookMethod(dismissHook, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: XC_MethodHook.MethodHookParam) {
+                    preparing?.takeIf { it.popup === param.thisObject }?.dismiss =
+                        param.args.firstOrNull() as? PopupWindow.OnDismissListener
                 }
             })
             dualPaneDebug("translations popup offset hook installed")
@@ -241,10 +247,32 @@ internal object TranslationsPopupOffsetHook {
         }
     }
 
+    fun capturePreparation(anchor: View, popup: PopupWindow, installDismiss: Runnable): Boolean {
+        val active = preparing?.takeIf { it.anchor === anchor } ?: return false
+        active.popup = popup
+        active.installDismiss = installDismiss
+        return true
+    }
+
+    fun prepareWithoutShowing(anchor: View, prepare: () -> Unit, use: (PopupWindow) -> Unit) {
+        if (!canSuppress || preparing != null) return
+        val active = MenuPreparation(anchor)
+        preparing = active
+        try {
+            prepare()
+            // The RTL path installs the dismiss listener after popup layout, which we bypass.
+            if (active.dismiss == null) active.installDismiss?.run()
+            active.popup?.let(use)
+        } finally {
+            preparing = null
+            // Android does not dispatch onDismiss for a popup that never became visible.
+            active.dismiss?.onDismiss()
+        }
+    }
+
     private fun shiftTranslationsPopupOffset(param: XC_MethodHook.MethodHookParam) {
         val popup = param.thisObject as? android.widget.PopupWindow ?: return
         val anchor = param.args.firstOrNull() as? View ?: return
-        if (!TabletModeQualifier.isEligible(anchor.context)) return
         val resources = anchor.resources
         val popupMenuId = resources.getIdentifier(
             TRANSLATIONS_POPUP_MENU,
@@ -256,6 +284,11 @@ internal object TranslationsPopupOffsetHook {
         }
         val contentView = runCatching { popup.contentView }.getOrNull() ?: return
         if (contentView.id != popupMenuId) return
+        if (anchor === preparing?.anchor) {
+            param.result = null
+            return
+        }
+        if (!TabletModeQualifier.isEligible(anchor.context)) return
         if (findLyricsSheetRoot(anchor, resources) == null) {
             sparseDebug("translations popup offset skipped: lyrics sheet ancestor missing")
             return
@@ -280,13 +313,40 @@ internal object TranslationsPopupOffsetHook {
         }
         val originalYOffset = param.args[2] as? Int ?: return
         val overlapAnchor = runCatching { popup.overlapAnchor }.getOrDefault(false)
-        val shiftAmount = popupHeight + if (overlapAnchor) 0 else anchor.height
-        val shiftedYOffset = originalYOffset - shiftAmount
+        val frame = Rect().also(anchor::getWindowVisibleDisplayFrame)
+        val location = IntArray(2).also(anchor::getLocationOnScreen)
+        val popupWidth = contentView.measuredWidth
+        val density = resources.displayMetrics.density
+        if (popupWidth > 0 && anchor.width == (TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP * density).roundToInt()) {
+            val gravity = Gravity.getAbsoluteGravity(param.args[3] as Int, anchor.layoutDirection)
+            val circleWidth = (TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP * density).roundToInt()
+            param.args[1] = popupXOffset(frame, location[0], anchor.width, circleWidth,
+                popupWidth, gravity and Gravity.HORIZONTAL_GRAVITY_MASK == Gravity.RIGHT)
+        }
+        val shiftedYOffset = popupYOffset(frame, location[1], anchor.height, popupHeight, overlapAnchor, originalYOffset)
+        if (shiftedYOffset == originalYOffset) return
         param.args[2] = shiftedYOffset
         sparseDebug(
             "translations popup yOffset shifted from " + originalYOffset + " to " + shiftedYOffset +
                 " popupHeight=" + popupHeight + " anchorHeight=" + anchor.height,
         )
+    }
+
+    internal fun popupXOffset(frame: Rect, anchorLeft: Int, anchorWidth: Int, circleWidth: Int,
+        popupWidth: Int, rightGravity: Boolean): Int {
+        val circleRight = anchorLeft + (anchorWidth - circleWidth) / 2 + circleWidth
+        val left = (circleRight - popupWidth).coerceIn(frame.left, maxOf(frame.left, frame.right - popupWidth))
+        val gravityLeft = if (rightGravity) anchorLeft + anchorWidth - popupWidth else anchorLeft
+        return left - gravityLeft
+    }
+
+    internal fun popupYOffset(frame: Rect, anchorTop: Int, anchorHeight: Int, popupHeight: Int,
+        overlapAnchor: Boolean, offset: Int): Int {
+        val top = anchorTop + offset
+        val anchorGap = if (overlapAnchor) 0 else anchorHeight
+        val below = frame.bottom - top - anchorGap
+        val above = top - frame.top
+        return if (popupHeight > below && above > below) offset - popupHeight - anchorGap else offset
     }
 
     /**

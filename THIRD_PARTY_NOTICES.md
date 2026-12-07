@@ -160,6 +160,8 @@ optics and plane packing with hardware-linear sampling. The Regular completion
 includes the press glow transfer from PressHighlightRenderer. The catalog
 motion adapts GlassBottomBar, NavigationTabMotion, IosLoupeMotion, GlassSurface
 and InteractiveHighlight to AM++ gesture ownership and foreground transforms.
+The tablet translation menu adapts LiquidMenuMorphMotion and the analytic
+CASDF union to the shared Backdrop renderer.
 AM++ specializes these paths to SDR and binds GPU layer ownership to the node
 lifecycle.
 
