@@ -119,6 +119,7 @@ class OrdinarySettingsWritePolicyTest {
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
                 "hide_chinese_pronunciation" to false,
+                "auto_mix_enabled" to false,
                 "lyrics_typography_text_size_offset_sp" to 0,
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,

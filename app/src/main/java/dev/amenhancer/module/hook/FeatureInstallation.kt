@@ -225,6 +225,7 @@ private fun productionFeatureInstallationModule(
     return FeatureInstallationModule(
         plans = listOf(
             FeatureInstallationPlan(feature = PlayerRecoveryFeature()),
+            FeatureInstallationPlan(feature = AutoMixFeature()),
             FeatureInstallationPlan(
                 feature = DualPaneFeature(),
                 registerResources = { AppleMusicHostFactory.registerDualPaneResources() },

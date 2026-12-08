@@ -276,6 +276,28 @@ def verify_fragment_contracts(document, classes, failures):
                              else 'L' + name.replace('.', '/') + ';')
     sections = {name: document.get(name) for name in (
         'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff')}
+    if 'autoMix' in document:
+        if document['autoMix'] == 1 and document['versionCode'] >= 1614 and document['productionEnabled']:
+            contract = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
+            fetch = contract.pop('analysisFetch')
+            variant = fetch['builds'].get(str(document['versionCode']))
+            if variant in fetch:
+                for group, roles in fetch[variant].items():
+                    contract[group].update(roles)
+                progress = contract['progressUi']
+                if descriptor(progress['seekBarClass']) not in classes:
+                    failures.append('autoMix.progressUi: missing MinimalSeekBar class')
+                for role, source in progress['paneMethods'].items():
+                    member = (document.get('fragmentDualPane') or {}).get('methods', {}).get(source)
+                    if member:
+                        contract['methods'][role] = member
+                    else:
+                        failures.append(f'autoMix.progressUi.{role}: missing {source} descriptor')
+                sections['autoMix'] = contract
+            else:
+                failures.append('autoMix: missing analysis fetch variant for exact host')
+        else:
+            failures.append('autoMix: unsupported contract or host')
     sections['fragmentChrome.members'] = (document.get('fragmentChrome') or {}).get('members')
     lyrics_component = document.get('lyricsComponent')
     if lyrics_component is not None:

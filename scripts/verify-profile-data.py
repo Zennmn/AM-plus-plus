@@ -2,6 +2,7 @@
 """Validate packaged profile data and frozen compatibility snapshots without a device."""
 from pathlib import Path
 import json
+import re
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / 'host-applemusic/src/main/resources/host-profiles'
@@ -15,6 +16,7 @@ RETIRED_NATIVE_LYRIC_INDEXED_ROLES = {
 def main():
     index = json.loads((DIRECTORY/'index.json').read_text(encoding='utf-8'))
     assert index['schemaVersion'] == 1
+    verify_auto_mix_contract()
     tuples = set()
     target_count = 0
     for filename in index['profiles']:
@@ -28,6 +30,11 @@ def main():
         assert profile['schemaVersion'] == 1
         assert profile['family'] in ('legacy-activity', 'fragment-content')
         assert profile['verification']['version_code'] == str(key[2])
+        assert 'autoMixProbeContract' not in profile
+        if key[2] in (1614, 1622, 1624, 1626, 1629):
+            assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
+        if 'autoMix' in profile:
+            assert profile['autoMix'] == 1 and key[2] >= 1614 and profile['productionEnabled'], filename
         if 'fragmentChrome' in profile:
             chrome = profile['fragmentChrome']
             for role in ('drawerOf', 'drawerOpen'):
@@ -145,6 +152,38 @@ def main():
                 for old,new in zip(targets,current):
                     assert all(new[key] == value for key,value in old.items()), f'target/order drift: {filename}/{point}'
     print(f'PASS: {len(tuples)} exact profiles, {target_count} targets; frozen indexed/HLE data and candidate order preserved')
+
+def verify_auto_mix_contract():
+    contract = json.loads((DIRECTORY/'auto-mix-v1.json').read_text(encoding='utf-8'))
+    fetch = contract['analysisFetch']
+    index = json.loads((DIRECTORY/'index.json').read_text(encoding='utf-8'))
+    profiles = [json.loads((DIRECTORY/name).read_text(encoding='utf-8')) for name in index['profiles']]
+    enabled = [profile for profile in profiles if profile.get('autoMix') == 1]
+    assert fetch['builds'].keys() == {str(profile['versionCode']) for profile in enabled}
+    progress = contract['progressUi']
+    assert progress['seekBarClass'] and set(progress['resources']) == {
+        'player', 'controls', 'seek_bar_controls', 'progress', 'trackHeight'}
+    for profile in enabled:
+        assert set(progress['paneMethods'].values()) <= profile['fragmentDualPane']['methods'].keys()
+    runtime = ROOT/'host-applemusic/src/main/java/dev/amenhancer/module/hook'
+    source = '\n'.join((runtime/name).read_text(encoding='utf-8') for name in
+                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt', 'AutoMixProgressOverlay.kt'))
+    usages = {'methods': 'before|after|call|numbers|method', 'fields': 'read|write|field', 'constructors': 'constructor'}
+    for variant in set(fetch['builds'].values()):
+        for group, calls in usages.items():
+            extra = fetch[variant].get(group, {})
+            assert not contract[group].keys() & extra.keys()
+            members = contract[group] | extra
+            declared = members.keys() | (progress['paneMethods'].keys() if group == 'methods' else set())
+            assert set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source)) <= declared
+            for role, member in members.items():
+                assert member.get('owner'), (group, role)
+                if group == 'fields':
+                    assert member.get('name') and member.get('type'), role
+                else:
+                    assert isinstance(member.get('parameters'), list), role
+                    if group == 'methods':
+                        assert member.get('name') and member.get('returns') and isinstance(member['static'], bool), role
 
 if __name__ == '__main__':
     main()

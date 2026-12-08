@@ -38,6 +38,9 @@ data class TargetAdaptation(
     val playerRecovery: PlayerRecoveryTarget = PlayerRecoveryTarget {
         TargetCapabilityInstall.Unsupported("Native player recovery is not available for this host")
     },
+    val autoMix: AutoMixTarget = AutoMixTarget {
+        TargetCapabilityInstall.Unsupported("AutoMix has no exact host contract")
+    },
     val lyricWrapSweep: LyricWrapSweepTarget = LyricWrapSweepTarget {
         TargetCapabilityInstall.Unsupported("Wrapped lyric sweep has no exact host contract")
     },
@@ -110,6 +113,11 @@ fun interface CellularDataEntryTarget {
 
 fun interface PlayerRecoveryTarget {
     fun install(): TargetCapabilityInstall
+}
+
+fun interface AutoMixTarget {
+    fun install(): TargetCapabilityInstall
+    fun setEnabled(enabled: Boolean) = Unit
 }
 
 fun interface StartupPagePrewarmTarget {

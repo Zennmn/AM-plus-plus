@@ -15,14 +15,20 @@ internal class TabletProgressContent(private val find: (View, String) -> View?) 
         return bounds(container)
     }
 
+    fun resolveSeekBar(parent: View, accept: (View) -> Boolean): Bounds? =
+        visibleContainer(parent, "seek_bar_controls", requireShown = true) { container ->
+            find(container, "progress")?.let(accept) == true
+        }?.let(::bounds)
+
     private fun container(parent: View, requireShown: Boolean = false): View? =
         listOf("seek_bar_controls", "live_radio_container").asSequence()
             .mapNotNull { visibleContainer(parent, it, requireShown) }.firstOrNull()
 
-    private fun visibleContainer(parent: View, name: String, requireShown: Boolean): View? {
+    private fun visibleContainer(parent: View, name: String, requireShown: Boolean,
+                                 accept: (View) -> Boolean = { true }): View? {
         val first = find(parent, name) ?: return null
         fun ready(view: View) = view.width > 0 && view.height > 0 &&
-            (if (requireShown) view.isShown else visibleWithin(view, parent))
+            (if (requireShown) view.isShown else visibleWithin(view, parent)) && accept(view)
         if (ready(first)) return first
         // A retained hidden SONG can precede the active QUEUE with the same resource ID.
         fun visit(view: View): View? {

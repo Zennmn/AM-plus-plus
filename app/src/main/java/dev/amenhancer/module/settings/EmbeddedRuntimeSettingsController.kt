@@ -58,10 +58,13 @@ internal class EmbeddedRuntimeSettingsController(
 
     override fun currentSettings(): ModuleSettings = session.settings()
 
+    internal var onAutoMixChanged: (Boolean) -> Unit = {}
+
     override fun saveOrdinarySettings(settings: ModuleSettings): Boolean {
-        val pronunciationChanged = currentSettings().hideChinesePronunciation != settings.hideChinesePronunciation
+        val before = currentSettings()
         if (!session.saveSettings(settings)) return false
-        if (pronunciationChanged) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
+        if (before.hideChinesePronunciation != settings.hideChinesePronunciation) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
+        if (before.autoMixEnabled != settings.autoMixEnabled) onAutoMixChanged(settings.autoMixEnabled)
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
             PhoneGlassRuntime.updateGlassMaterial(settings)
             FragmentGlassRuntime.updateGlassMaterial(settings)

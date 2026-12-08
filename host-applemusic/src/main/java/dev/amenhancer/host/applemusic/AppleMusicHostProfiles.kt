@@ -38,6 +38,24 @@ object AppleMusicHostProfiles {
     fun isProductionBuild(packageName: String, versionName: String, versionCode: Long): Boolean =
         find(packageName, versionName, versionCode)?.productionEnabled == true
 
+    internal fun autoMixMembers(profile: AppleMusicHostProfile): JSONObject? =
+        if (profile.productionEnabled && profile.document.optInt("autoMix") == 1) {
+            val contract = read("auto-mix-v1.json")
+            val fetch = contract.getJSONObject("analysisFetch")
+            val roles = fetch.getJSONObject(fetch.getJSONObject("builds").getString(profile.versionCode.toString()))
+            for (group in listOf("methods", "fields")) {
+                val destination = contract.getJSONObject(group)
+                val source = roles.getJSONObject(group)
+                source.keys().forEach { role -> destination.put(role, source.getJSONObject(role)) }
+            }
+            val paneMethods = profile.document.getJSONObject("fragmentDualPane").getJSONObject("methods")
+            val progressMethods = contract.getJSONObject("progressUi").getJSONObject("paneMethods")
+            progressMethods.keys().forEach { role ->
+                contract.getJSONObject("methods").put(role, paneMethods.getJSONObject(progressMethods.getString(role)))
+            }
+            contract
+        } else null
+
     fun supportsGlass(versionCode: Long, versionName: String): Boolean =
         find("com.apple.android.music", versionName, versionCode)?.let { it.productionEnabled && it.capability("glass") } == true
 

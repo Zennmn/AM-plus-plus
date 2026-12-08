@@ -1,5 +1,6 @@
 {
   "schemaVersion": 1,
+  "autoMix": 1,
   "hookProfileId": "am-7.0.3-1626",
   "lyricResultSubmission": {
     "contractVersion": 1,

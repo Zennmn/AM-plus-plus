@@ -211,6 +211,7 @@ object AppleMusicHostFactory {
             build = build,
             currentSong = currentSong,
             playerRecovery = FragmentPlayerRecoveryTarget(resolver, build),
+            autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled),
             startupPagePrewarm = FragmentStartupPagePrewarmTarget(
                 application, classLoader, { config.settings().startupPagePrewarmEnabled },
                 onFailure = { error -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(

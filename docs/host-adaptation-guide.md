@@ -940,6 +940,15 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 
 <a id="installation"></a>
 
+### 5.14 AutoMix 与音频过渡
+
+- `autoMix` 随宿主精确版本启用，成员由共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 声明。新构建须核对成员签名以及选轨、period 准备、时钟交接、释放的调用顺序。`core` 持有规划及包络，`host-applemusic` 持有宿主对象和过渡生命周期，设置只持久化总开关。
+- 复用 `PlayerAudioFadeControl` 的分析缓存。宿主交叉淡化关闭时，从实际资产请求或该构建的同一宿主分析服务预取当前曲和下一曲。用 catalog ID 去重，并按 period 身份发布结果。缓存读取、网络请求和评分在播放线程之外进行。
+- 非零入点在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点。仅在下一曲音频流尚未进入读取期时允许重建；在 renderer 启用前建立新的时间映射。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
+- 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。仅在两侧 sink 均支持 Tempo 时写速率和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。
+- 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。分析不足时可使用固定交叠。拖动已越过计划起点时，用实际 A/B 位置和剩余媒体预算缩短过渡，同时保留已经确认的入点；剩余不足即放行宿主。
+- 进度条动画由 AutoMix 实际交接驱动。Profile 引用播放器与 pane 生命周期，绘制只挂在当前可见的点播 SeekBar 附近，复用实际 padding 和轨道高度。播放线程以递增过渡序号发布最新进度及封面元数据颜色，UI 不接管进度、输入或玻璃材质。交叠结束、被打断或视图销毁时立即移除绘制层，恢复原生条透明度。硬件 AGSL 不可用时走限界 Canvas。
+
 ## 6. 安装、降级与所有权
 
 安装顺序为精确版本识别、配置迁移/绑定、DPI、资源回调、Application后功能与设置入口。资源基础设施失败停止依赖它的安装，单能力失败由该能力报告。Feature状态区分disabled、unsupported、degraded、failed及active，不把局部组成功上报为整功能成功。

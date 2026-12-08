@@ -879,6 +879,9 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             )
         }
         EmbeddedSettingsPage.ADVANCED -> EmbeddedSettingsGroup {
+            Setting(ModuleText.AUTO_MIX, ModuleText.AUTO_MIX_SUMMARY, settings.autoMixEnabled) { value ->
+                onEdit { it.copy(autoMixEnabled = value) }
+            }
             if (nativeBridge.supportsStartupPagePrewarm(activity)) Setting(
                 ModuleText.STARTUP_PAGE_PREWARM, ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
                 settings.startupPagePrewarmEnabled,

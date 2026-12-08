@@ -61,6 +61,7 @@ data class ModuleSettings(
     val futureBlurEnabled: Boolean = true,
     val lyricsLightweightMode: Boolean = false,
     val hideChinesePronunciation: Boolean = false,
+    val autoMixEnabled: Boolean = false,
     val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
     val cjkKaraokeAnimationEnabled: Boolean = true,
     val lyricEffectsOptimizationEnabled: Boolean = true,
