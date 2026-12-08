@@ -131,7 +131,7 @@ internal object AmllWordMotion {
         (releaseCursorMs - elapsedSinceReleaseMs.coerceAtLeast(0L)).coerceAtLeast(0L)
 
     fun shouldEmphasize(text: String, durationMs: Long): Boolean {
-        if (text.isEmpty()) return false
+        if (text.isBlank()) return false
         if (isAmllCjk(text)) return durationMs >= 1_000L
         val trimmedLength = text.trim().length
         return durationMs >= 1_000L && trimmedLength in 2..7
@@ -147,10 +147,11 @@ internal object AmllWordMotion {
         durationMs: Long,
         hasInlineReading: Boolean,
     ): Boolean {
-        if (!hasInlineReading || text.length <= 1 || !isAmllCjk(text)) {
+        val unitCount = nonSpaceCodePointCount(text)
+        if (!hasInlineReading || unitCount <= 1 || !isAmllCjk(text)) {
             return shouldEmphasize(text, durationMs)
         }
-        return durationMs / text.length >= 1_000L
+        return durationMs / unitCount >= 1_000L
     }
 
     /** Emphasis parameters for one merged word/chunk group. */
@@ -288,14 +289,31 @@ internal object AmllWordMotion {
     }
 
     fun isAmllCjk(text: String): Boolean {
+        var hasNonSpace = false
         var index = 0
         while (index < text.length) {
             val codePoint = text.codePointAt(index)
-            if (!isAmllCjk(codePoint)) return false
             index += Character.charCount(codePoint)
+            if (isSpace(codePoint)) continue
+            if (!isAmllCjk(codePoint)) return false
+            hasNonSpace = true
         }
-        return true
+        return hasNonSpace
     }
+
+    private fun nonSpaceCodePointCount(text: String): Int {
+        var count = 0
+        var index = 0
+        while (index < text.length) {
+            val codePoint = text.codePointAt(index)
+            index += Character.charCount(codePoint)
+            if (!isSpace(codePoint)) count++
+        }
+        return count
+    }
+
+    private fun isSpace(codePoint: Int): Boolean =
+        Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)
 
     fun isAmllCjk(codePoint: Int): Boolean =
         Character.isIdeographic(codePoint) || codePoint in 0x0800..0x9FFC

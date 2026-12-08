@@ -224,6 +224,39 @@ class NativeLyricsTypographyTest {
     }
 
     @Test
+    fun hostTopInsetPlacesFirstAndFollowingLyricsWithoutChangingTheCenteredViewport() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get(), applyViewportFade = false)
+            host.get().setContentView(view)
+            view.setLightweightMode(true)
+            val typography = LyricTypography()
+            fun row(position: Int) = checkNotNull(view.findViewHolderForAdapterPosition(position)).itemView
+
+            view.setViewport(null, typography, topInsetPx = 75)
+            view.setSong(browseSong(), positionMs = 400L, playing = false)
+            view.layoutForTest()
+            assertEquals(75, view.paddingTop)
+            assertEquals(75, row(0).top)
+
+            view.syncPlayback(4_000L, playing = false, discontinuity = true)
+            view.layoutForTest()
+            assertEquals(75, row(1).top)
+            view.setViewport(null, typography, topInsetPx = 91)
+            view.layoutForTest()
+            assertEquals(91, row(1).top)
+
+            view.setViewport(320f, typography, topInsetPx = 91)
+            view.layoutForTest()
+            assertEquals(320f, row(1).top + row(1).height / 2f, 1f)
+
+            view.setViewport(null, typography, topInsetPx = 35)
+            view.setSong(browseSong().copy(timing = "None"), positionMs = 4_000L, playing = false)
+            view.layoutForTest()
+            assertEquals(35, row(0).top)
+        }
+    }
+
+    @Test
     fun hostCanSwitchInlinePronunciationWhilePaused() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())

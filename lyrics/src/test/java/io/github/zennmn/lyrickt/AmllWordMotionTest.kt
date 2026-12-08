@@ -78,6 +78,14 @@ class AmllWordMotionTest {
         assertFalse(AmllWordMotion.shouldEmphasizeChunk("中文", 1_999L, hasInlineReading = true))
         assertTrue(AmllWordMotion.shouldEmphasizeChunk("中文", 2_000L, hasInlineReading = true))
         assertTrue(AmllWordMotion.shouldEmphasizeChunk("中文", 1_000L, hasInlineReading = false))
+
+        assertFalse(AmllWordMotion.isAmllCjk(""))
+        assertFalse(AmllWordMotion.isAmllCjk("   "))
+        assertTrue(AmllWordMotion.isAmllCjk("哪 如今只剩无"))
+        assertFalse(AmllWordMotion.isAmllCjk("中 A"))
+        assertFalse(AmllWordMotion.shouldEmphasizeChunk("哪 如今只剩无", 1_500L, hasInlineReading = true))
+        assertTrue(AmllWordMotion.shouldEmphasizeChunk("你 好", 2_000L, hasInlineReading = true))
+        assertTrue(AmllWordMotion.shouldEmphasizeChunk(" 你 ", 1_200L, hasInlineReading = true))
     }
 
     @Test

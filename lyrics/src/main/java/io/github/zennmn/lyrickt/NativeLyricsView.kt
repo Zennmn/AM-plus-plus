@@ -304,18 +304,22 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var lyricFontWeight = 0
     private var typefaceRevision = 0
     private var focusCenter: Float? = null
+    private var topInsetPx: Int? = null
     private var typography = LyricTypography()
     private var requestedFocusCenter: Float? = null
+    private var requestedTopInsetPx: Int? = null
     private var requestedTypography = typography
     private val refreshViewportLayout = Runnable {
         val focusChanged = focusCenter != requestedFocusCenter
+        val topInsetChanged = topInsetPx != requestedTopInsetPx
         val typographyChanged = typography != requestedTypography
-        if (!focusChanged && !typographyChanged) return@Runnable
+        if (!focusChanged && !topInsetChanged && !typographyChanged) return@Runnable
         val pronunciationRoleChanged = typography.pronunciationAsPrimary != requestedTypography.pronunciationAsPrimary
         val anchor = browsingAnchorForReflow(preferVisibleTop = pronunciationRoleChanged)
         focusCenter = requestedFocusCenter
+        topInsetPx = requestedTopInsetPx
         typography = requestedTypography
-        if (focusChanged) updateViewport()
+        if (focusChanged || topInsetChanged) updateViewport()
         if (document == null) return@Runnable
         alignAfterReflow(anchor)
         if (typographyChanged) {
@@ -494,7 +498,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     /** Reflows existing lyrics using host dimensions. Pass [LyricTypography] defaults to reset. */
-    fun setTypography(value: LyricTypography) = setViewport(requestedFocusCenter, value)
+    fun setTypography(value: LyricTypography) = setViewport(requestedFocusCenter, value, requestedTopInsetPx)
 
     /** Shows secondary text. For a promoted pronunciation, the toggle shows its original lyrics. */
     fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
@@ -548,9 +552,23 @@ open class NativeLyricsView @JvmOverloads constructor(
     fun setFocusCenter(centerPx: Float?) = setViewport(centerPx, requestedTypography)
 
     /** Commits one viewport so changes to the anchor and text metrics share one reflow. */
-    fun setViewport(focusCenterPx: Float?, typography: LyricTypography) {
-        if (requestedFocusCenter == focusCenterPx && requestedTypography == typography) return
+    fun setViewport(focusCenterPx: Float?, typography: LyricTypography) =
+        setViewport(focusCenterPx, typography, topInsetPx = null)
+
+    /**
+     * Supplies a top inset for a host's top-aligned viewport.
+     * A measured [focusCenterPx] takes precedence over [topInsetPx].
+     */
+    fun setViewport(
+        focusCenterPx: Float?,
+        typography: LyricTypography,
+        topInsetPx: Int?,
+    ) {
+        val topInset = topInsetPx.takeIf { focusCenterPx == null }
+        if (requestedFocusCenter == focusCenterPx && requestedTypography == typography &&
+            requestedTopInsetPx == topInset) return
         requestedFocusCenter = focusCenterPx
+        requestedTopInsetPx = topInset
         requestedTypography = typography
         removeCallbacks(refreshViewportLayout)
         if (isComputingLayout) post(refreshViewportLayout) else refreshViewportLayout.run()
@@ -1365,7 +1383,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         val timed = document?.timing != "None"
         val horizontal = timed && focusCenter != null
         val nextTopFadeEnd = if (horizontal) 0f else height * .1f
-        val topPadding = when {
+        val topPadding = topInsetPx?.coerceIn(0, height) ?: when {
             timed -> (focusCenter ?: nextTopFadeEnd).coerceIn(0f, height.toFloat()).roundToInt()
             applyViewportFade -> maxOf(dp(24f), ceil(nextTopFadeEnd).toInt())
             else -> dp(24f)

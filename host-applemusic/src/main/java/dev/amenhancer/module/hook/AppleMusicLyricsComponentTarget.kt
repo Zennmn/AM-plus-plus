@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
@@ -37,6 +38,7 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.WeakHashMap
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Hosts the extracted Fantastic lyric view inside the exact Apple Music
@@ -67,7 +69,11 @@ internal class AppleMusicLyricsComponentTarget(
     )
     private data class Sample(val player: Any, val positionMs: Long, val playing: Boolean)
     private data class PendingSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long)
-    private data class LyricViewport(val focusCenter: Float?, val typography: LyricTypography)
+    private data class LyricViewport(
+        val focusCenter: Float?,
+        val typography: LyricTypography,
+        val handsetScrollOffsetPx: Int? = null,
+    )
     private data class TabletTypographyMetrics(
         val playerWidth: Int,
         val playerHeight: Int,
@@ -81,7 +87,6 @@ internal class AppleMusicLyricsComponentTarget(
     private val parserScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var presentation: LyricsComponentPresentation? = null
     private val nativeTranslationState by lazy { LyricsComponentPresentation.nativeTranslationState(profile, loader) }
-    private val lyricTheme = AppleMusicLyricsTypefaceTheme(typefaceSession)
     private val sessions = WeakHashMap<Any, Session>()
     private val deliveries = WeakHashMap<Any, Delivery>()
     private val replayTargets = HashMap<View, Session>()
@@ -358,8 +363,12 @@ internal class AppleMusicLyricsComponentTarget(
         private val hostContainer: FrameLayout,
     ) : AutoCloseable {
         private val fragmentRef = WeakReference(fragment)
-        private val component = NativeLyricsView(root.context, lyricTheme, applyViewportFade = false)
+        private val component = NativeLyricsView(
+            root.context, AppleMusicLyricsTypefaceTheme(root.context, typefaceSession), applyViewportFade = false,
+        )
         private val listLayout = nativeList.layoutParams as FrameLayout.LayoutParams
+        private val nativeRowTopPadding = lyricDimension("lyrics_text_padding_top", 2)
+        private val nativeStaticTopMargin = lyricDimension("lyrics_static_top_margin", 30)
         private val handler = Handler(Looper.getMainLooper())
         private var typefaceObservation: AutoCloseable? = null
         private var nativeVisibility = View.VISIBLE
@@ -951,9 +960,11 @@ internal class AppleMusicLyricsComponentTarget(
             val rightPane = (root.parent as? View)?.takeIf { it.id == FragmentDualPanePolicy.RIGHT_HOST_ID }
             val pane = viewport
             if (pane == null) {
-                if (rightPane != null) return null
+                if (rightPane != null || root.height <= 1) return null
                 typographyMetrics = null
-                return HANDSET_VIEWPORT
+                // The native offset uses the entire lyrics sheet, including the track header.
+                return HANDSET_VIEWPORT.copy(handsetScrollOffsetPx =
+                    ((root.height * .08f).roundToInt() - nativeRowTopPadding).coerceAtLeast(0))
             }
             if (rightPane == null || rightPane.width <= 1 || rightPane.width != rightPane.layoutParams.width ||
                 root.width <= 1 || root.height <= 1) return null
@@ -998,6 +1009,8 @@ internal class AppleMusicLyricsComponentTarget(
                 rightContentInsetDp = next.typography.rightContentInsetDp,
             ) else next.typography
             val overrides = typographyOverrides
+            val handsetOffset = next.handsetScrollOffsetPx
+            val topInset = handsetOffset?.let { nativeList.paddingTop + if (plainText) nativeStaticTopMargin else it }
             component.setViewport(next.focusCenter, base.copy(
                 textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),
                 lineSpacingOffsetDp = overrides.lineSpacingOffsetDp.toFloat(),
@@ -1007,8 +1020,15 @@ internal class AppleMusicLyricsComponentTarget(
                     LyricsInlinePronunciationAlignment.CENTERED -> InlinePronunciationLayout.CENTERED
                     LyricsInlinePronunciationAlignment.ALIGNED -> InlinePronunciationLayout.AMLL
                 },
-            ))
+            ), topInsetPx = topInset)
             appliedViewport = next
+        }
+
+        private fun lyricDimension(name: String, defaultDp: Int): Int {
+            val resources = root.resources
+            val id = resources.getIdentifier(name, "dimen", root.context.packageName)
+            return if (id != 0) resources.getDimensionPixelSize(id)
+            else (defaultDp * resources.displayMetrics.density).roundToInt()
         }
 
         private fun tabletTypography(viewport: TabletTypographyMetrics): LyricTypography {
@@ -1091,13 +1111,34 @@ internal class AppleMusicLyricsComponentTarget(
     }
 }
 
-private class AppleMusicLyricsTypefaceTheme(
+internal class AppleMusicLyricsTypefaceTheme(
+    context: Context,
     private val session: LyricsTypefaceSession,
 ) : LyricInkTheme by DefaultLyricInkTheme {
+    private val nativeFonts = listOf("regular", "medium", "semibold", "bold").map { name ->
+        val id = context.resources.getIdentifier(name, "font", context.packageName)
+        if (id == 0) null else try {
+            context.resources.getFont(id)
+        } catch (_: Resources.NotFoundException) {
+            null
+        }
+    }
+    private val exactFonts = mutableMapOf<Int, Typeface>()
+
     override fun typeface(
         context: Context,
         sizeSp: Float,
         weight: Int,
         exactWeight: Boolean,
-    ): Typeface? = session.typeface(weight)
+    ): Typeface? {
+        session.typeface(weight)?.let { return it }
+        val font = nativeFonts[when {
+            weight < 450 -> 0
+            weight < 550 -> 1
+            weight < 650 -> 2
+            else -> 3
+        }] ?: return null
+        if (!exactWeight || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return font
+        return exactFonts.getOrPut(weight) { Typeface.create(font, weight.coerceIn(1, 1000), false) }
+    }
 }

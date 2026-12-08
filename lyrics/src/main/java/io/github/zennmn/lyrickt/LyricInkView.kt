@@ -487,7 +487,10 @@ internal class LyricInkView(
             value != null -> buildList {
                 fun addVoice(voice: LyricVoice) {
                     val display = presentVoice(voice)
-                    add(display.text.trim())
+                    // Keep timed syllables distinct for speech even when their glyphs touch.
+                    add(if (display.promoted && display.timed) {
+                        display.tokens.map { it.text.trim() }.filter(String::isNotEmpty).joinToString(" ")
+                    } else display.text.trim())
                     if (display.paired) {
                         add(if (display.promoted) voice.originalText().trim()
                             else voice.tokens.map { it.pronunciation.trim() }.filter(String::isNotEmpty).joinToString(" "))
@@ -1031,7 +1034,7 @@ internal class LyricInkView(
     }
 
     private fun primaryReadingTokens(source: List<LyricToken>): List<LyricToken> = buildList {
-        for ((index, token) in source.withIndex()) {
+        for (token in source) {
             val reading = token.pronunciation.takeIf { token.text.isNotBlank() && it.isNotBlank() }
             val text = if (reading == null) token.text else {
                 val leading = token.text.takeWhile(::isSpace)
@@ -1041,14 +1044,6 @@ internal class LyricInkView(
                     append(reading)
                     if (!isSpace(reading.last()) || '\n' in trailing) append(trailing)
                 }
-            }
-            val previous = lastOrNull()
-            if (previous != null && !previous.spaceAfter && previous.text.isNotEmpty() && text.isNotEmpty() &&
-                (reading != null || source[index - 1].pronunciation.isNotBlank()) &&
-                Character.isLetterOrDigit(previous.text.codePointBefore(previous.text.length)) &&
-                Character.isLetterOrDigit(text.codePointAt(0))
-            ) {
-                this[lastIndex] = previous.copy(spaceAfter = true)
             }
             val original = token.text + if (token.spaceAfter) " " else ""
             add(token.copy(text = text, pronunciation = original, ruby = emptyList()))
@@ -1118,7 +1113,8 @@ internal class LyricInkView(
         } else null
         val rubyPaint = if (tokens.any { it.ruby.isNotEmpty() }) lyricPaint(size * .5f, mainWeight(backing)) else null
         val bottom = addWordRows(tokens, mainPaint, readingPaint, rubyPaint, backing, duetRightAligned,
-            x, top, available, timed, inlineBody = paired || promotedOriginal != null)
+            x, top, available, timed, inlineBody = paired || promotedOriginal != null,
+            promoted = promotedOriginal != null)
         if (bottom != null) return bottom
 
         // Both flows use the original voice's edge, even if its reading uses another script.
@@ -1126,7 +1122,7 @@ internal class LyricInkView(
             ?: (Bidi(tokens.asText(), Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT).baseLevel == 1)
         val mainBottom = checkNotNull(addWordRows(
             amllAnimationTokens(sourceTokens, showReading = false), mainPaint, null, rubyPaint, backing, rightAligned,
-            x, top, available, timed,
+            x, top, available, timed, promoted = promotedOriginal != null,
         ))
         val readingSource = promotedOriginal?.map { it.copy(ruby = emptyList()) } ?: timedReadingTokens(sourceTokens)
         val readingTokens = amllAnimationTokens(readingSource, showReading = false)
@@ -1144,10 +1140,11 @@ internal class LyricInkView(
         backing: Boolean, duetRightAligned: Boolean?, x: Float, top: Float, available: Int, timed: Boolean,
         pronunciation: Boolean = false, sweepFeather: Float? = null,
         inlineBody: Boolean = readingPaint != null,
+        promoted: Boolean = false,
     ): Float? {
         val paired = readingPaint != null
         val alignToColumnStart = paired && typography.inlinePronunciationLayout == InlinePronunciationLayout.AMLL
-        val readingPadding = (readingPaint?.textSize ?: 0f) * INLINE_READING_PADDING_EM
+        val readingPadding = if (promoted) 0f else (readingPaint?.textSize ?: 0f) * INLINE_READING_PADDING_EM
         val rawSource = tokens.asText()
         val spacedSource = LyricTextAutospace.apply(rawSource)
         val source = spacedSource.text
@@ -1203,7 +1200,11 @@ internal class LyricInkView(
                 duetRightAligned == true -> readingOffset
                 else -> readingOffset + readingLeading
             }
-            val readingText = if (paired) rawReading.substring(readingStart, readingGapEnd) else ""
+            val readingText = if (paired) {
+                val text = rawReading.substring(readingStart, readingGapEnd)
+                // The promoted main row already carries the original separators between columns.
+                if (promoted) text.trim(::isSpace) else text
+            } else ""
             val readingLayoutText = LyricTextAutospace.apply(readingText).layoutText()
             val naturalReadingWidth = if (readingPaint == null || readingText.isBlank()) 1 else
                 ceil(Layout.getDesiredWidth(readingLayoutText, readingPaint)).toInt().coerceAtLeast(1)
@@ -1233,7 +1234,7 @@ internal class LyricInkView(
         val cells = if (timed) arrayOfNulls<TimedCell>(tokens.size) else null
         val readingCells = if (timed && paired) arrayOfNulls<TimedCell>(tokens.size) else null
         val groupIndices = IntArray(tokens.size)
-        val emphasis = if (timed && !pronunciation) wordGroups(tokens, groupIndices) else null
+        val emphasis = if (timed && !pronunciation && !promoted) wordGroups(tokens, groupIndices) else null
         val bidi = Bidi(source, Bidi.DIRECTION_DEFAULT_LEFT_TO_RIGHT)
         val rightAligned = duetRightAligned ?: (bidi.baseLevel == 1)
         val groupWidths = FloatArray(columns.size)

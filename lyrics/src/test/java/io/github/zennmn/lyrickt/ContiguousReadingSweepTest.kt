@@ -297,6 +297,33 @@ class ContiguousReadingSweepTest {
     }
 
     @Test
+    fun promotedSyllablesKeepAuthoredSpacesAndBreaksWithoutExtraColumnPadding() {
+        val tokens = listOf(
+            LyricToken(1_000L, 1_500L, "か", pronunciation = "ka"),
+            LyricToken(1_500L, 2_000L, "な", spaceAfter = true, pronunciation = "na"),
+            LyricToken(2_000L, 2_500L, "word\n", pronunciation = "word"),
+            LyricToken(2_500L, 3_000L, "次", pronunciation = "next"),
+        )
+        val line = LyricLine(1_000L, 3_000L, LyricVoice(tokens = tokens))
+        for (layout in InlinePronunciationLayout.entries) {
+            val row = inlineRow(line, layout, width = 680, readingSize = 44f, pronunciationAsPrimary = true)
+            val original = row.lyricRows(pronunciation = true).first()
+            assertEquals(listOf("か", "な", "word"), original.map { it.text.trim() })
+            val columnGap = original[1].bounds.left - original[0].bounds.right
+            assertTrue("original syllables reserve extra width: $columnGap", columnGap in -1f..1f)
+
+            row.setAnnotations(translation = false, pronunciation = false)
+            row.measureAndLayout(680)
+            val body = row.lyricRows(pronunciation = false)
+            assertEquals(listOf(listOf("ka", "na", "word"), listOf("next")), body.map { pieces -> pieces.map { it.text } })
+            val syllableGap = body[0][1].bounds.left - body[0][0].bounds.right
+            val wordGap = body[0][2].bounds.left - body[0][1].bounds.right
+            assertTrue("promoted syllables have an unauthored gap: $syllableGap", syllableGap in -1f..1f)
+            assertTrue("authored word separator was lost: $wordGap", wordGap > 2f)
+        }
+    }
+
+    @Test
     fun overwideBaseAloneSeparatesReadingsWhereverItAppears() {
         val shortWords = listOf("你" to "ni", "好" to "hao")
         for (longIndex in 0..shortWords.size) {
@@ -367,6 +394,23 @@ class ContiguousReadingSweepTest {
         val spaceWidth = layout.paint.measureText(" ")
         assertEquals(spaceWidth, body[2].bounds.left - body[1].bounds.right, 1f)
         assertEquals(2 * spaceWidth, body[3].bounds.left - body[2].bounds.right, 1f)
+        assertNoEmphasis(row)
+    }
+
+    @Test
+    fun promotedPronunciationNeverEmphasizesEvenWhenLongOrContiguous() {
+        val promotedLine = LyricLine(1_000L, 3_900L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_500L, "この", spaceAfter = true, pronunciation = "kono"),
+            LyricToken(2_500L, 3_200L, "好", pronunciation = "su"),
+            LyricToken(3_200L, 3_900L, "き", pronunciation = "ki"),
+        )))
+        for (width in listOf(720, 120)) {
+            assertNoEmphasis(inlineRow(promotedLine, width = width, readingSize = 18f, pronunciationAsPrimary = true))
+        }
+
+        val englishLine = LyricLine(1_000L, 2_500L, LyricVoice(tokens = listOf(LyricToken(1_000L, 2_500L, "Shine"))))
+        val englishRow = inlineRow(englishLine, pronunciationAsPrimary = true)
+        assertTrue("unpromoted English words should keep emphasis", englishRow.hasAnyEmphasis())
     }
 
     @Test
@@ -646,6 +690,16 @@ class ContiguousReadingSweepTest {
 
     private fun field(owner: Any, name: String): Any? =
         owner.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(owner)
+
+    private fun LyricInkView.hasAnyEmphasis(): Boolean = blocks().any { block ->
+        (field(block, "bands") as List<*>).filterNotNull().any { band ->
+            (field(band, "glyphs") as List<*>).filterNotNull().any { field(it, "emphasis") != null }
+        }
+    }
+
+    private fun assertNoEmphasis(row: LyricInkView) {
+        assertTrue("unexpected emphasis on ${row.blocks().map { field(it, "text") }}", !row.hasAnyEmphasis())
+    }
 
     private companion object {
         const val LONG_CJK = "从小他就住在士林区外双溪的山腰"
