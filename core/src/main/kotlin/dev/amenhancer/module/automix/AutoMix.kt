@@ -157,6 +157,36 @@ class AutoMixProgressMorph {
     fun reset() { serial = -1L; handedOff = false }
 }
 
+/** Timing and coverage of the outgoing artwork drawn over the live incoming artwork. */
+object AutoMixCoverDissolve {
+    const val holdMs = 400L
+    const val dissolveMs = 1_300L
+    const val feather = .50f
+
+    fun progress(handoffMs: Long, readyMs: Long?, nowMs: Long): Float {
+        val elapsed = nowMs - handoffMs
+        // If the native image has not loaded within one transition, give the slot back to the host.
+        if (readyMs == null) return if (elapsed < holdMs + dissolveMs) 0f else 1f
+        val start = maxOf(handoffMs + holdMs, readyMs)
+        return ((nowMs - start) / dissolveMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun threshold(progress: Float) = -.25f + 1.60f * progress
+    fun fade(progress: Float) = 1f - smooth(.40f, 1f, progress)
+    fun highlight(progress: Float) = .06f * 4f * progress * (1f - progress)
+    fun crossfadeOpacity(progress: Float) = 1f - smooth(0f, 1f, progress)
+
+    fun opacity(progress: Float, luminance: Float): Float {
+        val edge = threshold(progress)
+        return fade(progress) * smooth(edge - feather / 2f, edge + feather / 2f, luminance)
+    }
+
+    private fun smooth(from: Float, to: Float, value: Float): Float {
+        val t = ((value - from) / (to - from)).coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
+
 object AutoMixPlanner {
     fun plan(aDuration: Double, bDuration: Double, a: AutoMixAnalysis?, b: AutoMixAnalysis?): AutoMixPlan? {
         if (!aDuration.isFinite() || !bDuration.isFinite() || minOf(aDuration, bDuration) < 2) return null

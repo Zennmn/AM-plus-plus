@@ -285,8 +285,9 @@ def verify_fragment_contracts(document, classes, failures):
                 for group, roles in fetch[variant].items():
                     contract[group].update(roles)
                 progress = contract['progressUi']
-                if descriptor(progress['seekBarClass']) not in classes:
-                    failures.append('autoMix.progressUi: missing MinimalSeekBar class')
+                for role in ('seekBarClass', 'qualityTextClass', 'coverImageClass'):
+                    if descriptor(progress[role]) not in classes:
+                        failures.append(f'autoMix.progressUi.{role}: missing {progress[role]} class')
                 for role, source in progress['paneMethods'].items():
                     member = (document.get('fragmentDualPane') or {}).get('methods', {}).get(source)
                     if member:

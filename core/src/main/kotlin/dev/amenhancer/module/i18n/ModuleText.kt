@@ -10,6 +10,7 @@ import java.util.Locale
 enum class ModuleText(internal val english: String, internal val chinese: String) {
     AUTO_MIX("AutoMix", "自动混音"),
     AUTO_MIX_SUMMARY("Beat-matched transitions between supported songs", "为支持的歌曲匹配节拍并混音过渡"),
+    AUTO_MIX_MIXING("Mixing", "过渡"),
     REMOTE_CONFIG_UNREADABLE("Cannot read remote configuration", "无法读取远程配置"),
     REMOTE_CONTENT_UNREADABLE("Cannot read remote configuration or files", "远程配置或文件不可读"),
     MIGRATION_STATE_FAILED("Cannot record host storage migration state", "无法标记宿主存储迁移状态"),

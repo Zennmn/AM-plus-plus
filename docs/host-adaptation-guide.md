@@ -84,6 +84,7 @@
 | `lyricsComponent` / `lyricsComponentLocalClock` | 独立视图使用的媒体控制器、跳转、控件手势及原生注解状态，后者声明可选的本机精确时钟。生命周期复用 `fragmentLyricsRuntime` |
 | `lyricsComponentPresentation` / `lyricsDirectEntry` | 组件的注解状态、原生歌词主副文本排版、直供歌词的空态与加载层、播放器按钮和歌词栏可用性 |
 | Fragment 专用区域 | `fragmentDualPane`、`fragmentLyricsRuntime`、`fragmentKaraokeWidth`、`fragmentTabletVideoHandoff`、`fragmentChrome`、`playerRecovery` |
+| `autoMix` | `autoMix` 启用标记，成员由共享 [auto-mix-v1.json](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 声明；按 `versionCode` 映射 `analysisFetch.builds` 混淆分析入口，并复用 `fragmentDualPane.methods` 中的 pane 生命周期 |
 | `startupPagePrewarm` / `artistComposeProfile` | 独立预热、Compose 艺人表面的成员、构造器与语义参数 |
 | `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy`、已审核的 `legacyFirstMatchExceptions` |
 
@@ -192,6 +193,7 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 | [平板布局、视频与恢复](#tablet-layout) | 双栏、binding、资源、视频/恢复与布局变体 | [平板](feature-preservation.md#tablet-layout) |
 | [名称修正](#metadata)、[Compose 艺人页](#artist-compose-profile) | HLE 表面、目录查询与 `artistComposeProfile` | [名称修正](feature-preservation.md#metadata) |
 | [设置、DPI、数据与插件](#settings-data-plugins) | 设置桥、配置/存储、公共 SDK | [设置与数据](feature-preservation.md#settings-data-plugins) |
+| [AutoMix 与音频过渡](#auto-mix) | `autoMix`、`auto-mix-v1.json`、音频分析/播放链与 SeekBar | [检查清单](host-adaptation-checklist.md#auto-mix-checks) |
 
 <a id="lyrics-result-submission"></a>
 
@@ -938,16 +940,19 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 
 [人工场景](feature-preservation.md#settings-data-plugins)
 
-<a id="installation"></a>
+<a id="auto-mix"></a>
 
 ### 5.14 AutoMix 与音频过渡
 
-- `autoMix` 随宿主精确版本启用，成员由共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 声明。新构建须核对成员签名以及选轨、period 准备、时钟交接、释放的调用顺序。`core` 持有规划及包络，`host-applemusic` 持有宿主对象和过渡生命周期，设置只持久化总开关。
+- `autoMix` 随生产级 `fragment-content` 精确版本启用（`versionCode >= 1614`），成员由共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 声明。新构建须同步 `auto-mix-v1.json` 的 `analysisFetch.builds` 变体映射（或新增混淆分析服务变体）、确认 `progressUi` 引用的 `fragmentDualPane.methods` 与资源及成员签名，并按选轨、period 准备、时钟交接、释放的调用顺序核对并运行离线校验。`core` 持有规划及包络，`host-applemusic` 持有宿主对象和过渡生命周期，设置只持久化总开关。
 - 复用 `PlayerAudioFadeControl` 的分析缓存。宿主交叉淡化关闭时，从实际资产请求或该构建的同一宿主分析服务预取当前曲和下一曲。用 catalog ID 去重，并按 period 身份发布结果。缓存读取、网络请求和评分在播放线程之外进行。
 - 非零入点在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点。仅在下一曲音频流尚未进入读取期时允许重建；在 renderer 启用前建立新的时间映射。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
-- 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。仅在两侧 sink 均支持 Tempo 时写速率和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。
+- 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。`audio/alac` 无损曲目禁用 Sonic 变速并保持原速，只保留 EQ 与音量/进度过渡；仅双侧均非无损且 sink 支持 Tempo 时写速率（连续步进需节流）和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。
 - 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。分析不足时可使用固定交叠。拖动已越过计划起点时，用实际 A/B 位置和剩余媒体预算缩短过渡，同时保留已经确认的入点；剩余不足即放行宿主。
 - 进度条动画由 AutoMix 实际交接驱动。Profile 引用播放器与 pane 生命周期，绘制只挂在当前可见的点播 SeekBar 附近，复用实际 padding 和轨道高度。播放线程以递增过渡序号发布最新进度及封面元数据颜色，UI 不接管进度、输入或玻璃材质。交叠结束、被打断或视图销毁时立即移除绘制层，恢复原生条透明度。硬件 AGSL 不可用时走限界 Canvas。
+- 音质指示和封面层复用同一可见 pane 与过渡序号。核对 `progressUi` 声明的音质文字、胶囊和纯图标同排，保留原生数据绑定与点击。封面角色须与 `playerRecovery`、视频 surface 一致，只覆盖已就绪的静态图，按卡片 outline 裁切，交接后逐步露出原生新图。硬件 AGSL 不可用时采用三次缓动叠化。动态视频、相同封面、无有效缓存或卡片离开视图时交回原生绘制。
+
+<a id="installation"></a>
 
 ## 6. 安装、降级与所有权
 

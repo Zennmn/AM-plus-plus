@@ -70,6 +70,7 @@
 | 名称修正及Compose艺人页 | HLE各表面、目录/模型、artistComposeProfile | 待填写 | 待填写 | 待填写 |
 | 设置、蜂窝、DPI | 设置桥、原生资格、宿主密度与重建 | 待填写 | 待填写 | 待填写 |
 | 配置/数据/插件 | 迁移/原子存储、备份、公共SDK/注册记录 | 待填写 | 待填写 | 待填写 |
+| AutoMix 与音频过渡 | 精确 `autoMix`、共享 `auto-mix-v1.json` 与 `analysisFetch` 变体、PCM/EQ/Tempo 与 SeekBar | 待填写 | 待填写 | [接入清单](#auto-mix-checks) |
 
 ## 3. 页面族与资源判定
 
@@ -511,14 +512,17 @@
 - [ ] 普通宿主设置跳过独立及旧内联歌词索引；歌词消费者走独立后台索引，完整解码保留导入/迁移语义。
 - [ ] 公共SDK/插件生命周期及通用Hook注册记录保持，业务未带入宿主私有接口；插件设置页与可选滚动兼容入口不改变 SDK/ZIP 契约、`API_VERSION` 或 manifest 字段，旧插件无需重打包。
 
+<a id="auto-mix-checks"></a>
+
 ### 4.14 AutoMix 与音频过渡
 
-- [ ] 精确 Profile 声明 `autoMix` 契约，离线核对分析、选轨、period、renderer、sink、processor 和时钟成员的 owner、参数、返回类型与调用语义。
+- [ ] 精确 Profile 声明 `autoMix` 契约并在 `auto-mix-v1.json` 对齐 `analysisFetch.builds` 与 `progressUi`；离线核对分析、选轨、period、renderer、sink、processor、UI 和时钟成员的 owner、参数、返回类型与调用语义，并通过静态校验。
 - [ ] 原生 Off、Manual、Automatic 下各检查一组点播曲目。验证 Off 冷缓存能在切歌和 seek 后补齐当前与下一曲，覆盖资产请求已结束的情况。总开关关闭时保持宿主原播放效果。
-- [ ] 验证 PCM16、Float 和混合链的独立 EQ 与增益，确认采样率、编码和 Sound Check 行为。仅双侧具备能力时使用 Sonic。核实非零入点经 prepare、队列刷新和时钟交接后，进度及歌词从实际位置连续推进。
+- [ ] 验证 PCM16、Float 和混合链的独立 EQ 与增益，确认采样率、编码和 Sound Check 行为。仅双侧均非 ALAC 无损且 sink 具备能力时使用 Sonic；ALAC 无损曲目保持原速且无杂音。核实非零入点经 prepare、队列刷新和时钟交接后，进度及歌词从实际位置连续推进。
 - [ ] 在交接前后分别验证跳歌、手动 seek、暂停、换队列、单曲循环、模块关闭和释放，确认两路回到正常音量、原速与平直 EQ。
 - [ ] 拖动到计划起点之后分别测试可缩短交叠与剩余不足的情形，核实入点、媒体预算和再次拖动后的接管资格。对同碟连续、直通、单 renderer、非可 seek 或来不及准备的曲目验证原生回退。检查候选、规划、降级和取消日志的原因及去重。
 - [ ] 核对手机与双栏 SONG／QUEUE／LYRICS 真实点播 SeekBar、尺寸及可容纳光晕的父容器。核验玻璃开／关、AGSL／Canvas、交接滑回、拖动、切栏、视图销毁与总开关关闭。确认原生进度和输入未改写，撤层后透明度正确且无动画帧残留。
+- [ ] 核对手机与双栏音质栏的精确文本、同排图标与弹窗点击目标。交叠期间从普通无损切到高解析无损，确认状态持续至退出且恢复最新文本与原样式。核对圆角封面、静态与视频 surface、同封面及图片迟到时的降级。验证快速切歌、拖动、失焦与切栏会撤层并释放临时位图。
 
 ## 5. 共享实现改动时的补充判定
 
@@ -533,6 +537,7 @@
 | 预热 | 隐藏事务/同步副作用归属、有界任务与日志阶段，不改导航状态 | [规则](host-adaptation-guide.md#startup-page-prewarm)；矩阵结果链接 |
 | 平板布局/视频 | CSS策略、原生角色/模式、QUEUE渐变、首帧失效、尺寸写入者与恢复 | [规则](host-adaptation-guide.md#tablet-layout)；矩阵结果链接 |
 | 设置/数据/SDK | 最新草稿保存、返回/失败/取消、LLM 思考格式及有效参数、普通设置 schema 升级与资产兼容、插件设置子页/close、注册记录/公共协议 | [规则](host-adaptation-guide.md#settings-data-plugins)；矩阵结果链接 |
+| AutoMix | 规划/包络与分析缓存边界、`audio/alac` 无损原速、PCM16/Float EQ 与 Sonic 复位、非零入点提交与进度层清理 | [规则](host-adaptation-guide.md#auto-mix)；[接入清单](#auto-mix-checks) |
 
 ## 6. 安装、生命周期与失败
 

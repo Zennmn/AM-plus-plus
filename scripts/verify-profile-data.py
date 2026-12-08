@@ -161,13 +161,20 @@ def verify_auto_mix_contract():
     enabled = [profile for profile in profiles if profile.get('autoMix') == 1]
     assert fetch['builds'].keys() == {str(profile['versionCode']) for profile in enabled}
     progress = contract['progressUi']
-    assert progress['seekBarClass'] and set(progress['resources']) == {
-        'player', 'controls', 'seek_bar_controls', 'progress', 'trackHeight'}
+    assert all(progress[role] for role in ('seekBarClass', 'qualityTextClass', 'coverImageClass'))
+    assert set(progress['resources']) == {
+        'player', 'controls', 'seek_bar_controls', 'progress', 'trackHeight',
+        'qualityPill', 'qualityText', 'qualityIconOnly', 'coverContainer', 'coverCard', 'coverImage', 'coverVideo'}
     for profile in enabled:
         assert set(progress['paneMethods'].values()) <= profile['fragmentDualPane']['methods'].keys()
+        for role, recovery in (('coverContainer', 'containerId'), ('coverCard', 'cardId'), ('coverImage', 'imageId')):
+            assert progress['resources'][role] == profile['playerRecovery'][recovery]
+        assert progress['resources']['coverVideo'] == profile['fragmentTabletVideoHandoff']['surfaceResource']
     runtime = ROOT/'host-applemusic/src/main/java/dev/amenhancer/module/hook'
     source = '\n'.join((runtime/name).read_text(encoding='utf-8') for name in
-                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt', 'AutoMixProgressOverlay.kt'))
+                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt', 'AutoMixProgressOverlay.kt',
+                        'AutoMixQualityOverlay.kt', 'AutoMixCoverOverlay.kt'))
+    assert set(re.findall(r'\bresource\("([A-Za-z_]+)", "(?:id|dimen)"\)', source)) == progress['resources'].keys()
     usages = {'methods': 'before|after|call|numbers|method', 'fields': 'read|write|field', 'constructors': 'constructor'}
     for variant in set(fetch['builds'].values()):
         for group, calls in usages.items():

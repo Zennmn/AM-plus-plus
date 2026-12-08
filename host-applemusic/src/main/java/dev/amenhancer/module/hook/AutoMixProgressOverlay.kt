@@ -18,10 +18,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Choreographer
+import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.widget.ImageView
 import android.widget.SeekBar
+import android.widget.TextView
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.automix.AutoMixProgressMorph
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
@@ -52,6 +55,8 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
     private val samples = AtomicReference(AutoMixVisualSample(Stamp(0, Phase.Idle, 0)))
     private val latest get() = samples.get()
     private val seekBarType = members.type(profile.getString("seekBarClass"))
+    private val qualityType = members.type(profile.getString("qualityTextClass"))
+    private val coverType = members.type(profile.getString("coverImageClass"))
     private val resources = profile.getJSONObject("resources")
     private val roots = IdentityHashMap<Any, PlayerRoot>()
     private val morph = AutoMixProgressMorph()
@@ -111,6 +116,13 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         private val controls = resource("controls", "id")
         private val seekControls = resource("seek_bar_controls", "id")
         private val progress = resource("progress", "id")
+        private val qualityPill = resource("qualityPill", "id")
+        private val qualityText = resource("qualityText", "id")
+        private val qualityIconOnly = resource("qualityIconOnly", "id")
+        private val coverContainer = resource("coverContainer", "id")
+        private val coverCard = resource("coverCard", "id")
+        private val coverImage = resource("coverImage", "id")
+        private val coverVideo = resource("coverVideo", "id")
         val player = view.findViewById<ViewGroup>(resource("player", "id"))
         val density = view.resources.displayMetrics.density
         val trackHeight = view.resources.getDimension(resource("trackHeight", "dimen"))
@@ -148,8 +160,35 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
             }?.view as? SeekBar
         }
 
+        fun quality(bar: SeekBar): AutoMixQualityOverlay? {
+            val seek = bar.parent as ViewGroup
+            val pill = seek.findViewById<ViewGroup>(qualityPill) ?: return null
+            val text = pill.findViewById<TextView>(qualityText) ?: return null
+            val row = pill.parent as? ViewGroup ?: return null
+            val icon = row.findViewById<View>(qualityIconOnly) ?: return null
+            if (row.parent !== seek || text.parent !== pill || icon.parent !== row || !qualityType.isInstance(text)) return null
+            return AutoMixQualityOverlay(row, pill, text, icon)
+        }
+
+        fun cover(bar: SeekBar): AutoMixCoverOverlay? {
+            fun cardIn(pane: View): ViewGroup? {
+                val container = pane.findViewById<ViewGroup>(coverContainer) ?: return null
+                return container.findViewById<ViewGroup>(coverCard)?.takeIf {
+                    it.parent === container && visible(it, this, it.alpha) > .05f
+                }
+            }
+            val pane = (bar.parent.parent as View).parent as View
+            val card = cardIn(pane) ?: player?.let(::cardIn) ?: return null
+            val image = card.findViewById<ImageView>(coverImage) ?: return null
+            val video = card.findViewById<TextureView>(coverVideo) ?: return null
+            if (image.parent !== card || video.parent !== card || !coverType.isInstance(image)) return null
+            return AutoMixCoverOverlay(card, image, video)
+        }
+
         override fun onPreDraw(): Boolean {
-            if (binding == null) refresh()
+            val current = binding
+            if (current == null) refresh()
+            else if (current.root === this) drawMetadata(current)
             return true
         }
         override fun onWindowFocusChanged(focused: Boolean) {
@@ -166,12 +205,15 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         fun close() = watch(false)
     }
 
-    private inner class Binding(val root: PlayerRoot, val bar: SeekBar, val host: ViewGroup, val serial: Long) :
+    private inner class Binding(val root: PlayerRoot, val bar: SeekBar, val host: ViewGroup?, sample: AutoMixVisualSample) :
         View.OnAttachStateChangeListener {
+        val serial = sample.stamp.serial
         val alpha = FragmentNativeAlphaLease({ bar.alpha }, { bar.alpha = it })
         val dawn = DawnDrawable(root.density)
+        val quality = root.quality(bar)
+        var cover = if (sample.stamp.phase == Phase.Active) root.cover(bar) else null
         init {
-            host.overlay.add(dawn)
+            if (host != null) host.overlay.add(dawn)
             bar.addOnAttachStateChangeListener(this)
         }
         override fun onViewAttachedToWindow(v: View) = Unit
@@ -179,12 +221,16 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         fun close() {
             bar.removeOnAttachStateChangeListener(this)
             alpha.scale(1f)
-            host.overlay.remove(dawn)
+            if (host != null) host.overlay.remove(dawn)
+            quality?.close()
+            closeCover()
         }
+        fun closeCover() { cover?.close(); cover = null }
     }
 
     private fun refresh() {
-        val stamp = latest.stamp
+        val sample = latest
+        val stamp = sample.stamp
         val active = stamp.phase.visible && stamp.serial != suppressedSerial
         roots.values.forEach { it.watch(active) }
         if (binding?.serial != stamp.serial || !active) stop()
@@ -192,9 +238,10 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         for (root in roots.values) {
             val bar = root.findBar() ?: continue
             if (bar.isPressed) { suppress(stamp.serial); return }
-            val host = overlayHost(root, bar) ?: continue
-            binding = Binding(root, bar, host, stamp.serial)
+            val current = Binding(root, bar, overlayHost(root, bar), sample)
+            binding = current
             Choreographer.getInstance().postFrameCallback(frame)
+            drawMetadata(current)
             return
         }
     }
@@ -212,6 +259,16 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         morph.reset()
     }
 
+    private fun drawMetadata(current: Binding) {
+        val sample = latest
+        if (sample.stamp.serial != current.serial || !sample.stamp.phase.visible) { refresh(); return }
+        if (current.bar.isPressed) { suppress(current.serial); return }
+        if (visible(current.bar, current.root, current.alpha.native) <= .05f) { stop(); return }
+        val now = SystemClock.uptimeMillis()
+        current.quality?.update(now - sample.startMs)
+        if (current.cover?.update(sample.handoffMs, now) == false) current.closeCover()
+    }
+
     private fun drawFrame() {
         val current = binding ?: return
         val sample = latest
@@ -225,16 +282,21 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
             return
         }
 
-        val now = SystemClock.uptimeMillis()
-        val progress = morph.frame(sample.stamp, sample.lead, sample.follow, sample.handoffMs, now)
-        val fadeIn = ((now - sample.startMs) / 450f).coerceIn(0f, 1f)
-        // Fade within the playback budget so Complete can release the native bar immediately.
-        val strength = minOf(fadeIn, (sample.remainingMs / 550f).coerceIn(0f, 1f))
-        val accent = blend(sample.leadColor, sample.followColor, progress.incoming)
-        current.alpha.scale(1f - .55f * strength)
-        val localAlpha = relativeAlpha(bar, current.host, current.alpha.native)
-        current.dawn.update(track, progress.fraction, strength * localAlpha,
-            strength * (.62f + .38f * progress.fusion), (now - sample.startMs) / 1000f, accent, current.host)
+        val host = current.host
+        if (host != null) {
+            val now = SystemClock.uptimeMillis()
+            val progress = morph.frame(sample.stamp, sample.lead, sample.follow, sample.handoffMs, now)
+            val fadeIn = ((now - sample.startMs) / 450f).coerceIn(0f, 1f)
+            // Fade within the playback budget so Complete can release the native bar immediately.
+            val strength = minOf(fadeIn, (sample.remainingMs / 550f).coerceIn(0f, 1f))
+            val accent = blend(sample.leadColor, sample.followColor, progress.incoming)
+            current.alpha.scale(1f - .55f * strength)
+            val localAlpha = relativeAlpha(bar, host, current.alpha.native)
+            current.dawn.update(track, progress.fraction, strength * localAlpha,
+                strength * (.62f + .38f * progress.fusion), (now - sample.startMs) / 1000f, accent, host)
+        } else if (current.quality != null || current.cover != null) {
+            bar.invalidate() // The badge and cover use the same pre-draw pass even without halo space.
+        }
         Choreographer.getInstance().postFrameCallback(frame)
     }
 
@@ -295,6 +357,8 @@ private fun blend(a: Int, b: Int, fraction: Float): Int {
 
 private class DawnDrawable(private val density: Float) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val canvasGlow = RadialGradient(0f, 0f, 1f, 0xfffff6eb.toInt(), 0x00fff6eb,
+        Shader.TileMode.CLAMP)
     private val area = RectF()
     private var gpu: DawnShader? = null
     private var mayUseShader = Build.VERSION.SDK_INT >= 33
@@ -351,10 +415,13 @@ private class DawnDrawable(private val density: Float) : Drawable() {
         paint.alpha = (strength * (170 - 65 * fusion)).roundToInt()
         canvas.drawLine(left, y, head, y, paint)
         val radius = 9 * density
-        paint.alpha = 255
-        paint.shader = RadialGradient(head, y, radius, Color.argb((strength * 95).roundToInt(), 255, 246, 235),
-            Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        canvas.drawCircle(head, y, radius, paint)
+        paint.alpha = (strength * 95).roundToInt()
+        paint.shader = canvasGlow
+        val save = canvas.save()
+        canvas.translate(head, y)
+        canvas.scale(radius, radius)
+        canvas.drawCircle(0f, 0f, 1f, paint)
+        canvas.restoreToCount(save)
         paint.shader = null
     }
 

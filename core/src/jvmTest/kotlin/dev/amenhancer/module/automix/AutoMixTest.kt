@@ -11,6 +11,35 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoMixTest {
+    @Test fun `cover holds for 400 ms from handoff and gives a late bitmap its own fade clock`() {
+        val dissolve = AutoMixCoverDissolve
+        assertEquals(0f, dissolve.progress(1_000, 1_050, 1_399), 0f)
+        assertEquals(0f, dissolve.progress(1_000, 1_050, 1_400), 0f)
+        assertEquals(.5f, dissolve.progress(1_000, 1_050, 2_050), 0f)
+        assertEquals(1f, dissolve.progress(1_000, 1_050, 2_700), 0f)
+        assertEquals(0f, dissolve.progress(1_000, null, 2_699), 0f)
+        assertEquals(1f, dissolve.progress(1_000, null, 2_700), 0f)
+        assertEquals(0f, dissolve.progress(1_000, 1_700, 1_700), 0f)
+        assertEquals(.5f, dissolve.progress(1_000, 1_700, 2_350), 0f)
+    }
+
+    @Test fun `dissolve reveals shadows first and only faint highlights survive the late stage`() {
+        val dissolve = AutoMixCoverDissolve
+        assertEquals(1f, dissolve.opacity(0f, 0f), 0f)
+        assertEquals(1f, dissolve.opacity(0f, 1f), 0f)
+        assertTrue(dissolve.opacity(.25f, .05f) < .3f)
+        assertTrue(dissolve.opacity(.25f, .9f) > .95f)
+        assertTrue(dissolve.opacity(.55f, .4f) < dissolve.opacity(.55f, .8f))
+        assertEquals(0f, dissolve.opacity(.8f, .5f), 0f)
+        assertTrue(dissolve.opacity(.8f, 1f) in 0.05f..0.15f)
+        assertEquals(0f, dissolve.opacity(1f, 1f), 0f)
+        assertTrue(dissolve.highlight(.5f) <= .061f)
+        assertEquals(0f, dissolve.highlight(1f), 0f)
+        assertEquals(1f, dissolve.crossfadeOpacity(0f), 0f)
+        assertEquals(.5f, dissolve.crossfadeOpacity(.5f), 0f)
+        assertEquals(0f, dissolve.crossfadeOpacity(1f), 0f)
+    }
+
     @Test fun `inactive progress passes through and active follow uses elapsed time`() {
         val morph = AutoMixProgressMorph()
         assertEquals(.79f, morph.frame(Stamp(1, Phase.Idle, 0), .79f, 0f, null, 0).fraction, 0f)

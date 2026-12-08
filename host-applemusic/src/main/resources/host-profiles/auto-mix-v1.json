@@ -154,7 +154,13 @@
   "progressUi": {
     "paneMethods": {"progressCreate":"createView","progressDestroy":"destroyView","progressPaneCreated":"paneViewCreated","progressPaneParent":"parent"},
     "seekBarClass": "com.apple.android.music.common.MinimalSeekBar",
-    "resources": {"player":"player_root","controls":"player_controls","seek_bar_controls":"seek_bar_controls","progress":"progress","trackHeight":"minimal_seekbar_height"}
+    "qualityTextClass": "com.apple.android.music.common.views.CustomTextView",
+    "coverImageClass": "com.apple.android.music.player.PlayerTransitionImageView",
+    "resources": {
+      "player":"player_root","controls":"player_controls","seek_bar_controls":"seek_bar_controls","progress":"progress","trackHeight":"minimal_seekbar_height",
+      "qualityPill":"audio_badge_with_text","qualityText":"audio_badge_text","qualityIconOnly":"audio_badge_no_text",
+      "coverContainer":"artwork_container","coverCard":"fullplayerSongImage","coverImage":"artwork_image","coverVideo":"video_surface"
+    }
   },
   "analysisFetch": {
     "builds": {"1614":"o9f","1622":"o9f","1624":"o9g","1626":"o9g","1629":"wf1"},
