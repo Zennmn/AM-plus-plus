@@ -25,7 +25,8 @@ dependencies {
 ```kotlin
 dependencies {
     implementation(files("libs/lyrics-release.aar"))
-    implementation("androidx.recyclerview:recyclerview:1.3.2")
+    implementation("com.google.budoux:budoux:0.10.5")
+    implementation("androidx.recyclerview:recyclerview:1.4.0")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
@@ -33,6 +34,14 @@ dependencies {
 ```
 
 版本与 [模块构建文件](build.gradle.kts) 一致。
+
+## 歌词断行
+
+原文、翻译和音译使用 ICU 判断可换行位置，使用 BudouX 离线分析中文、日文和泰文短语。优先减少行数，同样行数下原文偏向均衡，翻译偏向保留短语，音译偏向空格。逐字歌词优先在词列间换行。单列超宽时，正文和 Ruby 注音也可在列内折行，原有时码保持不变。
+
+在后台线程调用 `NativeLyricsView.prepareSong(song)` 可提前准备断点。主线程直接设置歌曲时先按已有缓存或 ICU 排版，视图挂载后在后台完成短语分析并更新。模型无法加载时，受影响的语言沿用可用模型或 ICU。
+
+可选调用 `lyricsView.setProtectedPhrases(listOf("周杰伦", "New York"))` 保护能放进一行的词组。按原文精确匹配，区分大小写。每次调用替换当前视图的词表，传入 `emptyList()` 清空。
 
 ## 接入示例
 

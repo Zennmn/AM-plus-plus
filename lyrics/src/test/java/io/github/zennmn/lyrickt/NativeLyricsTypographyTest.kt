@@ -28,6 +28,38 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class NativeLyricsTypographyTest {
     @Test
+    fun timedKanaKeepsCombiningVoicingMarksWithTheirBase() {
+        val token = LyricToken(1000, 3000, "か\u3099く")
+        val row = LyricInkView(RuntimeEnvironment.getApplication())
+        row.bind(LyricLine(1000, 3000, LyricVoice(tokens = listOf(token))),
+            "Word", credits = "", attribution = "", interlude = false,
+            translation = false, pronunciation = false, fontWeight = 0)
+        row.layoutForTest(width = 150)
+        assertEquals(listOf("か\u3099", "く"), row.blocks().map { it.text })
+    }
+
+    @Test
+    fun staticMainTranslationAndReadingWrapIndependentlyAndRestoreAtFullWidth() {
+        val original = "今天我们一起去山里看星星和月亮"
+        val translation = "We went to the mountains,\nto watch the stars and the moon together."
+        val reading = "jin tian wo men yi qi qu shan li kan xing xing he yue liang"
+        val row = LyricInkView(RuntimeEnvironment.getApplication())
+        row.bind(LyricLine(0, 0, LyricVoice(original, translation = translation, pronunciation = reading)),
+            "None", credits = "", attribution = "", interlude = false,
+            translation = true, pronunciation = true, fontWeight = 0)
+        fun texts() = listOf(row.block(false).text, row.block(false, translation = true).text,
+            row.block(false, pronunciation = true).text)
+        val source = listOf(original, translation, reading)
+        row.layoutForTest(width = 180)
+        for ((before, after) in source.zip(texts())) {
+            assertTrue(after.count { it == '\n' } > before.count { it == '\n' })
+            assertEquals(before.replace("\n", ""), after.replace("\n", ""))
+        }
+        row.layoutForTest(width = 3000)
+        assertEquals(source, texts())
+    }
+
+    @Test
     fun hostSizesApplyToEveryVoiceBeforeBindingAndDefaultsRestore() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val row = LyricInkView(host.get())

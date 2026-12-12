@@ -238,6 +238,27 @@ class ContiguousReadingSweepTest {
     }
 
     @Test
+    fun overwideRubyAndBaseKeepSourceOffsetsAcrossPlannedBreaks() {
+        val base = "风吹过了远处的山坡和田野"
+        val reading = "かぜがふきとおるとおくのおかとひろいのはら".repeat(2)
+        val token = LyricToken(1_000L, 3_000L, base, ruby = listOf(
+            LyricRuby(reading.take(10), 1_000L, 1_500L),
+            LyricRuby(reading.drop(10), 1_500L, 3_000L),
+        ))
+        val row = flowRow(LyricLine(1_000L, 3_000L, LyricVoice(tokens = listOf(token))))
+        for (text in listOf(base, reading)) {
+            val block = row.blocks().single { field(it, "text") == text }
+            val layout = field(block, "layout") as StaticLayout
+            assertTrue(layout.text.contains('\n'))
+            assertEquals(text, layout.text.toString().replace("\n", ""))
+            assertEquals(layout.lineCount, (field(block, "bands") as List<*>).size)
+        }
+        val sweep = row.sweepTrack()
+        val split = sweep.sample(1_500L).distance
+        assertEquals(10f / reading.length, split / sweep.sample(3_000L).distance, .01f)
+    }
+
+    @Test
     fun rightDuetAlignsInternalSoftWrapsInBaseReadingAndRuby() {
         val longBase = "M".repeat(13)
         val longAnnotation = "M".repeat(26)

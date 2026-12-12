@@ -10,6 +10,7 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RenderEffect
 import android.graphics.Shader
+import android.os.Looper
 import android.os.Build
 import android.os.SystemClock
 import android.os.Trace
@@ -20,6 +21,12 @@ import android.view.ViewGroup
 import androidx.annotation.RequiresApi
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -52,6 +59,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         internal val rows: List<Row>,
         internal val credits: String,
         internal val attribution: String,
+        internal val breaks: Map<String, LyricWordBreaks>?,
     )
 
     internal data class Row(val line: Int? = null, val gap: LyricTimeline.Interlude? = null) {
@@ -111,7 +119,8 @@ open class NativeLyricsView @JvmOverloads constructor(
             val timed = song.timing != "None"
             val timeline = LyricTimeline(song, usePlaybackOrder = timed)
             val display = if (timed) song.copy(lines = timeline.lines.map { it.line }) else song
-            return PreparedSong(display, timeline, rows, credits, attribution)
+            val breaks = if (Looper.myLooper() == Looper.getMainLooper()) null else LyricWordBreaks.prepare(display)
+            return PreparedSong(display, timeline, rows, credits, attribution, breaks)
         }
 
         private fun displayedSong(song: LyricSong): LyricSong {
@@ -262,6 +271,8 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var playbackSampleMs = 0L
 
     private var document: LyricSong? = null
+    private var preparedBreaks: Map<String, LyricWordBreaks>? = null
+    private var breakJob: Job? = null
     private var displayLines = emptyList<LyricLine>()
     private var timeline: LyricTimeline? = null
     private var snapshot: LyricTimeline.Snapshot? = null
@@ -308,17 +319,20 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var typography = LyricTypography()
     private var requestedFocusCenter: Float? = null
     private var requestedTopInsetPx: Int? = null
+    private var protectedPhrases: Set<String> = emptySet()
+    private var requestedPhrases = protectedPhrases
     private var requestedTypography = typography
     private val refreshViewportLayout = Runnable {
         val focusChanged = focusCenter != requestedFocusCenter
         val topInsetChanged = topInsetPx != requestedTopInsetPx
-        val typographyChanged = typography != requestedTypography
+        val typographyChanged = typography != requestedTypography || protectedPhrases != requestedPhrases
         if (!focusChanged && !topInsetChanged && !typographyChanged) return@Runnable
         val pronunciationRoleChanged = typography.pronunciationAsPrimary != requestedTypography.pronunciationAsPrimary
         val anchor = browsingAnchorForReflow(preferVisibleTop = pronunciationRoleChanged)
         focusCenter = requestedFocusCenter
         topInsetPx = requestedTopInsetPx
         typography = requestedTypography
+        protectedPhrases = requestedPhrases
         if (focusChanged || topInsetChanged) updateViewport()
         if (document == null) return@Runnable
         alignAfterReflow(anchor)
@@ -497,6 +511,15 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (document != null) updateFrame(keepBrowse = true)
     }
 
+    /** Protect exact phrases that fit on one row. An empty collection clears this view's list. */
+    fun setProtectedPhrases(phrases: Collection<String>) {
+        val next = phrases.map { it.trim() }.filter { it.isNotEmpty() && '\n' !in it && '\r' !in it }.toSet()
+        if (requestedPhrases == next) return
+        requestedPhrases = next
+        removeCallbacks(refreshViewportLayout)
+        if (isComputingLayout) post(refreshViewportLayout) else refreshViewportLayout.run()
+    }
+
     /** Reflows existing lyrics using host dimensions. Pass [LyricTypography] defaults to reset. */
     fun setTypography(value: LyricTypography) = setViewport(requestedFocusCenter, value, requestedTopInsetPx)
 
@@ -673,10 +696,28 @@ open class NativeLyricsView @JvmOverloads constructor(
         scheduleFrame()
     }
 
+    // Direct UI-thread setSong callers get an immediate ICU layout. Do not retain a
+    // detached view or install the result of an earlier song after replacement.
+    private fun prepareMissingBreaks() {
+        val song = document ?: return
+        if (preparedBreaks != null || !isAttachedToWindow || breakJob?.isActive == true) return
+        breakJob = CoroutineScope(Dispatchers.Main).launch {
+            val result = withContext(Dispatchers.Default) {
+                LyricWordBreaks.prepare(song) { ensureActive() }
+            }
+            if (document !== song) return@launch
+            preparedBreaks = result
+            rebindLayout(TypographyChange)
+        }
+    }
+
     private fun applyDocument(value: PreparedSong?) {
         generation++
         overlapFocusFloor = null
+        breakJob?.cancel()
         document = value?.document
+        preparedBreaks = value?.breaks
+        prepareMissingBreaks()
         displayLines = value?.document?.lines.orEmpty()
         timeline = value?.timeline?.newCursor()
         credits = value?.credits.orEmpty()
@@ -1354,6 +1395,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        prepareMissingBreaks()
         animate = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
         if (clickPreviewDeadline != 0L) {
             postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
@@ -1368,6 +1410,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         touched = false
         gapDismissal = null
         finishMoves()
+        breakJob?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -1767,6 +1810,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         private fun applyRowTypography(view: View, position: Int) {
             when (view) {
                 is LyricInkView -> {
+                    view.preparedBreaks = preparedBreaks.orEmpty()
+                    view.protectedPhrases = protectedPhrases
                     view.setTypography(typography)
                     view.refreshTypeface(typefaceRevision)
                     updateSpacing(view, position, document?.timing ?: "None")
