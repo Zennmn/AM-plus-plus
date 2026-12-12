@@ -31,7 +31,7 @@ def main():
         assert profile['family'] in ('legacy-activity', 'fragment-content')
         assert profile['verification']['version_code'] == str(key[2])
         assert 'autoMixProbeContract' not in profile
-        if key[2] in (1614, 1622, 1624, 1626, 1629):
+        if key[2] in (1614, 1622, 1624, 1626, 1629, 1631):
             assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
         if 'autoMix' in profile:
             assert profile['autoMix'] == 1 and key[2] >= 1614 and profile['productionEnabled'], filename

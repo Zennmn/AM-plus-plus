@@ -34,6 +34,7 @@ class LyricsComponentPresentationTest {
             Triple("7.0.2", 1624L, "com.apple.android.music.player.O"),
             Triple("7.0.3", 1626L, "com.apple.android.music.player.O"),
             Triple("7.1.0-beta", 1629L, "s6c"),
+            Triple("7.1.0-beta", 1631L, "v7c"),
         )
         for ((version, code, enum) in builds) {
             val presentation = AppleMusicHostProfiles.find("com.apple.android.music", version, code)!!
@@ -42,7 +43,12 @@ class LyricsComponentPresentationTest {
             val layout = presentation.getJSONObject("pronunciationLayout")
             val methods = layout.getJSONObject("methods")
             val getter = methods.getJSONObject("getOption")
-            assertEquals(if (code == 1629L) "h7c" else "ja.i0", getter.getString("owner"))
+            val getterOwner = when (code) {
+                1631L -> "k8c"
+                1629L -> "h7c"
+                else -> "ja.i0"
+            }
+            assertEquals(getterOwner, getter.getString("owner"))
             assertEquals("c", getter.getString("name"))
             assertEquals(enum, getter.getString("returns"))
             assertEquals(0, getter.getJSONArray("parameters").length())

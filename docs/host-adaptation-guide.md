@@ -947,6 +947,7 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 ### 5.14 AutoMix 与音频过渡
 
 - `autoMix` 随生产级 `fragment-content` 精确版本启用（`versionCode >= 1614`），成员由共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 声明。新构建须同步 `auto-mix-v1.json` 的 `analysisFetch.builds` 变体映射（或新增混淆分析服务变体）、确认 `progressUi` 引用的 `fragmentDualPane.methods` 与资源及成员签名，并按选轨、period 准备、时钟交接、释放的调用顺序核对并运行离线校验。`core` 持有规划及包络，`host-applemusic` 持有宿主对象和过渡生命周期，设置只持久化总开关。
+- 从 `BaseAssetRequest.fetchAudioAnalysisIfAvailable` 的播放分支追踪分析服务单例、`PLAYBACK` 枚举和接收曲目列表的入队方法。按同一调用点确认这三个成员后再选择或新增 `analysisFetch` 变体。旧服务的混淆类名可能已被其他类复用。
 - 复用 `PlayerAudioFadeControl` 的分析缓存。宿主交叉淡化关闭时，从实际资产请求或该构建的同一宿主分析服务预取当前曲和下一曲。用 catalog ID 去重，并按 period 身份发布结果。缓存读取、网络请求和评分在播放线程之外进行。
 - 非零入点在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点。仅在下一曲音频流尚未进入读取期时允许重建；在 renderer 启用前建立新的时间映射。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
 - 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。`audio/alac` 无损曲目禁用 Sonic 变速并保持原速，只保留 EQ 与音量/进度过渡；仅双侧均非无损且 sink 支持 Tempo 时写速率（连续步进需节流）和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。

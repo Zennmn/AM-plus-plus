@@ -518,6 +518,7 @@
 ### 4.14 AutoMix 与音频过渡
 
 - [ ] 精确 Profile 声明 `autoMix` 契约并在 `auto-mix-v1.json` 对齐 `analysisFetch.builds` 与 `progressUi`；离线核对分析、选轨、period、renderer、sink、processor、UI 和时钟成员的 owner、参数、返回类型与调用语义，并通过静态校验。
+- [ ] 已从资产请求的同一播放分支确认 `analysisService` 单例、`analysisPlaybackReason` 的 `PLAYBACK` 值和 `enqueueAnalysis` 的接收者与实参类型，三者与所选变体一致。
 - [ ] 原生 Off、Manual、Automatic 下各检查一组点播曲目。验证 Off 冷缓存能在切歌和 seek 后补齐当前与下一曲，覆盖资产请求已结束的情况。总开关关闭时保持宿主原播放效果。
 - [ ] 验证 PCM16、Float 和混合链的独立 EQ 与增益，确认采样率、编码和 Sound Check 行为。仅双侧均非 ALAC 无损且 sink 具备能力时使用 Sonic；ALAC 无损曲目保持原速且无杂音。核实非零入点经 prepare、队列刷新和时钟交接后，进度及歌词从实际位置连续推进。
 - [ ] 在交接前后分别验证跳歌、手动 seek、暂停、换队列、单曲循环、模块关闭和释放，确认两路回到正常音量、原速与平直 EQ。
