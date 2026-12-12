@@ -639,7 +639,7 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 
 | 每构建接缝 | 维护要求 |
 |---|---|
-| 导航模型、getter、选择 callback、菜单与资源 | 标签身份、重复点击、搜索/抽屉与原生选择来自实际路径；资源存在不代表当前树可用 |
+| 导航模型、getter、选择 callback、菜单与资源 | 沿实际路径确认标签身份、重复点击、搜索/抽屉与原生选择。按类型和名称核对 `chrome.resources` 与 `fragmentChrome.phone.resources`，再确认当前视图树。资源类型 `id`、`color`、`dimen` 不参与 DEX 类名映射 |
 | sheet 状态/坐标/peek、settleSheet、refreshCollapsedOffset | 原生计算收回终点前同步模块占位并刷新坐标，同 peek 也可刷新；模块值不成为新的原生恢复基线 |
 | miniBlur、登录/当前对象及显示入口 | 精确核对静态/实例调用、显示语义与手机/平板资源；不用直接改 visibility 代替原生显示 |
 | 原生滚动容器、Compose 场景与 pager | 由宿主绑定识别并缓存，经端口提供位移和方向边界，应用不发现反射或强转宿主 AndroidX |

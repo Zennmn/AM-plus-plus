@@ -366,6 +366,7 @@
 [维护规则](host-adaptation-guide.md#chrome-glass) · [人工场景](feature-preservation.md#chrome-glass)
 
 - [ ] 精确玻璃/API/形态资格，导航模型/getter/callback与资源已核对。
+- [ ] 对照宿主资源表逐项核对 `chrome.resources` 和 `fragmentChrome.phone.resources` 的类型与名称，底栏和 mini 的视图资源均按 `id` 解析。
 - [ ] 手机/平板导航、抽屉、mini与采样区域按真实树接入；菜单与布局就绪分别有据，平板顶栏的单抽屉按钮占位保持原生，材质展开、锚点/玻璃承载均无待布局且宽高一致、Compose内容度量有效后才接管。
 - [ ] 对照 Fragment 平板的原生点击路径，核对 `drawerOf` 返回的实例和 `drawerOpen` 的 `START` 打开操作。检查两处映射一致，顶栏前导按钮可点击，标签拖拽仅命中标签区域。
 - [ ] 窗口/配置变化及导航暂时透明时仍跟随锚点；几何同步后的同一就绪结果控制原生显隐、玻璃透明度与背景采样启停，布局未稳定时恢复原生且无双导航重叠。

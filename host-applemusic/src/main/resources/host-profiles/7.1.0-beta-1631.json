@@ -2650,44 +2650,44 @@
     }
   },
   "knownDegradations": [],
-  "profileRevision": 2,
+  "profileRevision": 3,
   "chrome": {
     "resources": {
       "NAVIGATION_HOST_GROUP": {
         "name": "tab_navigation_host",
-        "type": "fd"
+        "type": "id"
       },
       "BOTTOM_NAVIGATION": {
         "name": "bottom_nav_view",
-        "type": "fd"
+        "type": "id"
       },
       "MINI_PLAYER": {
         "name": "mini_player",
-        "type": "fd"
+        "type": "id"
       },
       "MINI_PLAYER_CONTENT": {
         "name": "mini_player_content",
-        "type": "fd"
+        "type": "id"
       },
       "PLAYER_SHEET_CONTAINER": {
         "name": "player_sheet_container",
-        "type": "fd"
+        "type": "id"
       },
       "PLAYER_ROOT": {
         "name": "player_root",
-        "type": "fd"
+        "type": "id"
       },
       "PLAYER_FRAGMENTS_HOST": {
         "name": "player_fragments_host",
-        "type": "fd"
+        "type": "id"
       },
       "ARTWORK_CONTAINER": {
         "name": "artwork_container",
-        "type": "fd"
+        "type": "id"
       },
       "FULLPLAYER_SONG_IMAGE": {
         "name": "fullplayerSongImage",
-        "type": "fd"
+        "type": "id"
       }
     }
   },
@@ -3068,7 +3068,7 @@
       "resources": {
         "BACKGROUND_LAYERS": {
           "name": "background_layers",
-          "type": "fd"
+          "type": "id"
         },
         "COLOR_PRIMARY": {
           "name": "color_primary",
@@ -3076,23 +3076,23 @@
         },
         "MINI_PLAYER": {
           "name": "mini_player",
-          "type": "fd"
+          "type": "id"
         },
         "MINI_PLAYER_CONTENT": {
           "name": "mini_player_content",
-          "type": "fd"
+          "type": "id"
         },
         "MINI_PLAYER_NEXT_BTN": {
           "name": "mini_player_next_btn",
-          "type": "fd"
+          "type": "id"
         },
         "MINI_PLAYER_PLAY_BTN": {
           "name": "mini_player_play_btn",
-          "type": "fd"
+          "type": "id"
         },
         "MINI_PLAYER_TOUCH_PANEL": {
           "name": "mini_player_touch_panel",
-          "type": "fd"
+          "type": "id"
         },
         "MINIPLAYER_HEIGHT": {
           "name": "miniplayer_height",
@@ -3100,7 +3100,7 @@
         },
         "MOTION_SWITCHER": {
           "name": "motion_switcher",
-          "type": "fd"
+          "type": "id"
         },
         "NAVIGATION_TABS_HEIGHT": {
           "name": "navigation_tabs_height",
@@ -3108,15 +3108,15 @@
         },
         "PLAYER_FRAGMENTS_HOST": {
           "name": "player_fragments_host",
-          "type": "fd"
+          "type": "id"
         },
         "PLAYER_ROOT": {
           "name": "player_root",
-          "type": "fd"
+          "type": "id"
         },
         "PLAYER_SHEET_CONTAINER": {
           "name": "player_sheet_container",
-          "type": "fd"
+          "type": "id"
         },
         "SHADOW_HEIGHT": {
           "name": "shadow_height",
@@ -3124,19 +3124,19 @@
         },
         "VIDEO_SURFACE_CONTAINER": {
           "name": "video_surface_container",
-          "type": "fd"
+          "type": "id"
         },
         "BOTTOM_NAVIGATION": {
           "name": "bottom_nav_view",
-          "type": "fd"
+          "type": "id"
         },
         "NAVIGATION_HOST_GROUP": {
           "name": "tab_navigation_host",
-          "type": "fd"
+          "type": "id"
         },
         "NAVIGATION_TABS_DIVIDER": {
           "name": "nav_bar_divider",
-          "type": "fd"
+          "type": "id"
         }
       },
       "behavior": {

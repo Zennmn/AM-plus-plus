@@ -37,6 +37,16 @@ def main():
             assert profile['autoMix'] == 1 and key[2] >= 1614 and profile['productionEnabled'], filename
         if 'fragmentChrome' in profile:
             chrome = profile['fragmentChrome']
+            for group in (profile['chrome']['resources'], chrome['phone']['resources']):
+                for role, resource in group.items():
+                    expected = 'id'
+                    if role == 'COLOR_PRIMARY':
+                        expected = 'color'
+                    elif role in ('MINIPLAYER_HEIGHT', 'NAVIGATION_TABS_HEIGHT', 'SHADOW_HEIGHT'):
+                        expected = 'dimen'
+                    assert resource['type'] == expected, (
+                        f"{filename}: {role} expects {expected}, got {resource['type']}"
+                    )
             for role in ('drawerOf', 'drawerOpen'):
                 assert chrome[role] == chrome['members']['methods'][role]['name'], (
                     f'inconsistent fragmentChrome.{role}: {filename}'
