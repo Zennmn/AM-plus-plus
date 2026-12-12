@@ -1618,7 +1618,9 @@
         "methodName": null,
         "requiredInvokedMethodDescriptors": [],
         "className": "zke",
-        "runtimeMemberNames": {},
+        "runtimeMemberNames": {
+          "LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD": "b"
+        },
         "requiredCallerMethodNames": [],
         "contractId": "COMPOSE_NEVER_EQUAL_POLICY",
         "resolutionPolicy": "exact-required"
@@ -2650,7 +2652,7 @@
     }
   },
   "knownDegradations": [],
-  "profileRevision": 3,
+  "profileRevision": 4,
   "chrome": {
     "resources": {
       "NAVIGATION_HOST_GROUP": {
@@ -4665,7 +4667,7 @@
     },
     "evidence": {
       "sourceIdentity": "com.apple.android.music / 7.1.0-beta / 1631",
-      "snapshot": "LibraryComposeContentFragment.D1 passes recent-items h0c to iu6.b. Its delegate iu6.d calls rw3.c to create ehf. The superclass evj declares getValue, setValue and policy field b.",
+      "snapshot": "LibraryComposeContentFragment.D1 passes recent-items h0c to iu6.b. Its delegate iu6.d calls rw3.c to create ehf. The superclass evj declares getValue, setValue and policy field b. Of the two static zke instances, zke.b uses discriminator 0, the NeverEqualPolicy branch, while zke.c uses 2.",
       "lockup": "The 1631 lockup renderer oy1.a accepts g4e as modifier and r94 as composer.",
       "room": "PathRoomViewModel.prepareEntities and PaginatedPathRoomEpoxyController.buildItemModel retain the native entity and paginated row paths.",
       "search": "The 1631 song and grid bindings read MediaEntity from tui.x and ilj.x.",

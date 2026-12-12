@@ -115,21 +115,24 @@ internal class RequireFieldOfType(
     }
 }
 
-/**
- * 契约：类必须具备静态自类型单例字段（如 static INSTANCE / a: LClass;）。
- */
+/** R8 can merge several instances into one class. Unpinned profiles require a unique field. */
+internal fun AppleMusicHookTarget.neverEqualPolicyField(clazz: Class<*>): Field? {
+    val name = runtimeMemberNameOrNull(AppleMusicRuntimeMember.LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD)
+    return clazz.declaredFields.singleOrNull { field ->
+        (name == null || field.name == name) &&
+            Modifier.isStatic(field.modifiers) && clazz.isAssignableFrom(field.type)
+    }
+}
+
 internal class RequireStaticSelfTypedSingleton : AppleMusicHookContract {
     override fun validate(context: HookContractContext): ContractResult {
         val clazz = context.clazz ?: context.method?.declaringClass
             ?: return ContractResult.Rejected("Class unavailable for singleton check")
-        val hasSingleton = clazz.declaredFields.any { field ->
-            Modifier.isStatic(field.modifiers) && clazz.isAssignableFrom(field.type)
-        }
-        return if (hasSingleton) {
+        return if (context.target.neverEqualPolicyField(clazz) != null) {
             ContractResult.Passed
         } else {
             ContractResult.Rejected(
-                "Class ${clazz.name} lacks static self-typed singleton field"
+                "Missing or ambiguous NeverEqualPolicy field on ${clazz.name}"
             )
         }
     }

@@ -720,16 +720,11 @@ internal class AppleLibrarySurfaceHooks(
             val viewModelGetter = runtime.hookResolver.resolveMethod(
                 AppleMusicHookPoint.LIBRARY_COMPOSE_VIEW_MODEL_GETTER
             ).method
-            val neverEqualPolicyClass = runtime.hookResolver.resolveClasses(
+            val policy = runtime.hookResolver.resolveClasses(
                 AppleMusicHookPoint.COMPOSE_NEVER_EQUAL_POLICY
-            ).firstOrNull()?.clazz
+            ).firstOrNull()
                 ?: error("Compose NeverEqualPolicy class unavailable")
-            composeNeverEqualPolicy = neverEqualPolicyClass
-                .declaredFields
-                .singleOrNull { field ->
-                    Modifier.isStatic(field.modifiers) &&
-                        neverEqualPolicyClass.isAssignableFrom(field.type)
-                }
+            composeNeverEqualPolicy = policy.target.neverEqualPolicyField(policy.clazz)
                 ?.apply { isAccessible = true }
                 ?.get(null)
                 ?: error("Compose NeverEqualPolicy singleton unavailable")

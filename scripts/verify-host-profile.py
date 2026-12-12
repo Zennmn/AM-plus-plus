@@ -12,6 +12,7 @@ Usage:
 import argparse
 import io
 import json
+import re
 import struct
 import sys
 import zipfile
@@ -262,6 +263,40 @@ def verify_playlist_and_drawer_contracts(document, classes, failures):
         owner = class_descriptor(opening['owner'])
         if not opens_start_drawer(classes.get(owner, {}), owner, opening['name']):
             failures.append(f"fragmentChrome.drawerOpen: {opening['name']}() does not open the START drawer")
+    return checks
+
+
+def verify_library_refresh(document, classes, failures):
+    """Resolve the indirect members used by the two independent Library refresh hooks."""
+    if document['versionCode'] < 1614:
+        return 0
+    targets = document['hookTargets']
+    checks = 0
+    for target in targets.get('COMPOSE_NEVER_EQUAL_POLICY', ()):
+        checks += 1
+        owner = class_descriptor(target['className'])
+        name = target['runtimeMemberNames'].get('LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD')
+        native = classes.get(owner, {})
+        candidates = [field for field, kind in native.get('fields', {}).items()
+                      if kind == owner and native['field_access'][field] & 8
+                      and (name is None or name == field)]
+        if len(candidates) != 1:
+            failures.append(f'NeverEqualPolicy: {owner} expected one static instance for {name!r}, got {candidates}')
+
+    roles = {t['runtimeMemberNames']['DATA_BINDING_RUNTIME_ROLE']: t
+             for t in targets.get('DATA_BINDING_RUNTIME_CLASSES', ())}
+    if roles:
+        binding = roles['binding']
+        owner = class_descriptor(binding['className'])
+        observable = class_descriptor(roles['observable']['className'])
+        for role, proto in (('REGISTRATION', f'(I{observable})V'), ('INVALIDATE', '()V'),
+                            ('EXECUTE', '()V'), ('SET_VARIABLE', '(ILjava/lang/Object;)Z')):
+            checks += 1
+            key = f'DATA_BINDING_{role}_METHOD'
+            signature = binding['runtimeMemberNames'].get(key, '') + proto
+            declaring = find_method(classes, owner, signature)
+            if not declaring or classes[declaring]['method_access'][signature] & 8:
+                failures.append(f'{key}: missing instance method {owner}->{signature}')
     return checks
 
 
@@ -782,6 +817,7 @@ def main():
     parser.add_argument("--version-code", default=None)
     parser.add_argument("--profile", type=Path, help="explicit profile, including a disabled research build")
     parser.add_argument("--glass", action="store_true", help="also verify the phone glass seams")
+    parser.add_argument("--resource-dump", type=Path, help="check chrome names and types against aapt2 dump resources output")
     args = parser.parse_args()
 
     with zipfile.ZipFile(args.package) as package:
@@ -863,6 +899,7 @@ def main():
 
         if document:
             checks += verify_fragment_contracts(document, classes, failures)
+            checks += verify_library_refresh(document, classes, failures)
             checks += verify_playlist_and_drawer_contracts(document, classes, failures)
             checks += verify_artist_compose_contract(document, classes, failures)
             checks += verify_lyric_blur_contract(document, classes, failures)
@@ -971,6 +1008,17 @@ def main():
                         % (vacated_owner, vacated_signature, version_name, owner)
                     )
 
+        if args.resource_dump and document:
+            resources = set(re.findall(r'\bresource 0x[\da-fA-F]+ (\w+)/(\S+)',
+                                       args.resource_dump.read_text(encoding='utf-8')))
+            groups = [document['chrome']['resources']]
+            if 'fragmentChrome' in document:
+                groups.append(document['fragmentChrome']['phone']['resources'])
+            for group in groups:
+                for role, entry in group.items():
+                    checks += 1
+                    if (entry['type'], entry['name']) not in resources:
+                        failures.append(f"missing chrome resource {role}: {entry['type']}/{entry['name']}")
         if args.glass:
             for owner, signatures in GLASS_METHODS.items():
                 for signature in signatures:

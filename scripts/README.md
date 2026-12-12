@@ -27,6 +27,10 @@ $env:ANDROID_SERIAL = "your-device-serial"
 APK or split APK container (APKM, XAPK or APKS), including DEX files in the splits. It checks
 the members recorded for static verification and the exact contracts described below;
 `--glass` additionally selects the recorded glass seams.
+Pass `--resource-dump PATH` with the UTF-8 output of `aapt2 dump resources base.apk` from
+the same build to check chrome resource names and types. For builds from 1614 onward the
+DEX checks also cover the Library binding methods and the static Compose policy instance.
+When multiple instances share a class, confirm the pinned field in the native initializer.
 
 For Fragment builds, verification also covers all declared method/field/constructor descriptors
 in the dual-pane, lyrics runtime, karaoke width, video handoff and optional song-layout sections.
