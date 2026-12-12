@@ -49,7 +49,7 @@
 
 After installation, manage features in Apple Music → Settings → **AM++ Module Settings**. There is no separate launcher icon.
 
-Import ZIP plugins to add more features. See the [plugin development guide](docs/plugin-development.md).
+Import ZIP plugins to add more features. SDK v2 supports native libraries, chained hooks, hook priorities, ART deoptimization and replacement of selected built-in features. Existing v1 plugins remain compatible. See the [plugin development guide](docs/plugin-development.md).
 
 ## Features
 

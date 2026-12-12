@@ -28,6 +28,43 @@ class PluginRuntimeTest {
         PluginCallbacks.invoke(target, Target(), arrayOf(1), 3, null, { it.returnResult("wrong type") }, { commit++ }, { failed++ })
         assertEquals(0, commit); assertEquals(2, failed)
     }
+    @Test fun chainRetainsDownstreamOutcomeAndExpiresWithoutReplaying() {
+        var calls = 0
+        var failures = 0
+        val chain = PluginCallbacks.Chain(target, Target(), arrayOf(1)) { args ->
+            calls++
+            args!![0]
+        }
+        val result = chain.invoke({ call ->
+            val args = call.args
+            args[0] = 4
+            call.proceed(args)
+            call.proceed()
+        }) { failures++ }
+        assertEquals(4, result)
+        assertEquals(1, calls)
+        assertEquals(1, failures)
+        assertThrows(IllegalStateException::class.java) { chain.getArg(0) }
+    }
+
+    @Test fun downstreamRethrowDoesNotFailPluginAndFinallyFailurePreservesOriginal() {
+        val downstream = IllegalArgumentException("downstream")
+        var calls = 0
+        var failures = 0
+        fun chain() = PluginCallbacks.Chain(target, Target(), arrayOf(1)) { calls++; throw downstream }
+        val first = assertThrows(IllegalArgumentException::class.java) {
+            chain().invoke({ it.proceed() }) { failures++ }
+        }
+        assertSame(downstream, first)
+        assertEquals(0, failures)
+        val second = assertThrows(IllegalArgumentException::class.java) {
+            chain().invoke({ try { it.proceed() } finally { error("plugin") } }) { failures++ }
+        }
+        assertSame(downstream, second)
+        assertEquals(1, failures)
+        assertEquals(2, calls)
+    }
+
     @Test fun observationArrayCannotRewriteInvocation() {
         val args = arrayOf<Any?>(1)
         val call = PluginObservation(target, null, args, 2, null)

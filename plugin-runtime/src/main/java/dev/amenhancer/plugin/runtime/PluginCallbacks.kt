@@ -1,7 +1,11 @@
 package dev.amenhancer.plugin.runtime
 
 import dev.amenhancer.plugin.api.PluginCall
+import dev.amenhancer.plugin.api.PluginChain
+import dev.amenhancer.plugin.api.PluginInterceptor
+import java.lang.reflect.Constructor
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 
 /** Invocation-local copy: failed callbacks cannot commit their parameter/outcome changes. */
 internal object PluginCallbacks {
@@ -15,12 +19,77 @@ internal object PluginCallbacks {
         commit(call)
     }
     private fun validate(method: Executable, call: PluginCall) {
-        require(call.arguments.size == method.parameterCount)
-        method.parameterTypes.forEachIndexed { i, type -> require(compatible(type, call.arguments[i])) { "Invalid argument $i" } }
-        if (call.isOutcomeChanged && call.throwable == null && method is java.lang.reflect.Method) {
+        validateArguments(method, call.arguments)
+        if (call.isOutcomeChanged && call.throwable == null && method is Method) {
             require(method.returnType == Void.TYPE || compatible(method.returnType, call.result)) { "Invalid result" }
         }
     }
+    private fun validateArguments(method: Executable, args: Array<Any?>) {
+        require(args.size == method.parameterCount) { "Invalid argument count" }
+        method.parameterTypes.forEachIndexed { i, type -> require(compatible(type, args[i])) { "Invalid argument $i" } }
+    }
+
+    class Chain(
+        private val target: Executable,
+        private val receiver: Any?,
+        private val arguments: Array<Any?>,
+        private var next: ((Array<Any?>?) -> Any?)?,
+    ) : PluginChain {
+        private val thread = Thread.currentThread()
+        private var proceeded = false
+        private var result: Any? = null
+        private var downstream: Throwable? = null
+
+        private fun checkOpen() {
+            check(thread === Thread.currentThread() && next != null) { "Inactive plugin chain" }
+        }
+
+        override fun getExecutable(): Executable { checkOpen(); return target }
+        override fun getThisObject(): Any? { checkOpen(); return receiver }
+        override fun getArg(index: Int): Any? { checkOpen(); return arguments[index] }
+        override fun getArgs(): Array<Any?> { checkOpen(); return arguments.copyOf() }
+        override fun proceed(): Any? = forward(null)
+        override fun proceed(args: Array<Any?>): Any? = forward(args.copyOf())
+
+        private fun forward(args: Array<Any?>?): Any? {
+            checkOpen()
+            check(!proceeded) { "proceed already called" }
+            if (args != null) validateArguments(target, args)
+            proceeded = true
+            try {
+                result = next!!(args)
+                return result
+            } catch (error: Throwable) {
+                downstream = error
+                throw error
+            }
+        }
+
+        fun invoke(callback: PluginInterceptor, failed: (Throwable) -> Unit): Any? {
+            try {
+                val value = callback.intercept(this)
+                if (target is Constructor<*>) {
+                    require(proceeded) { "Constructors must proceed" }
+                    downstream?.let { throw it }
+                }
+                if (target !is Method || target.returnType == Void.TYPE) return null
+                require(compatible(target.returnType, value)) { "Invalid result" }
+                return value
+            } catch (failure: Throwable) {
+                if (failure === downstream) throw failure
+                // A plugin failure cannot replay a completed call or hide a downstream exception.
+                val resume = next!!
+                next = null
+                failed(failure)
+                if (!proceeded) return resume(null)
+                downstream?.let { throw it }
+                return result
+            } finally {
+                next = null
+            }
+        }
+    }
+
     private fun compatible(type: Class<*>, value: Any?): Boolean {
         if (value == null) return !type.isPrimitive
         val boxed = when (type) {

@@ -58,16 +58,17 @@ def main():
         return
     wrapper = ROOT / ('gradlew.bat' if os.name == 'nt' else 'gradlew')
     subprocess.run([str(wrapper), ':plugin-api:exportSdk', '--no-daemon'], cwd=ROOT, check=True)
-    sdk = ROOT / 'plugin-api/build/sdk/ampp-plugin-api-v1.jar'
+    sdk = ROOT / 'plugin-api/build/sdk/ampp-plugin-api-v2.jar'
     with tempfile.TemporaryDirectory(prefix='ampp-independent-plugin-') as folder:
-        target = Path(folder) / 'basic-plugin'
-        shutil.copytree(ROOT / 'examples/basic-plugin', target, ignore=shutil.ignore_patterns('build', '.gradle'))
-        (target / 'lib').mkdir()
-        shutil.copy2(sdk, target / 'lib' / sdk.name)
-        subprocess.run([str(wrapper), '-p', str(target), 'pluginZip',
-                        f'-PandroidSdk={Path(args.android_sdk).resolve()}', '--build-cache', '--no-daemon'], cwd=target, check=True)
         args.output.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(target / 'build/dist/basic-plugin.zip', args.output / 'basic-plugin.zip')
+        for name, options in [('basic-plugin', []), ('chain-plugin', ['-PchainExample'])]:
+            target = Path(folder) / name
+            shutil.copytree(ROOT / 'examples/basic-plugin', target, ignore=shutil.ignore_patterns('build', '.gradle', 'lib'))
+            (target / 'lib').mkdir()
+            shutil.copy2(sdk, target / 'lib' / sdk.name)
+            subprocess.run([str(wrapper), '-p', str(target), 'pluginZip', *options,
+                            f'-PandroidSdk={Path(args.android_sdk).resolve()}', '--build-cache', '--no-daemon'], cwd=target, check=True)
+            shutil.copy2(target / f'build/dist/{name}.zip', args.output / f'{name}.zip')
         shutil.copy2(sdk, args.output / sdk.name)
     print(f'Independent sample and SDK: {args.output.resolve()}')
 

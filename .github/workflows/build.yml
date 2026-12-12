@@ -54,14 +54,15 @@ jobs:
         with:
           path: build/plugin-example
           # Exact inputs only; a partial match could contain an outdated SDK or fixture.
-          key: ${{ runner.os }}-${{ runner.arch }}-plugin-example-v1-${{ steps.plugin-inputs.outputs.key }}
+          key: ${{ runner.os }}-${{ runner.arch }}-plugin-example-v2-${{ steps.plugin-inputs.outputs.key }}
 
       - name: Build or reuse independent plugin example and SDK
         run: |
           chmod +x gradlew
           if [ "${{ steps.plugin-cache.outputs.cache-hit }}" != 'true' ] || \
              [ ! -s build/plugin-example/basic-plugin.zip ] || \
-             [ ! -s build/plugin-example/ampp-plugin-api-v1.jar ]; then
+             [ ! -s build/plugin-example/chain-plugin.zip ] || \
+             [ ! -s build/plugin-example/ampp-plugin-api-v2.jar ]; then
             python3 scripts/build-plugin-example.py
           else
             echo 'Reusing independent plugin example and SDK for matching inputs.'
@@ -93,7 +94,7 @@ jobs:
       - name: Upload plugin SDK and example
         uses: actions/upload-artifact@v4
         with:
-          name: AM-plus-plus-plugin-sdk-v1
+          name: AM-plus-plus-plugin-sdk-v2
           path: build/plugin-example/*
           if-no-files-found: error
 

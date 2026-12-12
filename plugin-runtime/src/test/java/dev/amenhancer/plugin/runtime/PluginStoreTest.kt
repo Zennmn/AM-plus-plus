@@ -158,11 +158,93 @@ class PluginStoreTest {
     }
     @Test fun rejectsManifestApiAndroidAndIdMismatch() {
         val store = store()
-        for ((key, value) in listOf("apiVersion" to 2, "formatVersion" to 2, "minAndroidApi" to 38, "id" to "../bad", "entryClass" to "bad-entry")) {
+        for ((key, value) in listOf("apiVersion" to 3, "formatVersion" to 3, "minAndroidApi" to 38, "id" to "../bad", "entryClass" to "bad-entry")) {
             reject { store.prepare(ByteArrayInputStream(archive(json = manifest().put(key, value))), 37) }
         }
         reject { store.prepare(ByteArrayInputStream(archive(json = manifest().put("name", ""))), 37) }
     }
+    @Test fun legacyNumericStringsSurviveUpgradeWithoutRelaxingNewPackages() {
+        val store = store()
+        prepare(store).use { store.commit(it) }
+        val original = store.installed().single()
+        store.setEnabled(original.manifest.id, true)
+        val legacy = manifest().put("formatVersion", "1").put("apiVersion", "1")
+            .put("versionCode", "1").put("minAndroidApi", "26")
+        File(original.directory, "plugin.json").writeText(legacy.toString())
+        assertEquals(original.copy(enabled = true), store.installed().single())
+
+        for (key in listOf("formatVersion", "apiVersion", "versionCode", "minAndroidApi", "name", "description")) {
+            val json = manifest().put("formatVersion", 2).put("apiVersion", 2)
+            json.put(key, when (key) {
+                "name", "description" -> 1
+                else -> json.get(key).toString()
+            })
+            reject { store.prepare(archive(json = json).inputStream(), 37) }
+        }
+        val update = manifest(2).put("formatVersion", 2).put("apiVersion", 2)
+        store.prepare(archive(json = update).inputStream(), 37).use { store.commit(it) }
+        val installed = store.installed().single()
+        assertTrue(installed.enabled)
+        assertEquals(2L, installed.manifest.versionCode)
+        assertEquals(Int.MAX_VALUE, PluginManifest.parse(File(installed.directory, "plugin.json").readText()).minAndroidApi)
+    }
+
+    @Test fun versionsAreIndependentAndNewPackagesRemainReadableOnDowngrade() {
+        val store = store()
+        for (format in 1..2) for (api in 1..2) {
+            val json = manifest().put("formatVersion", format).put("apiVersion", api)
+            store.prepare(archive(json = json).inputStream(), 37).use { store.commit(it) }
+            val plugin = store.installed().single()
+            assertEquals(format, plugin.manifest.formatVersion)
+            assertEquals(api, plugin.manifest.apiVersion)
+            val legacy = PluginManifest.parse(File(plugin.directory, "plugin.json").readText())
+            assertEquals(1, legacy.apiVersion)
+            assertEquals(1, legacy.formatVersion)
+            assertEquals(format == 1 && api == 1, legacy.minAndroidApi <= 37)
+        }
+    }
+    @Test fun nativeSelectionValidatesEvenDiscardedLibrariesAndKeepsUnsupportedMetadata() {
+        val store = PluginStore(temp.newFolder()) { listOf("x86_64") }
+        fun elf(machine: Int) = ByteBuffer.allocate(64).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0, 0x464c457f); put(4, 2); put(5, 1); put(6, 1)
+            putShort(16, 3); putShort(18, machine.toShort())
+        }.array()
+        fun native(vararg libs: Pair<String, ByteArray>) = zip(
+            "plugin.json" to manifest().put("formatVersion", 2).toString().toByteArray(),
+            "code.jar" to zip("classes.dex" to dex()), *libs).inputStream()
+        val arm = "lib/arm64-v8a/libtest.so"
+        val x86 = "lib/x86_64/libtest.so"
+        store.prepare(native(arm to elf(183), x86 to elf(62)), 37).use { store.commit(it) }
+        val installed = store.installed().single()
+        assertTrue(File(installed.directory, x86).isFile)
+        assertFalse(File(installed.directory, arm).exists())
+        assertNull(installed.unsupportedReason(37))
+        reject { store.prepare(native(arm to elf(62), x86 to elf(62)), 37) }
+        assertEquals(installed, store.installed().single())
+        store.prepare(native(arm to elf(183)), 37).use { store.commit(it) }
+        val unsupported = store.installed().single()
+        assertEquals(setOf("arm64-v8a"), unsupported.nativeAbis)
+        assertNotNull(unsupported.unsupportedReason(37))
+    }
+
+    @Test fun blockedReplacementsReleaseEveryClaimAndUnsupportedPluginsDoNotCompete() {
+        val ids = setOf("first", "second")
+        fun plugin(id: String, vararg keys: String): InstalledPlugin {
+            val json = manifest().put("id", "example.$id").put("formatVersion", 2).put("apiVersion", 2)
+                .put("replaces", org.json.JSONArray(keys.toList()))
+            return InstalledPlugin(PluginManifest.parse(json.toString(), ids), temp.root, true)
+        }
+        val both = plugin("both", "first", "second")
+        val other = plugin("other", "first")
+        val conflict = PluginConflictAnalysis.replacements(listOf(both, other), 37)
+        assertTrue(conflict.owners.isEmpty())
+        assertEquals(setOf("example.both", "example.other"), conflict.blocked)
+        val unsupported = other.copy(nativeAbis = setOf("arm64-v8a"))
+        assertEquals(ids, PluginConflictAnalysis.replacements(listOf(both, unsupported), 37).owners.keys)
+        reject { plugin("bad", "unknown") }
+        reject { plugin("bad", "first", "first") }
+    }
+
     @Test fun rejectsOversizedManifestTooManyEntriesAndBoundedReads() {
         val store = store()
         reject { store.prepare(ByteArrayInputStream(zip("plugin.json" to ByteArray(65537))), 37) }

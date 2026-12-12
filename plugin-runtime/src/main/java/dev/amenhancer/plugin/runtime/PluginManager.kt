@@ -22,17 +22,27 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 enum class PluginRunState { DISABLED, LOADING, ACTIVE, BLOCKED, UNSUPPORTED, FAILED }
 data class PluginStatus(val installed: InstalledPlugin, val state: PluginRunState, val message: String,
-    val runningVersion: Long?, val conflicts: List<PluginConflict>, val pendingRestart: Boolean)
+    val session: InstalledPlugin?, val conflicts: List<PluginConflict>, val pendingRestart: Boolean,
+    val currentReplacements: Set<String>, val nextReplacements: Set<String>, val nextConflicts: List<PluginConflict>,
+    val unsupported: String?, val deleted: Boolean)
 
 /** Per-host-process service. Contains no host-private classes, names or version profiles. */
-class PluginManager(private val application: Application, private val hostLoader: ClassLoader) {
-    val store = PluginStore(File(application.filesDir, "ampp-plugins-v1"))
+class PluginManager(private val application: Application, private val hostLoader: ClassLoader, replaceable: Set<String>) {
+    val store = PluginStore(File(application.filesDir, "ampp-plugins-v1"), replaceable)
+    private val index = store.startupIndex()
+    private val candidates = store.installed(index, replacements = true)
+    private val plan = PluginConflictAnalysis.replacements(candidates, Build.VERSION.SDK_INT)
+    val replacements: Set<String> get() = plan.owners.keys
+    fun replacement(feature: String): PluginManifest? = plan.owners[feature]?.manifest
+    fun state(id: String): PluginRunState = sessions[id]?.state ?:
+        if (startupError == null) PluginRunState.LOADING else PluginRunState.FAILED
+
     private val main = Handler(Looper.getMainLooper())
     private val tasks = PluginTasks()
     private val sessions = ConcurrentHashMap<String, Session>()
     private val started = AtomicBoolean()
     private val conflictChecks = PluginConflictChecks(::evaluateConflicts)
-    @Volatile private var conflicts = emptyList<PluginConflict>()
+    @Volatile private var conflicts = plan.conflicts
     @Volatile var startupError: String? = null
         private set
     private var registryListener: AutoCloseable? = null
@@ -44,39 +54,26 @@ class PluginManager(private val application: Application, private val hostLoader
         if (!started.compareAndSet(false, true)) return
         tasks.prepareAndLoad(
             prepare = {
-                store.cleanupAtStartup()
-                store.installed().filter { it.enabled }
-            },
-            load = { enabled ->
-                if (enabled.isEmpty()) return@prepareAndLoad
-                registryListener = HookRegistrations.listen(::checkConflicts)
-                val pending = enabled.map { installed ->
+                val enabled = candidates + store.installed(index, replacements = false)
+                runCatching { store.cleanupAtStartup(index) }.onFailure {
+                    startupError = it.message ?: it.javaClass.simpleName
+                    ModernXposedRuntime.log("Plugin cleanup failed", it)
+                }
+                // Publish session identities before management can read statuses or update the installation.
+                enabled.sortedBy { it.manifest.id }.map { installed ->
                     Session(installed) { action -> main.post { runCatching(action).onFailure {
                         ModernXposedRuntime.log("Plugin stop failed: ${installed.manifest.id}", it)
                     } } }.also { sessions[installed.manifest.id] = it }
                 }
-                for (session in pending) tasks.loadPlugin(
-                    load = {
-                        val installed = session.installed
-                        if (Build.VERSION.SDK_INT < installed.manifest.minAndroidApi) throw PluginUnsupportedException(ModuleText.PLUGIN_ANDROID_UNSUPPORTED.text())
-                        PluginStore.validateCode(File(installed.directory, "code.jar"))
-                        val loader = DexClassLoader(File(installed.directory, "code.jar").path,
-                            application.codeCacheDir.path, null, AmppPlugin::class.java.classLoader)
-                        val instance = PluginEntries.instantiate(loader, installed.manifest.entryClass)
-                        session.plugin = instance
-                        session.stopAction = instance::onStop
-                        instance.onLoad(context(session))
-                    },
-                    complete = {
-                        main.post {
-                            try {
-                                checkConflicts()
-                                if (!session.scope.isClosed) session.start { session.plugin!!.onStart() }
-                            } catch (failure: Throwable) { fail(session, failure) }
-                        }
-                    },
-                    failed = { fail(session, it) }
-                )
+            },
+            load = { pending ->
+                if (pending.isEmpty()) return@prepareAndLoad
+                registryListener = HookRegistrations.listen(::checkConflicts)
+                for (session in pending) {
+                    if (session.installed.manifest.id in plan.blocked) {
+                        session.close(PluginRunState.BLOCKED, ModuleText.PLUGIN_REPLACEMENT_CONFLICT.text())
+                    } else load(session)
+                }
             },
             failed = { failure ->
                 startupError = failure.message ?: failure.javaClass.simpleName
@@ -85,14 +82,56 @@ class PluginManager(private val application: Application, private val hostLoader
             }
         )
     }
+
+    private fun load(session: Session) {
+        tasks.loadPlugin(
+            load = {
+                val installed = session.installed
+                installed.unsupportedReason(Build.VERSION.SDK_INT)?.let { throw PluginUnsupportedException(it) }
+                PluginStore.validateCode(File(installed.directory, "code.jar"))
+                val loader = DexClassLoader(File(installed.directory, "code.jar").path,
+                    application.codeCacheDir.path, installed.nativeDirectory?.path, AmppPlugin::class.java.classLoader)
+                val instance = PluginEntries.instantiate(loader, installed.manifest.entryClass)
+                session.plugin = instance
+                session.stopAction = instance::onStop
+                instance.onLoad(context(session))
+            },
+            complete = {
+                main.post {
+                    try {
+                        checkConflicts()
+                        if (!session.scope.isClosed) session.start { session.plugin!!.onStart() }
+                    } catch (failure: Throwable) { fail(session, failure) }
+                }
+            },
+            failed = { fail(session, it) }
+        )
+    }
+
     /** Submit file/storage work; UI callers must not read archives on the main thread. */
     fun execute(task: () -> Unit) { tasks.execute(task) }
-    fun statuses(): List<PluginStatus> = store.installed().map { installed ->
-        val session = sessions[installed.manifest.id]
-        val pending = if (session == null) installed.enabled else !installed.enabled || installed.directory != session.installed.directory
-        PluginStatus(installed, session?.state ?: PluginRunState.DISABLED, session?.message ?: ModuleText.PLUGIN_DISABLED.text(),
-            session?.installed?.manifest?.versionCode, conflicts.filter { installed.manifest.id in it.owners }, pending)
+    fun statuses(): List<PluginStatus> {
+        val installed = store.installed()
+        val next = PluginConflictAnalysis.replacements(installed, Build.VERSION.SDK_INT)
+        val ids = installed.map { it.manifest.id }.toSet()
+        val removed = sessions.values.map { it.installed }.filter { it.manifest.id !in ids }
+        return (installed + removed).map { plugin ->
+            val id = plugin.manifest.id
+            val session = sessions[id]
+            val deleted = id !in ids
+            val unsupported = plugin.unsupportedReason(Build.VERSION.SDK_INT)
+            val now = plan.owners.filterValues { it.manifest.id == id }.keys
+            val later = next.owners.filterValues { it.manifest.id == id }.keys
+            val pending = deleted || now != later || if (session == null) plugin.enabled
+                else !plugin.enabled || plugin.directory != session.installed.directory
+            PluginStatus(plugin,
+                session?.state ?: if (unsupported != null) PluginRunState.UNSUPPORTED else PluginRunState.DISABLED,
+                session?.message ?: unsupported ?: ModuleText.PLUGIN_DISABLED.text(),
+                session?.installed, conflicts.filter { id in it.owners }, pending,
+                now, later, next.conflicts.filter { id in it.owners }, unsupported, deleted)
+        }
     }
+
     fun openSettings(id: String, context: android.content.Context): PluginSettingsSession? {
         check(Looper.myLooper() == Looper.getMainLooper())
         val session = sessions[id] ?: return null
@@ -146,7 +185,26 @@ class PluginManager(private val application: Application, private val hostLoader
                 return register(session, null, key, HookAccess.MODIFY, exclusive) { _, _ -> }
             }
             override fun getHooks(): PluginHooks = object : PluginHooks {
-                override fun observe(target: Executable, callback: PluginObserver) = register(session, target, null, HookAccess.OBSERVE, false) { scope, alive ->
+                override fun deoptimize(target: Executable): Boolean {
+                    check(!session.scope.isClosed) { "Plugin has stopped" }
+                    return ModernXposedRuntime.deoptimize(target)
+                }
+
+                override fun intercept(target: Executable, exclusive: Boolean, interceptor: PluginInterceptor) =
+                    intercept(target, PluginHooks.PRIORITY_DEFAULT, exclusive, interceptor)
+
+                override fun intercept(target: Executable, priority: Int, exclusive: Boolean, interceptor: PluginInterceptor) =
+                    register(session, target, null, HookAccess.MODIFY, exclusive) { scope, alive ->
+                        ModernXposedRuntime.intercept(target, priority, scope) { receiver, args, proceed ->
+                            if (!alive()) proceed(null)
+                            else PluginCallbacks.Chain(target, receiver, args, proceed).invoke(interceptor) { fail(session, it) }
+                        }
+                    }
+
+                override fun observe(target: Executable, callback: PluginObserver) =
+                    observe(target, PluginHooks.PRIORITY_DEFAULT, callback)
+
+                override fun observe(target: Executable, priority: Int, callback: PluginObserver) = register(session, target, null, HookAccess.OBSERVE, false) { scope, alive ->
                     ModernXposedRuntime.hookMethod(target, object : ModernMethodHook() {
                         fun call(param: MethodHookParam, after: Boolean) {
                             if (!alive()) return
@@ -157,9 +215,12 @@ class PluginManager(private val application: Application, private val hostLoader
                         }
                         override fun beforeHookedMethod(param: MethodHookParam) = call(param, false)
                         override fun afterHookedMethod(param: MethodHookParam) = call(param, true)
-                    }, scope, recordBuiltin = false)
+                    }, scope, recordBuiltin = false, priority = priority)
                 }
-                override fun hook(target: Executable, exclusive: Boolean, callback: PluginHook) = register(session, target, null, HookAccess.MODIFY, exclusive) { scope, alive ->
+                override fun hook(target: Executable, exclusive: Boolean, callback: PluginHook) =
+                    hook(target, PluginHooks.PRIORITY_DEFAULT, exclusive, callback)
+
+                override fun hook(target: Executable, priority: Int, exclusive: Boolean, callback: PluginHook) = register(session, target, null, HookAccess.MODIFY, exclusive) { scope, alive ->
                     ModernXposedRuntime.hookMethod(target, object : ModernMethodHook() {
                         fun call(param: MethodHookParam, after: Boolean) {
                             if (!alive()) return
@@ -174,7 +235,7 @@ class PluginManager(private val application: Application, private val hostLoader
                         }
                         override fun beforeHookedMethod(param: MethodHookParam) = call(param, false)
                         override fun afterHookedMethod(param: MethodHookParam) = call(param, true)
-                    }, scope, recordBuiltin = false)
+                    }, scope, recordBuiltin = false, priority = priority)
                 }
             }
         }

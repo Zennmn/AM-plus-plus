@@ -2,6 +2,7 @@ package dev.amenhancer.module.hook
 
 import android.content.SharedPreferences
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
 import java.lang.reflect.Proxy
@@ -11,6 +12,24 @@ import org.junit.Assert.assertThrows
 import org.junit.Test
 
 class FeatureInstallationModuleTest {
+    @Test
+    fun `only opted in installations can be skipped and other stages stay ordered`() {
+        val events = mutableListOf<String>()
+        val module = FeatureInstallationModule(
+            plans = listOf(
+                plan("shared", events, "resources"),
+                plan("auto_mix", events).copy(replacementTitle = ModuleText.AUTO_MIX),
+                plan("last", events),
+            ),
+            installLayoutInflationHooks = { events += "layout" },
+            reportHealth = { _, health -> events += "report ${health.feature}" },
+            reportError = { _, error -> throw error },
+        )
+        assertEquals(setOf("auto_mix"), module.replaceable.keys)
+        module.installNow(config(), setOf("shared", "auto_mix")) { context("7.0.0 (1614)") }
+        assertEquals(listOf("resources", "layout", "install shared", "report shared", "install last", "report last"), events)
+    }
+
     @Test
     fun `resource registration is an early idempotent phase before embedded binding`() {
         val events = mutableListOf<String>()

@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.util.Log
+import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
 import java.lang.reflect.Executable
 
@@ -51,9 +52,28 @@ object ModernXposedRuntime {
 
     fun activeModule(): XposedModule? = module
 
-    fun hookMethod(executable: Executable, callback: ModernMethodHook, scope: HookRegistrationScope? = null, recordBuiltin: Boolean = true): Boolean {
+    fun deoptimize(target: Executable): Boolean =
+        checkNotNull(module) { "Modern Xposed runtime is not attached" }.deoptimize(target)
+
+    fun intercept(
+        target: Executable, priority: Int, scope: HookRegistrationScope,
+        callback: (Any?, Array<Any?>, (Array<Any?>?) -> Any?) -> Any?,
+    ) {
+        val handle = checkNotNull(module).hook(target).setPriority(priority)
+            .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
+            .intercept { chain ->
+                if (!scope.isActive) chain.proceed()
+                else callback(chain.thisObject, chain.args.toTypedArray()) { args ->
+                    if (args == null) chain.proceed() else chain.proceed(args)
+                }
+            }
+        scope.onClose { handle.unhook() }
+    }
+
+    fun hookMethod(executable: Executable, callback: ModernMethodHook, scope: HookRegistrationScope? = null,
+        recordBuiltin: Boolean = true, priority: Int = XposedInterface.PRIORITY_DEFAULT): Boolean {
         val activeModule = module ?: error("Modern Xposed runtime is not attached")
-        activeModule.hook(executable).intercept { chain ->
+        val handle = activeModule.hook(executable).setPriority(priority).intercept { chain ->
             if (scope != null && !scope.isActive) return@intercept chain.proceed()
             val param = ModernMethodHook.MethodHookParam(
                 method = executable,
@@ -76,6 +96,9 @@ object ModernXposedRuntime {
             val record = HookRegistrations.register("AM++: ${callback.javaClass.name}", true, target = executable,
                 retained = { scope == null || !scope.isClosed })
             scope?.onClose { record.close() }
+        } else {
+            // The plugin owns this handle and its conflict record through the same child scope.
+            scope?.onClose { handle.unhook() }
         }
         return true
     }

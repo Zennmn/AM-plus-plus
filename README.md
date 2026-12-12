@@ -49,7 +49,7 @@
 
 安装后，在 Apple Music → 设置 → **AM++ 模块设置** 中管理功能。
 
-支持导入 ZIP 插件扩展功能，详见 [插件开发手册](docs/plugin-development.md)。
+支持导入 ZIP 插件。SDK v2 兼容已有 v1 插件，支持原生库、链式 Hook、优先级、ART 反优化和指定内置功能替换。详见 [插件开发手册](docs/plugin-development.md)。
 
 ## 功能
 

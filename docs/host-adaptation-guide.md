@@ -144,7 +144,7 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 ### 4.2 沿接入链补齐档案
 
-以安装计划、工厂及[功能域索引](#feature-index)为入口，逐能力展开直接 Hook、附属 getter/model/binding/listener、资源与清理路径。设置、资源回调、服务、DPI 和插件兼容同样纳入；未变化的契约也需要当前安装包依据。
+以安装计划、工厂及[功能域索引](#feature-index)为入口，逐能力展开直接 Hook、附属 getter/model/binding/listener、资源与清理路径。设置入口、资源回调、服务和 DPI 也在适配范围内。对依赖 Apple Music 的契约，即使成员未变化，也要以当前安装包为依据。
 
 新构建默认沿用 AM++ [独立歌词组件](#lyrics-component)替换宿主歌词列表，正式版与 Beta 使用同一套适配流程。选择 `7.0.0` 正式版（1614）及之后已接入独立歌词组件的 `fragment-content` 档案作基线，复核当前构建的挂载、播放时钟、注解菜单和歌词直供。组件接缝尚未闭合时记录具体缺口，按对应能力的降级规则处理。
 
@@ -192,7 +192,7 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 | [启动预热](#startup-page-prewarm) | 独立能力、`startupPagePrewarm` 与形态导航资源 | [预热](feature-preservation.md#startup-page-prewarm) |
 | [平板布局、视频与恢复](#tablet-layout) | 双栏、binding、资源、视频/恢复与布局变体 | [平板](feature-preservation.md#tablet-layout) |
 | [名称修正](#metadata)、[Compose 艺人页](#artist-compose-profile) | HLE 表面、目录查询与 `artistComposeProfile` | [名称修正](feature-preservation.md#metadata) |
-| [设置、DPI、数据与插件](#settings-data-plugins) | 设置桥、配置/存储、公共 SDK | [设置与数据](feature-preservation.md#settings-data-plugins) |
+| [设置、蜂窝、DPI 与数据](#settings-data-plugins) | 设置桥、配置与存储 | [设置与数据](feature-preservation.md#settings-data-plugins) |
 | [AutoMix 与音频过渡](#auto-mix) | `autoMix`、`auto-mix-v1.json`、音频分析/播放链与 SeekBar | [检查清单](host-adaptation-checklist.md#auto-mix-checks) |
 
 <a id="lyrics-result-submission"></a>
@@ -882,7 +882,7 @@ shelf 内部结构变化时，检查原生 builder 的输出如何进入 Success
 
 <a id="settings-data-plugins"></a>
 
-### 5.13 设置、蜂窝、DPI、数据与插件
+### 5.13 设置、蜂窝、DPI 与数据
 
 **宿主接缝。** 旧设置为PreferenceFragment/PreferenceScreen与Activity结果桥，Fragment设置使用原生ViewModel/分类/action模型及Compose入口。两路均确认行key/分类去重、点击、callback及SAF/文件结果归属；构造器artwork/callback/Unit按当前包类型，不借相邻构建。UI经SettingsViewBridge等接口查询资格，不读profile或发现私有成员。
 
@@ -916,19 +916,9 @@ shelf 内部结构变化时，检查原生 builder 的输出如何进入 Success
 
 来源排序以单层底色和轻微纵向缩放显示抬起，非拖动行连续让位但不额外使用蓝色高亮，原有长按反馈与位移动画保持；松手后归位、底色与缩放同时恢复，取消时让位行也立即回退。静止底色与父卡片一致，不叠加透明阴影或额外原生按压层，避免黑色浮框。动画只改变呈现，松手保存、取消还原及来源约束保持原有语义。
 
-插件名称、元信息、状态及操作放在同一张卡片内，名称使用正常前景色；运行状态只展示一次，真实诊断、运行版本与待重启状态分别保留。
-
 普通参数通过共享 `EmbeddedSettingsDraft` 合并最新草稿并持久化，无全局“保存”；输入弹窗和歌词编辑器保留确认保存。失败保留草稿供重试。
 
 系统文件选择使用原宿主 Activity。只接收当前设置会话发出的结果；编辑器导入与直接为当前歌曲导入分开处理，关闭编辑器后结果不得回落到直接导入路径。
-
-第三方插件通过原有运行中入口和 `createSettings()` 提供 Android `View`，统一显示在 AM++ 插件管理下的 NavDisplay 子页。AM++ 提供标题、返回和转场，插件提供正文并控制内容与滚动。退出子页、切换设置分类、关闭模块设置或窗口销毁时关闭对应 `PluginSettingsSession`，不创建独立窗口或覆盖模块窗口的关闭监听。
-
-新插件设置正文以 Miuix 标准组件为基础，手机和平板按当前可用窗口宽度共用页面与配置，覆盖分屏、主题、字体缩放和键盘场景。正文响应式布局由插件负责，宿主维持统一顶栏、视口及返回职责；界面规范不改变 SDK v1 的 View 契约，也不拒绝既有插件。作者要求见[插件教程](plugin-author-guide.md#71-设置页)。
-
-插件子页以标准 AndroidView 嵌套滚动为优先路径：miuix 顶栏与 AndroidView 使用同一连接，挂载期间启用正文根 View 的嵌套滚动，移出组合时恢复原值；手机大标题随实际事件折叠，宽屏使用小标题。正文保持有界视口，不再套纵向滚动容器；插件内容不由宿主扫描或改写。
-
-既有 `PluginSettingsScrollBridge` 的 `updateTitle`、`updateLargeTitle`、`updateSupportsScroll`、`report` 作为可选兼容入口：在 `createSettings` 前绑定页面，状态由页面持有，桥只弱引用当前页；关闭或失败时解除，已排队的主线程更新重新校验页面身份。禁止在桥中保留全局标题、窗口或 UI 监听。声明上报模式的页面以 0～1 的比例驱动顶栏，不再同时消费原生嵌套滚动；比例须在顶栏高度测量完成后应用，尺寸变化后重新映射。无上报且无事件时保持固定标题。SDK/ZIP 契约保持，既有插件无需重打包。
 
 LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此独立，API、模型、密钥、自定义请求头和思考参数集中在共享配置区。共享配置和测试入口不因任一功能关闭而隐藏；开关本身不从页面删除字段、清空已保存值或改变另一功能的参数。「思考参数格式」直接显示请求字段；「不发送」不显示思考控制，`thinking.type` 显示开关及跟随接口/低/高/最高四档，关闭时禁用强度行并保留已选值，`reasoning_effort` 只显示跟随接口/低/高。长字段标题与值上下分行、值单行省略、密钥遮蔽；请求头入口只显示已配置条数，点击多行编辑，格式错误留在原编辑器。设置图标复用 `EmbeddedSettingsSvgAssets` 缓存的 ImageVector，使用 24 viewport 的圆角描边，默认描边宽度 1.75，特殊图形沿用各自规格；由 miuix Icon 和导航组件提供主题着色。底栏动画二级页复用原四项配置/defaults，入口受宿主/玻璃/收缩资格，恢复单项/返回不能覆盖其他参数。
 
@@ -942,7 +932,9 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 
 宿主普通设置通过 `decodeOrdinarySettings` 解码，跳过独立歌词索引及旧内联歌词 JSON；显示/动画与资格检查不能因读取开关而反复解析歌词资产。歌词查询继续通过 `customLyricsManifest()` 的独立后台读取与缓存，完整 `decode` 保留导入/迁移语义。调整读取路径时核对消费者是否需要资产字段，不能用普通设置快照代替歌词索引。
 
-插件公共SDK与runtime不持有Apple Music私有事实；内置Hook经通用注册记录参与冲突分析，作用域关闭同步释放记录。SDK/生命周期/冲突及插件设置子页规则唯一参考[插件开发手册](plugin-development.md)，独立工程操作见[作者教程](plugin-author-guide.md)，不因宿主混淆改公共协议。设置文案/语言维护见[本地化说明](localization.md)。
+**插件边界。** Apple Music 版本适配只处理 AM++ 自身依赖的宿主接口。第三方插件作者维护各自的宿主目标。仅升级 Apple Music 时，无需逐项复验插件 SDK。
+
+改动可替换功能的安装路径时，确保跳过 `FeatureInstallationPlan` 后，工厂构造和资源回调不会提前注册该功能的 Hook。保留设置与插件管理入口。详见[替换资格](plugin-development.md#内置功能替换)与[插件专项验收](plugin-development.md#检查与验收)。设置文案见[本地化说明](localization.md)。
 
 [人工场景](feature-preservation.md#settings-data-plugins)
 

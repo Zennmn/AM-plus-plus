@@ -12,6 +12,7 @@ import dev.amenhancer.module.config.HostPrivateEmbeddedStorage
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.settings.EmbeddedRuntimeSettingsController
 import dev.amenhancer.module.ui.EmbeddedSettingsHost
+import dev.amenhancer.plugin.runtime.PluginManager
 import io.github.libxposed.api.XposedModule
 import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageReadyParam
@@ -165,6 +166,10 @@ class HookEntry : XposedModule() {
                             session,
                             currentSong = { currentSong.current()?.details },
                         )
+                        // Freeze the enabled versions before installation. Plugin code still starts after settings.
+                        val plugins = runCatching {
+                            PluginManager(application, targetClassLoader, FeatureInstallation.replaceable.keys)
+                        }.onFailure { ModernXposedRuntime.log("plugin runtime unavailable", it) }.getOrNull()
                         runCatching {
                             FeatureInstallation.installEmbedded(
                                 config,
@@ -172,6 +177,7 @@ class HookEntry : XposedModule() {
                                 targetClassLoader,
                                 currentSong,
                                 settingsController,
+                                plugins?.replacements.orEmpty(),
                             )
                         }.onFailure { error ->
                             ModernXposedRuntime.log("embedded feature installation failed open", error)
@@ -188,9 +194,8 @@ class HookEntry : XposedModule() {
                         settingsHost = host
                         AppleMusicHostFactory.installSettingsEntry(application, targetClassLoader, host)
                         runCatching {
-                            val plugins = dev.amenhancer.plugin.runtime.PluginManager(application, targetClassLoader)
+                            plugins?.start()
                             host.plugins = plugins
-                            plugins.start()
                         }.onFailure { ModernXposedRuntime.log("plugin runtime unavailable", it) }
                     }.onFailure { error ->
                         ModernXposedRuntime.log("embedded initialization failed open: $error")

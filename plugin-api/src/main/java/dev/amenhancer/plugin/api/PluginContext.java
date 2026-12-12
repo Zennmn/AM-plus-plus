@@ -6,7 +6,7 @@ import java.io.InputStream;
 import java.io.IOException;
 
 public interface PluginContext {
-    int API_VERSION = 1;
+    int API_VERSION = 2;
     Application getApplication();
     ClassLoader getHostClassLoader();
     String getHostPackageName();

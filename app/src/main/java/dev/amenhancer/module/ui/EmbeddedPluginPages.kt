@@ -1,5 +1,6 @@
 package dev.amenhancer.module.ui
 
+import dev.amenhancer.module.hook.FeatureInstallation
 import dev.amenhancer.module.i18n.ModuleText
 
 import android.app.Activity
@@ -28,6 +29,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.plugin.api.PluginSettingsSession
+import dev.amenhancer.plugin.runtime.PluginManifest
 import dev.amenhancer.plugin.runtime.PluginRunState
 import dev.amenhancer.plugin.runtime.PluginStatus
 import java.lang.ref.WeakReference
@@ -36,6 +38,20 @@ import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.nav.core.NavKey
 import top.yukonga.miuix.kmp.theme.MiuixTheme
+
+internal fun EmbeddedSettingsHost.pluginStatusLabel(runState: PluginRunState): String = when (runState) {
+    PluginRunState.ACTIVE -> localizedText(ModuleText.PLUGIN_ACTIVE)
+    PluginRunState.DISABLED -> localizedText(ModuleText.PLUGIN_DISABLED)
+    PluginRunState.LOADING -> localizedText(ModuleText.PLUGIN_LOADING)
+    PluginRunState.BLOCKED -> localizedText(ModuleText.PLUGIN_BLOCKED)
+    PluginRunState.UNSUPPORTED -> localizedText(ModuleText.PLUGIN_UNSUPPORTED)
+    PluginRunState.FAILED -> localizedText(ModuleText.PLUGIN_FAILED)
+}
+
+internal fun replacementTitle(id: String): ModuleText = FeatureInstallation.replaceable.getValue(id)
+
+private fun EmbeddedSettingsHost.featureNames(ids: Set<String>) =
+    ids.joinToString(" / ") { localizedText(replacementTitle(it)) }
 
 @Composable
 internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
@@ -80,14 +96,8 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
         }
     }
 
-    fun statusLabel(runState: PluginRunState): String = when (runState) {
-        PluginRunState.ACTIVE -> localizedText(ModuleText.PLUGIN_ACTIVE)
-        PluginRunState.DISABLED -> localizedText(ModuleText.PLUGIN_DISABLED)
-        PluginRunState.LOADING -> localizedText(ModuleText.PLUGIN_LOADING)
-        PluginRunState.BLOCKED -> localizedText(ModuleText.PLUGIN_BLOCKED)
-        PluginRunState.UNSUPPORTED -> localizedText(ModuleText.PLUGIN_UNSUPPORTED)
-        PluginRunState.FAILED -> localizedText(ModuleText.PLUGIN_FAILED)
-    }
+    fun versionLabel(manifest: PluginManifest): String =
+        "${manifest.author} · ${manifest.versionName}" + localizedText(ModuleText.PLUGIN_RUNNING_VERSION, manifest.versionCode)
 
     fun showConflicts(status: PluginStatus) {
         if (!canShowDialog()) return
@@ -197,8 +207,10 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
         }
         statuses.forEach { status ->
             val manifest = status.installed.manifest
+            val session = status.session
+            val identity = session?.manifest ?: manifest
             val controlsEnabled = state.busyPluginId == null
-            val runtimeLabel = statusLabel(status.state)
+            val runtimeLabel = pluginStatusLabel(status.state)
             val defaultMessage = when (status.state) {
                 PluginRunState.DISABLED -> ModuleText.PLUGIN_DISABLED
                 PluginRunState.LOADING -> ModuleText.PLUGIN_LOADING_MESSAGE
@@ -221,15 +233,14 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = manifest.name,
+                        text = identity.name,
                         modifier = Modifier.semantics { heading() },
                         style = MiuixTheme.textStyles.title4,
                         fontWeight = FontWeight.SemiBold,
                         color = MiuixTheme.colorScheme.onSurfaceContainer,
                     )
-                    Text(
-                        text = listOf(manifest.author, manifest.versionName)
-                            .filter(String::isNotBlank).joinToString(" · "),
+                    if (identity.versionCode > 0) Text(
+                        text = versionLabel(identity),
                         style = MiuixTheme.textStyles.body2,
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
@@ -240,9 +251,7 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                     Text(
-                        text = runtimeLabel + status.runningVersion?.let {
-                            localizedText(ModuleText.PLUGIN_RUNNING_VERSION, it)
-                        }.orEmpty(),
+                        text = if (session != null) localizedText(ModuleText.PLUGIN_SESSION_STATE, runtimeLabel) else runtimeLabel,
                         modifier = Modifier.padding(top = 4.dp),
                         style = MiuixTheme.textStyles.body2,
                         color = statusColor,
@@ -254,9 +263,43 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
                             color = statusColor,
                         )
                     }
+                    val details = buildList {
+                        if (status.currentReplacements.isNotEmpty()) {
+                            val key = if (status.state == PluginRunState.ACTIVE) ModuleText.PLUGIN_REPLACING else ModuleText.PLUGIN_SKIPPED
+                            add(localizedText(key, featureNames(status.currentReplacements)))
+                            if (status.state != PluginRunState.ACTIVE && status.state != PluginRunState.LOADING && !status.deleted) {
+                                add(localizedText(ModuleText.PLUGIN_RESTORE))
+                            }
+                        }
+                        if (status.deleted) {
+                            add(localizedText(ModuleText.PLUGIN_REMOVAL_PENDING))
+                        } else {
+                            if (session != null && session.directory != status.installed.directory) {
+                                val installed = if (manifest.versionCode > 0) "${manifest.name} · ${versionLabel(manifest)}" else manifest.name
+                                add(localizedText(ModuleText.PLUGIN_INSTALLED_VERSION, installed))
+                            }
+                            if (manifest.replaces.isNotEmpty()) {
+                                add(localizedText(ModuleText.PLUGIN_REPLACES, featureNames(manifest.replaces)))
+                            }
+                        }
+                        if (status.pendingRestart && status.nextReplacements.isNotEmpty()) {
+                            add(localizedText(ModuleText.PLUGIN_NEXT_REPLACEMENTS, featureNames(status.nextReplacements)))
+                        }
+                        status.nextConflicts.filterNot { it in status.conflicts }.forEach {
+                            add(localizedText(ModuleText.PLUGIN_NEXT_CONFLICT, localizedText(replacementTitle(it.target)), it.owners.joinToString()))
+                        }
+                        if (status.unsupported != null && status.unsupported != diagnostic) {
+                            add(localizedText(ModuleText.PLUGIN_NEXT_UNSUPPORTED, status.unsupported))
+                        }
+                    }
+                    if (details.isNotEmpty()) Text(
+                        text = details.joinToString("\n"),
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                EmbeddedSettingSwitch(
+                if (!status.deleted) EmbeddedSettingSwitch(
                     title = localizedText(ModuleText.ENABLE_NEXT_START),
                     summary = if (status.pendingRestart) {
                         localizedText(ModuleText.RESTART_PENDING)
@@ -264,12 +307,24 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
                         null
                     },
                     checked = state.enabledOverrides[manifest.id] ?: status.installed.enabled,
-                    enabled = controlsEnabled,
+                    enabled = controlsEnabled && (status.installed.enabled || status.unsupported == null),
                     onCheckedChange = { enabled ->
-                        if (state.active && state.busyPluginId == null) {
+                        fun save() {
+                            if (!canShowDialog() || state.busyPluginId != null) return
                             state.enabledOverrides = state.enabledOverrides + (manifest.id to enabled)
                             action(manifest.id) { manager.store.setEnabled(manifest.id, enabled) }
                         }
+                        if (enabled && manifest.replaces.isNotEmpty() && canShowDialog()) {
+                            showEmbeddedMiuixDialog(activity, localizedText(ModuleText.PLUGIN_ENABLE_REPLACEMENT, manifest.name)) { dismiss ->
+                                EmbeddedDialogText(localizedText(ModuleText.PLUGIN_REPLACES, featureNames(manifest.replaces)))
+                                EmbeddedDialogActions(
+                                    dismissText = localizedText(ModuleText.CANCEL),
+                                    onDismiss = dismiss,
+                                    confirmText = localizedText(ModuleText.ENABLE_NEXT_START),
+                                    onConfirm = { dismiss(); save() },
+                                )
+                            }
+                        } else save()
                     },
                 )
                 if (status.conflicts.isNotEmpty()) {
@@ -279,14 +334,14 @@ internal fun EmbeddedSettingsHost.EmbeddedPluginManagementPage(
                         onClick = { showConflicts(status) },
                     )
                 }
-                if (status.state == PluginRunState.ACTIVE) {
+                if (session != null && status.state == PluginRunState.ACTIVE) {
                     EmbeddedSettingLink(
                         title = localizedText(ModuleText.PLUGIN_SETTINGS),
                         enabled = controlsEnabled,
-                        onClick = { onOpenSettings(manifest.id, manifest.name) },
+                        onClick = { onOpenSettings(identity.id, identity.name) },
                     )
                 }
-                EmbeddedSettingLink(
+                if (!status.deleted) EmbeddedSettingLink(
                     title = localizedText(ModuleText.DELETE),
                     enabled = controlsEnabled,
                     onClick = { showDeleteConfirmation(status) },
@@ -348,12 +403,23 @@ internal fun EmbeddedSettingsHost.importPluginZip(uri: Uri) {
                         }
                     }
                     val title = localizedText(if (old == null) ModuleText.IMPORT_PLUGIN else ModuleText.REPLACE_PLUGIN)
+                    val notices = buildList {
+                        if (prepared.nativeAbis.isNotEmpty()) {
+                            val abis = prepared.nativeAbis.joinToString()
+                            add(localizedText(ModuleText.PLUGIN_NATIVE_NOTICE, abis))
+                            if (prepared.nativeAbi == null) add(localizedText(ModuleText.PLUGIN_NATIVE_UNSUPPORTED, abis))
+                        }
+                        if (prepared.manifest.replaces.isNotEmpty()) {
+                            add(localizedText(ModuleText.PLUGIN_REPLACES, featureNames(prepared.manifest.replaces)))
+                        }
+                    }
                     val details = localizedText(
                         ModuleText.PLUGIN_AUTHOR_DETAILS,
                         prepared.manifest.name,
                         prepared.manifest.author,
                     ) + (old?.let { "${it.manifest.versionName} → " } ?: "") +
-                        prepared.manifest.versionName + "\n" + prepared.manifest.description + "\n" +
+                        prepared.manifest.versionName + "\n" + notices.joinToString("") { "$it\n" } +
+                        prepared.manifest.description + "\n" +
                         if (old == null) {
                             localizedText(ModuleText.PLUGIN_IMPORTED_DISABLED)
                         } else {
@@ -380,7 +446,7 @@ internal fun EmbeddedSettingsHost.importPluginZip(uri: Uri) {
                                                 if (!ownsImport()) return@post
                                                 val failure = saved.exceptionOrNull()
                                                 val message = if (failure == null) {
-                                                    localizedText(ModuleText.PLUGIN_IMPORTED)
+                                                    localizedText(if (old == null) ModuleText.PLUGIN_IMPORTED else ModuleText.SAVED_RESTART)
                                                 } else {
                                                     failure.message.orEmpty().ifBlank {
                                                         localizedText(ModuleText.OPERATION_FAILED)

@@ -7,7 +7,27 @@ import dev.amenhancer.module.hook.HookRegistrationRecord
 
 data class PluginConflict(val owners: Set<String>, val target: String, val blocking: Boolean, val reason: String)
 
+internal data class ReplacementPlan(
+    val owners: Map<String, InstalledPlugin>,
+    val conflicts: List<PluginConflict>,
+    val blocked: Set<String>,
+)
+
 object PluginConflictAnalysis {
+    internal fun replacements(plugins: List<InstalledPlugin>, androidApi: Int): ReplacementPlan {
+        val claims = plugins.filter { it.enabled && it.unsupportedReason(androidApi) == null }
+            .flatMap { plugin -> plugin.manifest.replaces.map { it to plugin } }
+            .groupBy({ it.first }, { it.second })
+        val conflicts = claims.filterValues { it.size > 1 }.map { (feature, contenders) ->
+            PluginConflict(contenders.map { it.manifest.id }.toSet(), feature, true, ModuleText.PLUGIN_REPLACEMENT_CONFLICT.text())
+        }
+        // Losing any one claim prevents startup, including for that plugin's uncontested features.
+        val blocked = conflicts.flatMap { it.owners }.toSet()
+        val owners = claims.filterValues { it.size == 1 && it.single().manifest.id !in blocked }
+            .mapValues { it.value.single() }
+        return ReplacementPlan(owners, conflicts, blocked)
+    }
+
     fun analyze(records: List<HookRegistrationRecord>): List<PluginConflict> {
         val result = mutableListOf<PluginConflict>()
         val retained = records.filter { it.retained() }

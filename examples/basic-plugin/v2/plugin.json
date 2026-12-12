@@ -1,0 +1,12 @@
+{
+  "formatVersion": 2,
+  "apiVersion": 2,
+  "id": "dev.amenhancer.example.chain",
+  "name": "AM++ Chain",
+  "author": "AM++",
+  "versionName": "1.0.0",
+  "versionCode": 1,
+  "entryClass": "example.ChainPlugin",
+  "minAndroidApi": 26,
+  "description": "Logs Activity.onResume duration with a high-priority interceptor."
+}

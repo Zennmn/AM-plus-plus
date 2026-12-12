@@ -65,7 +65,9 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.config.TitleCorrectionMode
+import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.plugin.runtime.PluginRunState
 import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
@@ -149,11 +151,11 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
         if (auxiliaryDialogs.isEmpty() && page !in backStack) backStack.add(page)
     }
 
-    fun canOpenPluginSettings(): Boolean =
-        backStack.lastOrNull() == EmbeddedSettingsPage.PLUGINS && auxiliaryDialogs.isEmpty() &&
-            activeSettingsDialog(activity) != null
-
     fun openPluginSettings(id: String, title: String) {
+        val source = backStack.lastOrNull()
+        if (source != EmbeddedSettingsPage.PLUGINS && source != EmbeddedSettingsPage.ADVANCED) return
+        fun canOpenPluginSettings() = backStack.lastOrNull() == source && auxiliaryDialogs.isEmpty() &&
+            activeSettingsDialog(activity) != null
         if (!canOpenPluginSettings()) return
         val page = createPluginSettingsPage(activity, id, title, "plugin-settings:${++pluginPageSequence}") ?: return
         if (canOpenPluginSettings()) backStack.add(page) else page.close()
@@ -247,11 +249,8 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 }
                 val focusManager = LocalFocusManager.current
                 val keyboardController = LocalSoftwareKeyboardController.current
-                val selectedCategory = when (val page = navigationStack.lastOrNull()) {
-                    is EmbeddedSettingsPage -> page.navigationCategory
-                    is EmbeddedPluginSettingsPage -> EmbeddedSettingsPage.PLUGINS
-                    else -> EmbeddedSettingsPage.CUSTOM_LYRICS
-                }
+                val parent = navigationStack.lastOrNull { it is EmbeddedSettingsPage } as? EmbeddedSettingsPage
+                val selectedCategory = parent?.navigationCategory ?: EmbeddedSettingsPage.CUSTOM_LYRICS
                 LaunchedEffect(wide) {
                     adaptNavigationToWidth(wide)
                 }
@@ -302,6 +301,10 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                     else -> EmbeddedSettingsCategory(
                                         activity, page, current, refresh,
                                         onEdit = { edit -> update(edit(draft.settings)) },
+                                        onOpenPlugin = { id, title ->
+                                            if (plugins?.state(id) == PluginRunState.ACTIVE) openPluginSettings(id, title)
+                                            else open(EmbeddedSettingsPage.PLUGINS)
+                                        },
                                         onOpenAnimationSettings = { open(EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION) },
                                     )
                                 }
@@ -687,7 +690,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     } else settings.appleMusicDpiOverrideDpi.toString()
     val advancedSummary = buildList {
         add("DPI $dpi")
-        if (nativeBridge.supportsStartupPagePrewarm(activity) && settings.startupPagePrewarmEnabled) {
+        if (nativeBridge.supportsStartupPagePrewarm(activity) && settings.startupPagePrewarmEnabled &&
+            plugins?.replacement(ModuleConstants.FEATURE_STARTUP_PAGE_PREWARM) == null) {
             add(localizedText(ModuleText.SUMMARY_PREWARM))
         }
     }.joinToString(" · ")
@@ -760,6 +764,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     settings: ModuleSettings,
     revision: Int,
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
+    onOpenPlugin: (String, String) -> Unit,
     onOpenAnimationSettings: () -> Unit,
 ) {
     when (page) {
@@ -879,14 +884,37 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             )
         }
         EmbeddedSettingsPage.ADVANCED -> EmbeddedSettingsGroup {
-            Setting(ModuleText.AUTO_MIX, ModuleText.AUTO_MIX_SUMMARY, settings.autoMixEnabled) { value ->
+            @Composable
+            fun feature(id: String, summary: ModuleText, checked: Boolean, change: (Boolean) -> Unit) {
+                val manager = plugins
+                val owner = manager?.replacement(id)
+                val title = replacementTitle(id)
+                if (owner == null) {
+                    Setting(title, summary, checked, change)
+                    return
+                }
+                var state by remember(owner) { mutableStateOf(manager.state(owner.id)) }
+                LaunchedEffect(owner) {
+                    while (state == PluginRunState.ACTIVE || state == PluginRunState.LOADING) {
+                        kotlinx.coroutines.delay(1_500)
+                        state = manager.state(owner.id)
+                    }
+                }
+                EmbeddedSettingLink(
+                    title = localizedText(title),
+                    summary = if (state == PluginRunState.ACTIVE) localizedText(ModuleText.PLUGIN_OWNER, owner.name)
+                        else localizedText(ModuleText.PLUGIN_OWNER_INACTIVE, owner.name, pluginStatusLabel(state)),
+                ) { onOpenPlugin(owner.id, owner.name) }
+            }
+            feature(ModuleConstants.FEATURE_AUTO_MIX, ModuleText.AUTO_MIX_SUMMARY, settings.autoMixEnabled) { value ->
                 onEdit { it.copy(autoMixEnabled = value) }
             }
-            if (nativeBridge.supportsStartupPagePrewarm(activity)) Setting(
-                ModuleText.STARTUP_PAGE_PREWARM, ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
+            if (nativeBridge.supportsStartupPagePrewarm(activity) ||
+                plugins?.replacement(ModuleConstants.FEATURE_STARTUP_PAGE_PREWARM) != null) feature(
+                ModuleConstants.FEATURE_STARTUP_PAGE_PREWARM, ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
                 settings.startupPagePrewarmEnabled,
             ) { value -> onEdit { it.copy(startupPagePrewarmEnabled = value) } }
-            Setting(ModuleText.CELLULAR_SETTINGS, ModuleText.CELLULAR_SETTINGS_SUMMARY,
+            feature(ModuleConstants.FEATURE_CELLULAR_DATA_ENTRY, ModuleText.CELLULAR_SETTINGS_SUMMARY,
                 settings.forceCellularDataEntryEnabled) { value -> onEdit { it.copy(forceCellularDataEntryEnabled = value) } }
             val dpi = settings.appleMusicDpiOverrideDpi
             EmbeddedSettingLink(

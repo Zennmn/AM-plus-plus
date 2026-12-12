@@ -1,8 +1,8 @@
 package dev.amenhancer.module.hook
 
 import android.app.Application
-import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
 import dev.amenhancer.module.settings.EmbeddedRuntimeSettingsController
@@ -20,6 +20,8 @@ internal object FeatureInstallation {
     private val lyricsTypefaceSession by lazy(AppleMusicHostFactory::newTypefaceResources)
     private val module by lazy { productionFeatureInstallationModule(lyricsTypefaceSession) }
 
+    val replaceable: Map<String, ModuleText> get() = module.replaceable
+
     /**
      * Registers resource and layout callbacks without requiring an Application
      * instance. Embedded callers invoke this from the Application onCreate
@@ -35,8 +37,9 @@ internal object FeatureInstallation {
         targetClassLoader: ClassLoader,
         currentSong: CurrentSongIdentityCache,
         settingsController: EmbeddedRuntimeSettingsController,
+        replacements: Set<String>,
     ) {
-        module.installNow(config) {
+        module.installNow(config, replacements) {
             HookContext(
                 config = config,
                 target = assembleAppleMusicTarget(
@@ -57,6 +60,10 @@ internal class FeatureInstallationModule(
     private val reportHealth: (HookContext, FeatureHealth) -> Unit,
     private val reportError: (String, Throwable) -> Unit,
 ) {
+    val replaceable = plans.mapNotNull { plan ->
+        plan.replacementTitle?.let { plan.feature.key to it }
+    }.toMap()
+
     @Volatile
     private var activeSession: FeatureInstallationSession? = null
     /** Resource callbacks are an at-most-once stage, including failed attempts. */
@@ -69,12 +76,13 @@ internal class FeatureInstallationModule(
 
     fun installNow(
         config: TargetConfigClient,
+        replacements: Set<String> = emptySet(),
         contextFactory: () -> HookContext,
     ): FeatureInstallationSession = synchronized(this) {
         activeSession?.let { return@synchronized it }
 
         registerResourcesIfNeeded(config)
-        val session = newSession()
+        val session = newSession(replacements)
         session.install(contextFactory)
         activeSession = session
         session
@@ -93,8 +101,8 @@ internal class FeatureInstallationModule(
         }
     }
 
-    private fun newSession(): FeatureInstallationSession = FeatureInstallationSession(
-        features = plans.map(FeatureInstallationPlan::feature),
+    private fun newSession(replacements: Set<String>): FeatureInstallationSession = FeatureInstallationSession(
+        features = plans.filterNot { it.replacementTitle != null && it.feature.key in replacements }.map(FeatureInstallationPlan::feature),
         reportHealth = reportHealth,
         reportError = reportError,
     )
@@ -102,6 +110,7 @@ internal class FeatureInstallationModule(
 
 internal data class FeatureInstallationPlan(
     val feature: FeatureHook,
+    val replacementTitle: ModuleText? = null,
     val registerResources: (TargetConfigClient) -> Unit = {},
 )
 
@@ -225,14 +234,14 @@ private fun productionFeatureInstallationModule(
     return FeatureInstallationModule(
         plans = listOf(
             FeatureInstallationPlan(feature = PlayerRecoveryFeature()),
-            FeatureInstallationPlan(feature = AutoMixFeature()),
+            FeatureInstallationPlan(feature = AutoMixFeature(), replacementTitle = ModuleText.AUTO_MIX),
             FeatureInstallationPlan(
                 feature = DualPaneFeature(),
                 registerResources = { AppleMusicHostFactory.registerDualPaneResources() },
             ),
             FeatureInstallationPlan(feature = EditorialVideoFeature()),
-            FeatureInstallationPlan(feature = CellularDataEntryFeature()),
-            FeatureInstallationPlan(feature = StartupPagePrewarmFeature()),
+            FeatureInstallationPlan(feature = CellularDataEntryFeature(), replacementTitle = ModuleText.CELLULAR_SETTINGS),
+            FeatureInstallationPlan(feature = StartupPagePrewarmFeature(), replacementTitle = ModuleText.STARTUP_PAGE_PREWARM),
             FeatureInstallationPlan(
                 feature = PhoneLiquidGlassFeature(),
                 registerResources = PhoneLiquidGlassResourceHook::install,
