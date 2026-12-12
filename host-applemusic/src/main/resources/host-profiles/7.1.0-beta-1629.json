@@ -1034,7 +1034,7 @@
           "DATA_BINDING_RUNTIME_ROLE": "binding",
           "DATA_BINDING_REGISTRATION_METHOD": "o0",
           "DATA_BINDING_EXECUTE_METHOD": "n",
-          "DATA_BINDING_INVALIDATE_METHOD": "z",
+          "DATA_BINDING_INVALIDATE_METHOD": "w",
           "DATA_BINDING_SET_VARIABLE_METHOD": "l0"
         },
         "requiredCallerMethodNames": [],
@@ -2650,7 +2650,7 @@
     }
   },
   "knownDegradations": [],
-  "profileRevision": 4,
+  "profileRevision": 5,
   "chrome": {
     "resources": {
       "NAVIGATION_HOST_GROUP": {

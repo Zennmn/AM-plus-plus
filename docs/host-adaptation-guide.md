@@ -844,6 +844,8 @@ FragmentTabletVideoHandoff在原生尺寸/resize前通过Coordinator准备当前
 
 接入至少覆盖播放器、队列、历史、操作表、最近搜索、资料库、专辑、歌单、艺术家、主页与封面连续性。每表面展开Epoxy holder、model/binding、LiveData、辅助getter及封面加载，分别安装/报告。原地区/cn/jp、原名/ISRC/ID证据、目录查询、缓存/离线及显示优先级沿现有业务，一个表面成功不代表整项通过；已知子面降级保存在profile。
 
+资料库列表重绑定按 `DATA_BINDING_RUNTIME_CLASSES` 的实际反射参数核对注册、失效、执行和变量设置方法。`DATA_BINDING_INVALIDATE_METHOD` 应指向 `ViewDataBinding` 的无参实例方法。若基类声明为抽象方法，沿生成的绑定子类确认实现会写入脏标志并请求重新绑定，排除同名的静态布局映射方法。
+
 资料库 Compose 局部刷新从最近项目 getter 追到消费同一 LiveData 实例的观察方法。LiveData 的混淆类型可由宿主 `MutableLiveData` 的直接父类确认。同页的 StateFlow 观察调用分别追踪，按最近项目的实际参数和稳定快照写入路径登记。
 
 页面歌曲应保留原生实体提供的 genre，并按歌曲 ID 送入同一原名解析器；不能要求播放后才能取得地区证据。空别名、未知地区或请求失败只代表本次没有可用结果，后续可见绑定采用有上限的退避间隔，不在每次重绑时清除退避。新的 lookup ID、关联艺人 ID、genre 或已确认地区语言可重置负状态；合作艺人、候选身份与原名置信度校验继续保留，地区显示名不充当原名证据。
