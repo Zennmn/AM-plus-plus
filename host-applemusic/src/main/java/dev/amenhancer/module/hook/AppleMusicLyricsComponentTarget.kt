@@ -66,6 +66,7 @@ internal class AppleMusicLyricsComponentTarget(
         val chinesePronunciation: Boolean,
         val direct: Boolean,
         val plainText: Boolean,
+        val audioOffsetMs: Long,
     )
     private data class Sample(val player: Any, val positionMs: Long, val playing: Boolean)
     private data class PendingSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long)
@@ -365,7 +366,7 @@ internal class AppleMusicLyricsComponentTarget(
         private val fragmentRef = WeakReference(fragment)
         private val component = NativeLyricsView(
             root.context, AppleMusicLyricsTypefaceTheme(root.context, typefaceSession), applyViewportFade = false,
-        )
+        ).apply { wordLeadMs = 100L }
         private val listLayout = nativeList.layoutParams as FrameLayout.LayoutParams
         private val nativeRowTopPadding = lyricDimension("lyrics_text_padding_top", 2)
         private val nativeStaticTopMargin = lyricDimension("lyrics_static_top_margin", 30)
@@ -591,6 +592,8 @@ internal class AppleMusicLyricsComponentTarget(
                             chinesePronunciation = pronunciation && ChineseLyricsPronunciation.shouldHide(xml),
                             direct = next.direct != null,
                             plainText = song.timing == "None",
+                            // SongInfoParser stores one lyricOffset, overwritten by each audio element.
+                            audioOffsetMs = song.audioOffsets.values.lastOrNull() ?: 0L,
                         )
                     }
                 }.getOrElse { error ->
@@ -712,7 +715,6 @@ internal class AppleMusicLyricsComponentTarget(
                 }
                 prepared = null
                 setPresentation(document)
-                component.replacePreparedSong(document.song)
             }
             if (!mounted || !ownsDisplay) {
                 remember(sample)
@@ -722,14 +724,19 @@ internal class AppleMusicLyricsComponentTarget(
             forceDiscontinuity = false
             if (discontinuity) nativePositionSupplier = null
             val position = updatePositionSource(sample)
+            if (document != null) component.replacePreparedSong(document.song)
             component.syncPlayback(if (discontinuity) sample.positionMs else position, sample.playing, discontinuity)
             remember(sample)
         }
 
         private fun updatePositionSource(sample: Sample): Long {
             val clock = localClock ?: return sample.positionMs
-            val supplier = clock.takeIf { documentId != null && documentId == currentSong.current()?.details?.appleMusicId }
-                ?.supplierFor(sample.player)
+            val extras = clock.takeIf { documentId != null && documentId == currentSong.current()?.details?.appleMusicId }
+                ?.localExtras(sample.player)
+            component.lyricOffsetMs = if (extras?.getString(FORMAT_CODECS).equals("ec+3", ignoreCase = true)) {
+                displayedDocument?.audioOffsetMs ?: 0L
+            } else 0L
+            val supplier = if (extras != null) clock.supplier() else null
             val position = supplier?.let { clock.positionMs(it) }
             // The supplier is process-wide. Check each new supplier against the
             // controller before using it for this document.
@@ -1087,6 +1094,7 @@ internal class AppleMusicLyricsComponentTarget(
     }
 
     private companion object {
+        const val FORMAT_CODECS = "com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS"
         const val CLOCK_INTERVAL_MS = 100L
         const val EVENT_SETTLE_MS = 40L
         const val SEEK_TIMEOUT_MS = 2_500L

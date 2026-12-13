@@ -3,7 +3,7 @@ package io.github.zennmn.lyrickt
 import java.util.TreeSet
 
 /**
- * Pure lyric timeline. Audio time is always the unadjusted host position; all visual entry times are
+ * Pure lyric timeline. Input time is in the document's time base. All visual entry times are
  * retained separately from the TTML word times used by the renderer.
  *
  * The controller is stateful so ordinary playback advances in O(active groups). A backward correction or

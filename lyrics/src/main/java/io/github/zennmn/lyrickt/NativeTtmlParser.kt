@@ -8,6 +8,7 @@ import org.xmlpull.v1.XmlPullParserFactory
 import java.io.IOException
 import java.io.StringReader
 import kotlin.math.floor
+import kotlin.math.roundToLong
 
 private const val APPLE_NS = "http://music.apple.com/lyric-ttml-internal"
 private const val META_NS = "http://www.w3.org/ns/ttml#metadata"
@@ -409,12 +410,12 @@ internal suspend fun parseNativeTtml(xml: String, preferredLanguage: String, qrc
     val audioOffsets = LinkedHashMap<String, Long>()
     for (audio in metadata?.elements("audio").orEmpty()) {
         val name = audio.attr("role")
-        val offset = audio.attr("lyricOffset").trimLyricSpace().toDoubleOrNull()
-        if (name.isNotEmpty() && offset != null && offset.isFinite() && offset != 0.0) {
-            val millis = offset * 1000
-            val roundedDown = floor(millis)
-            audioOffsets[name] = (if (millis - roundedDown >= 0.5) roundedDown + 1 else roundedDown).toLong()
-        }
+        val value = audio.attr("lyricOffset").trimLyricSpace()
+        val millis = value.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { (it * 1000).roundToLong() }
+            ?: optionalTime(value.removePrefix("-"))?.let { if (value.startsWith('-')) -it else it }
+        // Preserve document order even for repeated roles. An unlabelled audio element is valid.
+        audioOffsets.remove(name)
+        audioOffsets[name] = millis?.takeIf { it in -MAX_SAFE_LYRIC_INTEGER..MAX_SAFE_LYRIC_INTEGER } ?: 0L
     }
 
     val lines = ArrayList<ParsedLine>()

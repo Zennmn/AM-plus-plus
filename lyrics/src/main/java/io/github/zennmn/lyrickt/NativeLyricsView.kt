@@ -268,6 +268,10 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     /** Read the current media position while playing. A null result holds the displayed position. */
     var playbackPositionReader: (() -> Long?)? = null
+    /** Advance only word animation, leaving line focus and media seeks unchanged. */
+    var wordLeadMs = 0L
+    /** Signed shift of lyric events relative to the media clock. Positive values delay lyrics. */
+    var lyricOffsetMs = 0L
     private var playbackSampleMs = 0L
 
     private var document: LyricSong? = null
@@ -671,7 +675,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun confirmedPositionKeepsFocus(positionMs: Long): Boolean {
         val lineIndex = rows.getOrNull(installedFocusPosition)?.line ?: return false
         val line = timeline?.lines?.getOrNull(lineIndex) ?: return false
-        return positionMs in line.originalBegin..line.originalEnd
+        return (positionMs - lyricOffsetMs) in line.originalBegin..line.originalEnd
     }
 
     private fun clearClickPreviewTimer() {
@@ -824,7 +828,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         val engine = timeline
         if (engine != null && document?.timing != "None" && (seekPreview != null || hasClock)) {
             val forceClockRebase = clearClockDispatchForNextFrame
-            val time = seekPreview ?: run {
+            val mediaTime = seekPreview ?: run {
                 val floor = seekConfirmationFloor
                 val rebase = resetTime || forceClockRebase
                 val reader = playbackPositionReader
@@ -840,9 +844,12 @@ open class NativeLyricsView @JvmOverloads constructor(
                 }
             }
             clearClockDispatchForNextFrame = false
-            if (time != position || resetTime || snapshot == null) {
+            // Keep the monotonic guard and seek receipts in unmodified media time.
+            position = mediaTime
+            val time = (mediaTime - lyricOffsetMs).coerceAtLeast(0L)
+            if (time != snapshot?.currentTime || resetTime) {
                 val previous = snapshot
-                val next = if (resetTime || time < position) {
+                val next = if (resetTime || previous != null && time < previous.currentTime) {
                     traced("LyricKt.seek.timeline") { engine.sync(time, forceSeek = resetTime) }
                 } else engine.sync(time)
                 val first = previous == null
@@ -853,7 +860,6 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val gap = rawGap?.takeIf { canShowInterludeDots(it, gapSeekAnchor) }
                 val gapChanged = showingGap != gap
 
-                position = time
                 snapshot = next
                 if (next.isTimeJumped || next.isFocusOnInterlude || next.isEndOfSong ||
                     overlapFocusFloor?.let { next.scrollToIndex >= it } == true) {
@@ -1523,11 +1529,12 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun render(holder: InkHolder, row: Row, snap: Boolean, now: Long, positioned: Boolean = true) {
+        val lyricTime = snapshot?.currentTime ?: 0L
         val dots = holder.itemView as? LyricInterludeView
         if (dots != null) {
             val gap = checkNotNull(row.gap)
             val nextLineDuet = displayLines.getOrNull(gap.nextLineIndex)?.duetRightAligned == true
-            dots.present(gap, position, !animate, nextLineDuet, seekAnchorMs = gapSeekAnchor)
+            dots.present(gap, lyricTime, !animate, nextLineDuet, seekAnchorMs = gapSeekAnchor)
             return
         }
         val view = holder.itemView as LyricInkView
@@ -1556,7 +1563,10 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
         val reduced = !animate
         val mediaActive = foregroundActive || background
-        val mediaPositionChanged = view.position != position
+        val inkTime = if (document?.timing == "Word") {
+            (position - lyricOffsetMs + wordLeadMs).coerceAtLeast(0L)
+        } else lyricTime
+        val mediaPositionChanged = view.position != inkTime
         // A seek can make the player briefly report buffering. Keep the visual play
         // intent from the click so unrelated rows do not retarget their scale in both
         // directions while the media cursor is intentionally held at the preview.
@@ -1588,7 +1598,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         // A completed line freezes its retirement at the cursor it last displayed. Commit
         // the new presentation before advancing that cursor so a forward seek cannot sweep
         // the outgoing row to the destination in one frame.
-        view.position = position
+        view.position = inkTime
         if (mediaActive && mediaPositionChanged) {
             frameWork?.let { it.activeMediaInvalidations++ }
             view.invalidate()
