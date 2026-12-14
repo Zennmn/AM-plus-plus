@@ -163,7 +163,7 @@
     }
   },
   "analysisFetch": {
-    "builds": {"1614":"o9f","1622":"o9f","1624":"o9g","1626":"o9g","1629":"wf1","1631":"xf1"},
+    "builds": {"1614":"o9f","1622":"o9f","1624":"o9g","1626":"o9g","1629":"wf1","1631":"xf1","1635":"vf1"},
     "o9f": {
       "methods": {
         "enqueueAnalysis": {"owner":"n9.d","name":"d","parameters":["java.util.List","o9.f"],"returns":"void","static":false}
@@ -198,6 +198,15 @@
       "fields": {
         "analysisService": {"owner":"xf1","name":"c","type":"xf1","static":true},
         "analysisPlaybackReason": {"owner":"w5k","name":"PLAYBACK","type":"w5k","static":true}
+      }
+    },
+    "vf1": {
+      "methods": {
+        "enqueueAnalysis": {"owner":"vf1","name":"d","parameters":["java.util.List","n6k"],"returns":"void","static":false}
+      },
+      "fields": {
+        "analysisService": {"owner":"vf1","name":"c","type":"vf1","static":true},
+        "analysisPlaybackReason": {"owner":"n6k","name":"PLAYBACK","type":"n6k","static":true}
       }
     }
   }
