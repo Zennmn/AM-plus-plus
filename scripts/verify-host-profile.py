@@ -17,7 +17,9 @@ import struct
 import sys
 import zipfile
 import importlib.util
+from contextlib import ExitStack
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 _manifest_spec = importlib.util.spec_from_file_location('android_manifest',Path(__file__).with_name('android-package-manifest.py'))
 _manifest_module = importlib.util.module_from_spec(_manifest_spec)
@@ -297,6 +299,65 @@ def verify_library_refresh(document, classes, failures):
             declaring = find_method(classes, owner, signature)
             if not declaring or classes[declaring]['method_access'][signature] & 8:
                 failures.append(f'{key}: missing instance method {owner}->{signature}')
+    return checks
+
+
+def host_resources(document):
+    chrome = document.get('fragmentChrome', {})
+    phone = chrome.get('phone', {})
+    groups = [('chrome', document['chrome']['resources'])]
+    if 'fragmentChrome' in document:
+        groups.append(('fragmentChrome.phone', phone['resources']))
+    for section, group in groups:
+        for role, entry in group.items():
+            yield f'{section}.resources.{role}', entry['type'], entry['name']
+
+    if document['family'] != 'fragment-content' or document['versionCode'] < 1614:
+        return
+
+    dual = document.get('fragmentDualPane', {})
+    song = dual.get('songLayout', {})
+    for section, group, kind in (
+        ('fragmentChrome.resources', chrome.get('resources', {}), 'id'),
+        ('fragmentDualPane.resources', dual.get('resources', {}), 'id'),
+        ('fragmentDualPane.songLayout.resources', song.get('resources', {}), 'id'),
+        ('fragmentDualPane.songLayout.dimensions', song.get('dimensions', {}), 'dimen'),
+    ):
+        for role, name in group.items():
+            yield f'{section}.{role}', kind, name
+
+    menu = document.get('lyricsMenu', {}).get('resources', {})
+    for section, group, kind, roles in (
+        ('fragmentChrome', chrome, 'color', ('accentColor',)),
+        ('fragmentChrome.phone', phone, 'bool', ('drawerQualifier',)),
+        ('fragmentChrome.phone.presentation', phone.get('presentation', {}), 'id', ('buttons',)),
+        ('fragmentChrome.tablet', chrome.get('tablet', {}), 'dimen', ('miniBottomGapDimension',)),
+        ('playerRecovery', document.get('playerRecovery', {}), 'id',
+         ('containerId', 'cardId', 'imageId', 'backgroundId')),
+        ('fragmentTabletVideoHandoff', document.get('fragmentTabletVideoHandoff', {}), 'id',
+         ('surfaceResource', 'imageResource')),
+        ('startupPagePrewarm', document.get('startupPagePrewarm', {}), 'id',
+         ('hostResource', 'navigationResource', 'tabletNavigationResource')),
+        ('lyricsMenu.resources', menu, 'layout', ('rowLayout',)),
+        ('lyricsMenu.resources', menu, 'drawable', ('endIcon', 'separator')),
+    ):
+        for role in roles:
+            if role in group:
+                yield f'{section}.{role}', kind, group[role]
+
+    if document.get('autoMix') == 1 and document['productionEnabled']:
+        contract = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
+        for role, name in contract['progressUi']['resources'].items():
+            yield f'autoMix.progressUi.resources.{role}', 'dimen' if role == 'trackHeight' else 'id', name
+
+
+def verify_resource_dump(document, dump, failures):
+    resources = set(re.findall(r'\bresource 0x[\da-fA-F]+\s+(\w+)/(\S+)', dump))
+    checks = 0
+    for path, kind, name in host_resources(document):
+        checks += 1
+        if (kind, name) not in resources:
+            failures.append(f'missing resource {path}: {kind}/{name}')
     return checks
 
 
@@ -810,31 +871,75 @@ def verify_lyric_result_submission(document, classes, failures):
     return checks
 
 
+def loose_apks(paths):
+    manifest = None
+    if len(paths) == 1 and paths[0].is_dir():
+        directory = paths[0]
+        paths = sorted(directory.iterdir())
+        metadata = directory / "manifest.json"
+        if metadata in paths:
+            paths.remove(metadata)
+            manifest = json.loads(metadata.read_bytes())
+    if not paths:
+        raise SystemExit("No APK files in directory")
+    bases, splits = [], []
+    for path in paths:
+        if not path.is_file() or path.suffix.lower() != ".apk":
+            raise SystemExit(f"Expected an existing .apk file: {path}")
+        try:
+            with zipfile.ZipFile(path) as apk:
+                attributes = _manifest_module.manifest_attributes(apk.read("AndroidManifest.xml"))
+        except (zipfile.BadZipFile, KeyError, ValueError, ParseError, IndexError, struct.error) as error:
+            raise SystemExit(f"Invalid APK or AndroidManifest.xml in {path}: {error}") from error
+        if attributes.get("split"):
+            splits.append(path)
+        else:
+            bases.append(path)
+    if not bases:
+        raise SystemExit("No base APK found in split APKs")
+    if len(bases) > 1:
+        raise SystemExit("Multiple base APKs: " + ", ".join(map(str, bases)))
+    return bases[0].name, manifest, bases + splits
+
+
+def package_inputs(paths, stack):
+    path = paths[0]
+    if len(paths) > 1 or path.is_dir():
+        return loose_apks(paths)
+    package = stack.enter_context(zipfile.ZipFile(path))
+    names = package.namelist()
+    manifest = json.loads(package.read("manifest.json")) if "manifest.json" in names else None
+    members = [name for name in names if name.endswith(".apk")]
+    base = next((name for name in members if "config" not in name), None)
+    base_name = base or path.name
+    source = zipfile.Path(package, base) if base else path
+    splits = [zipfile.Path(package, name) for name in members if name != base_name]
+    return base_name, manifest, [source, *splits]
+
+
+def open_apk(source):
+    if isinstance(source, zipfile.Path):
+        source = io.BytesIO(source.read_bytes())
+    return zipfile.ZipFile(source)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("package", type=Path, help="APK, XAPK or APKS (all DEX splits are checked)")
+    parser.add_argument("package", nargs="+", type=Path, help="APK, XAPK, APKS, APKM, split directory or APK paths")
     parser.add_argument("--version-name", default=None)
     parser.add_argument("--version-code", default=None)
     parser.add_argument("--profile", type=Path, help="explicit profile, including a disabled research build")
     parser.add_argument("--glass", action="store_true", help="also verify the phone glass seams")
-    parser.add_argument("--resource-dump", type=Path, help="check chrome names and types against aapt2 dump resources output")
+    parser.add_argument("--resource-dump", type=Path, help="check host resource names and types against aapt2 dump resources output")
     args = parser.parse_args()
 
-    with zipfile.ZipFile(args.package) as package:
-        names = package.namelist()
-        manifest = None
-        if "manifest.json" in names:
-            manifest = json.loads(package.read("manifest.json"))
-        base_name = next(
-            (name for name in names if name.endswith(".apk") and "config" not in name),
-            None,
-        )
-        if base_name is None:
-            base_name = args.package.name
-            apk = zipfile.ZipFile(args.package)
-        else:
-            apk = zipfile.ZipFile(io.BytesIO(package.read(base_name)))
-        package_name, actual_name, actual_code = _manifest_module.manifest_identity(apk.read('AndroidManifest.xml'))
+    with ExitStack() as stack:
+        try:
+            base_name, manifest, sources = package_inputs(args.package, stack)
+            apk = stack.enter_context(open_apk(sources[0]))
+            package_name, actual_name, actual_code = _manifest_module.manifest_identity(apk.read('AndroidManifest.xml'))
+        except (OSError, zipfile.BadZipFile, KeyError, ValueError, ParseError, IndexError, struct.error) as error:
+            raise SystemExit(f"Invalid package or base APK: {error}") from error
         if package_name != 'com.apple.android.music':
             raise SystemExit('Unexpected manifest package: '+package_name)
         version_name = args.version_name or actual_name
@@ -881,18 +986,18 @@ def main():
         GLASS_METHODS = profile.get("glass_methods", {})
         LAYOUTS = profile.get("layouts", [])
         classes = {}
-        for name in apk.namelist():
-            if name.endswith(".dex"):
-                classes.update(dex_classes(apk.read(name), code_owners))
-        available_layouts = set(apk.namelist())
-        for split_name in names:
-            if not split_name.endswith(".apk") or split_name == base_name:
-                continue
-            with zipfile.ZipFile(io.BytesIO(package.read(split_name))) as split:
-                available_layouts.update(split.namelist())
-                for name in split.namelist():
-                    if name.endswith(".dex"):
-                        classes.update(dex_classes(split.read(name), code_owners))
+        available_layouts = set()
+
+        def scan(part):
+            available_layouts.update(part.namelist())
+            for name in part.namelist():
+                if name.endswith(".dex"):
+                    classes.update(dex_classes(part.read(name), code_owners))
+
+        scan(apk)
+        for source in sources[1:]:
+            with open_apk(source) as split:
+                scan(split)
 
         failures = []
         checks = 0
@@ -1009,16 +1114,7 @@ def main():
                     )
 
         if args.resource_dump and document:
-            resources = set(re.findall(r'\bresource 0x[\da-fA-F]+ (\w+)/(\S+)',
-                                       args.resource_dump.read_text(encoding='utf-8')))
-            groups = [document['chrome']['resources']]
-            if 'fragmentChrome' in document:
-                groups.append(document['fragmentChrome']['phone']['resources'])
-            for group in groups:
-                for role, entry in group.items():
-                    checks += 1
-                    if (entry['type'], entry['name']) not in resources:
-                        failures.append(f"missing chrome resource {role}: {entry['type']}/{entry['name']}")
+            checks += verify_resource_dump(document, args.resource_dump.read_text(encoding='utf-8'), failures)
         if args.glass:
             for owner, signatures in GLASS_METHODS.items():
                 for signature in signatures:
@@ -1030,7 +1126,7 @@ def main():
                 if layout not in available_layouts:
                     failures.append("missing layout %s" % layout)
 
-        print("package: %s" % args.package)
+        print("package: %s" % ", ".join(map(str, args.package)))
         print("base apk: %s" % base_name)
         print("version tuple: %s (%s)" % (version_name, version_code))
         print("checks: %d, failures: %d" % (checks, len(failures)))

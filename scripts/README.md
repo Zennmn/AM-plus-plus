@@ -23,13 +23,20 @@ $env:ANDROID_SERIAL = "your-device-serial"
 
 ## Host profile verification (no device required)
 
-`verify-host-profile.py` is a read-only DEX check of an exact host profile. It reads the original
-APK or split APK container (APKM, XAPK or APKS), including DEX files in the splits. It checks
+`verify-host-profile.py` accepts one APK, one split container (APKM, XAPK or APKS),
+a directory containing only APK files and an optional `manifest.json`, or multiple APK paths.
+For loose APKs, exactly one Android manifest must lack a nonempty `split` attribute.
+File order and names do not determine the base. The read-only check scans DEX files and
+layout paths in the base and every supplied split. It checks
 the members recorded for static verification and the exact contracts described below;
 `--glass` additionally selects the recorded glass seams.
 Pass `--resource-dump PATH` with the UTF-8 output of `aapt2 dump resources base.apk` from
-the same build to check chrome resource names and types. For builds from 1614 onward the
-DEX checks also cover the Library binding methods and the static Compose policy instance.
+the same build to check chrome resource names and types. For Fragment builds from 1614
+onward this also checks phone and tablet chrome, player recovery, tablet video handoff,
+dual-pane and song layout resources, startup prewarm, the lyrics menu and enabled AutoMix
+`progressUi` resources. Each failure identifies the profile path and expected `type/name`.
+Production Fragment profiles from 1614 onward require `"autoMix": 1`. For builds from 1614
+onward the DEX checks also cover the Library binding methods and the static Compose policy instance.
 When multiple instances share a class, confirm the pinned field in the native initializer.
 
 For Fragment builds, verification also covers all declared method/field/constructor descriptors
@@ -42,8 +49,9 @@ cannot silently disable a dependency. Use [the adaptation checklist](../docs/hos
 to record helper call paths, layout/include differences and native data-binding writes.
 
 ```powershell
-python scripts\verify-host-profile.py "apple-music-6-5-3.xapk" --version-name 6.5.3 --version-code 1599 --glass
-python scripts\verify-host-profile.py "Apple+Music_6.5.2_APKPure.xapk" --glass
+python scripts\verify-host-profile.py .\music.xapk --glass
+python scripts\verify-host-profile.py .\device-apks --glass
+python scripts\verify-host-profile.py .\base.apk .\split_config.arm64_v8a.apk .\split_config.xxhdpi.apk --glass
 ```
 
 The version tuple comes from the binary AndroidManifest.xml in the base APK. Optional version

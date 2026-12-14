@@ -31,8 +31,6 @@ def main():
         assert profile['family'] in ('legacy-activity', 'fragment-content')
         assert profile['verification']['version_code'] == str(key[2])
         assert 'autoMixProbeContract' not in profile
-        if key[2] in (1614, 1622, 1624, 1626, 1629, 1631):
-            assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
         if 'autoMix' in profile:
             assert profile['autoMix'] == 1 and key[2] >= 1614 and profile['productionEnabled'], filename
         if 'fragmentChrome' in profile:
@@ -167,8 +165,13 @@ def verify_auto_mix_contract():
     contract = json.loads((DIRECTORY/'auto-mix-v1.json').read_text(encoding='utf-8'))
     fetch = contract['analysisFetch']
     index = json.loads((DIRECTORY/'index.json').read_text(encoding='utf-8'))
-    profiles = [json.loads((DIRECTORY/name).read_text(encoding='utf-8')) for name in index['profiles']]
-    enabled = [profile for profile in profiles if profile.get('autoMix') == 1]
+    enabled = []
+    for filename in index['profiles']:
+        profile = json.loads((DIRECTORY/filename).read_text(encoding='utf-8'))
+        if profile['family'] == 'fragment-content' and profile['productionEnabled'] and profile['versionCode'] >= 1614:
+            assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
+        if profile.get('autoMix') == 1:
+            enabled.append(profile)
     assert fetch['builds'].keys() == {str(profile['versionCode']) for profile in enabled}
     progress = contract['progressUi']
     assert all(progress[role] for role in ('seekBarClass', 'qualityTextClass', 'coverImageClass'))

@@ -1,8 +1,12 @@
 import importlib.util
+import io
 import json
 from pathlib import Path
 import struct
+from tempfile import TemporaryDirectory
 import unittest
+import zipfile
+from unittest.mock import patch
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -10,6 +14,155 @@ SPEC = importlib.util.spec_from_file_location(
 )
 VERIFIER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(VERIFIER)
+
+DATA_SPEC = importlib.util.spec_from_file_location(
+    'profile_data', Path(__file__).resolve().parents[1] / 'verify-profile-data.py'
+)
+DATA = importlib.util.module_from_spec(DATA_SPEC)
+DATA_SPEC.loader.exec_module(DATA)
+
+
+class HostPackageInputsTest(unittest.TestCase):
+    def setUp(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+
+    def make_apk(self, name, split=None):
+        path = self.root / name
+        identity = (f'split="{split}"' if split else
+                    'android:versionName="test" android:versionCode="42"')
+        with zipfile.ZipFile(path, 'w') as apk:
+            apk.writestr('AndroidManifest.xml',
+                         '<manifest xmlns:android="http://schemas.android.com/apk/res/android" '
+                         f'package="com.apple.android.music" {identity}/>')
+            apk.writestr('classes.dex', path.stem)
+            apk.writestr(f'res/layout/{path.stem}.xml', '')
+        return path
+
+    def verify(self, paths, expected):
+        profile = dict(version_code='42', methods={}, fields={},
+                       layouts=[f'res/layout/{path.stem}.xml' for path in expected])
+        with patch('sys.argv', ['verify-host-profile.py', *map(str, paths), '--glass']), \
+                patch.object(VERIFIER, 'PROFILES', {('test', '42'): profile}), \
+                patch.object(VERIFIER, 'dex_classes', return_value={}) as dex, \
+                patch('sys.stdout', new_callable=io.StringIO) as output:
+            VERIFIER.main()
+        self.assertIn(f'base apk: {expected[0].name}\n', output.getvalue())
+        self.assertEqual([call.args[0] for call in dex.call_args_list],
+                         [path.stem.encode() for path in expected])
+
+    def test_directory_and_explicit_paths_scan_base_first_and_all_splits(self):
+        base = self.make_apk('base.apk')
+        feature = self.make_apk('audio.apk', 'audio')
+        config = self.make_apk('split_config.xxhdpi.apk', 'config.xxhdpi')
+        metadata = self.root / 'manifest.json'
+        metadata.write_text('{"version_code":42}', encoding='utf-8')
+        self.verify([self.root], [base, feature, config])
+        metadata.write_text('{"version_code":43}', encoding='utf-8')
+        with self.assertRaisesRegex(SystemExit, 'manifest disagrees'):
+            self.verify([self.root], [])
+        self.verify([config, base, feature], [base, config, feature])
+
+    def test_single_apk_and_containers(self):
+        base = self.make_apk('com.apple.android.music.apk')
+        config = self.make_apk('split_config.arm64_v8a.apk', 'config.arm64_v8a')
+        self.verify([base], [base])
+        for suffix in ('.xapk', '.apks', '.apkm'):
+            with self.subTest(suffix=suffix):
+                path = self.root / ('bundle' + suffix)
+                with zipfile.ZipFile(path, 'w') as bundle:
+                    for part in (config, base):
+                        bundle.write(part, part.name)
+                self.verify([path], [base, config])
+        with zipfile.ZipFile(base, 'a') as apk:
+            apk.write(config, config.name)
+        self.verify([base], [base, config])
+
+    def test_missing_or_ambiguous_base(self):
+        with self.assertRaisesRegex(SystemExit, 'No APK'):
+            self.verify([self.root], [])
+        first = self.make_apk('base.apk', 'renamed')
+        second = self.make_apk('split_config.xxhdpi.apk', 'config.xxhdpi')
+        for paths in ([self.root], [first, second]):
+            with self.assertRaisesRegex(SystemExit, 'No base APK'):
+                self.verify(paths, [])
+        other = self.make_apk('other.apk')
+        base = self.make_apk('main.apk')
+        for paths in ([self.root], [other, base]):
+            with self.assertRaisesRegex(SystemExit, 'Multiple base APKs'):
+                self.verify(paths, [])
+
+    def test_missing_invalid_or_unrelated_file(self):
+        base = self.make_apk('base.apk')
+        extra = self.root / 'notes.txt'
+        extra.touch()
+        for paths in ([self.root], [base, extra], [base, self.root / 'missing.apk']):
+            with self.assertRaisesRegex(SystemExit, 'existing .apk file'):
+                self.verify(paths, [])
+        invalid = self.root / 'invalid.apk'
+        invalid.touch()
+        with self.assertRaisesRegex(SystemExit, 'Invalid APK'):
+            self.verify([base, invalid], [])
+
+
+class HostResourceContractsTest(unittest.TestCase):
+    def test_future_production_fragment_requires_auto_mix_before_fetch_lookup(self):
+        with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)):
+            (DATA.DIRECTORY / 'index.json').write_text('{"profiles":["future.json"]}', encoding='utf-8')
+            contract = json.loads((VERIFIER.PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
+            contract['analysisFetch']['builds'] = {}
+            (DATA.DIRECTORY / 'auto-mix-v1.json').write_text(json.dumps(contract), encoding='utf-8')
+            profile = dict(family='fragment-content', productionEnabled=False, versionCode=9999)
+            path = DATA.DIRECTORY / 'future.json'
+            path.write_text(json.dumps(profile), encoding='utf-8')
+            DATA.verify_auto_mix_contract()
+            profile['productionEnabled'] = True
+            path.write_text(json.dumps(profile), encoding='utf-8')
+            with self.assertRaisesRegex(AssertionError, 'missing AutoMix contract: future.json'):
+                DATA.verify_auto_mix_contract()
+
+    def test_resource_roles_follow_host_lookups_and_ignore_non_resource_fields(self):
+        profile = json.loads((VERIFIER.PROFILE_DIRECTORY / '7.0.0-1614.json').read_text(encoding='utf-8'))
+        profile['fragmentChrome']['phone']['presentation']['hideCollapsedPlayerBackground'] = True
+        resources = {path: f'{kind}/{name}' for path, kind, name in VERIFIER.host_resources(profile)}
+        for path, expected in {
+            'fragmentChrome.resources.topNavigation': 'id/top_nav_tabs',
+            'fragmentChrome.phone.presentation.buttons': 'id/buttons_container',
+            'fragmentChrome.tablet.miniBottomGapDimension': 'dimen/miniplayer_to_navtabs_spacing',
+            'playerRecovery.cardId': 'id/fullplayerSongImage',
+            'fragmentTabletVideoHandoff.surfaceResource': 'id/video_surface',
+            'fragmentDualPane.resources.hostBottomDivider': 'id/nav_bar_divider',
+            'fragmentDualPane.songLayout.resources.controls': 'id/player_controls',
+            'fragmentDualPane.songLayout.dimensions.artworkInset': 'dimen/margin_24',
+            'startupPagePrewarm.tabletNavigationResource': 'id/drawer_nav_view',
+            'lyricsMenu.resources.separator': 'drawable/bg_menu_item_lyrics_translations',
+            'autoMix.progressUi.resources.qualityPill': 'id/audio_badge_with_text',
+        }.items():
+            self.assertEqual(expected, resources[path], path)
+        self.assertFalse(any(key.startswith(('lyricsDirectEntry.', 'lyricsComponentPresentation.'))
+                             or key.endswith('.hideCollapsedPlayerBackground') for key in resources))
+
+    def test_dump_reports_each_missing_or_wrong_type_with_its_profile_path(self):
+        profile = json.loads((VERIFIER.PROFILE_DIRECTORY / '7.0.0-1614.json').read_text(encoding='utf-8'))
+        resources = list(VERIFIER.host_resources(profile))
+        names = sorted({f'{kind}/{name}' for _, kind, name in resources})
+        dump = '\n'.join(f'  resource 0x{index:08x} {name} PUBLIC' for index, name in enumerate(names))
+        failures = []
+        self.assertEqual(len(resources), VERIFIER.verify_resource_dump(profile, dump, failures))
+        self.assertEqual([], failures)
+        dump = dump.replace('bool/', 'id/').replace('color/', 'id/').replace('layout/', 'drawable/')
+        dump = dump.replace('dimen/minimal_seekbar_height', 'id/minimal_seekbar_height')
+        dump = dump.replace('ic_actionsheet_more', 'other')
+        VERIFIER.verify_resource_dump(profile, dump, failures)
+        self.assertCountEqual([
+            'missing resource fragmentChrome.phone.resources.COLOR_PRIMARY: color/color_primary',
+            'missing resource fragmentChrome.accentColor: color/color_primary',
+            'missing resource fragmentChrome.phone.drawerQualifier: bool/useNavigationDrawer',
+            'missing resource lyricsMenu.resources.rowLayout: layout/menu_item_lyrics_translations',
+            'missing resource lyricsMenu.resources.endIcon: drawable/ic_actionsheet_more',
+            'missing resource autoMix.progressUi.resources.trackHeight: dimen/minimal_seekbar_height',
+        ], failures)
 
 
 def instructions(*words):

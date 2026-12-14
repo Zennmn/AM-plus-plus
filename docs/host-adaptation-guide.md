@@ -980,6 +980,8 @@ HLE通过HleMetadataInstallation及AppleHookRegistrar.stageInstallation按表面
 
 按证据缺口选用 `verify-profile-data.py`、`verify-architecture.py` 和 `verify-host-profile.py`。宿主静态脚本读取 base 二进制 Manifest 和包内 split DEX 及布局名。显式版本参数须与 Manifest 一致，开发档案可通过 `--profile` 传入。声明歌单副标题或 Fragment 侧栏时，脚本核对 DEX 中的歌手字段写入或 `START` 侧栏打开路径。结合静态校验结果核对资源、调用语义和人工场景。 [脚本说明](../scripts/README.md)
 
+将同构建的 `aapt2 dump resources base.apk` 输出保存为 UTF-8 文件，传给 `verify-host-profile.py --resource-dump PATH`。1614 起的 Fragment 档案按 `type/name` 核对手机与平板 Chrome、播放器恢复、视频交接、双栏与歌曲布局、启动预热、歌词菜单和已启用的 AutoMix `progressUi` 资源。按报错中的字段路径定位映射，另行确认资源取值和布局层级。
+
 项目默认由使用者手动验收；不主动操作设备或运行功能脚本、全量测试、哈希验证。仅文档修改不构建APK；构建交付时选择任务所需目标并记录实际产物。维护既有结构回归断言时随共用通道/配置变化更新覆盖，不能因文档重排修改夹具来掩盖差异。
 
 每构建用[清单](host-adaptation-checklist.md)登记实际完成阶段、缺口和回退，以[矩阵记录模板](feature-preservation.md#acceptance-record)记录人工结果。交付至少明确精确profile、必要接入、通用文档、任务所需安装包、未覆盖场景及能力缺口；发布/推送/PR依任务授权。

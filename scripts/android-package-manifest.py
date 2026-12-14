@@ -3,10 +3,14 @@ import struct
 import xml.etree.ElementTree as ET
 
 def manifest_identity(data):
+    attributes = manifest_attributes(data)
+    return (attributes['package'], attributes['versionName'], int(attributes['versionCode']))
+
+def manifest_attributes(data):
     if data.lstrip().startswith(b'<'):
         attributes = ET.fromstring(data).attrib
-        return (attributes['package'], attributes['{http://schemas.android.com/apk/res/android}versionName'],
-                int(attributes['{http://schemas.android.com/apk/res/android}versionCode']))
+        return {name.removeprefix('{http://schemas.android.com/apk/res/android}'): value
+                for name, value in attributes.items()}
     def u16(offset): return struct.unpack_from('<H',data,offset)[0]
     def u32(offset): return struct.unpack_from('<I',data,offset)[0]
     def length8(offset):
@@ -36,6 +40,6 @@ def manifest_identity(data):
                 cursor=start+index*width;name=strings[u32(cursor+4)];raw=u32(cursor+8)
                 datatype=data[cursor+15];value=u32(cursor+16)
                 attributes[name]=strings[raw] if raw!=0xffffffff else strings[value] if datatype==3 else value
-            return (attributes['package'],attributes['versionName'],int(attributes['versionCode']))
+            return attributes
         offset+=size
     raise ValueError('Missing manifest identity')
