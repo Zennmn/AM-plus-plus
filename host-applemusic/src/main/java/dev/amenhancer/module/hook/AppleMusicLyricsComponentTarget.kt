@@ -366,7 +366,7 @@ internal class AppleMusicLyricsComponentTarget(
         private val fragmentRef = WeakReference(fragment)
         private val component = NativeLyricsView(
             root.context, AppleMusicLyricsTypefaceTheme(root.context, typefaceSession), applyViewportFade = false,
-        ).apply { wordLeadMs = 100L }
+        ).apply { wordLeadMs = 50L }
         private val listLayout = nativeList.layoutParams as FrameLayout.LayoutParams
         private val nativeRowTopPadding = lyricDimension("lyrics_text_padding_top", 2)
         private val nativeStaticTopMargin = lyricDimension("lyrics_static_top_margin", 30)
