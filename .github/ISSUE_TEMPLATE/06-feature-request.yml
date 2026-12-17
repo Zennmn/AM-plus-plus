@@ -1,0 +1,42 @@
+name: "功能建议"
+description: "新功能想法或现有功能改进建议"
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: 相关模块
+      options:
+        - "歌词管理"
+        - "歌词效果"
+        - "界面与外观"
+        - "高级功能 / 插件"
+        - "其他"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 建议内容
+      description: 请说明期望实现的效果及适用场景
+      placeholder: "简述具体需求与预期交互"
+    validations:
+      required: true
+
+  - type: textarea
+    id: references
+    attributes:
+      label: 参考图或补充说明（可选）
+      placeholder: "可附参考截图或相关链接"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交确认
+      options:
+        - label: "已查阅 README 与现有 Issue，确认未重复且功能尚未实现"
+          required: true

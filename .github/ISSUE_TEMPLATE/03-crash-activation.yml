@@ -1,0 +1,89 @@
+name: "闪退 / 不生效"
+description: "Apple Music 闪退、找不到设置入口、模块不生效、高级功能异常或嵌入版问题"
+title: "[崩溃/激活] "
+labels: ["bug", "crash"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        闪退或不生效反馈需附带日志，缺少日志将直接关闭。Xposed 版请在 **LSPosed 管理器 → 日志** 导出，作用域仅勾选 `com.apple.android.music`。
+
+  - type: dropdown
+    id: issue_type
+    attributes:
+      label: 问题类型
+      options:
+        - "Apple Music 闪退 / 无响应"
+        - "找不到「AM++ 模块设置」入口"
+        - "可进入设置，但模块功能全部不生效"
+        - "高级设置异常（AutoMix / 启动页预热 / 蜂窝数据）"
+        - "npatch 嵌入版无法安装或闪退"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime_mode
+    attributes:
+      label: 使用方式
+      options:
+        - "LSPosed（libxposed API 102）"
+        - "npatch 嵌入版"
+        - "其他 Xposed 框架"
+    validations:
+      required: true
+
+  - type: input
+    id: ampp_version
+    attributes:
+      label: AM++ 版本
+      description: 使用 npatch 嵌入版时请填写完整安装包文件名
+      placeholder: "例如：1.7.5"
+    validations:
+      required: true
+
+  - type: input
+    id: am_version
+    attributes:
+      label: Apple Music 版本与构建号
+      placeholder: "例如：7.1.0 (1635)"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: 设备、系统与框架版本
+      description: 注明机型、Android 版本、Root 方案及 Xposed 框架版本（嵌入版仅需填写机型与系统）
+      placeholder: "例如：OnePlus 13 / Android 15 / KernelSU Next + LSPosed 1.10.x"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 说明触发时机；若同时启用了其他作用于 Apple Music 的模块或 AM++ 插件，请一并列出
+      placeholder: "例如：冷启动即闪退 / 进入播放页闪退 / 开启某项设置后闪退"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志
+      description: 支持拖拽 LSPosed 导出的日志文件（.log/.zip）至输入框，或粘贴关键报错堆栈 / adb logcat
+      placeholder: "必填，请上传日志文件或粘贴报错堆栈"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交确认
+      options:
+        - label: "Apple Music 版本为 7.0.0 (1614) 及以上"
+          required: true
+        - label: "框架支持 libxposed API 102 且作用域仅勾选 Apple Music（或使用官方 npatch 嵌入版）"
+          required: true
+        - label: "已强制停止并重新打开 Apple Music，且已搜索现有 Issue 确认未重复"
+          required: true

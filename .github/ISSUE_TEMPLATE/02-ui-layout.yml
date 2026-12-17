@@ -1,0 +1,100 @@
+name: "界面与显示"
+description: "液态玻璃底栏、iOS 底栏动画、平板双栏、歌曲名显示修正、DPI 覆盖、设置页 UI"
+title: "[界面] "
+labels: ["bug", "ui"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        仅维护 **Apple Music 7.0.0 (1614)** 及以上版本（液态玻璃底栏需 **Android 13+**）。缺少截图或录屏的界面问题将直接关闭。
+
+  - type: dropdown
+    id: ui_feature
+    attributes:
+      label: 相关功能
+      options:
+        - "液态玻璃底栏"
+        - "iOS 底栏滚动折叠 / 动画"
+        - "平板横屏双栏 / 隐藏状态栏"
+        - "平板底栏显示修复"
+        - "歌曲名显示修正"
+        - "Apple Music DPI 覆盖"
+        - "AM++ 设置页 UI"
+        - "其他"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime_mode
+    attributes:
+      label: 使用方式
+      options:
+        - "LSPosed（libxposed API 102）"
+        - "npatch 嵌入版"
+        - "其他 Xposed 框架"
+    validations:
+      required: true
+
+  - type: input
+    id: ampp_version
+    attributes:
+      label: AM++ 版本
+      placeholder: "例如：1.7.5"
+    validations:
+      required: true
+
+  - type: input
+    id: am_version
+    attributes:
+      label: Apple Music 版本与构建号
+      placeholder: "例如：7.1.0 (1635)"
+    validations:
+      required: true
+
+  - type: input
+    id: device_info
+    attributes:
+      label: 设备、屏幕状态与系统版本
+      description: 平板或折叠屏请注明横竖屏、内外屏、分屏或小窗状态
+      placeholder: "例如：小米平板 6S Pro 横屏 / Android 15 (HyperOS 2)"
+    validations:
+      required: true
+
+  - type: input
+    id: ui_settings
+    attributes:
+      label: 相关设置
+      description: 注明相关开关与参数（深浅色模式、手势/三键导航、玻璃材质、DPI、地区模式等）
+      placeholder: "例如：深色模式、手势导航、液态玻璃开启、默认材质、DPI 跟随系统"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 说明所在页面、触发方式及显示异常（错位、闪烁、裁切、渲染失效等）
+      placeholder: "请简述复现步骤与显示异常"
+    validations:
+      required: true
+
+  - type: textarea
+    id: screenshots
+    attributes:
+      label: 截图或录屏
+      description: 支持直接拖拽图片或视频至输入框上传
+      placeholder: "必填，请上传截图或录屏"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交确认
+      options:
+        - label: "Apple Music 版本为 7.0.0 (1614) 及以上"
+          required: true
+        - label: "修改设置后已强制停止并重新打开 Apple Music"
+          required: true
+        - label: "已搜索现有 Issue，确认未重复"
+          required: true

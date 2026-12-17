@@ -1,0 +1,71 @@
+name: "插件系统"
+description: "ZIP 插件导入失败、加载报错、插件设置页或 SDK 问题"
+title: "[插件] "
+labels: ["bug", "plugin"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        第三方插件自身的功能逻辑或宿主适配问题请联系对应插件作者，此处仅处理 AM++ 插件加载器、管理页与 SDK 相关问题。
+
+  - type: dropdown
+    id: plugin_issue_type
+    attributes:
+      label: 问题类型
+      options:
+        - "ZIP 导入失败"
+        - "插件加载失败或运行报错"
+        - "插件设置页异常"
+        - "SDK v1 / v2 接口或内置功能替换异常"
+        - "其他"
+    validations:
+      required: true
+
+  - type: input
+    id: plugin_info
+    attributes:
+      label: 插件信息
+      placeholder: "插件名称、版本、SDK 版本及来源（自研或仓库链接）"
+    validations:
+      required: true
+
+  - type: input
+    id: ampp_version
+    attributes:
+      label: AM++ 版本
+      placeholder: "例如：1.7.5"
+    validations:
+      required: true
+
+  - type: input
+    id: am_version
+    attributes:
+      label: Apple Music 版本与构建号
+      placeholder: "例如：7.1.0 (1635)"
+    validations:
+      required: true
+
+  - type: input
+    id: device_os
+    attributes:
+      label: 设备与 Android 版本
+      placeholder: "例如：Pixel 9 / Android 16"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      placeholder: "说明复现步骤及插件管理页显示的状态"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错日志
+      description: 粘贴 LSPosed 中插件相关报错堆栈，或拖拽日志文件至输入框
+      placeholder: "必填，请提供报错日志"
+    validations:
+      required: true

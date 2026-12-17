@@ -1,0 +1,100 @@
+name: "歌词问题"
+description: "自定义歌词、自动补全、LLM 歌词、歌词组件、双向歌词模糊、歌词字体"
+title: "[歌词] "
+labels: ["bug", "lyrics"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        仅维护 **Apple Music 7.0.0 (1614)** 及以上版本。缺少必要版本、歌曲信息或复现说明的 Issue 将直接关闭。
+
+  - type: dropdown
+    id: sub_feature
+    attributes:
+      label: 相关功能
+      options:
+        - "自定义歌词（导入 / 编辑 / 替换 / 备份恢复）"
+        - "自动实时补全（在线源 / 翻译补全 / 缓存）"
+        - "LLM 歌词"
+        - "歌词组件（逐字 / 时间轴偏移 / 卡顿 / 轻量模式）"
+        - "双向歌词模糊"
+        - "歌词字体"
+        - "其他"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: runtime_mode
+    attributes:
+      label: 使用方式
+      options:
+        - "LSPosed（libxposed API 102）"
+        - "npatch 嵌入版"
+        - "其他 Xposed 框架"
+    validations:
+      required: true
+
+  - type: input
+    id: ampp_version
+    attributes:
+      label: AM++ 版本
+      description: 可在「AM++ 模块设置」首页底部查看
+      placeholder: "例如：1.7.5"
+    validations:
+      required: true
+
+  - type: input
+    id: am_version
+    attributes:
+      label: Apple Music 版本与构建号
+      description: 需同时提供版本号与构建号，可在系统应用信息或 LSPosed 作用域列表中查看
+      placeholder: "例如：7.1.0 (1635)"
+    validations:
+      required: true
+
+  - type: input
+    id: device_os
+    attributes:
+      label: 设备与系统版本
+      placeholder: "例如：Xiaomi 14 / Android 15 (HyperOS 2)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: song_info
+    attributes:
+      label: 歌曲信息
+      description: 提供歌名、歌手及歌曲 ID（可在「歌词管理」中点击“获取 ID”查看）；若所有歌曲均复现，请注明“全部”。
+      placeholder: "歌名 / 歌手 / 歌曲 ID（涉及特定在线源或字体文件请一并注明）"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 说明已开启的相关设置、操作步骤及实际表现
+      placeholder: "请简述复现步骤与异常表现"
+    validations:
+      required: true
+
+  - type: textarea
+    id: attachments
+    attributes:
+      label: 截图、录屏、TTML 或日志（可选）
+      description: 支持拖拽图片或视频至输入框上传；涉及解析异常或获取失败时建议附带 TTML 内容或 LSPosed 日志
+      placeholder: "可附截图、录屏、TTML 片段或相关日志"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交确认
+      options:
+        - label: "Apple Music 版本为 7.0.0 (1614) 及以上"
+          required: true
+        - label: "修改设置后已强制停止并重新打开 Apple Music"
+          required: true
+        - label: "已搜索现有 Issue，确认未重复"
+          required: true

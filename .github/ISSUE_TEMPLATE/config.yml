@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安装与使用说明
+    url: https://github.com/Zennmn/AM-plus-plus#readme
+    about: 查看支持版本、安装步骤与各功能使用说明
+  - name: npatch 嵌入版
+    url: https://github.com/Zennmn/AM-plus-plus/releases/tag/embedded
+    about: 无 Root 或 LSPosed 环境可使用嵌入版
+  - name: 插件开发手册
+    url: https://github.com/Zennmn/AM-plus-plus/blob/main/docs/plugin-development.md
+    about: 查看插件 SDK v1 / v2 接口说明与开发文档
