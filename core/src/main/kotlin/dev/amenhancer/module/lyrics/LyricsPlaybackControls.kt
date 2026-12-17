@@ -37,6 +37,8 @@ data class LyricsPlaybackSnapshot(
 
 /** Host-neutral commands for the module's lyric menu and settings cache row. */
 interface LyricsPlaybackControls {
+    fun onDisplayed(owner: Any, appleMusicId: Long, source: String, timed: Boolean)
+    fun onDisplayCleared(owner: Any)
     fun snapshot(appleMusicId: Long): LyricsPlaybackSnapshot
     fun selectSource(appleMusicId: Long, source: String)
     fun setOffset(appleMusicId: Long, source: String, offsetMs: Int): Boolean
@@ -76,6 +78,5 @@ interface LyricsPlaybackRuntime : LyricsPlaybackControls {
         manualTtml: String?,
     ): LyricsPlaybackChoice?
     fun onSelected(appleMusicId: Long, source: String, payload: Any, ttml: String?)
-    fun withOffset(appleMusicId: Long, source: String, payload: Any, ttml: String?): Any
     fun close()
 }

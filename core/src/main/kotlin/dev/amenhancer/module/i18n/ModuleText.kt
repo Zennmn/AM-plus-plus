@@ -596,8 +596,8 @@ enum class ModuleText(internal val english: String, internal val chinese: String
         "Saved source unavailable; using fallback lyrics.",
         "当前保存来源不可用，本次已回退",
     ),
-    LYRICS_OFFSET_UNAVAILABLE("Cannot apply the TTML offset", "无法应用 TTML 偏移"),
-    LYRICS_OFFSET_SAVE_FAILED("Cannot save the TTML offset", "无法保存 TTML 偏移"),
+    LYRICS_OFFSET_UNAVAILABLE("Cannot apply the lyric timing offset", "无法应用歌词时间偏移"),
+    LYRICS_OFFSET_SAVE_FAILED("Cannot save the lyric timing offset", "无法保存歌词时间偏移"),
     LYRICS_PREFERENCE_SAVE_FAILED(
         "Cannot save the lyrics source preference",
         "无法保存歌词来源偏好",
@@ -612,7 +612,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LYRICS_ACTIVE_SOURCE("Active source: %1\$s", "当前来源：%1\$s"),
     LYRICS_NO_ACTIVE_SOURCE("No active lyrics source", "暂无生效的歌词来源"),
     LYRICS_SOURCE_PENDING("Switching to %1\$s…", "正在切换至 %1\$s…"),
-    LYRICS_OFFSET_TITLE("TTML timing offset", "TTML 时间偏移"),
+    LYRICS_OFFSET_TITLE("Lyric timing offset", "歌词时间偏移"),
     LYRICS_OFFSET_SOURCE("Adjusts %1\$s", "调整 %1\$s"),
     LYRICS_OFFSET_DISABLED(
         "Available only while timed lyrics are active",

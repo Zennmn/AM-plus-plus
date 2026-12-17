@@ -272,6 +272,11 @@ open class NativeLyricsView @JvmOverloads constructor(
     var wordLeadMs = 0L
     /** Signed shift of lyric events relative to the media clock. Positive values delay lyrics. */
     var lyricOffsetMs = 0L
+        set(value) {
+            if (field == value) return
+            field = value
+            scheduleFrame()
+        }
     private var playbackSampleMs = 0L
 
     private var document: LyricSong? = null
@@ -1901,20 +1906,22 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val line = bindLyric(view, row.line, timed)
                 val serial = generation
                 if (line != null && timed != "None") {
+                    fun mediaTime() = (line.begin + lyricOffsetMs).coerceAtLeast(0L)
                     view.setOnClickListener {
                         val callback = onSeek
                         if (callback != null && generation == serial && view.rowActivationAllowed) {
                             traced("LyricKt.seek.tap") {
-                                previewSeek(line.begin)
+                                val target = mediaTime()
+                                previewSeek(target)
                                 clickPreviewDeadline = SystemClock.uptimeMillis() + CLICK_CONFIRM_TIMEOUT_MS
                                 removeCallbacks(expireClickPreview)
                                 postDelayed(expireClickPreview, CLICK_CONFIRM_TIMEOUT_MS)
-                                callback(line.begin)
+                                callback(target)
                             }
                         }
                     }
                     view.setOnLongClickListener(if (onLyricLongPress == null) null else OnLongClickListener {
-                        generation == serial && view.rowActivationAllowed && onLyricLongPress?.invoke(line.begin) == true
+                        generation == serial && view.rowActivationAllowed && onLyricLongPress?.invoke(mediaTime()) == true
                     })
                     view.isClickable = true
                 } else {

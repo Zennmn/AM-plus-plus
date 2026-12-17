@@ -32,6 +32,37 @@ import kotlin.math.sqrt
 @Config(sdk = [35])
 class NativeLyricsViewTest {
     @Test
+    fun pausedOffsetRefreshesInkAndTapAndLongPressUseMediaTime() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(view)
+            val seeks = mutableListOf<Long>()
+            var pressed = -1L
+            view.onSeek = { seeks.add(it) }
+            view.onLyricLongPress = { pressed = it; true }
+            view.setSong(song("first"), 1_600L)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.lyricOffsetMs = 300L
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
+            assertEquals(1_300L, view.row().position)
+            assertTrue(seeks.isEmpty())
+            assertTrue(view.row().performLongClick())
+            assertEquals(1_300L, pressed)
+            view.row().performClick()
+            view.layoutForTest()
+            assertEquals(listOf(1_300L), seeks)
+            assertEquals(1_000L, view.row().position)
+            view.confirmSeek(1_330L, false, requestedPositionMs = seeks.single())
+            view.layoutForTest()
+            assertEquals(1_030L, view.row().position)
+            view.lyricOffsetMs = -1_500L
+            view.row().performClick()
+            assertEquals(0L, seeks.last())
+        }
+    }
+
+    @Test
     fun seekPreviewIgnoresStaleSamplesAndSurvivesSameSongReplacement() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())

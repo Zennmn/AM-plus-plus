@@ -2,6 +2,8 @@ package dev.amenhancer.module.config
 
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
+import dev.amenhancer.module.hook.EmbeddedLyricsPlaybackRuntime
+import dev.amenhancer.module.lyrics.FileLlmLyricsCache
 import dev.amenhancer.module.lyrics.CustomLyricsBackupEncodeResult
 import dev.amenhancer.module.lyrics.CustomLyricsBatchSaveResult
 import dev.amenhancer.module.lyrics.CustomLyricsMultiIdDraft
@@ -12,6 +14,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsSaveResult
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsFontManifest
+import dev.amenhancer.module.model.ModuleSettings
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -23,6 +26,59 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbeddedContentManagerTest {
+    @Test
+    fun offsetWritesOnlyNotifyObserversAndFollowTheMountedSource() {
+        val manager = EmbeddedContentManager(EmbeddedConfigurationSession(MemoryStorage()), sequenceFileIds("lyrics_song"))
+        val inline = java.util.concurrent.Executor { it.run() }
+        var enabled = true
+        val runtime = EmbeddedLyricsPlaybackRuntime(manager, { ModuleSettings(customLyricsEnabled = enabled) }, inline,
+            { _, _ -> error("unexpected fetch") }, { _, _ -> emptyMap() }, FileLlmLyricsCache(java.io.File("unused")), inline)
+        val owner = Any()
+        val native = CustomLyricsSources.AM_NATIVE
+        val amll = CustomLyricsSources.AMLL
+        var wakes = 0
+        var events = 0
+        runtime.onSongChanged(42L)
+        runtime.bind({ _, _ -> error("unexpected preparation") }, { true }, { wakes++ })
+        runtime.onSelected(42L, native, Any(), null)
+        assertFalse(runtime.snapshot(42L).canAdjustTiming)
+        runtime.onDisplayed(owner, 42L, native, timed = true)
+        runtime.observe { events++ }
+        assertTrue(manager.sourceCache.setOffsetMs(42L, native, 350))
+        assertTrue(events > 0)
+        assertTrue(runtime.setOffset(42L, native, -5000))
+        runtime.onSelected(42L, amll, Any(), null)
+        assertEquals(native, runtime.snapshot(42L).activeSource)
+        assertEquals(-5000, runtime.snapshot(42L).offsetMs)
+        runtime.onDisplayed(owner, 42L, amll, timed = false)
+        assertFalse(runtime.snapshot(42L).canAdjustTiming)
+        assertFalse(runtime.setOffset(42L, amll, 20))
+        runtime.onDisplayed(owner, 42L, amll, timed = true)
+        assertEquals(0, runtime.snapshot(42L).offsetMs)
+        enabled = false
+        assertFalse(runtime.snapshot(42L).canAdjustTiming)
+        assertFalse(runtime.setOffset(42L, amll, 20))
+        enabled = true
+        runtime.onDisplayCleared(owner)
+        assertFalse(runtime.snapshot(42L).canAdjustTiming)
+        assertEquals(0, wakes)
+        assertTrue(manager.sourceCache.setPreferredSource(42L, amll))
+        assertEquals(1, wakes)
+
+        val beforeMount = events
+        runtime.onDisplayed(owner, 43L, native, timed = true)
+        assertEquals(beforeMount, events)
+        assertFalse(runtime.snapshot(42L).canAdjustTiming)
+        assertFalse(runtime.setOffset(42L, native, 100))
+        runtime.onSongChanged(43L)
+        assertTrue(events > beforeMount)
+        assertTrue(runtime.snapshot(43L).canAdjustTiming)
+        assertEquals(native, runtime.snapshot(43L).activeSource)
+        assertTrue(runtime.setOffset(43L, native, 100))
+        assertEquals(100, runtime.snapshot(43L).offsetMs)
+        runtime.close()
+    }
+
 
     @Test
     fun `cache update refreshes the source and preserves manual lyrics`() {

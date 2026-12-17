@@ -267,6 +267,10 @@ private fun EmbeddedLyricsMenuDialog(
         if (currentAppleMusicId <= 0L) return
         runCatching { currentControls.snapshot(currentAppleMusicId) }.getOrNull()?.let { next ->
             if (next.appleMusicId != currentAppleMusicId) return
+            if (detail == LyricsMenuDetail.OFFSET && snapshot.activeSource != next.activeSource) {
+                detail = null
+                offsetMessage = null
+            }
             snapshot = next
             if (!offsetBusy && detail != LyricsMenuDetail.OFFSET) {
                 pendingOffset = next.offsetMs
@@ -335,6 +339,7 @@ private fun EmbeddedLyricsMenuDialog(
                     if (activity.isFinishing || activity.isDestroyed) return@post
                     offsetBusy = false
                     refreshSnapshot()
+                    if (snapshot.activeSource != source) return@post
                     if (changed) {
                         pendingOffset = value
                         offsetInput = value.toString()

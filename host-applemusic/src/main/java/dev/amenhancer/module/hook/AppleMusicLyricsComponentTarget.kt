@@ -18,6 +18,8 @@ import androidx.recyclerview.widget.RecyclerView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
+import dev.amenhancer.module.lyrics.LyricsPlaybackControls
+import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import io.github.zennmn.lyrickt.DefaultLyricInkTheme
@@ -51,12 +53,14 @@ internal class AppleMusicLyricsComponentTarget(
     private val loader: ClassLoader,
     private val currentSong: CurrentSongIdentityCache,
     private val typefaceSession: LyricsTypefaceSession,
+    private val controls: LyricsPlaybackControls?,
     private val installMenu: (HookRegistrationScope, LyricsComponentPresentation) -> TargetCapabilityInstall,
 ) {
     private data class Delivery(
         val appleMusicId: Long?,
         val ttml: String?,
         val serial: Long,
+        val source: String = CustomLyricsSources.AM_NATIVE,
         val direct: OpaqueTtmlParser.Document? = null,
         val onFallback: (() -> Unit)? = null,
     )
@@ -232,7 +236,7 @@ internal class AppleMusicLyricsComponentTarget(
     }
 
     /** The result bridge offers text after validating the current lyric fragment and item. */
-    fun offerDirect(fragment: Any, appleMusicId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean {
+    fun offerDirect(fragment: Any, appleMusicId: Long, source: String, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean {
         if (Looper.myLooper() !== main.looper || currentSong.current()?.details?.appleMusicId != appleMusicId) return false
         val session = sessions[fragment] ?: return false
         if (document == null) {
@@ -246,7 +250,7 @@ internal class AppleMusicLyricsComponentTarget(
             return false
         }
         if (!supportsDirect() || session.rejectedDirect(appleMusicId, document.ttml)) return false
-        return session.offerDirect(appleMusicId, document, onFallback)
+        return session.offerDirect(appleMusicId, source, document, onFallback)
     }
 
     fun hasDirect(fragment: Any, appleMusicId: Long): Boolean =
@@ -273,6 +277,7 @@ internal class AppleMusicLyricsComponentTarget(
         session?.updateNativeVisibility()
         if (previous != null && previous.appleMusicId == appleMusicId && previous.ttml == ttml) {
             session?.refreshPresentation()
+            session?.refreshOffset()
             return
         }
         val delivery = Delivery(appleMusicId, ttml?.takeIf(String::isNotBlank), ++deliverySerial)
@@ -382,7 +387,14 @@ internal class AppleMusicLyricsComponentTarget(
         private var prepared: Prepared? = null
         private var failedDirect: Pair<Long?, String?>? = null
         private var parseJob: Job? = null
-        private var documentId: Long? = null
+        // Delivery can already refer to the next source while its document is being prepared.
+        private var displayedDelivery: Delivery? = null
+        private val documentId get() = displayedDelivery?.appleMusicId
+        private val displayOwner = Any()
+        private var playbackObservation: AutoCloseable? = null
+        private var userOffsetMs = 0L
+        private var localEc3 = false
+        private var customEnabled = false
         private var lastPlayer: WeakReference<Any>? = null
         private var lastPosition = NO_POSITION
         private var lastSampleAt = 0L
@@ -476,6 +488,7 @@ internal class AppleMusicLyricsComponentTarget(
         }
 
         fun start() {
+            playbackObservation = controls?.observe { if (!closed) refreshOffset() }
             typefaceObservation = typefaceSession.observeTypeface {
                 if (!closed) component.refreshTypeface()
             }
@@ -522,13 +535,18 @@ internal class AppleMusicLyricsComponentTarget(
 
         fun rejectedDirect(id: Long, ttml: String): Boolean = failedDirect == (id to ttml)
 
-        fun offerDirect(id: Long, document: OpaqueTtmlParser.Document, onFallback: () -> Unit): Boolean {
+        fun offerDirect(id: Long, source: String, document: OpaqueTtmlParser.Document, onFallback: () -> Unit): Boolean {
             if (closed) return false
-            if (hasDirect(id) && delivery?.ttml == document.ttml) return true
+            val current = delivery
+            if (current?.onFallback != null && current.appleMusicId == id && current.ttml == document.ttml) {
+                delivery = current.copy(source = source, onFallback = onFallback)
+                if (displayedDelivery?.serial == current.serial) bindDisplayedSource()
+                return true
+            }
             failedDirect = null
             holdNative(id)
             trace("AM++/lyrics/direct-document") {
-                submit(Delivery(id, document.ttml, ++deliverySerial, document, onFallback))
+                submit(Delivery(id, document.ttml, ++deliverySerial, source, document, onFallback))
             }
             return true
         }
@@ -654,6 +672,7 @@ internal class AppleMusicLyricsComponentTarget(
         override fun close() {
             if (closed) return
             closed = true
+            playbackObservation?.close()
             typefaceObservation?.close()
             typefaceObservation = null
             ticking = false
@@ -715,6 +734,7 @@ internal class AppleMusicLyricsComponentTarget(
                 }
                 prepared = null
                 setPresentation(document)
+                bindDisplayedSource()
             }
             if (!mounted || !ownsDisplay) {
                 remember(sample)
@@ -729,13 +749,42 @@ internal class AppleMusicLyricsComponentTarget(
             remember(sample)
         }
 
+        private fun bindDisplayedSource() {
+            val current = checkNotNull(delivery)
+            displayedDelivery = current
+            if (current.appleMusicId != null) {
+                controls?.onDisplayed(displayOwner, current.appleMusicId, current.source, !checkNotNull(displayedDocument).plainText)
+            } else {
+                controls?.onDisplayCleared(displayOwner)
+            }
+            refreshOffset()
+        }
+
+        fun refreshOffset() {
+            val id = documentId
+            if (id == null) {
+                userOffsetMs = 0L
+                applyOffset(false)
+                return
+            }
+            customEnabled = TargetConfigClient.currentSettings().customLyricsEnabled
+            val state = controls?.snapshot(id)
+            userOffsetMs = state?.takeIf { it.canAdjustTiming && it.activeSource == displayedDelivery?.source }?.offsetMs?.toLong() ?: 0L
+            applyOffset(id == currentSong.current()?.details?.appleMusicId)
+        }
+
+        private fun applyOffset(matchesSong: Boolean) {
+            component.lyricOffsetMs = componentOffsetMs(matchesSong, customEnabled, userOffsetMs, localEc3,
+                displayedDocument?.audioOffsetMs ?: 0L)
+        }
+
         private fun updatePositionSource(sample: Sample): Long {
-            val clock = localClock ?: return sample.positionMs
-            val extras = clock.takeIf { documentId != null && documentId == currentSong.current()?.details?.appleMusicId }
-                ?.localExtras(sample.player)
-            component.lyricOffsetMs = if (extras?.getString(FORMAT_CODECS).equals("ec+3", ignoreCase = true)) {
-                displayedDocument?.audioOffsetMs ?: 0L
-            } else 0L
+            val matchesSong = documentId?.let { it == currentSong.current()?.details?.appleMusicId } == true
+            val clock = localClock
+            val extras = clock?.takeIf { matchesSong }?.localExtras(sample.player)
+            localEc3 = extras?.getString(FORMAT_CODECS).equals("ec+3", ignoreCase = true)
+            applyOffset(matchesSong)
+            if (clock == null) return sample.positionMs
             val supplier = if (extras != null) clock.supplier() else null
             val position = supplier?.let { clock.positionMs(it) }
             // The supplier is process-wide. Check each new supplier against the
@@ -774,7 +823,7 @@ internal class AppleMusicLyricsComponentTarget(
                 chromeScrollListener = listener
                 component.addOnScrollListener(chromeScrollRelay)
             }
-            documentId = delivery?.appleMusicId
+            bindDisplayedSource()
             nativePositionSupplier = null
             forceDiscontinuity = false
             component.playbackPositionReader = ::readFramePosition
@@ -866,6 +915,11 @@ internal class AppleMusicLyricsComponentTarget(
             stopWaitingForViewport()
             cancelQueuedSeek()
             nativePositionSupplier = null
+            controls?.onDisplayCleared(displayOwner)
+            displayedDelivery = null
+            userOffsetMs = 0L
+            localEc3 = false
+            applyOffset(false)
             displayedDocument = null
             presentation?.let { presentation ->
                 fragmentRef.get()?.let(presentation::restore)
@@ -893,7 +947,6 @@ internal class AppleMusicLyricsComponentTarget(
                 hostContainer.removeView(component)
                 mounted = false
             }
-            documentId = null
             pendingSeek = null
         }
 
@@ -909,6 +962,7 @@ internal class AppleMusicLyricsComponentTarget(
 
         private fun applyConfiguration() {
             val settings = TargetConfigClient.currentSettings()
+            refreshOffset()
             val changed = hideChinesePronunciation != settings.hideChinesePronunciation
             hideChinesePronunciation = settings.hideChinesePronunciation
             component.setLightweightMode(settings.lyricsLightweightMode)
@@ -1149,4 +1203,12 @@ internal class AppleMusicLyricsTypefaceTheme(
         if (!exactWeight || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return font
         return exactFonts.getOrPut(weight) { Typeface.create(font, weight.coerceIn(1, 1000), false) }
     }
+}
+
+internal fun componentOffsetMs(
+    matchesSong: Boolean, customEnabled: Boolean, userOffsetMs: Long, localEc3: Boolean, audioOffsetMs: Long,
+): Long {
+    if (!matchesSong) return 0L
+    val formatOffsetMs = if (localEc3) audioOffsetMs else 0L
+    return (if (customEnabled) userOffsetMs else 0L) + formatOffsetMs
 }

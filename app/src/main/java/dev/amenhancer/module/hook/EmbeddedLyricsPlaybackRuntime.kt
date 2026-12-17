@@ -16,7 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 
-/** Per-song choices and prepared display copies; the host owns all native parsing and submission. */
+/** Per-song choices and prepared source candidates; the host owns all native parsing and submission. */
 internal class EmbeddedLyricsPlaybackRuntime(
     private val content: EmbeddedContentManager,
     private val settings: () -> ModuleSettings,
@@ -24,13 +24,13 @@ internal class EmbeddedLyricsPlaybackRuntime(
     private val fetch: (Long, String) -> Pair<AutoLyricsCandidate?, LyricFetchFailure?>,
     private val lookupCacheSongNames: (List<Long>, () -> Boolean) -> Map<Long, String>,
     private val llmCache: FileLlmLyricsCache,
+    private val main: Executor = Handler(Looper.getMainLooper()).let { handler -> Executor { handler.post(it) } },
 ) : LyricsPlaybackRuntime {
     private data class Binding(val prepare: (Long, String) -> Any?, val alive: (Any?) -> Boolean,
         val ready: (Long) -> Unit)
-    private data class OffsetCopy(val source: String, val original: String, val offset: Int, val payload: Any)
+    private data class Display(val owner: Any, val appleMusicId: Long, val source: String, val timed: Boolean)
     private data class PreparedChoice(val choice: LyricsPlaybackChoice, val version: Pair<String, String>?)
     private val store get() = content.sourceCache
-    private val main = Handler(Looper.getMainLooper())
     private val lock = Any()
     // Workers only. Never hold lock while waiting here or doing store I/O.
     private val commitLock = Any()
@@ -44,16 +44,13 @@ internal class EmbeddedLyricsPlaybackRuntime(
     private var failedPreferred = false
     private var message: String? = null
     private var selected: LyricsPlaybackChoice? = null
-    private var displayed: LyricsPlaybackChoice? = null
+    private var displayed: Display? = null
     private var nativeChoice: LyricsPlaybackChoice? = null
     private val prepared = mutableMapOf<String, PreparedChoice>()
     private var offsetGeneration = 0L
-    private var offsetCopy: OffsetCopy? = null
-    private var pendingOffset: Triple<String, String, Int>? = null
-    private var failedOffset: Triple<String, String, Int>? = null
     private var clearingCache = false
     private var closed = false
-    private val subscription = store.observe { notifyChanged(wake = true) }
+    private val subscription = store.observe { sourcesChanged -> notifyChanged(wake = sourcesChanged) }
 
     override fun bind(prepare: (Long, String) -> Any?, isAlive: (Any?) -> Boolean,
         onReady: (Long) -> Unit): AutoCloseable {
@@ -78,12 +75,9 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 failedPreferred = false
                 message = null
                 selected = null
-                displayed = null
+                if (displayed?.appleMusicId != appleMusicId) displayed = null
                 nativeChoice = null
                 prepared.clear()
-                offsetCopy = null
-                pendingOffset = null
-                failedOffset = null
                 true
             }
         }
@@ -132,7 +126,6 @@ internal class EmbeddedLyricsPlaybackRuntime(
         synchronized(lock) {
             if (songId != appleMusicId) return
             prepared.remove(source)
-            if (offsetCopy?.source == source) offsetCopy = null
         }
         notifyChanged(wake = true)
     }
@@ -155,12 +148,13 @@ internal class EmbeddedLyricsPlaybackRuntime(
     override fun snapshot(appleMusicId: Long): LyricsPlaybackSnapshot {
         val preferred = store.preferredSource(appleMusicId) ?: LyricsPlaybackSources.AUTOMATIC
         val manual = store.manualEntry(appleMusicId)?.enabled == true
-        val current = synchronized(lock) { selected.takeIf { songId == appleMusicId } }
-        val offset = current?.source?.let { store.offsetMs(appleMusicId, it) } ?: 0
+        val enabled = settings().customLyricsEnabled
         return synchronized(lock) {
-            LyricsPlaybackSnapshot(appleMusicId, preferred, current?.source,
-                pendingSource.takeIf { songId == appleMusicId }, offset, manual,
-                current?.ttml?.let { TIMED_LYRICS.containsMatchIn(it) } == true,
+            val display = displayed?.takeIf { it.appleMusicId == appleMusicId }
+            val source = (display?.source ?: selected?.source).takeIf { songId == appleMusicId }
+            LyricsPlaybackSnapshot(appleMusicId, preferred, source,
+                pendingSource.takeIf { songId == appleMusicId }, source?.let { store.offsetMs(appleMusicId, it) } ?: 0, manual,
+                enabled && songId == appleMusicId && display?.timed == true,
                 message.takeIf { songId == appleMusicId },
                 isCurrentSong = songId == appleMusicId && !closed)
         }
@@ -211,7 +205,6 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 pendingSource = LyricsPlaybackSources.AUTOMATIC
                 pendingInteractive = true
                 preparingChoice = true
-                pendingOffset = null
                 failedPreferred = false
                 message = null
                 generation
@@ -252,7 +245,6 @@ internal class EmbeddedLyricsPlaybackRuntime(
             pendingSource = source
             pendingInteractive = interactive
             preparingChoice = true
-            pendingOffset = null
             failedPreferred = false
             message = null
             Triple(backend, nativeChoice, generation)
@@ -494,114 +486,67 @@ internal class EmbeddedLyricsPlaybackRuntime(
             if (songId != appleMusicId || closed) return
             val old = selected
             selected = LyricsPlaybackChoice(source, payload, ttml)
-            if (old?.source != source || old.ttml != ttml) {
-                pendingOffset = null
-                failedOffset = null
-                true
-            } else false
+            old?.source != source || old.ttml != ttml
         }
         if (changed) notifyChanged()
     }
 
-    override fun withOffset(appleMusicId: Long, source: String, payload: Any, ttml: String?): Any {
+    override fun onDisplayed(owner: Any, appleMusicId: Long, source: String, timed: Boolean) {
+        val isCurrentSong = synchronized(lock) {
+            if (closed) return
+            val next = Display(owner, appleMusicId, source, timed)
+            if (displayed == next) return
+            displayed = next
+            songId == appleMusicId
+        }
+        if (isCurrentSong) notifyChanged()
+    }
+
+    override fun onDisplayCleared(owner: Any) {
         synchronized(lock) {
-            if (songId != appleMusicId || closed) return payload
-            if (displayed?.source != source || displayed?.ttml != ttml) {
-                offsetGeneration++
-                pendingOffset = null
-                failedOffset = null
-            }
-            displayed = LyricsPlaybackChoice(source, payload, ttml)
+            if (displayed?.owner !== owner) return
+            displayed = null
         }
-        val offset = store.offsetMs(appleMusicId, source)
-        if (offset == 0 || ttml == null) return payload
-        val backend = synchronized(lock) { binding } ?: return payload
-        val key = Triple(source, ttml, offset)
-        val existing = synchronized(lock) { offsetCopy }
-        val previousDisplay = existing?.takeIf {
-            it.source == source && it.original == ttml && backend.alive(it.payload)
-        }?.payload ?: payload
-        if (existing != null && existing.source == source && existing.original == ttml &&
-            existing.offset == offset && backend.alive(existing.payload)) return existing.payload
-        val (stamp, displayStamp) = synchronized(lock) {
-            if (songId != appleMusicId || closed || clearingCache || pendingOffset == key ||
-                failedOffset == key || displayed?.source != source || displayed?.ttml != ttml
-            ) return previousDisplay
-            pendingOffset = key
-            generation to offsetGeneration
-        }
-        execute(onRejected = {
-            synchronized(lock) {
-                if (isCurrentLocked(appleMusicId, stamp) && offsetGeneration == displayStamp &&
-                    pendingOffset == key
-                ) pendingOffset = null
-            }
-        }) {
-            val shifted = TtmlTimelineOffset.apply(ttml, offset, amllTiming = source == CustomLyricsSources.AMLL)
-            val pointer = shifted?.let { backend.prepare(appleMusicId, it) }
-            synchronized(lock) {
-                if (!isCurrentLocked(appleMusicId, stamp) || offsetGeneration != displayStamp ||
-                    pendingOffset != key
-                ) return@execute
-                pendingOffset = null
-                if (store.offsetMs(appleMusicId, source) != offset) return@execute
-                if (pointer == null) {
-                    failedOffset = key
-                    message = ModuleText.LYRICS_OFFSET_UNAVAILABLE.text()
-                } else offsetCopy = OffsetCopy(source, ttml, offset, pointer)
-            }
-            notifyChanged(wake = pointer != null)
-        }
-        return previousDisplay
+        notifyChanged()
     }
 
     override fun setOffset(appleMusicId: Long, source: String, offsetMs: Int): Boolean {
+        if (!settings().customLyricsEnabled) return false
         val epoch = store.generation()
-        var request = 0L
-        val (current, backend, stamp) = synchronized(lock) {
+        val stamp: Long
+        val request: Long
+        val current = synchronized(lock) {
             if (closed || clearingCache || preparingChoice || songId != appleMusicId) return false
-            val display = displayed?.takeIf { it.source == source && it.ttml != null } ?: return false
-            val backend = binding ?: return false
+            val display = displayed?.takeIf { it.appleMusicId == appleMusicId && it.source == source && it.timed } ?: return false
+            stamp = generation
             request = ++offsetGeneration
-            pendingOffset = null
-            Triple(display, backend, generation)
+            display
         }
-        val raw = current.ttml ?: return false
-        fun currentLocked() = isCurrentLocked(appleMusicId, stamp) && offsetGeneration == request &&
-            binding === backend && displayed?.source == source && displayed?.ttml == raw
-        fun fail(error: ModuleText): Boolean {
+        fun currentLocked() = isCurrentLocked(appleMusicId, stamp) && offsetGeneration == request && displayed === current
+        fun fail(): Boolean {
             if (store.writeIfCurrent(epoch) {
                     synchronized(lock) {
                         if (!currentLocked()) false else {
-                            message = error.text()
+                            message = ModuleText.LYRICS_OFFSET_SAVE_FAILED.text()
                             true
                         }
                     }
                 }) notifyChanged()
             return false
         }
-        val shifted = TtmlTimelineOffset.apply(raw, offsetMs, amllTiming = source == CustomLyricsSources.AMLL)
-            ?: return fail(ModuleText.LYRICS_OFFSET_UNAVAILABLE)
-        val pointer = if (offsetMs == 0) current.payload else {
-            runCatching { backend.prepare(appleMusicId, shifted) }.getOrNull()
-                ?: return fail(ModuleText.LYRICS_OFFSET_UNAVAILABLE)
-        }
         val committed = synchronized(commitLock) {
             persistAndPublish(epoch, offsetMs, { store.offsetMs(appleMusicId, source) },
                 { store.setOffsetMs(appleMusicId, source, it) }, { synchronized(lock) { currentLocked() } }) {
                 synchronized(lock) {
                     if (!currentLocked()) false else {
-                        offsetCopy = OffsetCopy(source, raw, offsetMs, pointer)
-                        pendingOffset = null
-                        failedOffset = null
                         message = null
                         true
                     }
                 }
             }
         }
-        if (!committed) return fail(ModuleText.LYRICS_OFFSET_SAVE_FAILED)
-        notifyChanged(wake = true)
+        if (!committed) return fail()
+        notifyChanged()
         return true
     }
 
@@ -687,7 +632,6 @@ internal class EmbeddedLyricsPlaybackRuntime(
             pendingSource = null
             pendingInteractive = false
             preparingChoice = false
-            pendingOffset = null
             prepared.clear()
         }
         return try {
@@ -709,8 +653,8 @@ internal class EmbeddedLyricsPlaybackRuntime(
     }
 
     private fun notifyChanged(wake: Boolean = false) {
-        main.post {
-            if (synchronized(lock) { closed }) return@post
+        main.execute {
+            if (synchronized(lock) { closed }) return@execute
             listeners.forEach { runCatching(it) }
             if (wake) {
                 val target = synchronized(lock) { songId?.let { it to binding } }
@@ -728,7 +672,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
     private fun isCurrent(id: Long, stamp: Long): Boolean = synchronized(lock) { isCurrentLocked(id, stamp) }
     private fun isCurrentLocked(id: Long, stamp: Long): Boolean = !closed && songId == id && generation == stamp
     override fun close() {
-        synchronized(lock) { closed = true; generation++; binding = null; prepared.clear(); selected = null; displayed = null; offsetCopy = null }
+        synchronized(lock) { closed = true; generation++; binding = null; prepared.clear(); selected = null; displayed = null }
         subscription.close()
         listeners.clear()
         LyricsPlaybackRuntimeRegistry.detach(this)
@@ -737,6 +681,5 @@ internal class EmbeddedLyricsPlaybackRuntime(
     private companion object {
         val REMOTE_SOURCES = setOf(CustomLyricsSources.AMLL, CustomLyricsSources.AM_LYRICS, CustomLyricsSources.LUNABEAT)
         val SOURCES = REMOTE_SOURCES + setOf(LyricsPlaybackSources.AUTOMATIC, CustomLyricsSources.AM_NATIVE, CustomLyricsSources.MANUAL)
-        val TIMED_LYRICS = Regex("""(?i)\bbegin\s*=\s*[\"']""")
     }
 }

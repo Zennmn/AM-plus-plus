@@ -136,7 +136,7 @@ object AppleMusicHostFactory {
             }
         }
         val lyricsComponent = if (profile.supportsLyricsComponent) {
-            AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, ::installLyricsMenu)
+            AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, autoLyricsRuntime?.playback, ::installLyricsMenu)
         } else null
         val componentInstall by lazy { lyricsComponent?.install() }
         val customLyrics = AppleMusicCustomLyricsTarget(
@@ -164,9 +164,9 @@ object AppleMusicHostFactory {
                         if (componentInstall is TargetCapabilityInstall.Active) component.holdNative(fragment, currentSongId)
                     }
 
-                    override fun offerDirect(fragment: Any, currentSongId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean =
+                    override fun offerDirect(fragment: Any, currentSongId: Long, source: String, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean =
                         componentInstall is TargetCapabilityInstall.Active &&
-                            component.offerDirect(fragment, currentSongId, document, onFallback)
+                            component.offerDirect(fragment, currentSongId, source, document, onFallback)
 
                     override fun hasDirect(fragment: Any, currentSongId: Long): Boolean =
                         componentInstall is TargetCapabilityInstall.Active && component.hasDirect(fragment, currentSongId)

@@ -199,7 +199,7 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 
 ### 5.1 共用歌词结果提交
 
-**生效条件与入口。** 当前精确 profile 声明 `lyricResultSubmission`，且 `LyricsViewModel` 与既有 item-update 均命中同一档案。[LyricsResultSubmissionContract](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionContract.kt) 定义必需角色，[LyricsResultSubmissionBridge](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionBridge.kt) 管理附加、选择、索引与安装确认；[AppleMusicCustomLyricsTarget](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt) 将手动、自动、显式换源、时间偏移副本和 LLM 候选送入同一通道。
+**生效条件与入口。** 当前精确 profile 声明 `lyricResultSubmission`，且 `LyricsViewModel` 与既有 item-update 均命中同一档案。[LyricsResultSubmissionContract](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionContract.kt) 定义必需角色，[LyricsResultSubmissionBridge](../host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionBridge.kt) 管理附加、选择、索引与安装确认；[AppleMusicCustomLyricsTarget](../host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt) 将手动、自动、显式换源和 LLM 候选送入同一通道。
 
 ```text
 原生加载 / 模块候选准备
@@ -236,7 +236,7 @@ Fragment view 重建、配置变化与 controller 销毁分别关闭会话。状
 
 原生结果的接收归属与提交目标 ID 分开校验。同一当前 canonical 请求、同一当前 ViewModel 的显式加载已捕获某 raw native ID 时，可只保留一个属于该 ID 且仍存活的结果；即使 Fragment 当前 native ID 尚未对齐也不得因 canonical 相同而丢弃，但不得提前提交。item-update、resume 或 ready 唤醒完成 owner 对齐后，再经实际结果容器恢复既有选择与仲裁。新请求、换 ViewModel、切歌或关闭使该暂存退役；无关或失活结果拒绝，现有 native 目标 ID 优先级不变，也不得为此新增线程、定时轮询、profile 角色或改写原生 item。
 
-来源、偏移、手动歌词及缓存清除完成后，通过同一 Bridge 唤醒当前歌曲的重新提交；代次必须覆盖网络候选、原生准备和 LLM 结果。切换来源或清除缓存后，旧代次的迟到结果不能发布到新选择；当前显示可继续保留到新候选可用。界面与 runtime 只交换复制状态和宿主中立命令，不把 native pointer 放入菜单或设置层。
+切换来源、更新手动歌词及清除缓存后，通过同一 Bridge 唤醒当前歌曲的重新提交；代次必须覆盖网络候选、原生准备和 LLM 结果。切换来源或清除缓存后，旧代次的迟到结果不能发布到新选择；当前显示可继续保留到新候选可用。界面与 runtime 只交换复制状态和宿主中立命令，不把 native pointer 放入菜单或设置层。
 
 #### 结果与派生索引
 
@@ -331,7 +331,7 @@ TTML 文件有界读取、输入合法性、原生指针存活/ID 检查和来�
 
 单来源歌曲在条目上直接提供清除。多来源歌曲点击进入独立来源面板，可逐来源清除或清除本曲全部来源。页首概览提供全部清除，各操作分别标明范围并确认。单来源按歌曲与来源定位，整首清除在同一索引事务中移除该歌曲的全部第三方来源条目。用共享写锁内的当前索引确定删除范围，来源索引或保护共享正文所需的手动索引不可读时停止局部清除。全部清除复用现有 runtime 的全量清理。索引提交后只回收没有其他歌曲、来源或手动条目引用的正文。删除成功推进来源缓存代次，使删除前发起的候选准备和刷新失效。当前显示可保留，后续播放按来源策略重新获取。清除确认须说明缓存可再次下载。
 
-时间偏移按歌曲与来源分别保存，每次从原始 TTML 生成显示副本，0 ms 恢复原文。Apple 歌词方言的时钟格式和 AMLL 来源的裸秒均为文档绝对时间，正文、逐字、和声和独立计时的辅助轨同步平移，每层只加一次偏移。AMLL 延后时，若新结束时间越过原 `body dur`，只在副本中把该声明延长至最后一个结束点。带 `s`/`ms`/`m`/`h` 的嵌套计时和其他来源的嵌套裸秒仍需明确的时间基准。基准不明、时间区间被压到零长、缺少原始 TTML 或组件无法解析副本时，保留原歌词并提示不可用。应用副本沿用共用结果 Bridge。
+歌词时间偏移按 (appleMusicId, source) 保存整数毫秒，正值延后、负值提前，0 ms 取消用户偏移。以组件实际挂载的定时文档为准，官方、手动、自动词源和 LLM 注解歌词均可调整；纯文本或回退原生列表时禁用。换源期间沿用旧文档的来源，待新文档接管后切换；同曲同正文去重也要同步来源。保存偏移只通知状态观察者，组件按生命周期订阅并刷新画面，不改写 TTML、不经 Bridge 重提，也不重新请求 LLM。
 
 AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点须显式绑定 TTML 默认命名空间和 `ttm` 元数据命名空间。`iTunesMetadata`、轨道及 `text` 属于 Apple 命名空间，内部 `x-bg` 的 `span` 属于 TTML，不能让它继承 Apple 默认命名空间；维护 Kotlin 与 CLI 时同步这项输出约定。
 
@@ -596,12 +596,12 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 适配 `lyricsComponentPresentation` 时，核对注解可用性、宿主持久偏好和空态的读写。`finishLoading` 须结束当前 Fragment 的加载并取消已排队的显示消息，`showLoading` 与 `loadingFragment` 须能识别迟到回调的实际 Fragment。适配 `lyricsDirectEntry` 时，分别核对播放器按钮绑定与刷新、歌词栏可用性和当前歌曲归属。若点击类复用多个动作，例如 1614 的 `ab.e`，档案须声明整数分支字段及歌词动作值。成员与类型须命中当前构建，证据按[清单](host-adaptation-checklist.md#lyrics-component-checks)登记。
 
 - **内容区与生命周期。** 从歌词 Fragment 的 binding 取得原生列表，在同一歌词内容区挂载组件。确认渐隐容器的尺寸由外部约束给出，组件占用原生列表的布局位置。组件准备好后，将原生列表设为 `GONE` 以跳过原生列表的测量和布局。保留原 binding、adapter、歌词菜单、播放器控件和双栏布局。回退时恢复宿主的列表可见性；销毁 View 时取消采样和解析，结束该实例的会话。
-- **文档交付。** 原生文档观察以实际安装的 `SongInfoPtr` 查找解析阶段记录的原始 TTML。手动歌词、自动词源、LLM 更新和偏移形成最终 TTML 后直供组件。待选自定义词源可暂缓原生列表显示，查找失败或直供不可用时恢复同一请求的原生结果。后台准备文档，主线程按歌曲、页面和请求身份安装。同曲更新沿用 `replacePreparedSong`。
+- **文档交付。** 原生文档观察以实际安装的 `SongInfoPtr` 查找解析阶段记录的原始 TTML。手动歌词、自动词源和 LLM 更新将最终 TTML 连同基础词源直供组件。待选自定义词源可暂缓原生列表显示，查找失败或直供不可用时恢复同一请求的原生结果。后台准备文档，主线程按歌曲、页面和请求身份安装。同曲更新沿用 `replacePreparedSong`。
 - **纯文本歌词。** 官方和直供 TTML 都应保留原始行序、`<div>` 边界和空行，交给组件统一分段。双栏沿用右栏的左右边距，字号和行距使用组件的纯文本默认值，再叠加用户偏移。同曲切换来源时按新文档的计时类型选择排版。新装入的纯文本从首行开始阅读。即使歌曲已经播到中途，宿主也应继续传入实际播放位置，以便同曲换成定时歌词时对齐当前进度。
 - **官方音译请求。** 组件档案在 `lyricPronunciation.methods` 中只登记 `requestLyrics`。沿宿主在线请求追踪传入 `l[script]` 的语言数组。数组中没有 `en-Latn` 时在末尾追加，比较时忽略大小写。`l[lyrics]` 继续使用宿主语言。请求钩子在宿主启动时安装，组件从实际返回的 TTML 读取音译。
 - **TTML 语言与文本。** 原生文档和直供文档都以宿主进程当前 Locale 选择译文及音译。同一语言的地区和脚本参与匹配，简繁地区标签可推断脚本。没有匹配的注解时可保留词源自带轨道，带语言标签的正文替换须匹配语言及已知脚本。CDATA 按普通 XML 字符数据处理，正文、注解与词间空格沿用对应文本提取规则。
 - **播放时钟。** 宿主常规采样提供播放状态和位置突变检测。播放时，AM++ 通过 `playbackPositionReader` 在每帧读取播放器位置，换句和逐字扫光使用同一读数。位置停住或暂时读不到时保留当前歌词时间。可选精确契约须复核宿主的本机路由条件、时钟归属及微秒转换。为当前歌词所属曲目接入新的本机精确位置供应者时，以 500 毫秒的控制器位置差验证；同一供应者已验证后，按其实际位置推进。远程播放或无法验证精确时钟时直接读取控制器位置。宿主播放状态变化时立即采样，位置突变和跳转确认用控制器的落点重新对齐。点句先安排组件的预览帧，宿主在该帧之后于主线程提交跳转，同帧只提交最后一次点句。确认命中已有预览时直接校准时钟并消费对应的位置突变。避免把原生歌词动画的补偿时钟交给组件。
-- **歌词偏移。** 核对本机控制器的 `routeExtras` 是否仍提供 `com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS`。以原生 `applyLyricsOffset` 的编码判断和 `SongInfoParser` 的取值为准。仅在本机播放 `ec+3` 时，将媒体位置减去 TTML 的 `audio@lyricOffset` 得到歌词时间。多个 audio 节点取最后一个，正值延后、负值提前。宿主为所有逐字来源提供 100 ms 提前量，仅用于字词绘制。换句、间奏使用歌词时间，播放采样和跳转保留媒体时间。
+- **歌词偏移。** 核对本机控制器的 `routeExtras` 是否仍提供 `com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS`。以原生 `applyLyricsOffset` 的编码判断和 `SongInfoParser` 的取值为准。组件以 `NativeLyricsView.lyricOffsetMs` 合成用户偏移与格式偏移。用户偏移独立于本机时钟；仅当前文档匹配当前歌曲且本机播放 `ec+3` 时叠加最后一个 audio 节点的 `audio@lyricOffset`。退出该编码只清除格式偏移；关闭自定义歌词仅归零用户偏移，杜比 `ec+3` 格式偏移仍按本机编码生效。切歌、清空文档或退出接管时总偏移归零。歌词时间为媒体位置减总偏移；点句预览、跳转和长按使用行起点加总偏移，最低为 0 ms。宿主为所有逐字来源提供 100 ms 提前量，仅用于字词绘制。换句、间奏使用歌词时间，播放采样和跳转保留媒体时间。
 - **控件手势。** 由宿主决定控件和歌词的触摸归属。隐藏控件的可点击遮罩接收轻点以唤出控件，原生确认要交给歌词列表的手势转发到当前可见的组件。组件把用户滚动交给原生控件显隐监听。回退时把监听接回原生列表。歌词长按分享由 Apple Music 的原生列表提供。
 - **页面布局。** 将组件挂在原生渐隐容器中，由宿主根据尺寸、控件状态和动画裁绘。组件关闭自带的视口渐隐。在实际安装的独立右栏，首次接管使用已量好的歌词容器和播放器视口，将响应式排版和原生封面中心一起交给 `setViewport`。首次几何尚未就绪时等待布局通知再尝试接管。原生交付期间保留可用的原生列表，优先词源直供期间沿用文档交付的暂缓规则。几何更新由布局、封面变化和播放器收展的落稳事件触发，同帧通知合并。退出双栏时恢复普通视口的排版和焦点。适配新构建时核对渐隐参数来源、显隐动画和封面尺寸的更新路径。
 - **普通视口锚点。** 以原生歌词页根布局高度计算定时歌词的滚动偏移。1614 的偏移是高度的 8% 四舍五入后减去 `lyrics_text_padding_top`，再与原生列表的顶部 padding 合成组件的顶部基准，同时对齐首行与后续焦点行；纯文本首行使用原生列表顶部 padding 加 `lyrics_static_top_margin`。适配新构建时核对高度来源、原生滚动偏移和首行装饰；双栏继续按封面中心对齐歌词组。

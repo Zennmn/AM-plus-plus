@@ -111,7 +111,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         assertTrue(target.contains("automatic = activeAutoSession.replacementFor(id)"))
         assertTrue(target.contains("playback?.select(id, native, nativeRaw, manual, manualRaw)"))
         assertTrue(target.contains("val base = explicit?.payload ?: manual ?: automatic ?: native.takeUnless { waitingForSource }"))
-        assertTrue(target.contains("LyricsDocumentSelection(adjusted, waitingForSource)"))
+        assertTrue(target.contains("LyricsDocumentSelection(enhanced ?: base, waitingForSource, source)"))
         assertTrue(
             target.indexOf("val selectDocument:") <
                 target.indexOf("LyricsResultSubmissionBridge.create("),
@@ -120,7 +120,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         val selection = publication.indexOf("selectDocument(appleMusicId, original)")
         val requestGuard = publication.indexOf("if (!currentRequest() || instance !== vmSnapshot() || synchronized(lock) { generation != stamp }) return")
         val sourceGuard = publication.indexOf("if (selection.waitingForSource) return")
-        val direct = publication.indexOf("deliverDirect(fragment, appleMusicId, document?.let(directDocumentOf))")
+        val direct = publication.indexOf("deliverDirect(fragment, appleMusicId, selection.source, document?.let(directDocumentOf))")
         val native = publication.indexOf("forNativeSubmission(document, appleMusicId, nativeId)")
         assertTrue(selection >= 0 && selection < requestGuard && requestGuard < sourceGuard)
         assertTrue(sourceGuard < direct && direct < native)

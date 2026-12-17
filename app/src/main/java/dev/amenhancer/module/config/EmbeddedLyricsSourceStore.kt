@@ -80,7 +80,7 @@ internal class EmbeddedLyricsSourceStore(
 
     private class State {
         val stateLock = Any()
-        val listeners = linkedSetOf<() -> Unit>()
+        val listeners = linkedSetOf<(Boolean) -> Unit>()
         var normalized = false
         var manualManifest = CustomLyricsManifest.empty()
         var sourceManifest = CustomLyricsManifest.empty()
@@ -336,7 +336,7 @@ internal class EmbeddedLyricsSourceStore(
                     true
                 }
             }
-            if (changed) notifyListeners()
+            if (changed) notifyListeners(sourcesChanged = false)
             true
         }
     }
@@ -538,7 +538,7 @@ internal class EmbeddedLyricsSourceStore(
             true
         }
 
-    fun observe(listener: () -> Unit): AutoCloseable {
+    fun observe(listener: (sourcesChanged: Boolean) -> Unit): AutoCloseable {
         synchronized(shared.stateLock) { shared.listeners += listener }
         return AutoCloseable {
             synchronized(shared.stateLock) { shared.listeners -= listener }
@@ -954,9 +954,9 @@ internal class EmbeddedLyricsSourceStore(
         return session.writeValues(mapOf(LAST_USED_KEY to root.toString()))
     }
 
-    private fun notifyListeners() {
+    private fun notifyListeners(sourcesChanged: Boolean = true) {
         val callbacks = synchronized(shared.stateLock) { shared.listeners.toList() }
-        callbacks.forEach { runCatching(it) }
+        callbacks.forEach { runCatching { it(sourcesChanged) } }
     }
 
     private object SourceIndexCodec {

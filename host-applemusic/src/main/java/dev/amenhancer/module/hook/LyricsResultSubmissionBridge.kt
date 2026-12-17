@@ -3,12 +3,17 @@ package dev.amenhancer.module.hook
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import dev.amenhancer.module.model.CustomLyricsSources
 import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 import java.lang.ref.WeakReference
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
 
-internal data class LyricsDocumentSelection(val document: Any?, val waitingForSource: Boolean)
+internal data class LyricsDocumentSelection(
+    val document: Any?,
+    val waitingForSource: Boolean,
+    val source: String = CustomLyricsSources.AM_NATIVE,
+)
 
 /** Selects the current document and submits a host result only for the native presentation. */
 internal class LyricsResultSubmissionBridge private constructor(
@@ -22,7 +27,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val forNativeSubmission: (Any?, Long, Long) -> Any?,
     private val isSubmissionPending: (Any?) -> Boolean,
     private val holdNative: (Any, Long) -> Unit,
-    private val deliverDirect: (Any, Long, OpaqueTtmlParser.Document?) -> Boolean,
+    private val deliverDirect: (Any, Long, String, OpaqueTtmlParser.Document?) -> Boolean,
     private val hasDirect: (Any, Long) -> Boolean,
     private val refreshDirectEntry: () -> Unit,
     private val automaticLookupCanDeliver: (Long) -> Boolean,
@@ -236,7 +241,7 @@ internal class LyricsResultSubmissionBridge private constructor(
                     shareInstallDecision(param, true)
                     return@runCatching
                 }
-                val direct = owner != null && deliverDirect(owner, id, document?.let(directDocumentOf))
+                val direct = owner != null && deliverDirect(owner, id, selection.source, document?.let(directDocumentOf))
                 if (!allowNativeSubmission) {
                     if (direct) synchronized(lock) { nativeInstallDeferred = true }
                     rememberSelection(native)
@@ -418,7 +423,7 @@ internal class LyricsResultSubmissionBridge private constructor(
                 val selection = selectDocument(id, original)
                 if (!currentRequest() || synchronized(lock) { generation != stamp }) return@runCatching false
                 val direct = selection.document?.let(directDocumentOf)
-                if (!selection.waitingForSource && direct != null && deliverDirect(fragment, id, direct)) {
+                if (!selection.waitingForSource && direct != null && deliverDirect(fragment, id, selection.source, direct)) {
                     synchronized(lock) { nativeInstallDeferred = true }
                 }
                 selection.waitingForSource
@@ -450,8 +455,9 @@ internal class LyricsResultSubmissionBridge private constructor(
             val original = synchronized(lock) { nativeOriginal }
             val nativeId = nativeIdForRequest() ?: return@runCatching false
             val retained = currentDocument() ?: run {
-                val document = selectDocument(id, original).document
-                if (deliverDirect(fragment, id, document?.let(directDocumentOf))) {
+                val selection = selectDocument(id, original)
+                val document = selection.document
+                if (deliverDirect(fragment, id, selection.source, document?.let(directDocumentOf))) {
                     if (!nativeObserved) recordNativeOriginal(null)
                     synchronized(lock) { nativeInstallDeferred = true }
                     // The host can settle its own empty-result state. The component
@@ -671,7 +677,7 @@ internal class LyricsResultSubmissionBridge private constructor(
         if (!currentRequest() || instance !== vmSnapshot() || synchronized(lock) { generation != stamp }) return
         if (selection.waitingForSource) return
         val document = selection.document
-        if (fragment != null && deliverDirect(fragment, appleMusicId, document?.let(directDocumentOf))) {
+        if (fragment != null && deliverDirect(fragment, appleMusicId, selection.source, document?.let(directDocumentOf))) {
             synchronized(lock) { nativeInstallDeferred = true }
             return
         }
@@ -1065,7 +1071,7 @@ internal class LyricsResultSubmissionBridge private constructor(
             forNativeSubmission: (Any?, Long, Long) -> Any?,
             isSubmissionPending: (Any?) -> Boolean,
             holdNative: (Any, Long) -> Unit,
-            deliverDirect: (Any, Long, OpaqueTtmlParser.Document?) -> Boolean,
+            deliverDirect: (Any, Long, String, OpaqueTtmlParser.Document?) -> Boolean,
             hasDirect: (Any, Long) -> Boolean,
             refreshDirectEntry: () -> Unit,
             automaticLookupCanDeliver: (Long) -> Boolean,

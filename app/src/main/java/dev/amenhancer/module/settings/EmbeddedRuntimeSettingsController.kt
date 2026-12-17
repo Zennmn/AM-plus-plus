@@ -63,7 +63,9 @@ internal class EmbeddedRuntimeSettingsController(
     override fun saveOrdinarySettings(settings: ModuleSettings): Boolean {
         val before = currentSettings()
         if (!session.saveSettings(settings)) return false
-        if (before.hideChinesePronunciation != settings.hideChinesePronunciation) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
+        if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
+            before.customLyricsEnabled != settings.customLyricsEnabled
+        ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
         if (before.autoMixEnabled != settings.autoMixEnabled) onAutoMixChanged(settings.autoMixEnabled)
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
             PhoneGlassRuntime.updateGlassMaterial(settings)

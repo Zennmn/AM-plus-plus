@@ -24,6 +24,14 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class LyricsResultSubmissionBridgeTest {
     @Test
+    fun userOffsetSurvivesCodecChangesAndBothOffsetsClearOutsideTheSong() {
+        assertEquals(150L, componentOffsetMs(true, true, -250L, true, 400L))
+        assertEquals(-250L, componentOffsetMs(true, true, -250L, false, 400L))
+        assertEquals(400L, componentOffsetMs(true, false, -250L, true, 400L))
+        assertEquals(0L, componentOffsetMs(false, true, -250L, true, 400L))
+    }
+
+    @Test
     fun `removing the pending lookup plan replays the official result`() =
         assertOfficialReplay(removeProviders = true)
 
@@ -37,7 +45,8 @@ class LyricsResultSubmissionBridgeTest {
             val original = Pointer(SONG_ID)
             LookupFixture(allowNativeSubmission, hit = true) { id, native ->
                 val automatic = lookupFor(id)
-                LyricsDocumentSelection(automatic ?: native, native == null && session.hasPendingLookup(id))
+                LyricsDocumentSelection(automatic ?: native, native == null && session.hasPendingLookup(id),
+                    if (automatic == null) CustomLyricsSources.AM_NATIVE else CustomLyricsSources.AMLL)
             }.use { fixture ->
                 fixture.submit(original)
                 assertTrue(fixture.session.hasPendingLookup(SONG_ID))
@@ -54,6 +63,7 @@ class LyricsResultSubmissionBridgeTest {
                 } else {
                     assertEquals(listOf(original), fixture.fragment.installs)
                     assertSame(fixture.directReplacement, fixture.direct.single())
+                    assertEquals(CustomLyricsSources.AMLL, fixture.directSource)
                 }
             }
         }
@@ -154,6 +164,7 @@ class LyricsResultSubmissionBridgeTest {
         val replacement = Pointer(SONG_ID)
         val directReplacement = OpaqueTtmlParser.Document(WORD_TTML, LyricSong(timing = "Word"))
         val direct = mutableListOf<OpaqueTtmlParser.Document>()
+        var directSource: String? = null
         val logs = mutableListOf<String>()
         var sources = listOf(CustomLyricsSources.AMLL)
         var fetches = 0
@@ -196,7 +207,8 @@ class LyricsResultSubmissionBridgeTest {
             { document: Any?, _: Long, _: Long -> document.takeIf { allowNativeSubmission } },
             { _: Any? -> false },
             { _: Any, _: Long -> fragment.nativeHeld = !allowNativeSubmission },
-            { _: Any, _: Long, document: OpaqueTtmlParser.Document? ->
+            { _: Any, _: Long, source: String, document: OpaqueTtmlParser.Document? ->
+                directSource = source
                 if (document == null) false else direct.add(document)
             },
             { _: Any, _: Long -> direct.isNotEmpty() },

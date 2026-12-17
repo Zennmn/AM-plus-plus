@@ -23,7 +23,7 @@ internal interface LyricsDocumentSink {
     fun onInstalled(fragment: Any, currentSongId: Long?, pointer: Any?, finalTtml: String?)
     fun holdNative(fragment: Any, currentSongId: Long)
     fun supportsDirect(): Boolean
-    fun offerDirect(fragment: Any, currentSongId: Long, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean
+    fun offerDirect(fragment: Any, currentSongId: Long, source: String, document: OpaqueTtmlParser.Document?, onFallback: () -> Unit): Boolean
     fun hasDirect(fragment: Any, currentSongId: Long): Boolean
 }
 
@@ -424,7 +424,7 @@ internal class AppleMusicCustomLyricsTarget(
                 registration.onClose(translation::close)
             }
         }
-        // Select source, annotations and offset once before deciding how to display the result.
+        // Select source and annotations once before deciding how to display the result.
         val selectDocument: (Long, Any?) -> LyricsDocumentSelection = { id, original ->
             val settings = config.settings()
             val automaticEnabled = settings.customLyricsEnabled && settings.automaticLyricsEnabled
@@ -500,12 +500,7 @@ internal class AppleMusicCustomLyricsTarget(
                     })
                 else { llmSession?.onNativeInputUnavailable(id); null }
             } else { llmSession?.onHigherPriorityResult(id); null }
-            val display = enhanced ?: base
-            val displayRaw = enhanced?.let(parser::documentOf) ?: raw
-            val adjusted = if (display != null && settings.customLyricsEnabled) {
-                playback?.withOffset(id, source, display, displayRaw) ?: display
-            } else display
-            LyricsDocumentSelection(adjusted, waitingForSource)
+            LyricsDocumentSelection(enhanced ?: base, waitingForSource, source)
         }
         resultBridge = LyricsResultSubmissionBridge.create(
             symbols = symbols,
@@ -519,8 +514,8 @@ internal class AppleMusicCustomLyricsTarget(
             forNativeSubmission = parser::forSubmission,
             isSubmissionPending = parser::isSubmissionPending,
             holdNative = { fragment, id -> lyricsDocumentSink?.holdNative(fragment, id) },
-            deliverDirect = { fragment, id, document ->
-                useDirect && lyricsDocumentSink?.offerDirect(fragment, id, document) {
+            deliverDirect = { fragment, id, source, document ->
+                useDirect && lyricsDocumentSink?.offerDirect(fragment, id, source, document) {
                     if (registration.isActive) resultBridge.onReplacementPublished(id)
                 } == true
             },
