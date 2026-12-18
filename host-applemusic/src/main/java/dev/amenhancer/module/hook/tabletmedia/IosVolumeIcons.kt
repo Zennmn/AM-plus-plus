@@ -13,7 +13,7 @@ import org.xmlpull.v1.XmlPullParser
 /** Exact 24dp vectors copied from Flamingo's native now-playing resources. */
 internal class IosVolumeIcons(val low: Path, val high: Path) {
     companion object {
-        // YouLyPlus / AMLL VolumeControlSlider SVGs, original 32x40 / 43x40 viewBoxes.
+        // AMLL VolumeControlSlider SVGs, original 32x40 / 43x40 viewBoxes.
         fun reference(): Pair<List<Path>, List<Path>> {
             fun parse(data: String) = checkNotNull(PathParser.createPathFromPathData(data))
             return listOf(

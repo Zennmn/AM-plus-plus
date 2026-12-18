@@ -794,7 +794,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 两族静态 SONG 路径均可接入共享左栏、音量、输出与收起横条。旧 Activity 以 `keepNativeFooter=true` 保留原生底部动作；Fragment 另接 SONG/QUEUE 共用补充控件、关闭歌词居中、右下歌词/队列代理及有契约的模式按钮。QUEUE 定制渐变以实际 `present(queueVisible=true)` 调用为前提，不能由复用布局类推定旧族具备全部 Fragment 行为。
 
-参考为 YouLyPlus horizontal.module.css 及播放器组件，来源/许可证见[第三方说明](../THIRD_PARTY_NOTICES.md)。CSS 长度与 Android dp 分开：统一 REFERENCE_PIXEL_SCALE 将 player_root 物理宽高换为 CSS 视口，再解析媒体/容器断点、输出物理像素；当前策略常量为 2.25，字号写 px，不二次乘 fontScale。Android density 仅用于平台命中/z 间距等。同像素视口保持同一参考几何，不以 dp 高度切换 CSS 分支，也不整体缩放固定画板。
+参考为 AMLL horizontal.module.css 及播放器组件，来源/许可证见[第三方说明](../THIRD_PARTY_NOTICES.md)。CSS 长度与 Android dp 分开：统一 REFERENCE_PIXEL_SCALE 将 player_root 物理宽高换为 CSS 视口，再解析媒体/容器断点、输出物理像素；当前策略常量为 2.25，字号写 px，不二次乘 fontScale。Android density 仅用于平台命中/z 间距等。同像素视口保持同一参考几何，不以 dp 高度切换 CSS 分支，也不整体缩放固定画板。
 
 更换参考时先确认内容 CSS 宽高、devicePixelRatio、页面缩放及串流缩放，再统一调整策略；截图尺寸或聊天压缩不作为倍率证据。
 

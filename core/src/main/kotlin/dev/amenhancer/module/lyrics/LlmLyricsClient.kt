@@ -1,10 +1,5 @@
 package dev.amenhancer.module.lyrics
 
-// Adapted from YouLyPlus src/background/services/translation/providers/CustomLLMProvider.js
-// and src/background/services/translation/prompts.js (createTranslationPrompt).
-// Upstream declares AGPL-3.0-only; the ported prompt text and request/validation
-// behaviour keep that provenance for THIRD_PARTY_NOTICES purposes.
-
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.ModuleSettings

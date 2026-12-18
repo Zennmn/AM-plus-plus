@@ -56,7 +56,7 @@ object TabletArtworkLayoutPolicy {
         )
     }
 
-    // YouLyPlus' horizontal.module.css resolved in its browser's CSS coordinate space.
+    // AMLL's horizontal.module.css resolved in its browser's CSS coordinate space.
     // The reference runs at Windows 225% scaling and browser 100% zoom. Android dp
     // is a separate input space: using its density changes both CSS constants and
     // media-query branches even when the two player viewports have identical pixels.
@@ -127,7 +127,7 @@ object TabletArtworkLayoutPolicy {
     private const val PHONE_GLYPH_SCALE = 0.5f
 
     /**
-     * Static geometry of the left column of YouLyPlus' horizontal player layout, in physical pixels.
+     * Static geometry of the left column of AMLL's horizontal player layout, in physical pixels.
      *
      * Every value is a top-left corner or a size inside the player root: x grows to the right and y
      * grows downwards, with the origin at the top-left of the viewport the caller measures. The
