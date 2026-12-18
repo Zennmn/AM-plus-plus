@@ -121,7 +121,7 @@ The release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
 ## License & Credits
 
-Licensed under the [GNU General Public License v3.0](LICENSE). Full third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licensed under the [GNU Affero General Public License v3.0](LICENSE). Full third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Built on top of great open-source work:
 [AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Miuix](https://github.com/compose-miuix-ui/miuix)
