@@ -113,7 +113,7 @@ internal fun createAutoLyricsRuntime(
                 if (index != null) {
                     for (entry in index.entries) {
                         if (isCancelled()) return names
-                        for (appleMusicId in entry.allAppleMusicIds) {
+                        for (appleMusicId in entry.appleMusicIds) {
                             if (appleMusicId in remaining &&
                                 entry.displayName.isCompleteCacheSongName()
                             ) {

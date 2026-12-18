@@ -33,9 +33,8 @@ internal fun JSONObject.optionalString(key: String) = if (!isNull(key)) (get(key
 
 private fun JSONArray.strings() = List(length()) { (get(it) as String).trim() }.filter(String::isNotEmpty)
 
-internal fun JSONObject.aliases(key: String, primary: String): List<String> =
-    (listOf(primary) + if (!isNull(key)) getJSONArray(key).strings() else emptyList())
-        .filter(String::isNotEmpty).distinct()
+internal fun JSONObject.aliases(key: String): List<String> =
+    getJSONArray(key).strings().distinct().also { require(it.isNotEmpty()) }
 
 internal data class AmllSong(val file: String, val titles: List<String>, val artists: List<String>)
 

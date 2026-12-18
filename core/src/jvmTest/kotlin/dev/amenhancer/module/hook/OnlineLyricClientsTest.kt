@@ -1,5 +1,7 @@
 package dev.amenhancer.module.hook
 
+import dev.amenhancer.module.lyrics.CustomLyricsFilePolicy
+import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.source.LyricHttpTransport
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
@@ -43,15 +45,11 @@ class OnlineLyricClientsTest {
 
     @Test
     fun `am lyrics client resolves an id and encodes the indexed path`() {
-        val ttml = "<tt><body><p><span>lyrics</span></p></body></tt>"
-        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(ttml.toByteArray(Charsets.UTF_8))
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
         val index = """
-            {"version":1,"layout":"artist-title-id","entries":[
-              {"appleMusicId":1609445854,"enabled":true,
+            {"version":2,"entries":[
+              {"appleMusicIds":[1609445854],"titles":["みずいろの雨"],"artists":["八神纯子"],
                "path":"am-lyrics/八神纯子 - みずいろの雨 - 1609445854.ttml",
-               "sizeBytes":${ttml.toByteArray(Charsets.UTF_8).size},"sha256":"$sha256"}
+               "sizeBytes":${ttml.toByteArray().size},"sha256":"$hash"}
             ]}
         """.trimIndent()
         val transport = FakeTransport(
@@ -61,7 +59,7 @@ class OnlineLyricClientsTest {
         assertEquals(ttml, AmLyricsClient(transport).fetch(1609445854L))
         assertEquals(
             listOf(
-                "https://raw.githubusercontent.com/Zennmn/am-lyrics/main/index.json",
+                "https://raw.githubusercontent.com/Zennmn/am-lyrics/main/index-v2.json",
                 "https://raw.githubusercontent.com/Zennmn/am-lyrics/main/" +
                     "am-lyrics/%E5%85%AB%E7%A5%9E%E7%BA%AF%E5%AD%90%20-%20" +
                     "%E3%81%BF%E3%81%9A%E3%81%84%E3%82%8D%E3%81%AE%E9%9B%A8%20-%20" +
@@ -71,86 +69,60 @@ class OnlineLyricClientsTest {
         )
     }
 
-    @Test
-    fun `am lyrics client resolves alternate ids including a long numeric string`() {
-        val ttml = "<tt><body><p><span>lyrics</span></p></body></tt>"
-        val bytes = ttml.toByteArray(Charsets.UTF_8)
-        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
-        val index = """
-            {"version":1,"layout":"artist-title-id","entries":[
-              {"appleMusicId":42,"alternateIds":["7335408332109193189",84],
-               "displayName":"Song","enabled":true,"path":"am-lyrics/42.ttml",
-               "sizeBytes":${bytes.size},"sha256":"$sha256"}
-            ]}
-        """.trimIndent()
-        val transport = FakeTransport(getResults = mutableListOf(index, ttml))
+    private val ttml = "<tt><body><p><span>lyrics</span></p></body></tt>"
+    private val hash = CustomLyricsFilePolicy.sha256(ttml.toByteArray())
+    private val entry = """{"appleMusicIds":[42,7335408332109193189],"titles":["Song"],"artists":["Artist"],
+        "displayName":"Song","enabled":true,"path":"am-lyrics/42.ttml",
+        "sizeBytes":${ttml.toByteArray().size},"sha256":"$hash"}"""
 
-        assertEquals(ttml, AmLyricsClient(transport).fetch(7_335_408_332_109_193_189L))
-        assertEquals(
-            listOf(
-                AmLyricsClient.AM_LYRICS_INDEX_URL,
-                "https://raw.githubusercontent.com/Zennmn/am-lyrics/main/am-lyrics/42.ttml",
-            ),
-            transport.getUrls,
-        )
+    private fun index(entries: String) = """{"version":2,"entries":[$entries]}"""
+
+    @Test
+    fun `am lyrics resolves every id including a 19 digit integer`() {
+        val parsed = AmLyricsClient.parseIndex(index(entry))!!
+        val ids = listOf(42L, 7_335_408_332_109_193_189L)
+        assertEquals(ids, parsed.entries.single().appleMusicIds)
+        for (id in ids) assertEquals(parsed.entries.single(), parsed.entryFor(id))
+        val transport = FakeTransport(getResults = mutableListOf(index(entry), ttml))
+        assertEquals(ttml, AmLyricsClient(transport).fetch(ids.last()))
+        assertEquals("${AmLyricsClient.AM_LYRICS_BASE}/am-lyrics/42.ttml", transport.getUrls.last())
     }
 
     @Test
-    fun `am lyrics client preserves a bare 19 digit primary id`() {
-        val ttml = "<tt><body><p><span>lyrics</span></p></body></tt>"
-        val bytes = ttml.toByteArray(Charsets.UTF_8)
-        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
-        val primaryId = 7_335_408_332_109_193_189L
-        val index = """
-            {"version":1,"layout":"artist-title-id","entries":[
-              {"appleMusicId":7335408332109193189,"enabled":true,
-               "path":"am-lyrics/7335408332109193189.ttml",
-               "sizeBytes":${bytes.size},"sha256":"$sha256"}
-            ]}
-        """.trimIndent()
-        val transport = FakeTransport(getResults = mutableListOf(index, ttml))
-
-        assertEquals(ttml, AmLyricsClient(transport).fetch(primaryId))
+    fun `am lyrics requires a v2 index with integer id arrays and unique ids and paths`() {
+        val ids = "[42,7335408332109193189]"
+        assertNull(AmLyricsClient.parseIndex("""{"version":1,"layout":"artist-title-id","entries":[]}"""))
+        assertNull(AmLyricsClient.parseIndex("""{"version":2,"entries":{}}"""))
+        assertNull(AmLyricsClient.parseIndex(index(entry.replace("\"appleMusicIds\":$ids,", ""))))
+        for (invalid in listOf("null", "42", "{}", "[null]", "[0]", "[-1]", "[true]", "[1.5]", "[1.0]", "[\"42\"]")) {
+            assertNull(invalid, AmLyricsClient.parseIndex(index(entry.replace(ids, invalid))))
+        }
+        val other = entry.replace("42.ttml", "other.ttml").replace(ids, "[7335408332109193189]")
+        assertNull(AmLyricsClient.parseIndex(index("$entry,$other")))
+        val noIds = entry.replace(ids, "[]")
+        assertNull(AmLyricsClient.parseIndex(index("$entry,$noIds")))
+        assertNull(AmLyricsClient.parseIndex(index("$other,${noIds.replace("42.ttml", "OTHER.ttml")}")))
     }
 
     @Test
-    fun `am lyrics client rejects a downloaded file whose size or hash differs`() {
-        val index = """
-            {"version":1,"layout":"artist-title-id","entries":[
-              {"appleMusicId":42,"enabled":true,"path":"am-lyrics/42.ttml",
-               "sizeBytes":4,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
-            ]}
-        """.trimIndent()
-        val transport = FakeTransport(getResults = mutableListOf(index, "<tt>wrong</tt>"))
-
-        assertNull(AmLyricsClient(transport).fetch(42L))
-        assertEquals(2, transport.getUrls.size)
+    fun `am lyrics rejects invalid file metadata and field types`() {
+        val size = ttml.toByteArray().size.toString()
+        for (invalid in listOf("0", (TtmlInputPolicy.MAX_TTML_BYTES + 1).toString(), "1.5", "\"$size\"")) {
+            assertNull(AmLyricsClient.parseIndex(index(entry.replace("\"sizeBytes\":$size", "\"sizeBytes\":$invalid"))))
+        }
+        assertNull(AmLyricsClient.parseIndex(index(entry.replace(hash, "g".repeat(64)))))
+        assertNull(AmLyricsClient.parseIndex(index(entry.replace("true", "\"true\""))))
+        assertNull(AmLyricsClient.parseIndex(index(entry.replace("\"displayName\":\"Song\"", "\"displayName\":1"))))
+        assertNull(AmLyricsClient.parseIndex(index(entry.replace(".ttml", ".txt"))))
     }
 
     @Test
     fun `am lyrics client fails open for missing ids and malformed paths`() {
-        val ttml = "<tt><body><p><span>lyrics</span></p></body></tt>"
-        val bytes = ttml.toByteArray(Charsets.UTF_8)
-        val sha256 = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(bytes)
-            .joinToString(separator = "") { byte -> "%02x".format(byte) }
-        val missing = FakeTransport(
-            getResult = """{"version":1,"layout":"artist-title-id","entries":[
-                {"appleMusicId":42,"path":"am-lyrics/42.ttml","sizeBytes":${bytes.size},"sha256":"$sha256"}
-            ]}""",
-        )
+        val missing = FakeTransport(getResult = index(entry))
         assertNull(AmLyricsClient(missing).fetch(43L))
         assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL), missing.getUrls)
 
-        val malformed = FakeTransport(
-            getResult = """{"version":1,"layout":"artist-title-id","entries":[
-                {"appleMusicId":42,"path":"am-lyrics/../outside.ttml","sizeBytes":${bytes.size},"sha256":"$sha256"}
-            ]}""",
-        )
+        val malformed = FakeTransport(getResult = index(entry.replace("42.ttml", "../outside.ttml")))
         assertNull(AmLyricsClient(malformed).fetch(42L))
         assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL), malformed.getUrls)
     }
@@ -161,12 +133,7 @@ class OnlineLyricClientsTest {
         assertNull(AmLyricsClient(malformed).fetch(42L))
         assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL), malformed.getUrls)
 
-        val disabled = FakeTransport(
-            getResult = """{"version":1,"layout":"artist-title-id","entries":[
-                {"appleMusicId":42,"enabled":false,"path":"am-lyrics/42.ttml",
-                 "sizeBytes":1,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"}
-            ]}""",
-        )
+        val disabled = FakeTransport(getResult = index(entry.replace("true", "false")))
         assertNull(AmLyricsClient(disabled).fetch(42L))
         assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL), disabled.getUrls)
     }

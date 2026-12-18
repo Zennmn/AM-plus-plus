@@ -3,13 +3,11 @@ package dev.amenhancer.module.lyrics.source
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.AutoLyricsCandidate
 import dev.amenhancer.module.hook.TtmlTimingPolicy
-import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsTextMatch
 import java.net.URLEncoder
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -153,35 +151,27 @@ class AutoLyricsSourceResolver private constructor(
     }
 }
 
-/** AM-Lyrics TTML repository indexed by Apple Music Adam ID. */
 data class AmLyricsIndexEntry(
-    val appleMusicId: Long,
-    val alternateIds: List<Long>,
+    val appleMusicIds: List<Long>,
+    val titles: List<String>,
+    val artists: List<String>,
     val displayName: String,
     val path: String,
     val enabled: Boolean,
     val sizeBytes: Long,
     val sha256: String,
-    val title: String = "",
-    val artist: String = "",
-    val titles: List<String> = listOf(title),
-    val artists: List<String> = listOf(artist),
-) {
-    val allAppleMusicIds: List<Long>
-        get() = listOf(appleMusicId) + alternateIds
-}
+)
 
 data class AmLyricsIndex(
     val entries: List<AmLyricsIndexEntry>,
 ) {
     fun entryFor(query: LyricsTextMatch): AmLyricsIndexEntry? {
         val matcher = LyricsTextMatcher(query)
-        return entries.asSequence().filter { it.enabled && matcher.matches(it.titles, it.artists) }
-            .distinctBy { it.path }.singleOrNull()
+        return entries.singleOrNull { it.enabled && matcher.matches(it.titles, it.artists) }
     }
 
     fun entryFor(appleMusicId: Long): AmLyricsIndexEntry? = entries.firstOrNull { entry ->
-        appleMusicId in entry.allAppleMusicIds
+        appleMusicId in entry.appleMusicIds
     }
 }
 
@@ -233,88 +223,60 @@ class AmLyricsClient(
 
     companion object {
         const val AM_LYRICS_BASE = "https://raw.githubusercontent.com/Zennmn/am-lyrics/main"
-        const val AM_LYRICS_INDEX_URL = "$AM_LYRICS_BASE/index.json"
+        const val AM_LYRICS_INDEX_URL = "$AM_LYRICS_BASE/index-v2.json"
         private const val AM_LYRICS_ROOT = "am-lyrics/"
-        private const val INDEX_VERSION = 1
+        private const val INDEX_VERSION = 2
         private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
 
         fun parseIndex(indexJson: String): AmLyricsIndex? = runCatching {
             if (indexJson.toByteArray().size > LYRICS_INDEX_MAX_BYTES) return null
             val root = JSONObject(indexJson)
-            if (root.optInt("version", 0) != INDEX_VERSION) return@runCatching null
-            if (root.optString("layout") != "artist-title-id") return@runCatching null
-            val entries = root.optJSONArray("entries") ?: return@runCatching null
-            val parsed = entries.parseEntries() ?: return@runCatching null
+            require(root.get("version") == INDEX_VERSION)
+            val entries = root.getJSONArray("entries")
             val allIds = mutableSetOf<Long>()
-            parsed.forEach { entry ->
-                entry.allAppleMusicIds.forEach { id ->
-                    if (!allIds.add(id)) return@runCatching null
+            val paths = mutableSetOf<String>()
+            val parsed = List(entries.length()) { index ->
+                val raw = entries.getJSONObject(index)
+                val ids = raw.getJSONArray("appleMusicIds")
+                val appleMusicIds = List(ids.length()) { i ->
+                    val id = parsePositiveLong(ids.get(i)) ?: return null
+                    require(allIds.add(id))
+                    id
                 }
+                val titles = raw.aliases("titles")
+                val artists = raw.aliases("artists")
+                val path = raw.get("path") as String
+                require(isSafePath(path) && paths.add(path.lowercase()))
+                val sizeBytes = parsePositiveLong(raw.get("sizeBytes")) ?: return null
+                require(sizeBytes <= TtmlInputPolicy.MAX_TTML_BYTES)
+                val sha256 = raw.get("sha256") as String
+                require(SHA256_PATTERN.matches(sha256))
+                raw.optionalString("source")
+                raw.optionalString("album")
+                AmLyricsIndexEntry(
+                    appleMusicIds = appleMusicIds,
+                    titles = titles,
+                    artists = artists,
+                    displayName = raw.optionalString("displayName").ifEmpty {
+                        "${titles.first()} - ${artists.first()}"
+                    },
+                    path = path,
+                    enabled = if (raw.isNull("enabled")) true else raw.get("enabled") as Boolean,
+                    sizeBytes = sizeBytes,
+                    sha256 = sha256.lowercase(),
+                )
             }
             AmLyricsIndex(parsed)
         }.getOrNull()
 
-        private fun JSONArray.parseEntries(): List<AmLyricsIndexEntry>? = buildList {
-            for (index in 0 until length()) {
-                val raw = optJSONObject(index) ?: return null
-                val appleMusicId = parsePositiveLong(raw.opt("appleMusicId"))
-                    ?: return null
-                val alternateIds = parseAlternateIds(raw.optJSONArray("alternateIds"))
-                    ?: return null
-                val path = raw.optString("path").takeIf(String::isNotBlank)
-                    ?.takeIf { isSafePath(it) } ?: return null
-                val sizeBytes = raw.optLong("sizeBytes", 0L)
-                    .takeIf { it in 1L..TtmlInputPolicy.MAX_TTML_BYTES.toLong() }
-                    ?: return null
-                val sha256 = raw.optString("sha256")
-                    .takeIf(SHA256_PATTERN::matches) ?: return null
-                val title = raw.optionalString("title")
-                val artist = raw.optionalString("artist")
-                val displayName = raw.optString("displayName").trim().ifBlank {
-                    listOfNotNull(
-                        title.takeIf(String::isNotBlank),
-                        artist.takeIf(String::isNotBlank),
-                    ).joinToString(" - ").ifBlank { ModuleText.GITHUB_LYRICS_NAME.text() }
-                }
-                add(
-                    AmLyricsIndexEntry(
-                        appleMusicId = appleMusicId,
-                        alternateIds = alternateIds,
-                        displayName = displayName,
-                        path = path,
-                        enabled = raw.optBoolean("enabled", true),
-                        sizeBytes = sizeBytes,
-                        sha256 = sha256.lowercase(),
-                        title = title,
-                        artist = artist,
-                        titles = raw.aliases("titles", title),
-                        artists = raw.aliases("artists", artist),
-                    ),
-                )
-            }
-        }
-
-        private fun parseAlternateIds(array: JSONArray?): List<Long>? {
-            if (array == null) return emptyList()
-            val result = linkedSetOf<Long>()
-            for (index in 0 until array.length()) {
-                val id = parsePositiveLong(array.opt(index)) ?: return null
-                result += id
-            }
-            return result.toList()
-        }
-
         private fun parsePositiveLong(value: Any?): Long? = when (value) {
             is Long -> value
             is Int -> value.toLong()
-            is Short -> value.toLong()
-            is Byte -> value.toLong()
-            is String -> value.trim().toLongOrNull()
             else -> null
         }?.takeIf { it > 0L }
 
         private fun isSafePath(path: String): Boolean =
-            path.startsWith(AM_LYRICS_ROOT) &&
+            path.startsWith(AM_LYRICS_ROOT) && path.endsWith(".ttml") &&
                 !path.contains('\\') &&
                 path.split('/').none { it.isEmpty() || it == "." || it == ".." }
 

@@ -18,8 +18,8 @@ class OnlineLyricsFallbackTest {
     private val query = LyricsTextMatch("Song", "B & A")
     private val hash = CustomLyricsFilePolicy.sha256(word.toByteArray())
     private val size = word.length
-    private val index = """{"version":1,"layout":"artist-title-id","entries":[
-        {"appleMusicId":1,"title":"曲","titles":["曲","Song"],"artist":"甲","artists":["甲","A & B"],
+    private val index = """{"version":2,"entries":[
+        {"appleMusicIds":[],"titles":["曲","Song"],"artists":["甲","A & B"],
         "path":"am-lyrics/song.ttml","sizeBytes":$size,"sha256":"$hash"}]}"""
 
     private class Transport(val reply: (String) -> String?) : LyricHttpTransport {
@@ -65,7 +65,12 @@ class OnlineLyricsFallbackTest {
     }
 
     @Test fun aliasesAndVersionIsolation() {
-        val parsed = AmLyricsClient.parseIndex(index)!!.entries.single()
+        val catalog = AmLyricsClient.parseIndex(index)!!
+        val parsed = catalog.entries.single()
+        assertTrue(parsed.appleMusicIds.isEmpty())
+        assertNull(catalog.entryFor(42))
+        assertSame(parsed, catalog.entryFor(query))
+        assertEquals("曲 - 甲", parsed.displayName)
         assertEquals(listOf("曲", "Song"), parsed.titles)
         assertEquals(listOf("甲", "A & B"), parsed.artists)
         assertNull(AmLyricsClient.parseIndex(index.replace("""["曲","Song"]""", "[1]")))
@@ -75,11 +80,24 @@ class OnlineLyricsFallbackTest {
         }
         assertTrue(matcher.matches(listOf("“ＳＯＮＧ”【featuring B】"), listOf("A")))
         assertFalse(matcher.matches(listOf("Song"), listOf("A / C")))
-        val http = Transport { if (it.endsWith("index.json")) index else word }
-        assertEquals(word, resolver(http).fetch(42, listOf(CustomLyricsSources.AM_LYRICS), details)?.ttml)
-        assertEquals(2, http.calls.size)
-        val other = parsed.copy(path = "am-lyrics/other.ttml", appleMusicId = 2)
+        val other = parsed.copy(path = "am-lyrics/other.ttml", appleMusicIds = listOf(2L))
+        assertSame(other, AmLyricsIndex(listOf(other)).entryFor(query))
         assertNull(AmLyricsIndex(listOf(parsed, other)).entryFor(query))
+    }
+
+    @Test fun idlessMatchKeepsQueryAndChecksDownloadSizeAndHash() {
+        for (body in listOf(word, "$word ", word.replace("Hi", "Ho"))) {
+            val http = Transport { if (it == AmLyricsClient.AM_LYRICS_INDEX_URL) index else body }
+            val candidate = resolver(http).fetch(42, listOf(CustomLyricsSources.AM_LYRICS), details)
+            assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL,
+                "${AmLyricsClient.AM_LYRICS_BASE}/am-lyrics/song.ttml"), http.calls)
+            if (body == word) {
+                assertEquals(word, candidate?.ttml)
+                assertEquals(details.textMatch(), candidate?.textMatch)
+            } else {
+                assertNull(candidate)
+            }
+        }
     }
 
     @Test fun bracketedFeatureKeepsTheFollowingTitleAndVersion() {
@@ -111,13 +129,19 @@ class OnlineLyricsFallbackTest {
         }
     }
 
-    @Test fun nullMetadataIsOptionalButWrongTypesAreRejected() {
-        val nullable = index.replace("""["曲","Song"]""", "null").replace("""["甲","A & B"]""", "null")
-            .replace(""""曲"""", "null").replace(""""甲"""", "null")
-        val entry = AmLyricsClient.parseIndex(nullable)!!.entryFor(1)!!
-        assertTrue(entry.titles.isEmpty() && entry.artists.isEmpty())
-        assertNull(AmLyricsClient.parseIndex(nullable.replaceFirst("null", "42")))
-        assertNull(AmLyricsClient.parseIndex(index.replace("""["甲","A & B"]""", """["甲",42]""")))
+    @Test fun amLyricsRequiresNonemptyOrderedStringAliases() {
+        for (aliases in listOf("""["曲","Song"]""", """["甲","A & B"]""")) {
+            for (invalid in listOf("null", "[]", """[" "]""", """["ok",42]""")) {
+                assertNull(AmLyricsClient.parseIndex(index.replace(aliases, invalid)))
+            }
+        }
+        val repeated = index.replace("""["曲","Song"]""", """[" 曲 ","","Song","曲"]""")
+            .replace("""["甲","A & B"]""", """["甲","A & B"," 甲 "]""")
+            .replace("\"path\"", "\"displayName\":\"  \",\"path\"")
+        assertEquals(AmLyricsClient.parseIndex(index), AmLyricsClient.parseIndex(repeated))
+    }
+
+    @Test fun lunabeatAllowsNullTitle() {
         val manifest = """{"schemaVersion":2,"revision":"r","index":"songs.json"}"""
         val songs = """{"schemaVersion":2,"revision":"r","songs":[
             {"title":null,"artists":["A"],"sourceIds":{"appleMusicId":["42"]},"path":"lyrics/song.ttml","sha256":"$hash"}]}"""
@@ -155,6 +179,28 @@ class OnlineLyricsFallbackTest {
             val failed = transport(invalid)
             assertNull(AmllTtmlClient(failed).textFetcher()(query))
             assertEquals(1, failed.calls.size)
+        }
+    }
+
+    @Test fun amLyricsReplacesLegacyCacheOnlyAfterSuccessfulV2Response() {
+        val dir = Files.createTempDirectory("am-lyrics-index").toFile()
+        try {
+            val cache = FileLunabeatCatalogCache(dir)
+            val legacy = """{"version":1,"layout":"artist-title-id","entries":[]}"""
+            val manifest = org.json.JSONObject().put("url", "${AmLyricsClient.AM_LYRICS_BASE}/index.json")
+            assertTrue(cache.write(manifest.toString(), legacy, "v1"))
+            assertNull(AmLyricsClient(Transport { null }, cache = cache).fetchIndex())
+            assertEquals(legacy, cache.read()?.indexJson)
+
+            val http = Transport { index }
+            val client = AmLyricsClient(http, cache = cache)
+            assertNotNull(client.fetchIndex()?.entryFor(query))
+            assertEquals(listOf(AmLyricsClient.AM_LYRICS_INDEX_URL), http.calls)
+            assertNull(http.tags.single())
+            assertEquals(index, cache.read()?.indexJson)
+            assertNotNull(AmLyricsClient(Transport { null }, cache = cache).fetchIndex()?.entryFor(query))
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

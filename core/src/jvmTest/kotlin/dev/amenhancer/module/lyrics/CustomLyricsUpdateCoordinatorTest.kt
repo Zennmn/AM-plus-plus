@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import dev.amenhancer.module.lyrics.source.AmLyricsIndex
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.LunabeatCatalog
@@ -162,10 +163,9 @@ class CustomLyricsUpdateCoordinatorTest {
         val local = entry(42L, CustomLyricsSources.AM_LYRICS, ttml("same"), "lyrics_am")
         val bodyFetches = AtomicInteger()
         val remote = AmLyricsIndexEntry(
-            appleMusicId = 42L,
-            alternateIds = listOf(420L),
-            title = "Song",
-            artist = "Artist",
+            appleMusicIds = listOf(42L, 420L),
+            titles = listOf("Song"),
+            artists = listOf("Artist"),
             displayName = "Remote",
             path = "am-lyrics/a.ttml",
             enabled = true,
@@ -188,6 +188,32 @@ class CustomLyricsUpdateCoordinatorTest {
         assertEquals(2, result.unchanged)
         assertEquals(0, result.updated)
         assertEquals(0, bodyFetches.get())
+    }
+
+    @Test
+    fun `am lyrics refreshes an idless match using the cached title and artist`() {
+        val query = LyricsTextMatch("Song", "Artist")
+        val local = entry(42L, CustomLyricsSources.AM_LYRICS, wordTtml("old"), "lyrics_old")
+            .copy(enabled = true, autoManaged = true, textMatch = query)
+        val body = wordTtml("new")
+        val hash = CustomLyricsFilePolicy.sha256(body.toByteArray())
+        val index = AmLyricsClient.parseIndex("""{"version":2,"entries":[
+            {"appleMusicIds":[],"titles":["Song"],"artists":["Artist"],"path":"am-lyrics/song.ttml",
+             "sizeBytes":${body.toByteArray().size},"sha256":"$hash"}]}""")
+        val result = coordinator(
+            loadAmLyricsIndex = { index },
+            fetchAmLyrics = { body },
+        ).update(
+            oldManifest = CustomLyricsManifest(listOf(local)),
+            fileIdFactory = { "lyrics_new" },
+            writeRemoteFile = { _, bytes -> bytes.contentEquals(body.toByteArray()) },
+            publishManifest = { true },
+            deleteRemoteFile = {},
+            requireWordTiming = true,
+        ) as CustomLyricsUpdateResult.Updated
+
+        assertEquals(1, result.updated)
+        assertEquals(local.copy(fileId = "lyrics_new", sha256 = hash), result.manifest.entries.single())
     }
 
     @Test
