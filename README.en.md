@@ -76,7 +76,7 @@ Restore original track titles and artist names by original release region, Mainl
 
 ## Embedded Settings & Plugins
 
-Configure everything inside **Apple Music → Settings → AM++ Module Settings**. No separate launcher icon, no analytics, only `INTERNET` permission, with all data kept in Apple Music's private storage.
+There is no separate launcher icon. After installation, configure everything in **Apple Music → Settings → AM++ Module Settings**.
 
 <p align="center">
   <img src="docs/images/settings-showcase.png" alt="Miuix-styled module settings on tablet and phone" width="100%" />
@@ -124,7 +124,7 @@ The release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 Licensed under the [GNU General Public License v3.0](LICENSE). Full third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Built on top of great open-source work:
-[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Fantastic-Android](https://github.com/kid141252010/Fantastic-Android) · [AMLyricBlur](https://github.com/a23bc/amlyricblur) · [Miuix](https://github.com/compose-miuix-ui/miuix) · YouLyPlus
+[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Miuix](https://github.com/compose-miuix-ui/miuix)
 
 ## Star History
 
