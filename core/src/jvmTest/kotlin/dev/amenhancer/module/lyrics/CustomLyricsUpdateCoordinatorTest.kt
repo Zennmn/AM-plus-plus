@@ -8,6 +8,7 @@ import dev.amenhancer.module.lyrics.source.LunabeatSong
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.i18n.ModuleText
 import java.util.Locale
 import org.junit.Assert.assertEquals
@@ -163,6 +164,8 @@ class CustomLyricsUpdateCoordinatorTest {
         val remote = AmLyricsIndexEntry(
             appleMusicId = 42L,
             alternateIds = listOf(420L),
+            title = "Song",
+            artist = "Artist",
             displayName = "Remote",
             path = "am-lyrics/a.ttml",
             enabled = true,
@@ -173,14 +176,16 @@ class CustomLyricsUpdateCoordinatorTest {
             loadAmLyricsIndex = { AmLyricsIndex(listOf(remote)) },
             fetchAmLyrics = { bodyFetches.incrementAndGet(); ttml("new") },
         ).update(
-            oldManifest = CustomLyricsManifest(listOf(local)),
+            oldManifest = CustomLyricsManifest(listOf(local, local.copy(
+                appleMusicId = 43, textMatch = LyricsTextMatch("Song", "Artist"),
+            ))),
             fileIdFactory = { "lyrics_new" },
             writeRemoteFile = { _, _ -> true },
             publishManifest = { true },
             deleteRemoteFile = {},
         ) as CustomLyricsUpdateResult.Updated
 
-        assertEquals(1, result.unchanged)
+        assertEquals(2, result.unchanged)
         assertEquals(0, result.updated)
         assertEquals(0, bodyFetches.get())
     }
@@ -197,7 +202,8 @@ class CustomLyricsUpdateCoordinatorTest {
             sha256 = CustomLyricsFilePolicy.sha256(body.toByteArray()),
         )
         val same = entry(1L, CustomLyricsSources.LUNABEAT, body, "lyrics_same")
-        val changed = entry(2L, CustomLyricsSources.LUNABEAT, ttml("old"), "lyrics_changed")
+        val changed = entry(3L, CustomLyricsSources.LUNABEAT, ttml("old"), "lyrics_changed")
+            .copy(textMatch = LyricsTextMatch("Song", "Artist"))
         val fetches = AtomicInteger()
         val result = coordinator(
             loadLunabeatCatalog = {

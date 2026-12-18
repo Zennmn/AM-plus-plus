@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics.source
 
+import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -82,20 +83,20 @@ class HttpLyricTransport(
         val buffer = java.io.ByteArrayOutputStream()
         connection.inputStream.use { input ->
             val chunk = ByteArray(8192)
-            while (buffer.size() < maxResponseBytes) {
+            while (true) {
                 val read = input.read(chunk)
                 if (read < 0) break
+                if (read > maxResponseBytes - buffer.size()) return null
                 buffer.write(chunk, 0, read)
             }
         }
-        if (buffer.size() >= maxResponseBytes) return null
         return buffer.toByteArray()
     }
 
     companion object {
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 15_000
-        const val DEFAULT_MAX_RESPONSE_BYTES = 1 shl 20
+        const val DEFAULT_MAX_RESPONSE_BYTES = TtmlInputPolicy.MAX_TTML_BYTES
         private const val USER_AGENT = "AMPlusPlus/1.2.1"
     }
 }

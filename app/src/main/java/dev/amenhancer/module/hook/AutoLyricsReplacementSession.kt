@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
 internal fun createAutoLyricsRuntime(
     application: Application,
     content: EmbeddedContentManager,
-    lunabeatCatalogCache: LunabeatCatalogCache,
+    catalogCache: (String) -> LunabeatCatalogCache,
     currentSong: CurrentSongIdentityCache,
     configuration: () -> ModuleSettings,
 ): AutoLyricsRuntime {
@@ -52,11 +52,11 @@ internal fun createAutoLyricsRuntime(
     val lunabeat = LunabeatClient(
         indexTransport = indexTransport,
         lyricsTransport = lyricTransport,
-        cache = lunabeatCatalogCache,
+        cache = catalogCache("lunabeat"),
         onFailure = { failures.set(it) },
     )
-    val amll = AmllTtmlClient(lyricTransport, onFailure = { failures.set(it) })
-    val amLyrics = AmLyricsClient(lyricTransport, onFailure = { failures.set(it) })
+    val amll = AmllTtmlClient(lyricTransport, indexTransport, catalogCache("amll"), onFailure = { failures.set(it) })
+    val amLyrics = AmLyricsClient(lyricTransport, indexTransport, catalogCache("am-lyrics"), onFailure = { failures.set(it) })
     val resolver = AutoLyricsSourceResolver.fixed(
         amll = amll,
         amLyrics = amLyrics,
@@ -109,7 +109,7 @@ internal fun createAutoLyricsRuntime(
 
             var remaining = requested - names.keys
             if (remaining.isNotEmpty() && !isCancelled()) {
-                val index = runCatching { AmLyricsClient(indexTransport).fetchIndex() }.getOrNull()
+                val index = runCatching { amLyrics.fetchIndex() }.getOrNull()
                 if (index != null) {
                     for (entry in index.entries) {
                         if (isCancelled()) return names
@@ -273,7 +273,7 @@ internal fun createAutoLyricsRuntime(
         executor = playbackExecutor,
         fetch = { id, source ->
             failures.remove()
-            val result = resolver.fetchSelected(id, source) {
+            val result = resolver.fetchSelected(id, source, currentSong.current()?.details) {
                 failures.set(dev.amenhancer.module.lyrics.source.LyricFetchFailure.INVALID)
             }
             result?.withSongTitle(id) to failures.get().also { failures.remove() }
@@ -314,7 +314,8 @@ internal fun createAutoLyricsRuntime(
             val previous = sourceStore.entryFor(appleMusicId, source) ?: return@refresh null
             if (!previous.enabled || isCancelled()) return@refresh null
             val epoch = sourceStore.generation()
-            val candidate = resolver.fetchSelected(appleMusicId, source) ?: return@refresh null
+            val candidate = resolver.fetchSelected(appleMusicId, source, currentSong.current()?.details)
+                ?: return@refresh null
             val current = playback.snapshot(appleMusicId)
             if (isCancelled() || !current.isCurrentSong || current.activeSource != source ||
                 (current.preferredSource == LyricsPlaybackSources.AUTOMATIC && !TtmlTimingPolicy.isWord(candidate.ttml))

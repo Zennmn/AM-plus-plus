@@ -22,7 +22,7 @@ import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
 import dev.amenhancer.module.lyrics.source.HttpLyricTransport
-import dev.amenhancer.module.lyrics.embeddedLunabeatCatalogCache
+import dev.amenhancer.module.lyrics.embeddedCatalogCache
 import dev.amenhancer.module.lyrics.source.LunabeatClient
 import dev.amenhancer.module.lyrics.CustomLyricsDraft
 import dev.amenhancer.module.lyrics.CustomLyricsBatchSaveResult
@@ -52,9 +52,8 @@ internal class EmbeddedRuntimeSettingsController(
     internal val content by lazy {
         EmbeddedContentManager(session = session, validateTypeface = ::canBuildTypeface)
     }
-    internal val lunabeatCatalogCache by lazy {
-        embeddedLunabeatCatalogCache(appContext, content.sourceCache, session.writable)
-    }
+    internal fun catalogCache(source: String) =
+        embeddedCatalogCache(source, appContext, content.sourceCache, session.writable)
 
     override fun currentSettings(): ModuleSettings = session.settings()
 
@@ -202,7 +201,7 @@ internal class EmbeddedRuntimeSettingsController(
         source: EmbeddedOnlineSource,
         appleMusicId: Long,
     ): CustomLyricsOnlineImportResult {
-        val importer = createEmbeddedOnlineLyricsImporter(lunabeatCatalogCache)
+        val importer = createEmbeddedOnlineLyricsImporter(::catalogCache)
         return when (source) {
             EmbeddedOnlineSource.AMLL -> importer.importAmll(appleMusicId)
             EmbeddedOnlineSource.AM_LYRICS -> importer.importAmLyrics(appleMusicId)
@@ -221,16 +220,18 @@ internal class EmbeddedRuntimeSettingsController(
         onProgress: (CustomLyricsUpdateProgress) -> Unit,
     ): CustomLyricsUpdateResult = runCatching {
         val transport = HttpLyricTransport()
-        val amll = AmllTtmlClient(transport)
-        val amLyrics = AmLyricsClient(transport)
+        val indexTransport = HttpLyricTransport(maxResponseBytes = LunabeatClient.INDEX_MAX_BYTES)
+        val amll = AmllTtmlClient(transport, indexTransport, catalogCache("amll"))
+        val amLyrics = AmLyricsClient(transport, indexTransport, catalogCache("am-lyrics"))
         val lunabeat = LunabeatClient(
-            indexTransport = HttpLyricTransport(maxResponseBytes = LunabeatClient.INDEX_MAX_BYTES),
+            indexTransport = indexTransport,
             lyricsTransport = HttpLyricTransport(),
-            cache = lunabeatCatalogCache,
+            cache = catalogCache("lunabeat"),
         )
         content.updateLyrics(
             sources = CustomLyricsUpdateSources(
                 fetchAmll = amll::fetch,
+                amllTextFetcher = amll::textFetcher,
                 loadAmLyricsIndex = amLyrics::fetchIndex,
                 fetchAmLyricsTtml = amLyrics::fetchTtml,
                 loadLunabeatCatalog = lunabeat::loadCatalog,

@@ -1,0 +1,77 @@
+package dev.amenhancer.module.lyrics.source
+
+import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.model.LyricsTextMatch
+import java.text.Normalizer
+import java.util.Locale
+
+internal fun CurrentSongDetails.textMatch(): LyricsTextMatch? =
+    if (title.isNullOrBlank() || artist.isNullOrBlank()) null else LyricsTextMatch(title, artist)
+
+private val feature = Regex("""(?<![\p{L}\d])(?:feat(?:uring)?|ft)(?:\.|(?=\s|:))""")
+private val separators = Regex("""[,、;/&+×]|(?<=[\p{L}\d]\s)(?:x|and)(?=\s[\p{L}\d])""")
+private val whitespace = Regex("""[\p{Z}\s]+""")
+private val punctuation = Regex("""[\p{Z}\s\p{P}·]+""")
+private val versions = Regex("""(?<![a-z])(?:live|remix|acoustic|instrumental|off\s*vocal|cover|demo|remaster(?:ed)?|karaoke|unplugged|sped up|slowed)(?![a-z])|(?:伴奏|翻唱|现场|現場)版?""")
+
+private fun normalize(raw: String) =
+    Normalizer.normalize(raw, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace(whitespace, " ").trim()
+
+private fun key(raw: String) = raw.replace("’", "").replace("'", "").replace(punctuation, " ").trim()
+
+private fun credits(raw: String) = raw.replace(feature, ",").split(separators)
+    .map(::key).filter(String::isNotEmpty).toSet()
+
+private fun titleKey(title: String): String = versions.replace(key(title)) { match ->
+    when (val version = match.value.removeSuffix("版")) {
+        "现场", "現場" -> "live"
+        "伴奏", "off vocal", "offvocal", "karaoke" -> "instrumental"
+        "翻唱" -> "cover"
+        "remastered" -> "remaster"
+        else -> version
+    }
+}
+
+private val brackets = mapOf('(' to ')', '[' to ']', '【' to '】')
+
+private fun splitTitle(raw: String): Pair<String, Set<String>> {
+    val title = normalize(raw)
+    val marker = feature.find(title) ?: return titleKey(title) to emptySet()
+    val start = marker.range.first
+    val guestStart = marker.range.last + 1
+    val openings = mutableListOf<Int>()
+    for ((i, char) in title.withIndex()) {
+        if (char in brackets) {
+            openings.add(i)
+        } else if (openings.isNotEmpty() && brackets[title[openings.last()]] == char) {
+            val open = openings.removeAt(openings.lastIndex)
+            if (open < start && i >= guestStart) {
+                return titleKey(title.replaceRange(open, i + 1, " ")) to credits(title.substring(guestStart, i))
+            }
+        }
+    }
+    return titleKey(title.take(start)) to credits(title.substring(guestStart))
+}
+
+internal class LyricsTextMatcher(query: LyricsTextMatch) {
+    private val title = splitTitle(query.title)
+    private val name = title.first
+    private val artists = credits(normalize(query.artist)) + title.second
+    private val modifiers = modifiers(name)
+
+    fun matches(titles: List<String>, artists: List<String>): Boolean {
+        if (name.isEmpty() || this.artists.isEmpty() || artists.isEmpty()) return false
+        val aliases = titles.map(::splitTitle)
+        val matching = aliases.filter { it.first == name }
+        if (matching.isEmpty() || aliases.any { modifiers(it.first) != modifiers }) return false
+        val people = artists.map { credits(normalize(it)) }.filter { it.isNotEmpty() }
+        if (people.isEmpty()) return false
+        return matching.any { (_, guests) ->
+            // A list can contain individual credits or alternate spellings of one credit.
+            people.flatten().toSet() + guests == this.artists ||
+                people.any { it + guests == this.artists }
+        }
+    }
+
+    private fun modifiers(name: String) = versions.findAll(name).map { it.value }.toSet()
+}

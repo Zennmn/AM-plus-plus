@@ -9,6 +9,7 @@ import dev.amenhancer.module.lyrics.source.LunabeatCatalog
 import dev.amenhancer.module.lyrics.source.LunabeatClient
 import dev.amenhancer.module.lyrics.source.LunabeatSong
 import dev.amenhancer.module.model.CustomLyricsEntry
+import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.hook.AutoLyricsCandidate
@@ -26,6 +27,7 @@ data class CustomLyricsUpdateSources(
     val fetchAmLyricsTtml: (AmLyricsIndexEntry) -> String?,
     val loadLunabeatCatalog: () -> LunabeatCatalog?,
     val fetchLunabeatTtml: (LunabeatSong) -> String?,
+    val amllTextFetcher: (() -> (LyricsTextMatch) -> String?)? = null,
     val fetchAutoCache: ((Long) -> AutoLyricsCandidate?)? = null,
 )
 
@@ -190,9 +192,12 @@ class CustomLyricsUpdateCoordinator(
         val entries = manifest.entries.filter { it.source == CustomLyricsSources.AMLL }
         if (entries.isEmpty()) return null
         val entriesById = entries.associateBy(CustomLyricsEntry::appleMusicId)
+        val fetchByText = sources.amllTextFetcher?.invoke()
         val completed = parallelForEach(
             keys = entries.map(CustomLyricsEntry::appleMusicId),
-            fetch = sources.fetchAmll,
+            fetch = { id ->
+                sources.fetchAmll(id) ?: entriesById.getValue(id).textMatch?.let { fetchByText?.invoke(it) }
+            },
             cancelled = cancelled,
         ) { id, raw ->
             val entry = entriesById.getValue(id)
@@ -243,7 +248,7 @@ class CustomLyricsUpdateCoordinator(
         val changed = linkedMapOf<String, MutableList<Pair<CustomLyricsEntry, AmLyricsIndexEntry>>>()
         entries.forEach { entry ->
             if (cancelled()) return CustomLyricsUpdateResult.Cancelled
-            val remote = index.entryFor(entry.appleMusicId)
+            val remote = index.entryFor(entry.appleMusicId) ?: entry.textMatch?.let(index::entryFor)
             if (remote == null) {
                 record(
                     entry,
@@ -330,7 +335,7 @@ class CustomLyricsUpdateCoordinator(
         val changed = linkedMapOf<String, MutableList<Pair<CustomLyricsEntry, LunabeatSong>>>()
         entries.forEach { entry ->
             if (cancelled()) return CustomLyricsUpdateResult.Cancelled
-            val song = catalog.entryFor(entry.appleMusicId)
+            val song = catalog.entryFor(entry.appleMusicId) ?: entry.textMatch?.let(catalog::entryFor)
             if (song == null) {
                 record(
                     entry,
@@ -474,6 +479,7 @@ class CustomLyricsUpdateCoordinator(
         ): CustomLyricsUpdateCoordinator = CustomLyricsUpdateCoordinator(
             sources = CustomLyricsUpdateSources(
                 fetchAmll = amll::fetch,
+                amllTextFetcher = amll::textFetcher,
                 loadAmLyricsIndex = amLyrics::fetchIndex,
                 fetchAmLyricsTtml = amLyrics::fetchTtml,
                 loadLunabeatCatalog = lunabeat::loadCatalog,

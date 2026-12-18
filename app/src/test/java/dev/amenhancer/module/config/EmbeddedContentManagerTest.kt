@@ -2,7 +2,9 @@ package dev.amenhancer.module.config
 
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
+import dev.amenhancer.module.hook.AutoLyricsCandidate
 import dev.amenhancer.module.hook.EmbeddedLyricsPlaybackRuntime
+import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.lyrics.FileLlmLyricsCache
 import dev.amenhancer.module.lyrics.CustomLyricsBackupEncodeResult
 import dev.amenhancer.module.lyrics.CustomLyricsBatchSaveResult
@@ -79,6 +81,29 @@ class EmbeddedContentManagerTest {
         runtime.close()
     }
 
+
+    @Test
+    fun textMatchSurvivesReloadRefreshAndOffsetChanges() {
+        val storage = MemoryStorage()
+        val fileIds = sequenceFileIds("lyrics_song")
+        fun manager() = EmbeddedContentManager(EmbeddedConfigurationSession(storage), fileIds)
+        val source = CustomLyricsSources.AMLL
+        val query = LyricsTextMatch("Title - Subtitle", "A & B")
+        val old = AutoLyricsCandidate(source, wordTtml("old"), "Display", query)
+        val cache = manager().sourceCache
+        assertTrue(cache.writeCandidate(42, old))
+        assertTrue(cache.setOffsetMs(42, source, 350))
+        val reopened = manager()
+        assertEquals(old, reopened.sourceCache.readCandidate(42, source))
+        val sources = updateSources { null }.copy(amllTextFetcher = {
+            { match -> if (match == query) wordTtml("new") else null }
+        })
+        reopened.updateLyrics(sources)
+        val updated = reopened.sourceCache.readCandidate(42, source)!!
+        assertTrue(updated.ttml.contains("new"))
+        assertEquals(query, updated.textMatch)
+        assertEquals(350, reopened.sourceCache.offsetMs(42, source))
+    }
 
     @Test
     fun `cache update refreshes the source and preserves manual lyrics`() {

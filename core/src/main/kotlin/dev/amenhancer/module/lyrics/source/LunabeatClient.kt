@@ -1,6 +1,7 @@
 package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.LyricsTextMatch
 
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.io.File
@@ -37,17 +38,21 @@ class FileLunabeatCatalogCache(
     override fun read(): LunabeatCatalogCacheSnapshot? = runCatching {
         if (!cacheFile.isFile || cacheFile.length() !in 1L..MAX_CACHE_BYTES) return@runCatching null
         val root = JSONObject(cacheFile.readText(Charsets.UTF_8))
-        val manifest = root.optString(KEY_MANIFEST).takeIf(String::isNotBlank) ?: return@runCatching null
-        val index = root.optString(KEY_INDEX).takeIf(String::isNotBlank) ?: return@runCatching null
+        val manifest = (root.opt(KEY_MANIFEST) as? String)?.takeIf(String::isNotBlank) ?: return@runCatching null
+        val index = (root.opt(KEY_INDEX) as? String)?.takeIf(String::isNotBlank) ?: return@runCatching null
+        if (manifest.toByteArray().size > MAX_MANIFEST_BYTES || index.toByteArray().size > LYRICS_INDEX_MAX_BYTES) return null
         LunabeatCatalogCacheSnapshot(
             manifestJson = manifest,
             indexJson = index,
-            etag = root.optString(KEY_ETAG).takeIf(String::isNotBlank),
+            etag = (root.opt(KEY_ETAG) as? String)?.takeIf { tag ->
+                tag.length in 1..1024 && tag.all { it in ' '..'~' }
+            },
         )
     }.getOrNull()
 
     override fun write(manifestJson: String, indexJson: String, etag: String?): Boolean = runCatching {
-        if (manifestJson.isBlank() || indexJson.isBlank()) return@runCatching false
+        if (manifestJson.isBlank() || indexJson.isBlank() || manifestJson.toByteArray().size > MAX_MANIFEST_BYTES ||
+            indexJson.toByteArray().size > LYRICS_INDEX_MAX_BYTES) return@runCatching false
         val encoded = JSONObject()
             .put(KEY_MANIFEST, manifestJson)
             .put(KEY_INDEX, indexJson)
@@ -85,7 +90,7 @@ class FileLunabeatCatalogCache(
 
     private companion object {
         const val CACHE_FILE_NAME = "catalog.json"
-        const val MAX_CACHE_BYTES = 4L * 1024L * 1024L
+        const val MAX_CACHE_BYTES = 2L * (LYRICS_INDEX_MAX_BYTES + MAX_MANIFEST_BYTES) + 8192
         const val KEY_MANIFEST = "manifest"
         const val KEY_INDEX = "index"
         const val KEY_ETAG = "etag"
@@ -117,6 +122,12 @@ data class LunabeatCatalog(
     val manifest: LunabeatManifest,
     val songs: List<LunabeatSong>,
 ) {
+    fun entryFor(query: LyricsTextMatch): LunabeatSong? {
+        val matcher = LyricsTextMatcher(query)
+        return songs.asSequence().filter { matcher.matches(listOf(it.title), it.artists) }
+            .distinctBy { it.path }.singleOrNull()
+    }
+
     fun entryFor(appleMusicId: Long): LunabeatSong? = songs.firstOrNull { song ->
         appleMusicId in song.appleMusicIds
     }
@@ -136,7 +147,11 @@ class LunabeatClient(
 ) {
     fun fetch(appleMusicId: Long): String? {
         if (appleMusicId <= 0L) return null
-        val catalog = loadCatalog() ?: return null
+        return fetch(appleMusicId, loadCatalog())
+    }
+
+    internal fun fetch(appleMusicId: Long, catalog: LunabeatCatalog?): String? {
+        if (catalog == null) return null
         val song = catalog.entryFor(appleMusicId)
         if (song == null) {
             onFailure?.invoke(LyricFetchFailure.NOT_FOUND)
@@ -191,7 +206,7 @@ class LunabeatClient(
             cached.manifest.revision == remoteManifest.revision &&
             cached.manifest.indexPath == remoteManifest.indexPath
         ) {
-            val snapshot = cachedSnapshot ?: return cached
+            val snapshot = cachedSnapshot
             if (remoteManifestJson != snapshot.manifestJson ||
                 response.etag != snapshot.etag
             ) {
@@ -219,11 +234,12 @@ class LunabeatClient(
         const val API_BASE = "https://2755337087.github.io/ttml-hub/api/v1"
         const val MANIFEST_URL = "$API_BASE/manifest.json"
         const val LYRICS_BASE = "https://2755337087.github.io/ttml-hub"
-        const val INDEX_MAX_BYTES = 2 * 1024 * 1024
+        const val INDEX_MAX_BYTES = LYRICS_INDEX_MAX_BYTES
         private const val SCHEMA_VERSION = 2
         private val SHA256_PATTERN = Regex("[0-9a-fA-F]{64}")
 
         fun parseManifest(raw: String): LunabeatManifest? = runCatching {
+            if (raw.toByteArray().size > MAX_MANIFEST_BYTES) return null
             val root = JSONObject(raw)
             val schemaVersion = root.optInt("schemaVersion", 0)
             val revision = root.optString("revision").trim()
@@ -236,6 +252,7 @@ class LunabeatClient(
 
         fun parseCatalog(manifestJson: String, indexJson: String): LunabeatCatalog? = runCatching {
             val manifest = parseManifest(manifestJson) ?: return@runCatching null
+            if (indexJson.toByteArray().size > INDEX_MAX_BYTES) return null
             val root = JSONObject(indexJson)
             if (root.optInt("schemaVersion", 0) != SCHEMA_VERSION ||
                 root.optString("revision").trim() != manifest.revision
@@ -256,7 +273,7 @@ class LunabeatClient(
         private fun JSONArray.parseSongs(): List<LunabeatSong>? = buildList {
             for (index in 0 until length()) {
                 val raw = optJSONObject(index) ?: return null
-                val title = raw.optString("title").trim()
+                val title = raw.optionalString("title")
                 val artists = parseStrings(raw.optJSONArray("artists")) ?: return null
                 val album = raw.optString("album").trim()
                 // TTML Hub also publishes entries without a platform ID for
@@ -275,7 +292,7 @@ class LunabeatClient(
             if (array == null) return emptyList()
             return buildList {
                 for (index in 0 until array.length()) {
-                    val value = array.optString(index).trim()
+                    val value = (array.opt(index) as? String)?.trim() ?: return null
                     if (value.isBlank()) return null
                     add(value)
                 }

@@ -1,0 +1,186 @@
+package dev.amenhancer.module.lyrics.source
+
+import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.hook.AutoLyricsCandidate
+import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
+import dev.amenhancer.module.lyrics.CustomLyricsFilePolicy
+import dev.amenhancer.module.lyrics.TtmlInputPolicy
+import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsTextMatch
+import java.nio.file.Files
+import org.junit.Assert.*
+import org.junit.Test
+
+class OnlineLyricsFallbackTest {
+    private val word = """<tt xmlns:itunes="urn" itunes:timing="Word"><body><p><span begin="0s" end="1s">Hi</span></p></body></tt>"""
+    private val line = "<tt><body><p>Hi</p></body></tt>"
+    private val details = CurrentSongDetails(42, "Ｓong (feat. B)", "A")
+    private val query = LyricsTextMatch("Song", "B & A")
+    private val hash = CustomLyricsFilePolicy.sha256(word.toByteArray())
+    private val size = word.length
+    private val index = """{"version":1,"layout":"artist-title-id","entries":[
+        {"appleMusicId":1,"title":"曲","titles":["曲","Song"],"artist":"甲","artists":["甲","A & B"],
+        "path":"am-lyrics/song.ttml","sizeBytes":$size,"sha256":"$hash"}]}"""
+
+    private class Transport(val reply: (String) -> String?) : LyricHttpTransport {
+        val calls = mutableListOf<String>()
+        val tags = mutableListOf<String?>()
+        override fun get(url: String): String? {
+            calls += url
+            return reply(url)
+        }
+        override fun getResponse(url: String, ifNoneMatch: String?): LyricHttpResponse? {
+            tags += ifNoneMatch
+            if (ifNoneMatch == "v1") return LyricHttpResponse(304, null)
+            return get(url)?.let { LyricHttpResponse(200, it.toByteArray(), "v1") }
+        }
+    }
+
+    private fun resolver(http: Transport) = AutoLyricsSourceResolver.fixed(
+        AmllTtmlClient(http), AmLyricsClient(http), LunabeatClient(http, cache = LunabeatCatalogCache { null }),
+    )
+
+    @Test fun allIdsPrecedeTextIncludingCacheAndManualAcceptsLines() {
+        val calls = mutableListOf<String>()
+        val first = AutoLyricsSource("first", { calls += "text1"; line }) { calls += "id1"; null }
+        val second = AutoLyricsSource("second", { calls += "text2"; word }) { calls += "id2"; null }
+        val order = listOf("first", "second")
+        val exact = AutoLyricsSourceResolver(listOf(first, second.copy(fetch = { calls += "id2"; word })))
+        val cache = mapOf("first" to AutoLyricsCandidate("first", word, textMatch = details.textMatch()))
+        assertEquals("second", exact.fetch(42, order, details, cache)?.source)
+        assertEquals(listOf("id1", "id2"), calls)
+        calls.clear()
+        val lookup = AutoLyricsSourceResolver(listOf(first, second))
+        assertEquals("second", lookup.fetch(42, order, details)?.source)
+        assertEquals(listOf("id1", "id2", "text1", "text2"), calls)
+        calls.clear()
+        assertSame(cache["first"], lookup.fetch(42, order, details, cache))
+        assertEquals(listOf("id1", "id2"), calls)
+        calls.clear()
+        assertEquals(line, lookup.fetchSelected(42, "first", details)?.ttml)
+        assertEquals(listOf("id1", "text1"), calls)
+        calls.clear()
+        assertNull(lookup.fetch(42, order, details.copy(artist = " ")))
+        assertEquals(listOf("id1", "id2"), calls)
+    }
+
+    @Test fun aliasesAndVersionIsolation() {
+        val parsed = AmLyricsClient.parseIndex(index)!!.entries.single()
+        assertEquals(listOf("曲", "Song"), parsed.titles)
+        assertEquals(listOf("甲", "A & B"), parsed.artists)
+        assertNull(AmLyricsClient.parseIndex(index.replace("""["曲","Song"]""", "[1]")))
+        val matcher = LyricsTextMatcher(query)
+        for (version in listOf("Live", "Remix", "Acoustic", "Instrumental", "Off Vocal", "伴奏", "翻唱", "Cover", "Demo")) {
+            assertFalse(matcher.matches(listOf("Song", "Song ($version)"), listOf("A ft. B")))
+        }
+        assertTrue(matcher.matches(listOf("“ＳＯＮＧ”【featuring B】"), listOf("A")))
+        assertFalse(matcher.matches(listOf("Song"), listOf("A / C")))
+        val http = Transport { if (it.endsWith("index.json")) index else word }
+        assertEquals(word, resolver(http).fetch(42, listOf(CustomLyricsSources.AM_LYRICS), details)?.ttml)
+        assertEquals(2, http.calls.size)
+        val other = parsed.copy(path = "am-lyrics/other.ttml", appleMusicId = 2)
+        assertNull(AmLyricsIndex(listOf(parsed, other)).entryFor(query))
+    }
+
+    @Test fun bracketedFeatureKeepsTheFollowingTitleAndVersion() {
+        val artists = listOf("Lil Nas X", "Billy Ray Cyrus")
+        for (credit in listOf("(feat. Billy Ray Cyrus)", "[ft. Billy Ray Cyrus]", "（featuring Billy Ray Cyrus）", "【feat. Billy Ray Cyrus】")) {
+            val matcher = LyricsTextMatcher(LyricsTextMatch("Old Town Road $credit [Remix]", "Lil Nas X"))
+            assertTrue(matcher.matches(listOf("Old Town Road [Remix]"), artists))
+            assertTrue(matcher.matches(listOf("Old Town Road [Remix]"), listOf("Lil Nas X & Billy Ray Cyrus")))
+            assertFalse(matcher.matches(listOf("Old Town Road"), artists))
+        }
+        val subtitle = LyricsTextMatcher(LyricsTextMatch("Song (feat. B) - Part Two", "A"))
+        assertTrue(subtitle.matches(listOf("Song - Part Two feat. B"), listOf("A")))
+    }
+
+    @Test fun equivalentVersionsMatchAcrossLanguagesAndAliases() {
+        val groups = listOf(
+            listOf("Live", "现场版", "現場"),
+            listOf("Instrumental", "Off Vocal", "Karaoke", "伴奏"),
+            listOf("Cover", "翻唱"),
+            listOf("Remaster", "Remastered"),
+        )
+        for (group in groups) {
+            val aliases = group.map { "Song ($it)" }
+            val matcher = LyricsTextMatcher(LyricsTextMatch(aliases.first(), "A"))
+            for (alias in aliases) assertTrue(alias, matcher.matches(listOf(alias), listOf("A")))
+            assertTrue(matcher.matches(aliases, listOf("A")))
+            assertFalse(matcher.matches(aliases + "Song", listOf("A")))
+            assertFalse(matcher.matches(aliases + "Song (Remix)", listOf("A")))
+        }
+    }
+
+    @Test fun nullMetadataIsOptionalButWrongTypesAreRejected() {
+        val nullable = index.replace("""["曲","Song"]""", "null").replace("""["甲","A & B"]""", "null")
+            .replace(""""曲"""", "null").replace(""""甲"""", "null")
+        val entry = AmLyricsClient.parseIndex(nullable)!!.entryFor(1)!!
+        assertTrue(entry.titles.isEmpty() && entry.artists.isEmpty())
+        assertNull(AmLyricsClient.parseIndex(nullable.replaceFirst("null", "42")))
+        assertNull(AmLyricsClient.parseIndex(index.replace("""["甲","A & B"]""", """["甲",42]""")))
+        val manifest = """{"schemaVersion":2,"revision":"r","index":"songs.json"}"""
+        val songs = """{"schemaVersion":2,"revision":"r","songs":[
+            {"title":null,"artists":["A"],"sourceIds":{"appleMusicId":["42"]},"path":"lyrics/song.ttml","sha256":"$hash"}]}"""
+        assertEquals("", LunabeatClient.parseCatalog(manifest, songs)?.entryFor(42)?.title)
+    }
+
+    @Test fun lunabeatUsesOneCatalogEvenWithoutPlatformIds() {
+        val http = Transport {
+            when {
+                it.endsWith("manifest.json") -> """{"schemaVersion":2,"revision":"r","index":"songs.json"}"""
+                it.endsWith("songs.json") -> """{"schemaVersion":2,"revision":"r","songs":[
+                    {"title":"Song","artists":["B","A"],"path":"lyrics/song.ttml","sha256":"$hash"}]}"""
+                else -> word
+            }
+        }
+        assertEquals(word, resolver(http).fetch(42, listOf(CustomLyricsSources.LUNABEAT), details)?.ttml)
+        assertEquals(3, http.calls.size)
+    }
+
+    @Test fun amllUsesLatestRecordingAndRejectsAmbiguityAndTraversal() {
+        fun row(id: Int, file: String) = """{"metadata":[["musicName",["Song"]],["artists",["A","B"]],["ncmMusicId",["$id"]]],"rawLyricFile":"$file.ttml"}"""
+        val rows = row(1, "old") + "\n" + row(1, "new,2")
+        fun transport(raw: String) = Transport {
+            when {
+                it.endsWith("jsonl") -> raw
+                it.contains("raw-lyrics/") -> word
+                else -> null
+            }
+        }
+        val http = transport(rows)
+        val result = resolver(http).fetchSelected(42, CustomLyricsSources.AMLL, details)
+        assertEquals(AmllTtmlFormatConverter.toAppleFormat(word).ttml, result?.ttml)
+        assertTrue(http.calls.last().endsWith("/raw-lyrics/new,2.ttml"))
+        for (invalid in listOf(rows + "\n" + row(2, "other"), row(1, "../secret"))) {
+            val failed = transport(invalid)
+            assertNull(AmllTtmlClient(failed).textFetcher()(query))
+            assertEquals(1, failed.calls.size)
+        }
+    }
+
+    @Test fun boundedIndexesRoundTripThroughConditionalCache() {
+        val dir = Files.createTempDirectory("lyrics-index").toFile()
+        try {
+            val limit = 4 * 1024 * 1024
+            assertEquals(limit, LunabeatClient.INDEX_MAX_BYTES)
+            assertEquals(512 * 1024, TtmlInputPolicy.MAX_TTML_BYTES)
+            val cache = FileLunabeatCatalogCache(dir)
+            val full = index.padEnd(limit - (index.toByteArray().size - index.length))
+            val http = Transport { full }
+            repeat(2) { assertNotNull(AmLyricsClient(http, http, cache).fetchIndex()) }
+            assertEquals(listOf(null, "v1"), http.tags)
+            assertEquals(full, cache.read()?.indexJson)
+            assertFalse(cache.write("{}", "$full ", null))
+            assertNull(AmLyricsClient(Transport { "$full " }).fetchIndex())
+            val amll = Transport {
+                if (it.endsWith(".jsonl")) {
+                    """{"metadata":[["musicName",["Song"]],["artists",["A","B"]]],"rawLyricFile":"file.ttml"}"""
+                } else word
+            }
+            repeat(2) { assertEquals(word, AmllTtmlClient(amll, amll, cache).textFetcher()(query)) }
+            assertEquals(listOf(null, "v1"), amll.tags)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+}

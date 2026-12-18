@@ -173,9 +173,9 @@ class LyricsResultSubmissionBridgeTest {
             private set
         private val tasks = ArrayDeque<Runnable>()
         val session = AutoLyricsReplacementSession(
-            fetchCandidate = { _, source ->
+            fetchCandidate = { _, sources, _, _ ->
                 fetches++
-                if (hit) AutoLyricsCandidate(source, WORD_TTML) else null
+                if (hit) AutoLyricsCandidate(sources.first(), WORD_TTML) else null
             },
             cache = object : AutoLyricsCache {
                 override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? = null

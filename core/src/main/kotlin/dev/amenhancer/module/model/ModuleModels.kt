@@ -306,7 +306,11 @@ data class CustomLyricsEntry(
     val enabled: Boolean = true,
     /** True only when the automatic publisher owns this mapping; never inferred from [source]. */
     val autoManaged: Boolean = false,
+    val textMatch: LyricsTextMatch? = null,
 )
+
+data class LyricsTextMatch(val title: String, val artist: String)
+
 /** Small index shared through remote preferences; TTML bodies stay in remote files. */
 data class CustomLyricsManifest(
     val entries: List<CustomLyricsEntry> = emptyList(),

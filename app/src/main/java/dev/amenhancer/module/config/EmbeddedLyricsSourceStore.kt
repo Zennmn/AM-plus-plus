@@ -6,6 +6,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsInspection
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.model.CustomLyricsEntry
+import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.io.File
@@ -389,7 +390,7 @@ internal class EmbeddedLyricsSourceStore(
             val name = CustomLyricsManifestPolicy.sanitizeDisplayName(candidate.displayName ?: source)
             val existing = keys.mapNotNull(entries::get)
             if (existing.size == keys.size && existing.all {
-                it.sha256 == inspection.sha256 && it.displayName == name && it.enabled == enabled &&
+                it.textMatch == candidate.textMatch && it.sha256 == inspection.sha256 && it.displayName == name && it.enabled == enabled &&
                     session.fileLength(it.fileId) != null
             }) {
                 return@withCustomLyricsMutation true
@@ -401,7 +402,7 @@ internal class EmbeddedLyricsSourceStore(
             }
             keys.forEach { key ->
                 entries[key] = CustomLyricsEntry(key.appleMusicId, name, fileId, inspection.bytes.size.toLong(),
-                    inspection.sha256, source, enabled, autoManaged = true)
+                    inspection.sha256, source, enabled, autoManaged = true, textMatch = candidate.textMatch)
             }
             val lastUsed = before.lastUsed.toMutableMap().apply {
                 val now = System.currentTimeMillis()
@@ -785,7 +786,7 @@ internal class EmbeddedLyricsSourceStore(
             session.readFileBytes(entry.fileId)?.toString(Charsets.UTF_8)
         if (ttml == null) return null
         if (!TtmlInputPolicy.isAcceptable(ttml)) return null
-        return AutoLyricsCandidate(entry.source, ttml, entry.displayName)
+        return AutoLyricsCandidate(entry.source, ttml, entry.displayName, entry.textMatch)
     }
 
     private fun readLegacyCandidate(appleMusicId: Long, source: String): CustomLyricsEntry? {
@@ -975,6 +976,10 @@ internal class EmbeddedLyricsSourceStore(
                         put("source", entry.source)
                         put("enabled", entry.enabled)
                         put("autoManaged", entry.autoManaged)
+                        entry.textMatch?.let {
+                            put("matchTitle", it.title)
+                            put("matchArtist", it.artist)
+                        }
                     })
                 }
             })
@@ -1024,6 +1029,12 @@ internal class EmbeddedLyricsSourceStore(
                 source = source,
                 enabled = raw.optBoolean("enabled", true),
                 autoManaged = raw.optBoolean("autoManaged", true),
+                textMatch = if (raw.has("matchTitle") || raw.has("matchArtist")) {
+                    val title = raw.opt("matchTitle") as? String ?: return null
+                    val artist = raw.opt("matchArtist") as? String ?: return null
+                    if (title.isBlank() || artist.isBlank()) return null
+                    LyricsTextMatch(title, artist)
+                } else null,
             )
         }
 

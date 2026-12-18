@@ -17,7 +17,7 @@ internal fun assembleAppleMusicTarget(
     val automatic = createAutoLyricsRuntime(
         application,
         content = settingsController.content,
-        lunabeatCatalogCache = settingsController.lunabeatCatalogCache,
+        catalogCache = settingsController::catalogCache,
         currentSong = currentSong,
         configuration = config::settings,
     )

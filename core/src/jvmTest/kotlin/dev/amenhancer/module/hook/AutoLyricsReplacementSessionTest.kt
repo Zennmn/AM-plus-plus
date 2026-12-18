@@ -403,7 +403,9 @@ class AutoLyricsReplacementSessionTest {
         lookupTimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
     ): AutoLyricsReplacementSession {
         return AutoLyricsReplacementSession(
-            fetchCandidate = fetch,
+            fetchCandidate = { id, order, _, current ->
+                order.firstNotNullOfOrNull { if (current()) fetch(id, it) else null }
+            },
             cache = cache,
             parseTtml = parse,
             isAlive = { it is Pointer && it.live },
@@ -457,6 +459,24 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
+    fun textCacheCannotShortCircuitAnExactLookup() {
+        val queued = QueuedExecutor()
+        val exact = AutoLyricsCandidate(CustomLyricsSources.AMLL, WORD_TTML)
+        val fallback = AutoLyricsCandidate(CustomLyricsSources.LUNABEAT, WORD_TTML,
+            textMatch = dev.amenhancer.module.model.LyricsTextMatch("Song", "Artist"))
+        val session = session(
+            queued = queued,
+            cache = MemoryCache(mapOf((42L to fallback.source) to fallback)),
+            fetch = { _, source -> exact.takeIf { it.source == source } },
+            parse = { Pointer() },
+            sources = listOf(exact.source, fallback.source),
+        )
+        session.ensureRequested(42)
+        queued.runAll()
+        assertEquals(exact, session.candidateFor(42))
+    }
+
+    @Test
     fun `later provider cache wins before any network fetch and is not fresh`() {
         val queued = QueuedExecutor()
         val pointer = Pointer()
@@ -468,7 +488,7 @@ class AutoLyricsReplacementSessionTest {
         var published = 0
         var fresh = 0
         val session = AutoLyricsReplacementSession(
-            fetchCandidate = { _, source ->
+            fetchCandidate = { _, source, _, _ ->
                 requested += source
                 null
             }, cache = cache,

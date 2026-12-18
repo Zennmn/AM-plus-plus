@@ -283,6 +283,9 @@ internal class EmbeddedLyricsPlaybackRuntime(
             }
             var choice = if (source == CustomLyricsSources.AM_NATIVE) {
                 native?.takeIf { backend.alive(it.payload) }
+            } else if (interactive && cached?.textMatch != null) {
+                // Explicit reselection checks whether the provider now has an exact ID.
+                null
             } else prepare(cached)
             // One remote retry covers both a cache miss and a body rejected by native parsing.
             if (choice == null && source in REMOTE_SOURCES) {
@@ -296,6 +299,10 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 failure = fetched.second ?: failure
                 if (!choiceCurrent(id, stamp, epoch)) return@execute
                 choice = prepare(downloaded)
+                if (choice == null && interactive && cached?.textMatch != null) {
+                    downloaded = null
+                    choice = prepare(cached)
+                }
             }
             if (!choiceCurrent(id, stamp, epoch)) return@execute
             if (sourceVersion(id, source) != version) {

@@ -8,6 +8,7 @@ import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.source.AutoLyricsSourceResolver
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.util.LinkedHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -19,6 +20,7 @@ data class AutoLyricsCandidate(
     val source: String,
     val ttml: String,
     val displayName: String? = null,
+    val textMatch: LyricsTextMatch? = null,
 )
 
 /** Selects remote providers to query; AM_NATIVE itself is handled by the host. */
@@ -69,7 +71,7 @@ data class AutoLyricsRuntime(
  * bounded native-pointer cache and queues this session when it is cold.
  */
 class AutoLyricsReplacementSession(
-    private val fetchCandidate: (Long, String) -> AutoLyricsCandidate?,
+    private val fetchCandidate: (Long, List<String>, Map<String, AutoLyricsCandidate>, () -> Boolean) -> AutoLyricsCandidate?,
     private val cache: AutoLyricsCache,
     private val parseTtml: (String) -> Any?,
     private val isAlive: (Any?) -> Boolean,
@@ -93,6 +95,7 @@ class AutoLyricsReplacementSession(
         val refreshSource: String?,
         val nativeFallbackAtMs: Long,
     ) {
+        val textCache = mutableMapOf<String, AutoLyricsCandidate>()
         val isLookup: Boolean get() = refreshSource == null
         var readingCache = isLookup
         var nativeWaitingForCache = false
@@ -328,7 +331,11 @@ class AutoLyricsReplacementSession(
                     candidate = runCatching { cache.readCandidate(appleMusicId, source) }.getOrNull()?.takeIf {
                         it.source == source && TtmlInputPolicy.isAcceptable(it.ttml) && TtmlTimingPolicy.isWord(it.ttml)
                     }
-                    if (candidate != null) break
+                    if (candidate != null) {
+                        if (candidate.textMatch == null) break
+                        request.textCache[source] = candidate
+                        candidate = null
+                    }
                 }
                 if (candidate == null) {
                     val wake = synchronized(lock) {
@@ -343,13 +350,10 @@ class AutoLyricsReplacementSession(
                     return
                 }
             } else {
-                for (source in networkSources) {
-                    if (!current()) return
-                    candidate = runCatching { fetchCandidate(appleMusicId, source) }.getOrNull()
-                    if (candidate == null) continue
-                    fresh = true
-                    break
-                }
+                candidate = runCatching {
+                    fetchCandidate(appleMusicId, networkSources, request.textCache, ::current)
+                }.getOrNull()
+                fresh = candidate != null && candidate != request.textCache[candidate.source]
                 if (candidate == null && current()) {
                     // Keep the provider-less legacy slot as a cold fallback for a configured remote plan.
                     candidate = runCatching {

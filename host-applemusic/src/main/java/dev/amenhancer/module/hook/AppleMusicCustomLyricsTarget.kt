@@ -344,12 +344,10 @@ internal class AppleMusicCustomLyricsTarget(
         }
         autoSession = autoLyricsRuntime?.let { runtime ->
             AutoLyricsReplacementSession(
-                fetchCandidate = { appleMusicId, source ->
-                    // The core checked this source cache; fetch only the provider it requested.
-                    runtime.resolver.fetch(appleMusicId, listOf(source))?.let { candidate ->
-                        val details = currentSong.current()
-                            ?.takeIf { it.details.appleMusicId == appleMusicId }
-                            ?.details
+                fetchCandidate = { appleMusicId, sources, cached, current ->
+                    val details = currentSong.current()?.details?.takeIf { it.appleMusicId == appleMusicId }
+                    runtime.resolver.fetch(appleMusicId, sources, details, cached, current)?.let { candidate ->
+                        if (candidate === cached[candidate.source]) return@let candidate
                         val displayName = listOfNotNull(
                             details?.title?.takeIf(String::isNotBlank),
                             details?.artist?.takeIf(String::isNotBlank),

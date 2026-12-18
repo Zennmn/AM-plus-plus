@@ -59,8 +59,9 @@ class HttpLyricTransportTest {
 
     @Test
     fun `get returns the body for a success response`() {
-        val transport = HttpLyricTransport(maxResponseBytes = 64)
+        val transport = HttpLyricTransport(maxResponseBytes = 11)
         assertEquals("hello world", transport.get("$baseUrl/ok"))
+        assertNull(HttpLyricTransport(maxResponseBytes = 10).get("$baseUrl/ok"))
     }
 
     @Test
