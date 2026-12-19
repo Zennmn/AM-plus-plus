@@ -65,6 +65,18 @@ private val DefaultHighlight = { Highlight.Default }
 private val DefaultShadow = { Shadow.Default }
 private val DefaultOnDrawBackdrop: DrawScope.(DrawScope.() -> Unit) -> Unit = { it() }
 
+/** One raw material consumer, bound to the draw node for its visible lifetime. */
+interface MaterialSampler {
+    fun sample(
+        scope: DrawScope,
+        context: GraphicsContext,
+        coordinates: LayoutCoordinates?,
+        revision: Long,
+        drawSource: DrawScope.() -> Unit,
+    )
+    fun detach()
+}
+
 fun Modifier.drawPlainBackdrop(
     backdrop: Backdrop,
     shape: () -> Shape,
@@ -120,7 +132,7 @@ fun Modifier.drawBackdrop(
     onDrawBehind: (DrawScope.() -> Unit)? = null,
     onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit = DefaultOnDrawBackdrop,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
-    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: MaterialSampler? = null,
     onDrawFront: (DrawScope.() -> Unit)? = null
 ): Modifier {
     val shapeProvider = ShapeProvider(shape)
@@ -190,7 +202,7 @@ internal fun Modifier.drawMaterialBackdrop(
     exportedBackdrop: LayerBackdrop?,
     onDrawSurface: (DrawScope.() -> Unit)?,
     clipContent: Boolean,
-    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    onSampleMaterial: MaterialSampler?,
     auxiliaryBackdrop: Backdrop? = null,
     captureBeforeTransform: Boolean = false,
     materialEnabled: (() -> Boolean)? = null,
@@ -242,7 +254,7 @@ private class DrawBackdropElement(
     val onDrawBehind: (DrawScope.() -> Unit)?,
     val onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     val onDrawSurface: (DrawScope.() -> Unit)?,
-    val onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    val onSampleMaterial: MaterialSampler?,
     val onDrawFront: (DrawScope.() -> Unit)?,
     val samplingScale: ((Size, Density, Shape) -> Float)? = null,
     val auxiliaryBackdrop: Backdrop? = null,
@@ -295,7 +307,10 @@ private class DrawBackdropElement(
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
         node.onDrawSurface = onDrawSurface
-        node.onSampleMaterial = onSampleMaterial
+        if (node.onSampleMaterial !== onSampleMaterial) {
+            node.onSampleMaterial?.detach()
+            node.onSampleMaterial = onSampleMaterial
+        }
         node.onDrawFront = onDrawFront
         if (effectsChanged) node.invalidateDrawCache()
         else if (recordingChanged) node.invalidateBackdropRecording()
@@ -370,7 +385,7 @@ private class DrawBackdropNode(
     var onDrawBehind: (DrawScope.() -> Unit)?,
     var onDrawBackdrop: DrawScope.(drawBackdrop: DrawScope.() -> Unit) -> Unit,
     var onDrawSurface: (DrawScope.() -> Unit)?,
-    var onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)?,
+    var onSampleMaterial: MaterialSampler?,
     var onDrawFront: (DrawScope.() -> Unit)?,
     var samplingScale: ((Size, Density, Shape) -> Float)?,
     var auxiliaryBackdrop: Backdrop?,
@@ -587,6 +602,7 @@ private class DrawBackdropNode(
 
     override fun ContentDrawScope.draw() {
         if (materialEnabled?.invoke() == false) {
+            onSampleMaterial?.detach()
             drawContent()
             return
         }
@@ -602,7 +618,7 @@ private class DrawBackdropNode(
         onDrawBehind?.invoke(this)
         val captureChanged = prepareBackdropLayer()
         if (captureChanged) captureRevision++
-        onSampleMaterial?.invoke(this, captureRevision, drawSource)
+        onSampleMaterial?.sample(this, requireGraphicsContext(), captureCoordinates, captureRevision, drawSource)
         if (completion != null) graphicsLayer?.renderEffect = completion
         replayMaterial()
         drawContent()
@@ -671,6 +687,7 @@ private class DrawBackdropNode(
     }
 
     override fun onDetach() {
+        onSampleMaterial?.detach()
         val graphicsContext = requireGraphicsContext()
         graphicsLayer?.let { layer ->
             graphicsContext.releaseGraphicsLayer(layer)

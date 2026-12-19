@@ -340,7 +340,7 @@ internal open class PhoneGlassSession(
                 ViewBackdrop(content, ::scheduleFailure, sourceRenderer = { hostBinding.drawContentBackdrop(content, it) })
             }
             backdrop = bg
-            bg.chromeMotion = { sheetMoving }
+            bg.chromeMotion = { sheetMoving || !adaptiveNavigation }
             bg.start()
             refreshMenu()
             // Bottom fade: blurred, washed-out strip under the tabs, matching the

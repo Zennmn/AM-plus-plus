@@ -146,9 +146,10 @@ fun LiquidTranslationMenu(
             }
         }
     }
-    val contrast = rememberGlassTextContrast(backdrop, isDark, adaptiveForeground,
-        sampleBounds = { (if (expanded) menu else anchor).translate(-materialOrigin) },
-    ) { motion.isRunning || press.isInteracting }
+    val sampleRegion = remember(bounds, expanded) { (if (expanded) menu else anchor).translate(-materialOrigin) }
+    val contrast = rememberGlassTextContrast(backdrop, isDark, adaptiveForeground, sampleBounds = { sampleRegion }) {
+        motion.isRunning || press.isInteracting
+    }
     val foreground = contrast?.foreground ?: if (isDark) Color.White else Color.Black
     val active = rememberUpdatedState(translationActive)
     val circleSize = with(density) { bounds.circle.width.toDp() }

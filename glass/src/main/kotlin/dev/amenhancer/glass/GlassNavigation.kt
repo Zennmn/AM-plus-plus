@@ -376,10 +376,11 @@ private fun BoxScope.DetachedSearchControl(
         val feedback = remember(scope, longSizeDp) {
             InteractiveHighlight(scope, flexLongSizeDp = { longSizeDp.floatValue })
         }
+        val searchVisible by remember { derivedStateOf { searchAlpha.value > 0.001f } }
         val contrast = rememberGlassTextContrast(backdrop, isDark, enabled = adaptiveForeground) {
             feedback.isInteracting
         }
-        val materialModifier = remember(backdrop, diffusion, clear, isDark, minLayerSize, contrast, feedback) {
+        val materialModifier = remember(backdrop, diffusion, clear, isDark, minLayerSize, contrast, feedback, searchVisible) {
             Modifier.regularGlass(
                 backdrop = backdrop,
                 minLayerSize = minLayerSize,
@@ -388,7 +389,7 @@ private fun BoxScope.DetachedSearchControl(
                 clear = clear,
                 isDark = isDark,
                 darkFraction = contrast?.darkFraction,
-                onSampleMaterial = contrast?.sampleMaterial,
+                onSampleMaterial = if (searchVisible) contrast?.sampleMaterial else null,
                 pressGlow = feedback.sampleGlow,
                 layerBlock = { applyDragScale(feedback.pressProgress, feedback.offset) },
             )

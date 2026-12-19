@@ -75,7 +75,6 @@ import androidx.compose.ui.unit.Constraints
 import com.kyant.backdrop.regular.nativeTabBarIndicator
 import com.kyant.backdrop.regular.tabBarIdleTint
 import dev.amenhancer.glass.GlassPressGeometry
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -93,6 +92,7 @@ import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.MaterialSampler
 import com.kyant.backdrop.backdrops.ViewBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -142,7 +142,7 @@ fun LiquidBottomTabs(
     expandReboundScale: Float = 1f,
     /** Collapse-capable hosts reserve transition backing and suspend the withdrawn source. */
     optimizeCollapseRendering: Boolean = false,
-    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: MaterialSampler? = null,
     darkFraction: (() -> Float)? = null,
     /** Complete recording-only accent row, including any leading slot. */
     refractionContent: (@Composable RowScope.() -> Unit)? = null,

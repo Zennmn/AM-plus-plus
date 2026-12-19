@@ -13,6 +13,7 @@ import android.graphics.Canvas
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.RectF
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.RenderNode
@@ -66,6 +67,7 @@ class ViewBackdrop(
     private val node = RenderNode("AM++ content backdrop")
     private var sharedStrip: RenderNode? = null
     private val sharedStripBounds = Rect()
+    private var samples: BackdropSamples? = null
     private val consumerBounds = Rect()
     private val bottomEdgePaint = Paint()
     private var movingConsumerView: View? = null
@@ -130,6 +132,7 @@ class ViewBackdrop(
     fun setCaptureEnabled(enabled: Boolean): Boolean {
         if (closed || captureEnabled == enabled) return false
         captureEnabled = enabled
+        if (!enabled) samples?.clear()
         if (enabled) {
             ready = false
             source.postInvalidateOnAnimation()
@@ -339,13 +342,7 @@ class ViewBackdrop(
         rootToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
     }
 
-    override fun DrawScope.drawBackdrop(
-        density: Density,
-        coordinates: LayoutCoordinates?,
-        layerBlock: (GraphicsLayerScope.() -> Unit)?,
-    ) {
-        @Suppress("UNUSED_VARIABLE") val frame = generation
-        if (!ready || closed || coordinates == null || !coordinates.isAttached) return
+    private fun updateTargetMatrix(coordinates: LayoutCoordinates): Boolean {
         val movingView = movingConsumerView?.takeIf {
             coordinates.findRootCoordinates() === movingConsumerRoot
         }
@@ -373,6 +370,38 @@ class ViewBackdrop(
             targetToWindow.postConcat(consumerToGlobal)
             targetToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
         }
+        return movingView != null
+    }
+
+    internal fun sharedSamples() = samples ?: BackdropSamples(this).also { samples = it }
+
+    internal fun mapSample(coordinates: LayoutCoordinates, bounds: RectF): Boolean {
+        updateTargetMatrix(coordinates)
+        if (!recordedSourceToWindow.invert(windowToSource)) return false
+        windowToSource.preConcat(targetToWindow)
+        windowToSource.mapRect(bounds)
+        return bounds.intersect(0f, 0f, node.width.toFloat(), node.height.toFloat())
+    }
+
+    /** Both nodes draw in source coordinates, including the strip's RenderNode position. */
+    internal fun sampleSource(area: RectF): RenderNode {
+        val strip = sharedStrip
+        if (strip != null && area.left >= sharedStripBounds.left && area.top >= sharedStripBounds.top &&
+            area.right <= sharedStripBounds.right && area.bottom <= sharedStripBounds.bottom) {
+            area.set(sharedStripBounds)
+            return strip
+        }
+        return node
+    }
+
+    override fun DrawScope.drawBackdrop(
+        density: Density,
+        coordinates: LayoutCoordinates?,
+        layerBlock: (GraphicsLayerScope.() -> Unit)?,
+    ) {
+        @Suppress("UNUSED_VARIABLE") val frame = generation
+        if (!ready || closed || coordinates == null || !coordinates.isAttached) return
+        val moving = updateTargetMatrix(coordinates)
         if (!targetToWindow.invert(windowToTarget)) return
         val canvas = drawContext.canvas.nativeCanvas
         check(canvas.isHardwareAccelerated) { "ViewBackdrop cannot render into a software canvas" }
@@ -381,8 +410,8 @@ class ViewBackdrop(
             canvas.concat(windowToTarget)
             canvas.concat(recordedSourceToWindow)
             val strip = sharedStrip?.takeUnless { sharedStripBounds.isEmpty }
-            val hasBounds = (strip != null || movingView != null) && canvas.getClipBounds(consumerBounds)
-            if (movingView != null && hasBounds && consumerBounds.bottom > node.height) {
+            val hasBounds = (strip != null || moving) && canvas.getClipBounds(consumerBounds)
+            if (moving && hasBounds && consumerBounds.bottom > node.height) {
                 // The bottom surface crosses this edge. Keep its padded blur input opaque
                 // outside the source with the same window base color used by the recording.
                 canvas.drawRect(consumerBounds.left.toFloat(), node.height.toFloat(),
@@ -399,6 +428,8 @@ class ViewBackdrop(
     override fun close() {
         if (closed) return
         closed = true
+        samples?.clear()
+        samples = null
         observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
         observer = null
         sharedStrip?.let {

@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.MaterialSampler
 import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.BackdropEffectScopeImpl
 import com.kyant.backdrop.backdrops.LayerBackdrop
@@ -73,7 +74,7 @@ fun Modifier.regularGlass(
     exportedBackdrop: LayerBackdrop? = null,
     onDrawSurface: (DrawScope.() -> Unit)? = null,
     clipContent: Boolean = true,
-    onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
+    onSampleMaterial: MaterialSampler? = null,
     pressGlow: ((Size) -> GlassPressGlow?)? = null,
     /** Keep the reserved mip atlas on one sampling grid during bounded size animation. */
     lockCaptureScaleToMinLayerSize: Boolean = false,

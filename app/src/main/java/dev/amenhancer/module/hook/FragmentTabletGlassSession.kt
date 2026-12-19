@@ -269,7 +269,7 @@ internal class FragmentTabletGlassSession(
             }) { native.contentBackdropNode(contentHost) as? RenderNode }
         } else ViewBackdrop(backdropView, ::fail)
         backdrop = bg
-        bg.chromeMotion = { sheetMoving }
+        bg.chromeMotion = { sheetMoving || !adaptiveNavigation }
         bg.start()
         val frame = object : FrameLayout(activity) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean = dispatchNavigation(event)
