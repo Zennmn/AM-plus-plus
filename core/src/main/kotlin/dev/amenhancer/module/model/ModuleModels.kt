@@ -4,6 +4,8 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.i18n.ModuleText
 
+data class LyricsDeviceOffset(val name: String, val offsetMs: Int)
+
 data class ModuleSettings(
     val dualPaneEnabled: Boolean = true,
     /** Hide only the status bar while the tablet dual-pane player is expanded. */
@@ -76,6 +78,8 @@ data class ModuleSettings(
     val titleCorrectionEnabled: Boolean = false,
     /** Selected metadata profile; ignored while [titleCorrectionEnabled] is false. */
     val titleCorrectionMode: TitleCorrectionMode = TitleCorrectionMode.ORIGINAL_HYPER,
+    val globalLyricsOffsetMs: Int = 0,
+    val deviceLyricsOffsets: Map<String, LyricsDeviceOffset> = emptyMap(),
     val customLyricsEnabled: Boolean = false,
     /** Enables background AMLL/Lunabeat/user-repository lyric completion. */
     val automaticLyricsEnabled: Boolean = true,

@@ -24,6 +24,16 @@ import org.robolectric.annotation.LooperMode
 @LooperMode(LooperMode.Mode.PAUSED)
 class LyricsResultSubmissionBridgeTest {
     @Test
+    fun `device overrides global before source and local ec3 compensation`() {
+        assertEquals(150L, componentOffsetMs(true, true, -250L, true, 400L, 300, 0))
+        assertEquals(450L, componentOffsetMs(true, true, -250L, true, 400L, 300, null))
+        assertEquals(200L, componentOffsetMs(true, false, -250L, true, 400L, 300, -200))
+        assertEquals(300L, componentOffsetMs(true, false, -250L, false, 400L, 300, null))
+        assertEquals(0L, componentOffsetMs(false, true, -250L, true, 400L, 300, -200))
+        assertEquals(4294967294L, componentOffsetMs(true, true, Int.MAX_VALUE.toLong(), false, 0L, Int.MAX_VALUE))
+    }
+
+    @Test
     fun userOffsetSurvivesCodecChangesAndBothOffsetsClearOutsideTheSong() {
         assertEquals(150L, componentOffsetMs(true, true, -250L, true, 400L))
         assertEquals(-250L, componentOffsetMs(true, true, -250L, false, 400L))

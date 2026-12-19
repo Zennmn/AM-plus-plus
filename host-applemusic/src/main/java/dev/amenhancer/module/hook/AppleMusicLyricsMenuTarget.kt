@@ -203,7 +203,7 @@ internal class AppleMusicLyricsMenuTarget(
                 val icon = iconId(anchor.context, if (translationSelected) "ic_hide_translation" else "ic_translation")
                 add(TabletTranslationMenu.Row(TRANSLATION, it, icon))
             }
-            if (showCustomEntry()) {
+            if (component || showCustomEntry()) {
                 val icon = endIconName.takeIf { it.isNotBlank() }?.let { iconId(anchor.context, it) } ?: 0
                 add(TabletTranslationMenu.Row(LYRICS_MENU, ModuleText.LYRICS_MENU.text(), icon))
             }
@@ -281,7 +281,7 @@ internal class AppleMusicLyricsMenuTarget(
         if (presentation != null && annotations != null) {
             replaceAnnotationRows(container, nativePopup, fragment, presentation, annotations)
         }
-        if (!showCustomEntry()) return
+        if (annotations == null && !showCustomEntry()) return
 
         val row = inflateRow(container.context) ?: return
         row.text = ModuleText.LYRICS_MENU.text()
@@ -325,7 +325,7 @@ internal class AppleMusicLyricsMenuTarget(
 
     private fun ensureVisible(fragment: Any, members: FragmentProfileMembers) {
         val annotations = presentation?.annotations(fragment)
-        if (!showCustomEntry() && annotations?.translation != true && annotations?.pronunciation != true) return
+        if (annotations == null && !showCustomEntry()) return
         val binding = members.field("fragmentBinding").get(fragment) ?: return
         val anchor = members.field("menuAnchor").get(binding) as? View ?: return
         anchor.visibility = View.VISIBLE

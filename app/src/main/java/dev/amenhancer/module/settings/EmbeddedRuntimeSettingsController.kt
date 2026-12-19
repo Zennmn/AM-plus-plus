@@ -38,6 +38,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsUpdateResult
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateSources
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
 import java.io.File
 import java.io.FileOutputStream
@@ -72,6 +73,12 @@ internal class EmbeddedRuntimeSettingsController(
         }
         return true
     }
+
+    override fun saveGlobalLyricsOffset(offsetMs: Int): Boolean =
+        session.saveGlobalLyricsOffset(offsetMs).also { if (it) LyricsPlaybackRuntimeRegistry.onOffsetsChanged() }
+
+    override fun saveDeviceLyricsOffset(key: String, offset: LyricsDeviceOffset?): Boolean =
+        session.saveDeviceLyricsOffset(key, offset).also { if (it) LyricsPlaybackRuntimeRegistry.onOffsetsChanged() }
 
     override fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean =
         session.saveAutomaticLyricsEnabled(enabled).also { if (it) LyricsPlaybackRuntimeRegistry.onSettingsChanged() }

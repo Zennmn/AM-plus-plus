@@ -5,6 +5,7 @@ import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -12,6 +13,22 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModuleSettingsSchemaTest {
+    @Test
+    fun `device zero survives ordinary settings and invalid records do not mask valid offsets`() {
+        val settings = ModuleSettings(globalLyricsOffsetMs = -120,
+            deviceLyricsOffsets = mapOf("builtin" to LyricsDeviceOffset("Speaker", 0)))
+        val encoded = ModuleSettingsSchema.encodeOrdinarySettings(settings)
+        val decoded = ModuleSettingsSchema.decodeOrdinarySettings(encoded)
+        assertEquals(-120, decoded.globalLyricsOffsetMs)
+        assertEquals(settings.deviceLyricsOffsets, decoded.deviceLyricsOffsets)
+
+        fun read(raw: String) = ModuleSettingsSchema.decode(encoded + ("device_lyrics_offsets" to raw))
+        assertEquals(emptyMap<String, LyricsDeviceOffset>(), read("{").deviceLyricsOffsets)
+        val partial = read("""{"builtin":{"name":"Speaker","offsetMs":0},
+            "bad":{"name":"Dock","offsetMs":2147483648},"missing":{"name":"USB"}}""")
+        assertEquals(settings.deviceLyricsOffsets, partial.deviceLyricsOffsets)
+    }
+
     @Test
     fun `hiding Chinese pronunciation defaults off and is recognized as an ordinary setting`() {
         val key = "hide_chinese_pronunciation"
@@ -142,6 +159,8 @@ class ModuleSettingsSchemaTest {
                 "apple_music_dpi_override_dpi" to 0,
                 "title_correction_enabled" to false,
                 "title_correction_mode" to "original_hyper",
+                "global_lyrics_offset_ms" to 0,
+                "device_lyrics_offsets" to "{}",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
                 "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",
@@ -210,6 +229,8 @@ class ModuleSettingsSchemaTest {
                 "apple_music_dpi_override_dpi" to 0,
                 "title_correction_enabled" to false,
                 "title_correction_mode" to "original_hyper",
+                "global_lyrics_offset_ms" to 0,
+                "device_lyrics_offsets" to "{}",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
                 "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",

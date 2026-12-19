@@ -58,6 +58,12 @@ class EmbeddedContentManagerTest {
         runtime.onDisplayed(owner, 42L, amll, timed = true)
         assertEquals(0, runtime.snapshot(42L).offsetMs)
         enabled = false
+        val beforeOffset = events
+        runtime.onOffsetsChanged()
+        assertEquals(beforeOffset + 1, events)
+        runtime.onEffectiveOffset(owner, -300L)
+        runtime.onEffectiveOffset(Any(), 100L)
+        assertEquals(-300L, runtime.snapshot(42L).effectiveOffsetMs)
         assertFalse(runtime.snapshot(42L).canAdjustTiming)
         assertFalse(runtime.setOffset(42L, amll, 20))
         enabled = true

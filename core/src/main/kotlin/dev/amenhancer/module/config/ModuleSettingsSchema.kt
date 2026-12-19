@@ -10,7 +10,10 @@ import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
+import org.json.JSONException
+import org.json.JSONObject
 
 object ModuleSettingsSchema {
     /** Retired keys removed when loading preferences. */
@@ -110,6 +113,8 @@ object ModuleSettingsSchema {
             default = false,
         ),
         titleCorrectionMode = values.titleCorrectionMode(),
+        globalLyricsOffsetMs = values[KEY_GLOBAL_LYRICS_OFFSET] as? Int ?: 0,
+        deviceLyricsOffsets = decodeDeviceOffsets(values.string(KEY_DEVICE_LYRICS_OFFSETS)),
         customLyricsEnabled = values.boolean(
             KEY_CUSTOM_LYRICS_ENABLED,
             default = values.boolean(KEY_LEGACY_ONLINE_LYRIC_REPLACEMENT, default = false),
@@ -211,6 +216,8 @@ object ModuleSettingsSchema {
             KEY_LLM_LYRICS_THINKING_FORMAT to settings.llmLyricsThinkingFormat.storageValue,
             KEY_LLM_LYRICS_THINKING_EFFORT to settings.llmLyricsThinkingEffort.storageValue,
         )
+        values.putAll(encodeGlobalLyricsOffset(settings.globalLyricsOffsetMs))
+        values.putAll(encodeDeviceLyricsOffsets(settings.deviceLyricsOffsets))
         values.putAll(encodeAutomaticLyricsSourceOrder(settings.automaticLyricsSourceOrder))
         with(settings.lyricsTypography) {
             values[KEY_LYRICS_TEXT_SIZE_OFFSET] = textSizeOffsetSp.coerceIn(
@@ -225,6 +232,34 @@ object ModuleSettingsSchema {
             values[KEY_LYRICS_INLINE_PRONUNCIATION_ALIGNMENT] = inlinePronunciationAlignment.storageValue
         }
         return values
+    }
+
+    fun encodeGlobalLyricsOffset(offsetMs: Int): Map<String, Any> =
+        mapOf(KEY_GLOBAL_LYRICS_OFFSET to offsetMs)
+
+    fun encodeDeviceLyricsOffsets(offsets: Map<String, LyricsDeviceOffset>): Map<String, Any> {
+        val json = JSONObject()
+        offsets.forEach { (key, device) ->
+            json.put(key, JSONObject().put("name", device.name).put("offsetMs", device.offsetMs))
+        }
+        return mapOf(KEY_DEVICE_LYRICS_OFFSETS to json.toString())
+    }
+
+    private fun decodeDeviceOffsets(raw: String): Map<String, LyricsDeviceOffset> {
+        if (raw.isBlank()) return emptyMap()
+        val json = try {
+            JSONObject(raw)
+        } catch (_: JSONException) {
+            return emptyMap()
+        }
+        return buildMap {
+            for (key in json.keys()) {
+                val device = json.optJSONObject(key) ?: continue
+                val name = device.opt("name") as? String ?: continue
+                val offset = device.opt("offsetMs") as? Int ?: continue
+                if (key.isNotBlank() && name.isNotBlank()) put(key, LyricsDeviceOffset(name, offset))
+            }
+        }
     }
 
     fun encodeAutomaticLyricsSourceOrder(order: List<String>): Map<String, Any> = mapOf(
@@ -447,6 +482,8 @@ object ModuleSettingsSchema {
 
     private fun Map<String, *>.hasSettingValue(): Boolean = settingKeys.any(::containsKey)
 
+    val lyricsOffsetKeys = setOf(KEY_GLOBAL_LYRICS_OFFSET, KEY_DEVICE_LYRICS_OFFSETS)
+
     private val settingKeys = setOf(
         KEY_DUAL_PANE,
         KEY_DUAL_PANE_HIDE_STATUS_BAR,
@@ -480,6 +517,8 @@ object ModuleSettingsSchema {
         KEY_TITLE_CORRECTION_ENABLED,
         KEY_TITLE_CORRECTION_MODE,
         KEY_TITLE_CORRECTION_TARGET_LANGUAGE,
+        KEY_GLOBAL_LYRICS_OFFSET,
+        KEY_DEVICE_LYRICS_OFFSETS,
         KEY_CUSTOM_LYRICS_ENABLED,
         KEY_AUTOMATIC_LYRICS_ENABLED,
         KEY_AUTOMATIC_LYRICS_PREFER_NATIVE,
@@ -555,6 +594,8 @@ object ModuleSettingsSchema {
     private const val KEY_TITLE_CORRECTION_ENABLED = "title_correction_enabled"
     private const val KEY_TITLE_CORRECTION_MODE = "title_correction_mode"
     private const val KEY_TITLE_CORRECTION_TARGET_LANGUAGE = "title_correction_target_language"
+    private const val KEY_GLOBAL_LYRICS_OFFSET = "global_lyrics_offset_ms"
+    private const val KEY_DEVICE_LYRICS_OFFSETS = "device_lyrics_offsets"
     private const val KEY_CUSTOM_LYRICS_ENABLED = "custom_lyrics_enabled"
     private const val KEY_AUTOMATIC_LYRICS_ENABLED = "automatic_lyrics_enabled"
     private const val KEY_AUTOMATIC_LYRICS_PREFER_NATIVE = "automatic_lyrics_prefer_native"

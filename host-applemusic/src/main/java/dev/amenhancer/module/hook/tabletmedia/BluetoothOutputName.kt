@@ -1,8 +1,7 @@
 package dev.amenhancer.module.hook.tabletmedia
 
 // Adapted from Kifranei/AM-plus-plus-media-plugin, 9e3f72b (GPL-3.0).
-import dev.amenhancer.module.hook.ModernXposedRuntime
-import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import dev.amenhancer.module.i18n.ModuleText
 
 import android.Manifest
 import android.bluetooth.BluetoothManager
@@ -22,11 +21,13 @@ internal object BluetoothOutputName {
         }
         return value.takeIf(String::isNotBlank)
     }
-    fun resolve(raw: String?, paired: String?, localModels: List<String>, fallback: String = "蓝牙耳机"): String {
+    fun resolve(raw: String?, paired: String?, localModels: List<String>, fallback: String = ModuleText.LYRICS_OUTPUT_BLUETOOTH.text()): String {
         val name = clean(paired) ?: clean(raw)
         return name?.takeUnless { candidate -> localModels.any { it.isNotBlank() && candidate.equals(it.trim(), ignoreCase = true) } }
             ?: fallback
     }
+    val localModels get() = listOf(Build.MODEL, Build.DEVICE, Build.PRODUCT, Build.BOARD, Build.HARDWARE)
+
     fun icon(names: List<String?>, systemSpeaker: Boolean = false, deviceClass: Int? = null): OutputDeviceIcon {
         if (systemSpeaker || deviceClass in setOf(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
                 BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO, BluetoothClass.Device.AUDIO_VIDEO_SET_TOP_BOX,
@@ -65,7 +66,9 @@ internal object BluetoothOutputName {
             }.getOrNull()
         } else null
         val kind = icon(listOf(raw, paired, originalName), speaker, deviceClass)
-        return BluetoothOutputState(resolve(raw, paired, listOf(Build.MODEL, Build.DEVICE, Build.PRODUCT, Build.BOARD, Build.HARDWARE),
-            if (kind == OutputDeviceIcon.SPEAKER) "蓝牙音响" else "蓝牙耳机"), kind)
+        val fallback = if (kind == OutputDeviceIcon.SPEAKER) ModuleText.LYRICS_OUTPUT_BT_SPEAKER
+            else ModuleText.LYRICS_OUTPUT_BLUETOOTH
+        return BluetoothOutputState(resolve(raw, paired, localModels,
+            fallback.text(locale = context.resources.configuration.locales[0])), kind)
     }
 }

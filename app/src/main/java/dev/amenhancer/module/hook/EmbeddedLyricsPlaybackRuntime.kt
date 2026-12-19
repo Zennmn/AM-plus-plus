@@ -28,7 +28,9 @@ internal class EmbeddedLyricsPlaybackRuntime(
 ) : LyricsPlaybackRuntime {
     private data class Binding(val prepare: (Long, String) -> Any?, val alive: (Any?) -> Boolean,
         val ready: (Long) -> Unit)
-    private data class Display(val owner: Any, val appleMusicId: Long, val source: String, val timed: Boolean)
+    private data class Display(val owner: Any, val appleMusicId: Long, val source: String, val timed: Boolean) {
+        var effectiveOffsetMs = 0L
+    }
     private data class PreparedChoice(val choice: LyricsPlaybackChoice, val version: Pair<String, String>?)
     private val store get() = content.sourceCache
     private val lock = Any()
@@ -59,6 +61,8 @@ internal class EmbeddedLyricsPlaybackRuntime(
         synchronized(lock) { songId }?.let(::preparePreferredSource)
         return AutoCloseable { synchronized(lock) { if (binding === next) binding = null } }
     }
+
+    fun onOffsetsChanged() = notifyChanged()
 
     override fun onSettingsChanged() {
         notifyChanged(wake = true)
@@ -156,7 +160,8 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 pendingSource.takeIf { songId == appleMusicId }, source?.let { store.offsetMs(appleMusicId, it) } ?: 0, manual,
                 enabled && songId == appleMusicId && display?.timed == true,
                 message.takeIf { songId == appleMusicId },
-                isCurrentSong = songId == appleMusicId && !closed)
+                isCurrentSong = songId == appleMusicId && !closed,
+                effectiveOffsetMs = display?.effectiveOffsetMs ?: 0L)
         }
     }
 
@@ -507,6 +512,15 @@ internal class EmbeddedLyricsPlaybackRuntime(
             songId == appleMusicId
         }
         if (isCurrentSong) notifyChanged()
+    }
+
+    override fun onEffectiveOffset(owner: Any, offsetMs: Long) {
+        synchronized(lock) {
+            val display = displayed ?: return
+            if (display.owner !== owner || display.effectiveOffsetMs == offsetMs) return
+            display.effectiveOffsetMs = offsetMs
+        }
+        notifyChanged()
     }
 
     override fun onDisplayCleared(owner: Any) {

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,7 +48,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
+import dev.amenhancer.module.hook.tabletmedia.LyricsAudioOutput
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
@@ -80,6 +84,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
     settings: ModuleSettings,
     revision: Int,
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
+    onOpenOffset: () -> Unit,
 ) {
     val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
     if (!usesLegacyLyrics && !nativeBridge.supportsLyricsComponent(activity)) {
@@ -228,6 +233,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
                 )
             }
         }
+        LyricsOffsetSettings(activity, onOpen = onOpenOffset)
     }
 
     EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_FONT)) {
@@ -238,6 +244,85 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
             onChooseFont = { launchSafPicker(activity, EmbeddedSafOperation.Font, "*/*", EMBEDDED_FONT_MIME_TYPES) },
             onRestoreFont = { runAsync(activity, controller::clearFont) },
         )
+    }
+}
+
+@Composable
+internal fun EmbeddedSettingsHost.LyricsOffsetSettings(activity: Activity, onOpen: (() -> Unit)? = null) {
+    val output = rememberLyricsOutput(activity)
+    val locale = menuLocale(activity)
+    val key = output.stableKey
+    val name = output.displayName(locale)
+    var offsets by remember { mutableStateOf(controller.currentSettings()) }
+    DisposableEffect(controller) {
+        val subscription = LyricsPlaybackRuntimeRegistry.controls()?.observe { offsets = controller.currentSettings() }
+        onDispose { subscription?.close() }
+    }
+    val global = offsets.globalLyricsOffsetMs
+    val saved = offsets.deviceLyricsOffsets
+    fun value(ms: Int) = formatLyricsOffset(ms.toLong(), locale)
+    val activeSummary = saved[key]?.let { value(it.offsetMs) }
+        ?: localizedText(ModuleText.LYRICS_OFFSET_FOLLOWING, value(global))
+    if (onOpen != null) {
+        EmbeddedSettingsGroup {
+            EmbeddedSettingLink(
+                title = localizedText(ModuleText.LYRICS_OFFSET_TITLE),
+                summary = localizedText(ModuleText.LYRICS_OFFSET_SUMMARY, name, activeSummary),
+                onClick = onOpen,
+            )
+        }
+        return
+    }
+
+    fun editOffset(title: String, deviceKey: String? = null, activeOutput: Boolean = false) {
+        val device = saved[deviceKey]
+        showEmbeddedMiuixDialog(
+            activity = activity,
+            title = title,
+            maxWidth = 380.dp,
+        ) { dismiss ->
+            LyricsOffsetEditor(
+                locale = locale,
+                initial = device?.offsetMs ?: global,
+                deviceDefault = global.takeIf { deviceKey != null },
+                onDismiss = dismiss,
+                remove = if (deviceKey != null && device != null) {
+                    { controller.saveDeviceLyricsOffset(deviceKey, null) }
+                } else null,
+                stillCurrent = { !activeOutput || LyricsAudioOutput.refresh().stableKey == deviceKey },
+                save = { value ->
+                    if (deviceKey == null) controller.saveGlobalLyricsOffset(value)
+                    else controller.saveDeviceLyricsOffset(deviceKey, LyricsDeviceOffset(title, value))
+                },
+                onSaved = {
+                    offsets = controller.currentSettings()
+                    dismiss()
+                },
+            )
+        }
+    }
+
+    EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_OFFSET_TITLE)) {
+        EmbeddedSettingsGroup {
+            val title = localizedText(ModuleText.LYRICS_OFFSET_GLOBAL)
+            EmbeddedSettingLink(title, value(global)) { editOffset(title) }
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            EmbeddedSettingLink(
+                title = localizedText(ModuleText.LYRICS_OFFSET_ACTIVE, name),
+                summary = activeSummary,
+                enabled = key != null,
+            ) { editOffset(name, key, activeOutput = true) }
+        }
+    }
+    if (saved.isNotEmpty()) EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_OFFSET_SAVED)) {
+        EmbeddedSettingsGroup {
+            saved.entries.sortedBy { it.value.name }.forEachIndexed { index, (deviceKey, device) ->
+                if (index > 0) HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+                EmbeddedSettingLink(device.name, value(device.offsetMs)) {
+                    editOffset(device.name, deviceKey)
+                }
+            }
+        }
     }
 }
 

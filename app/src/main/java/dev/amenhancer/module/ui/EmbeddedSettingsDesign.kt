@@ -22,6 +22,7 @@ internal enum class EmbeddedSettingsPage : NavKey {
     AUTOMATIC_LYRICS,
     CACHED_LYRICS,
     LYRICS_EFFECTS,
+    LYRICS_OFFSET,
     INTERFACE,
     TITLE_REGION,
     ADVANCED,

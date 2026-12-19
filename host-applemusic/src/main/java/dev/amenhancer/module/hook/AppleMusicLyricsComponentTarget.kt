@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.hook.tabletmedia.LyricsAudioOutput
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.model.CustomLyricsSources
@@ -392,6 +393,11 @@ internal class AppleMusicLyricsComponentTarget(
         private val documentId get() = displayedDelivery?.appleMusicId
         private val displayOwner = Any()
         private var playbackObservation: AutoCloseable? = null
+        private var outputObservation: AutoCloseable? = null
+        private var deviceKey: String? = null
+        private var globalOffsetMs = 0
+        private var deviceOffsetMs: Int? = null
+        private var publishedOffsetMs: Long? = null
         private var userOffsetMs = 0L
         private var localEc3 = false
         private var customEnabled = false
@@ -488,6 +494,12 @@ internal class AppleMusicLyricsComponentTarget(
         }
 
         fun start() {
+            outputObservation = LyricsAudioOutput.observe(root.context) { route ->
+                if (!closed) {
+                    deviceKey = route.stableKey
+                    refreshOffset()
+                }
+            }
             playbackObservation = controls?.observe { if (!closed) refreshOffset() }
             typefaceObservation = typefaceSession.observeTypeface {
                 if (!closed) component.refreshTypeface()
@@ -672,6 +684,7 @@ internal class AppleMusicLyricsComponentTarget(
         override fun close() {
             if (closed) return
             closed = true
+            outputObservation?.close()
             playbackObservation?.close()
             typefaceObservation?.close()
             typefaceObservation = null
@@ -752,6 +765,7 @@ internal class AppleMusicLyricsComponentTarget(
         private fun bindDisplayedSource() {
             val current = checkNotNull(delivery)
             displayedDelivery = current
+            publishedOffsetMs = null
             if (current.appleMusicId != null) {
                 controls?.onDisplayed(displayOwner, current.appleMusicId, current.source, !checkNotNull(displayedDocument).plainText)
             } else {
@@ -767,15 +781,23 @@ internal class AppleMusicLyricsComponentTarget(
                 applyOffset(false)
                 return
             }
-            customEnabled = TargetConfigClient.currentSettings().customLyricsEnabled
+            val settings = TargetConfigClient.currentSettings()
+            customEnabled = settings.customLyricsEnabled
+            globalOffsetMs = settings.globalLyricsOffsetMs
+            deviceOffsetMs = settings.deviceLyricsOffsets[deviceKey]?.offsetMs
             val state = controls?.snapshot(id)
             userOffsetMs = state?.takeIf { it.canAdjustTiming && it.activeSource == displayedDelivery?.source }?.offsetMs?.toLong() ?: 0L
             applyOffset(id == currentSong.current()?.details?.appleMusicId)
         }
 
         private fun applyOffset(matchesSong: Boolean) {
-            component.lyricOffsetMs = componentOffsetMs(matchesSong, customEnabled, userOffsetMs, localEc3,
-                displayedDocument?.audioOffsetMs ?: 0L)
+            val total = componentOffsetMs(matchesSong, customEnabled, userOffsetMs, localEc3,
+                displayedDocument?.audioOffsetMs ?: 0L, globalOffsetMs, deviceOffsetMs)
+            component.lyricOffsetMs = total
+            if (publishedOffsetMs != total) {
+                publishedOffsetMs = total
+                controls?.onEffectiveOffset(displayOwner, total)
+            }
         }
 
         private fun updatePositionSource(sample: Sample): Long {
@@ -1207,8 +1229,10 @@ internal class AppleMusicLyricsTypefaceTheme(
 
 internal fun componentOffsetMs(
     matchesSong: Boolean, customEnabled: Boolean, userOffsetMs: Long, localEc3: Boolean, audioOffsetMs: Long,
+    globalOffsetMs: Int = 0, deviceOffsetMs: Int? = null,
 ): Long {
     if (!matchesSong) return 0L
+    val baseOffsetMs = (deviceOffsetMs ?: globalOffsetMs).toLong()
     val formatOffsetMs = if (localEc3) audioOffsetMs else 0L
-    return (if (customEnabled) userOffsetMs else 0L) + formatOffsetMs
+    return baseOffsetMs + (if (customEnabled) userOffsetMs else 0L) + formatOffsetMs
 }

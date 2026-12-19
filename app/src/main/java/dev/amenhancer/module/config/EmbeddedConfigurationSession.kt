@@ -2,6 +2,7 @@ package dev.amenhancer.module.config
 
 import dev.amenhancer.module.i18n.ModuleText
 
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.CustomLyricsManifest
@@ -96,9 +97,20 @@ internal class EmbeddedConfigurationSession(
     fun settings(): ModuleSettings = ModuleSettingsSchema.decode(storage.values())
 
     fun saveSettings(settings: ModuleSettings): Boolean = writable && storage.writeValues(
-        ModuleSettingsSchema.encodeOrdinarySettings(settings),
+        // The settings dialog draft can predate a quick-menu edit.
+        ModuleSettingsSchema.encodeOrdinarySettings(settings) - ModuleSettingsSchema.lyricsOffsetKeys,
         synchronous = true,
     )
+
+    fun saveGlobalLyricsOffset(offsetMs: Int): Boolean =
+        writeValues(ModuleSettingsSchema.encodeGlobalLyricsOffset(offsetMs))
+
+    @Synchronized
+    fun saveDeviceLyricsOffset(key: String, offset: LyricsDeviceOffset?): Boolean {
+        val current = settings().deviceLyricsOffsets
+        val next = if (offset == null) current - key else current + (key to offset)
+        return writeValues(ModuleSettingsSchema.encodeDeviceLyricsOffsets(next))
+    }
 
     fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean =
         writeValues(ModuleSettingsSchema.encodeAutomaticLyricsEnabled(enabled))

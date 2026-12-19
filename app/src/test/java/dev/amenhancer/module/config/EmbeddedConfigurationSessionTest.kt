@@ -7,6 +7,7 @@ import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
 import java.io.ByteArrayInputStream
 import java.io.InputStream
@@ -17,6 +18,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbeddedConfigurationSessionTest {
+    @Test
+    fun `ordinary draft cannot undo menu edits and deleting a device preserves other offsets`() {
+        val session = EmbeddedConfigurationSession(InMemoryEmbeddedStorage())
+        val draft = session.settings()
+        val speaker = LyricsDeviceOffset("Speaker", 0)
+        assertTrue(session.saveGlobalLyricsOffset(200))
+        assertTrue(session.saveDeviceLyricsOffset("builtin", speaker))
+        assertTrue(session.saveDeviceLyricsOffset("usb:name:dac", LyricsDeviceOffset("DAC", -100)))
+        assertTrue(session.saveSettings(draft.copy(futureBlurEnabled = false)))
+        assertEquals(2, session.settings().deviceLyricsOffsets.size)
+        assertTrue(session.saveDeviceLyricsOffset("usb:name:dac", null))
+        assertEquals(mapOf("builtin" to speaker), session.settings().deviceLyricsOffsets)
+        assertEquals(200, session.settings().globalLyricsOffsetMs)
+    }
+
     @Test
     fun `legacy LLM configuration persists thinking type with the current schema`() {
         val storage = InMemoryEmbeddedStorage(

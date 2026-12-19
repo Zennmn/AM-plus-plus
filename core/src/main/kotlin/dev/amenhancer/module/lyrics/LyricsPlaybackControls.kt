@@ -33,11 +33,13 @@ data class LyricsPlaybackSnapshot(
     val canAdjustTiming: Boolean = false,
     val message: String? = null,
     val isCurrentSong: Boolean = true,
+    val effectiveOffsetMs: Long = 0L,
 )
 
 /** Host-neutral commands for the module's lyric menu and settings cache row. */
 interface LyricsPlaybackControls {
     fun onDisplayed(owner: Any, appleMusicId: Long, source: String, timed: Boolean)
+    fun onEffectiveOffset(owner: Any, offsetMs: Long)
     fun onDisplayCleared(owner: Any)
     fun snapshot(appleMusicId: Long): LyricsPlaybackSnapshot
     fun selectSource(appleMusicId: Long, source: String)

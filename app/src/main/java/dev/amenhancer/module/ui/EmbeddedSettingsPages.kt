@@ -290,6 +290,8 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                         EmbeddedCustomLyricsPage(activity, current, refresh, ::update, ::open)
                                     EmbeddedSettingsPage.AUTOMATIC_LYRICS ->
                                         EmbeddedAutomaticLyricsPage(activity, current, ::applySavedChange)
+                                    EmbeddedSettingsPage.LYRICS_OFFSET ->
+                                        LyricsOffsetSettings(activity)
                                     EmbeddedSettingsPage.CACHED_LYRICS ->
                                         EmbeddedLyricsCachePage(activity, active = active)
                                     EmbeddedSettingsPage.LLM_LYRICS ->
@@ -305,7 +307,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                             if (plugins?.state(id) == PluginRunState.ACTIVE) openPluginSettings(id, title)
                                             else open(EmbeddedSettingsPage.PLUGINS)
                                         },
-                                        onOpenAnimationSettings = { open(EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION) },
+                                        onOpen = ::open,
                                     )
                                 }
                             }
@@ -617,6 +619,7 @@ private val EmbeddedSettingsPage.navigationCategory: EmbeddedSettingsPage
         EmbeddedSettingsPage.CACHED_LYRICS,
         EmbeddedSettingsPage.LLM_LYRICS ->
             EmbeddedSettingsPage.CUSTOM_LYRICS
+        EmbeddedSettingsPage.LYRICS_OFFSET -> EmbeddedSettingsPage.LYRICS_EFFECTS
         EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION -> EmbeddedSettingsPage.INTERFACE
         else -> this
     }
@@ -648,6 +651,7 @@ private val EmbeddedSettingsPage.title: ModuleText
         EmbeddedSettingsPage.AUTOMATIC_LYRICS -> ModuleText.AUTO_LYRICS
         EmbeddedSettingsPage.CACHED_LYRICS -> ModuleText.LYRICS_CACHE_MANAGEMENT
         EmbeddedSettingsPage.LYRICS_EFFECTS -> ModuleText.CATEGORY_LYRICS_EFFECTS
+        EmbeddedSettingsPage.LYRICS_OFFSET -> ModuleText.LYRICS_OFFSET_TITLE
         EmbeddedSettingsPage.INTERFACE -> ModuleText.CATEGORY_INTERFACE
         EmbeddedSettingsPage.TITLE_REGION -> ModuleText.CATEGORY_TITLE_REGION
         EmbeddedSettingsPage.ADVANCED -> ModuleText.ADVANCED_SETTINGS
@@ -765,11 +769,11 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     revision: Int,
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
     onOpenPlugin: (String, String) -> Unit,
-    onOpenAnimationSettings: () -> Unit,
+    onOpen: (EmbeddedSettingsPage) -> Unit,
 ) {
     when (page) {
         EmbeddedSettingsPage.LYRICS_EFFECTS ->
-            EmbeddedLyricsEffectsPage(activity, settings, revision, onEdit)
+            EmbeddedLyricsEffectsPage(activity, settings, revision, onEdit) { onOpen(EmbeddedSettingsPage.LYRICS_OFFSET) }
         EmbeddedSettingsPage.INTERFACE -> {
             EmbeddedSettingsGroup {
                 Setting(ModuleText.TABLET_DUAL_PANE, ModuleText.TABLET_DUAL_PANE_SUMMARY,
@@ -800,7 +804,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                             localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS),
                             localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY),
                             enabled = settings.phoneLiquidGlassEnabled && settings.phoneLiquidGlassCollapseEnabled,
-                            onClick = onOpenAnimationSettings,
+                            onClick = { onOpen(EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION) },
                         )
                     }
                 }
@@ -985,6 +989,10 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             ModuleText.LYRICS_CACHE_SEARCH to ModuleText.LYRICS_CACHE_SEARCH_SUMMARY,
             ModuleText.LYRICS_CACHE_DELETE_ALL to ModuleText.LYRICS_CACHE_DELETE_ALL_SUMMARY,
         )
+        EmbeddedSettingsPage.LYRICS_OFFSET -> listOf(
+            ModuleText.LYRICS_OFFSET_TITLE to ModuleText.LYRICS_OFFSET_HELP,
+            ModuleText.LYRICS_OFFSET_SAVED to ModuleText.LYRICS_OFFSET_SAVED_HELP,
+        )
         EmbeddedSettingsPage.LYRICS_EFFECTS -> when {
             nativeBridge.usesLegacyLyrics(activity) -> listOf(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.NATIVE_LYRIC_BLUR_SUMMARY,
@@ -996,6 +1004,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                 ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
                 ModuleText.LYRICS_TYPOGRAPHY to ModuleText.LYRICS_TYPOGRAPHY_SUMMARY,
+                ModuleText.LYRICS_OFFSET_TITLE to ModuleText.LYRICS_OFFSET_HELP,
                 ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
             )
             else -> emptyList()

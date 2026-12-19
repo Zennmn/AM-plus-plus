@@ -12,6 +12,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsRestorePolicy
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateProgress
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateResult
 import dev.amenhancer.module.model.CustomLyricsEntry
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.model.ModuleSettings
 
 /** Small facade so the host UI never depends on a particular storage backend. */
@@ -19,6 +20,8 @@ internal interface EmbeddedSettingsController {
     fun currentSettings(): ModuleSettings
 
     fun saveOrdinarySettings(settings: ModuleSettings): Boolean
+    fun saveGlobalLyricsOffset(offsetMs: Int): Boolean = false
+    fun saveDeviceLyricsOffset(key: String, offset: LyricsDeviceOffset?): Boolean = false
     fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean = false
     fun saveAutomaticLyricsSourceOrder(order: List<String>): Boolean = false
 

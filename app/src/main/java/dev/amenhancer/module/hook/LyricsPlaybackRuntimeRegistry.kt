@@ -14,6 +14,7 @@ internal object LyricsPlaybackRuntimeRegistry {
     fun controls(): EmbeddedLyricsPlaybackRuntime? = active
     fun attach(runtime: EmbeddedLyricsPlaybackRuntime) { active = runtime }
     fun detach(runtime: EmbeddedLyricsPlaybackRuntime) { if (active === runtime) active = null }
+    fun onOffsetsChanged() { active?.onOffsetsChanged() }
     fun onSettingsChanged() { active?.onSettingsChanged() }
 
     @Synchronized fun attachLlmStatus(owner: Any) {

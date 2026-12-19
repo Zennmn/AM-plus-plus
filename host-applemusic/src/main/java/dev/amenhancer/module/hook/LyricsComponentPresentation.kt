@@ -2,7 +2,6 @@ package dev.amenhancer.module.hook
 
 import android.view.View
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
-import dev.amenhancer.module.config.TargetConfigClient
 import org.json.JSONObject
 import java.lang.reflect.Method
 import java.util.WeakHashMap
@@ -144,9 +143,8 @@ internal class LyricsComponentPresentation private constructor(
             publish(translationAvailable.invoke(vm), translation)
             publish(pronunciationAvailable.invoke(vm), pronunciation)
         }
-        anchor.visibility = if (translation || pronunciation || TargetConfigClient.currentSettings().customLyricsEnabled) {
-            View.VISIBLE
-        } else View.GONE
+        // The component always offers global and output timing, even without annotations.
+        anchor.visibility = View.VISIBLE
     }
 
     private fun nativeAnnotationsChanged(fragment: Any, state: Presentation) {

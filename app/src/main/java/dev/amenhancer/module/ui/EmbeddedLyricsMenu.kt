@@ -13,14 +13,21 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -28,8 +35,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -37,16 +46,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.CurrentSongIdentityCache
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.hook.ModernXposedRuntime
+import dev.amenhancer.module.hook.tabletmedia.AudioOutputKind
+import dev.amenhancer.module.hook.tabletmedia.AudioOutputRoute
+import dev.amenhancer.module.hook.tabletmedia.LyricsAudioOutput
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.module.model.LyricsDeviceOffset
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.lyrics.LyricsPlaybackSnapshot
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
@@ -54,15 +73,24 @@ import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.filter
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.Slider
+import top.yukonga.miuix.kmp.basic.SliderDefaults
+import top.yukonga.miuix.kmp.basic.TabRowDefaults
+import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
 import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
 import top.yukonga.miuix.kmp.glass.GlassTextField
+import top.yukonga.miuix.kmp.glass.GlassTextFieldDefaults
 import top.yukonga.miuix.kmp.glass.glassDialogSurface
 import top.yukonga.miuix.kmp.layout.DialogMotion
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
@@ -70,9 +98,14 @@ import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.MiuixIndication
 
-private const val LYRICS_MENU_OFFSET_STEP_MS = 100
+private const val LYRICS_MENU_OFFSET_STEP_MS = 50
+private const val LYRICS_OFFSET_SLIDER_MAX_MS = 2000
 private val LyricsMenuFeedbackShape = RoundedCornerShape(12.dp)
 private val activeLyricsMenuHosts = mutableSetOf<View>()
+
+private enum class OffsetTarget(val label: ModuleText) {
+    DEVICE(ModuleText.LYRICS_OFFSET_DEVICE), GLOBAL(ModuleText.LYRICS_OFFSET_DEFAULT), SONG(ModuleText.LYRICS_OFFSET_SONG)
+}
 
 private enum class LyricsMenuDetail { OFFSET, SOURCE_ORDER }
 
@@ -87,8 +120,7 @@ internal fun showEmbeddedLyricsMenu(
     songs: CurrentSongIdentityCache,
     controls: LyricsPlaybackControls?,
     readSettings: () -> ModuleSettings,
-    writeSourceOrder: ((List<String>) -> Boolean)?,
-    writeAutomaticLyricsEnabled: ((Boolean) -> Boolean)? = null,
+    controller: EmbeddedSettingsController,
 ) {
     if (activity.isFinishing || activity.isDestroyed) return
     fun showFailure() {
@@ -145,8 +177,7 @@ internal fun showEmbeddedLyricsMenu(
                 show = menuVisible.value,
                 visibleDetail = visibleDetail,
                 readSettings = readSettings,
-                writeSourceOrder = writeSourceOrder,
-                writeAutomaticLyricsEnabled = writeAutomaticLyricsEnabled,
+                controller = controller,
                 dismiss = { requestDismiss(closeWindow) },
                 onPresented = { presented = true },
                 onDismissFinished = { if (closing) closeWindow() },
@@ -183,8 +214,7 @@ private fun EmbeddedLyricsMenuDialog(
     show: Boolean,
     visibleDetail: MutableState<LyricsMenuDetail?>,
     readSettings: () -> ModuleSettings,
-    writeSourceOrder: ((List<String>) -> Boolean)?,
-    writeAutomaticLyricsEnabled: ((Boolean) -> Boolean)?,
+    controller: EmbeddedSettingsController,
     dismiss: () -> Unit,
     onPresented: () -> Unit,
     onDismissFinished: () -> Unit,
@@ -207,18 +237,21 @@ private fun EmbeddedLyricsMenuDialog(
     var detail by visibleDetail
     val showOffsetEditor = detail == LyricsMenuDetail.OFFSET
     var orderSettings by remember { mutableStateOf<ModuleSettings?>(null) }
-    var offsetInput by remember { mutableStateOf(initial.offsetMs.toString()) }
-    var offsetInvalid by remember { mutableStateOf(false) }
-    var offsetBusy by remember { mutableStateOf(false) }
-    var offsetMessage by remember { mutableStateOf<String?>(null) }
-    var pendingOffset by remember { mutableStateOf<Int?>(initial.offsetMs) }
+    val output = rememberLyricsOutput(activity)
+    val deviceKey = output.stableKey
+    var target by remember { mutableStateOf(OffsetTarget.GLOBAL) }
+    var editingOutput by remember { mutableStateOf(output) }
+    var editingSong by remember { mutableStateOf(0L) }
+    var editingSource by remember { mutableStateOf<String?>(null) }
     var menuSettings by remember { mutableStateOf(runCatching(readSettings).getOrNull()) }
     var automaticSaving by remember { mutableStateOf(false) }
     val currentShow by rememberUpdatedState(show)
     val activeSource = snapshot.activeSource
     var sourceExpanded by remember { mutableStateOf(false) }
     val songReady = appleMusicId > 0L && snapshot.isCurrentSong
-    val canAdjust = songReady && snapshot.canAdjustTiming && activeSource != null && snapshot.pendingSource == null
+    val songChanged = appleMusicId != editingSong || !songReady
+    val customEnabled = menuSettings?.customLyricsEnabled == true
+    val canAdjust = customEnabled && songReady && snapshot.canAdjustTiming && activeSource != null && snapshot.pendingSource == null
     val selectedSource = snapshot.preferredSource
     val sources = buildList {
         add(LyricsSourceOption(LyricsPlaybackSources.AUTOMATIC, ModuleText.LYRICS_SOURCE_AUTOMATIC))
@@ -237,10 +270,7 @@ private fun EmbeddedLyricsMenuDialog(
         pendingSource != null -> text(ModuleText.LYRICS_SOURCE_PENDING, sourceLabel(pendingSource, locale))
         else -> snapshot.message?.takeIf(String::isNotBlank)
     }
-    val offsetSourceSummary = activeSource
-        ?.takeIf { snapshot.canAdjustTiming }
-        ?.let { text(ModuleText.LYRICS_OFFSET_SOURCE, sourceLabel(it, locale)) }
-        ?: text(ModuleText.LYRICS_OFFSET_DISABLED)
+    val effectiveOffset = formatLyricsOffset(snapshot.effectiveOffsetMs, locale)
 
     LaunchedEffect(show) {
         if (!show) return@LaunchedEffect
@@ -253,30 +283,21 @@ private fun EmbeddedLyricsMenuDialog(
     }
 
     fun refreshSnapshot(latest: CurrentSongDetails? = songs.current()?.details) {
-        // Metadata can briefly disappear while the player refreshes. Only a different
-        // verified song should close this menu; keep the current controls disabled meanwhile.
+        // Metadata can briefly disappear while the player refreshes.
         if (latest == null) {
             snapshot = LyricsPlaybackSnapshot(currentAppleMusicId, isCurrentSong = false)
             return
         }
         if (currentAppleMusicId > 0L && latest.appleMusicId != currentAppleMusicId) {
-            dismiss()
+            // Keep the offset selector available. The new song gets its own remembered snapshot.
+            if (detail == LyricsMenuDetail.OFFSET) song = latest else dismiss()
             return
         }
         song = latest
         if (currentAppleMusicId <= 0L) return
         runCatching { currentControls.snapshot(currentAppleMusicId) }.getOrNull()?.let { next ->
             if (next.appleMusicId != currentAppleMusicId) return
-            if (detail == LyricsMenuDetail.OFFSET && snapshot.activeSource != next.activeSource) {
-                detail = null
-                offsetMessage = null
-            }
             snapshot = next
-            if (!offsetBusy && detail != LyricsMenuDetail.OFFSET) {
-                pendingOffset = next.offsetMs
-                offsetInput = next.offsetMs.toString()
-                offsetInvalid = false
-            }
         }
     }
 
@@ -295,19 +316,18 @@ private fun EmbeddedLyricsMenuDialog(
     fun refreshFromRuntime() {
         menuSettings = runCatching(readSettings).getOrNull()
         refreshSnapshot()
-        cacheStatus.refresh()
+        if (menuSettings?.customLyricsEnabled == true) cacheStatus.refresh()
     }
 
     fun saveAutomaticLyricsEnabled(enabled: Boolean) {
         val current = menuSettings ?: return
-        val write = writeAutomaticLyricsEnabled ?: return
         if (!show || automaticSaving || !current.customLyricsEnabled ||
             current.automaticLyricsEnabled == enabled
         ) return
         automaticSaving = true
         runCatching {
             worker.execute {
-                val saved = runCatching { write(enabled) }.getOrDefault(false)
+                val saved = runCatching { controller.saveAutomaticLyricsEnabled(enabled) }.getOrDefault(false)
                 mainHandler.post {
                     if (!currentShow || activity.isFinishing || activity.isDestroyed) return@post
                     automaticSaving = false
@@ -326,42 +346,8 @@ private fun EmbeddedLyricsMenuDialog(
         }
     }
 
-    fun applyOffset(value: Int) {
-        val source = snapshot.activeSource ?: return
-        if (!canAdjust || offsetBusy) return
-        offsetBusy = true
-        offsetMessage = text(ModuleText.LYRICS_OFFSET_SAVING)
-        runCatching {
-            worker.execute {
-                val changed = runCatching { currentControls.setOffset(currentAppleMusicId, source, value) }
-                    .getOrDefault(false)
-                mainHandler.post {
-                    if (activity.isFinishing || activity.isDestroyed) return@post
-                    offsetBusy = false
-                    refreshSnapshot()
-                    if (snapshot.activeSource != source) return@post
-                    if (changed) {
-                        pendingOffset = value
-                        offsetInput = value.toString()
-                        offsetInvalid = false
-                        offsetMessage = null
-                        if (detail == LyricsMenuDetail.OFFSET) detail = null
-                    } else {
-                        offsetMessage = runCatching { currentControls.snapshot(currentAppleMusicId).message }.getOrNull()
-                            ?: text(ModuleText.LYRICS_OFFSET_UNAVAILABLE)
-                    }
-                }
-            }
-        }.onFailure {
-            mainHandler.post {
-                offsetBusy = false
-                offsetMessage = text(ModuleText.LYRICS_OFFSET_SAVE_FAILED)
-            }
-        }
-    }
-
-    LaunchedEffect(cacheStatus) {
-        cacheStatus.refresh()
+    LaunchedEffect(cacheStatus, customEnabled) {
+        if (customEnabled) cacheStatus.refresh()
     }
     DisposableEffect(appleMusicId, controls, songs) {
         var active = true
@@ -382,16 +368,10 @@ private fun EmbeddedLyricsMenuDialog(
             subscription?.close()
         }
     }
-    LaunchedEffect(activeSource, snapshot.canAdjustTiming) {
-        if (!snapshot.canAdjustTiming || activeSource == null) {
-            if (detail == LyricsMenuDetail.OFFSET) detail = null
-            offsetBusy = false
-            offsetMessage = null
-        }
+    LaunchedEffect(customEnabled) {
+        if (!customEnabled && detail == LyricsMenuDetail.SOURCE_ORDER) detail = null
     }
     fun closeOffsetEditor() {
-        offsetMessage = null
-        offsetInvalid = false
         if (detail == LyricsMenuDetail.OFFSET) detail = null
     }
     fun closeOrderEditor() {
@@ -400,7 +380,7 @@ private fun EmbeddedLyricsMenuDialog(
     fun saveSourceOrder(nextOrder: List<String>): Boolean {
         if (detail != LyricsMenuDetail.SOURCE_ORDER) return false
         val current = orderSettings ?: return false
-        if (runCatching { writeSourceOrder?.invoke(nextOrder) }.getOrNull() != true) {
+        if (runCatching { controller.saveAutomaticLyricsSourceOrder(nextOrder) }.getOrNull() != true) {
             Toast.makeText(activity, text(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
             return false
         }
@@ -424,55 +404,47 @@ private fun EmbeddedLyricsMenuDialog(
             footer = { EmbeddedDialogActions(text(ModuleText.CLOSE), dismiss, primarySingleAction = true) },
         ) {
             Column(Modifier.fillMaxWidth()) {
-                menuSettings?.let { settings ->
-                    if (writeAutomaticLyricsEnabled != null) {
-                        val canToggle = show && settings.customLyricsEnabled && !automaticSaving
-                        SwitchPreference(
-                            title = text(ModuleText.AUTO_LYRICS),
-                            summary = text(
-                                if (settings.customLyricsEnabled) ModuleText.LYRICS_MENU_AUTO_SUMMARY
-                                else ModuleText.LYRICS_MENU_AUTO_DISABLED,
-                            ),
-                            checked = settings.automaticLyricsEnabled,
-                            enabled = canToggle,
-                            onCheckedChange = ::saveAutomaticLyricsEnabled,
-                            insideMargin = EmbeddedDialogRowPadding,
-                        )
+                if (customEnabled) {
+                    SwitchPreference(
+                        title = text(ModuleText.AUTO_LYRICS),
+                        summary = text(ModuleText.LYRICS_MENU_AUTO_SUMMARY),
+                        checked = menuSettings?.automaticLyricsEnabled == true,
+                        enabled = show && !automaticSaving,
+                        onCheckedChange = ::saveAutomaticLyricsEnabled,
+                        insideMargin = EmbeddedDialogRowPadding,
+                    )
+                    val colors = MiuixTheme.colorScheme
+                    val sourceColors = if (sourceExpanded) {
+                        colors.copy(onSurfaceVariantActions = lerp(colors.onSurfaceVariantActions, colors.onSurface, 0.4f))
+                    } else colors
+                    MiuixTheme(colors = sourceColors, textStyles = MiuixTheme.textStyles) {
+                        LyricsMenuPressFeedback {
+                            GlassDropdownPreference(
+                                backdrop = null,
+                                modifier = Modifier.clip(LyricsMenuFeedbackShape),
+                                items = sources.map { text(it.title) },
+                                selectedIndex = sources.indexOfFirst { selectedSource == it.id },
+                                onSelectedIndexChange = { index ->
+                                    val source = sources[index].id
+                                    if (selectedSource != source ||
+                                        (source != LyricsPlaybackSources.AUTOMATIC && activeSource != source)
+                                    ) currentControls.selectSource(currentAppleMusicId, source)
+                                },
+                                title = text(ModuleText.LYRICS_SOURCE_SECTION),
+                                summary = sourceValue?.takeIf { activeSource != selectedSource }
+                                    ?.let { text(ModuleText.LYRICS_ACTIVE_SOURCE, it) }
+                                    ?: text(ModuleText.LYRICS_SOURCE_AUTOMATIC_SUMMARY)
+                                        .takeIf { selectedSource == LyricsPlaybackSources.AUTOMATIC },
+                                enabled = show && songReady && pendingSource == null,
+                                insideMargin = EmbeddedDialogRowPadding,
+                                renderInRootScaffold = true,
+                                onExpandedChange = { sourceExpanded = it },
+                            )
+                        }
                     }
-                }
-                val colors = MiuixTheme.colorScheme
-                val sourceColors = if (sourceExpanded) {
-                    colors.copy(onSurfaceVariantActions = lerp(colors.onSurfaceVariantActions, colors.onSurface, 0.4f))
-                } else colors
-                MiuixTheme(colors = sourceColors, textStyles = MiuixTheme.textStyles) {
-                    LyricsMenuPressFeedback {
-                        GlassDropdownPreference(
-                            backdrop = null,
-                            modifier = Modifier.clip(LyricsMenuFeedbackShape),
-                            items = sources.map { text(it.title) },
-                            selectedIndex = sources.indexOfFirst { selectedSource == it.id },
-                            onSelectedIndexChange = { index ->
-                                val source = sources[index].id
-                                if (selectedSource != source ||
-                                    (source != LyricsPlaybackSources.AUTOMATIC && activeSource != source)
-                                ) currentControls.selectSource(currentAppleMusicId, source)
-                            },
-                            title = text(ModuleText.LYRICS_SOURCE_SECTION),
-                            summary = sourceValue?.takeIf { activeSource != selectedSource }
-                                ?.let { text(ModuleText.LYRICS_ACTIVE_SOURCE, it) }
-                                ?: text(ModuleText.LYRICS_SOURCE_AUTOMATIC_SUMMARY)
-                                    .takeIf { selectedSource == LyricsPlaybackSources.AUTOMATIC },
-                            enabled = show && songReady && pendingSource == null,
-                            insideMargin = EmbeddedDialogRowPadding,
-                            renderInRootScaffold = true,
-                            onExpandedChange = { sourceExpanded = it },
-                        )
+                    sourceFeedback?.let { message ->
+                        EmbeddedDialogText(message, Modifier.padding(vertical = 8.dp))
                     }
-                }
-                sourceFeedback?.let { message ->
-                    EmbeddedDialogText(message, Modifier.padding(vertical = 8.dp))
-                }
-                if (writeSourceOrder != null) {
                     LyricsMenuLink(
                         title = text(ModuleText.LYRICS_MENU_AUTO_SOURCE_ORDER),
                         value = null,
@@ -487,49 +459,50 @@ private fun EmbeddedLyricsMenuDialog(
                             }
                         },
                     )
-                }
-                menuSettings?.let { statusSettings ->
+                    menuSettings?.let { statusSettings ->
+                        HorizontalDivider()
+                        LlmLyricsStatusSection(
+                            settings = statusSettings,
+                            snapshot = llmStatus,
+                            currentAppleMusicId = if (songReady) appleMusicId else 0L,
+                            compact = true,
+                        )
+                    }
                     HorizontalDivider()
-                    LlmLyricsStatusSection(
-                        settings = statusSettings,
-                        snapshot = llmStatus,
-                        currentAppleMusicId = if (songReady) appleMusicId else 0L,
-                        compact = true,
-                    )
                 }
-                if (menuSettings != null) HorizontalDivider()
                 LyricsMenuLink(
                     title = text(ModuleText.LYRICS_OFFSET_TITLE),
-                    value = if (snapshot.canAdjustTiming) "${snapshot.offsetMs} ms" else "—",
-                    enabled = show && canAdjust,
+                    value = effectiveOffset,
+                    enabled = show && menuSettings != null,
                     onClick = {
-                        pendingOffset = snapshot.offsetMs
-                        offsetInput = snapshot.offsetMs.toString()
-                        offsetInvalid = false
-                        offsetMessage = null
+                        editingOutput = output
+                        editingSong = appleMusicId
+                        target = if (deviceKey != null) OffsetTarget.DEVICE else OffsetTarget.GLOBAL
                         detail = LyricsMenuDetail.OFFSET
                     },
                 )
-                HorizontalDivider()
-                BasicComponent(
-                    title = text(ModuleText.LYRICS_THIRD_PARTY_CACHE),
-                    summary = cacheStatus.usageBytes?.let(::formatLyricsCacheSize),
-                    endActions = {
-                        GlassDialogButton(
-                            onClick = { cacheStatus.refresh(clearFirst = true) },
-                            enabled = show && !cacheStatus.busy,
-                            role = GlassDialogButtonRole.Destructive,
-                            minHeight = 34.dp,
-                            cornerRadius = 17.dp,
-                            insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) {
-                            Text(text(ModuleText.LYRICS_CACHE_CLEAR), style = MiuixTheme.textStyles.body2)
-                        }
-                    },
-                    insideMargin = EmbeddedDialogRowPadding,
-                )
-                cacheStatus.message?.let { message ->
-                    EmbeddedDialogText(text(message), Modifier.padding(bottom = 8.dp))
+                if (customEnabled) {
+                    HorizontalDivider()
+                    BasicComponent(
+                        title = text(ModuleText.LYRICS_THIRD_PARTY_CACHE),
+                        summary = cacheStatus.usageBytes?.let(::formatLyricsCacheSize),
+                        endActions = {
+                            GlassDialogButton(
+                                onClick = { cacheStatus.refresh(clearFirst = true) },
+                                enabled = show && !cacheStatus.busy,
+                                role = GlassDialogButtonRole.Destructive,
+                                minHeight = 34.dp,
+                                cornerRadius = 17.dp,
+                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text(text(ModuleText.LYRICS_CACHE_CLEAR), style = MiuixTheme.textStyles.body2)
+                            }
+                        },
+                        insideMargin = EmbeddedDialogRowPadding,
+                    )
+                    cacheStatus.message?.let { message ->
+                        EmbeddedDialogText(text(message), Modifier.padding(bottom = 8.dp))
+                    }
                 }
             }
         }
@@ -546,80 +519,109 @@ private fun EmbeddedLyricsMenuDialog(
         renderInRootScaffold = true,
         maxWidth = 380.dp,
     ) {
-        val editable = showOffsetEditor && canAdjust && !offsetBusy
-        EmbeddedDialogLayout(
-            modifier = Modifier.imePadding(),
-            footer = { EmbeddedDialogActions(text(ModuleText.BACK), ::closeOffsetEditor, primarySingleAction = true) },
-        ) {
-            Column {
-                BasicComponent(
-                    title = offsetSourceSummary,
-                    endActions = {
-                        Text(
-                            text = "${pendingOffset ?: snapshot.offsetMs} ms",
-                            style = MiuixTheme.textStyles.body1,
-                            color = if (canAdjust) MiuixTheme.colorScheme.onSurface
-                            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    },
-                    insideMargin = EmbeddedDialogRowPadding,
-                )
-                HorizontalDivider()
+        val settings = menuSettings
+        if (settings == null) {
+            EmbeddedDialogText(text(ModuleText.LYRICS_MENU_OPEN_FAILED))
+            EmbeddedDialogActions(text(ModuleText.BACK), ::closeOffsetEditor)
+            return@OverlayDialog
+        }
+        val original = editingOutput
+        val keyAtOpen = original.stableKey
+        val idAtOpen = editingSong
+        fun sameOutput(route: AudioOutputRoute) = route.stableKey == keyAtOpen
+        val targets = OffsetTarget.entries.filter {
+            when (it) {
+                OffsetTarget.DEVICE -> keyAtOpen != null && sameOutput(output)
+                OffsetTarget.SONG -> canAdjust && !songChanged
+                OffsetTarget.GLOBAL -> true
             }
-            GlassTextField(
-                value = offsetInput,
-                onValueChange = { value ->
-                    offsetInput = value
-                    offsetInvalid = false
-                    value.trim().toIntOrNull()?.let { pendingOffset = it }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = text(ModuleText.LYRICS_OFFSET_INPUT),
-                enabled = editable,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Ascii,
-                    imeAction = ImeAction.Done,
-                ),
-                singleLine = true,
-            )
-            if (offsetInvalid) Text(
-                text = text(ModuleText.LYRICS_OFFSET_INVALID),
-                color = MiuixTheme.colorScheme.error,
-                style = MiuixTheme.textStyles.body2,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                listOf(-LYRICS_MENU_OFFSET_STEP_MS, LYRICS_MENU_OFFSET_STEP_MS).forEach { delta ->
-                    val label = if (delta < 0) ModuleText.LYRICS_OFFSET_DECREASE else ModuleText.LYRICS_OFFSET_INCREASE
-                    GlassDialogButton(
-                        onClick = {
-                            val next = adjustedOffset(pendingOffset, snapshot.offsetMs, delta)
-                            pendingOffset = next
-                            offsetInput = next.toString()
-                        },
-                        modifier = Modifier.weight(1f),
-                        enabled = editable,
-                    ) { Text(text(label), style = MiuixTheme.textStyles.button) }
+        }
+        val device = settings.deviceLyricsOffsets[keyAtOpen]
+        val name = output.displayName(locale)
+        val current = when (target) {
+            OffsetTarget.DEVICE -> device?.offsetMs ?: settings.globalLyricsOffsetMs
+            OffsetTarget.GLOBAL -> settings.globalLyricsOffsetMs
+            OffsetTarget.SONG -> snapshot.offsetMs
+        }
+        val selected = target
+        val changed = selected !in targets || (selected == OffsetTarget.SONG && activeSource != editingSource)
+        EmbeddedDialogLayout(modifier = Modifier.imePadding()) {
+            val colors = MiuixTheme.colorScheme
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                Text(
+                    name, modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary,
+                )
+                Text(
+                    text(ModuleText.LYRICS_OFFSET_TOTAL, effectiveOffset), maxLines = 1,
+                    style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary,
+                )
+            }
+            if (!showOffsetEditor) return@EmbeddedDialogLayout
+            if (changed) {
+                OffsetChanged(locale, ::closeOffsetEditor)
+                return@EmbeddedDialogLayout
+            }
+            if (targets.size > 1) {
+                val isDark = colors.background.luminance() < 0.5f
+                TabRowWithContour(
+                    tabs = targets.map { text(it.label) },
+                    selectedTabIndex = targets.indexOf(selected),
+                    onTabSelected = { index ->
+                        val option = targets[index]
+                        if (option == OffsetTarget.SONG) editingSource = activeSource
+                        target = option
+                    },
+                    colors = TabRowDefaults.tabRowColors(
+                        backgroundColor = GlassTextFieldDefaults.textFieldColors().backgroundColor,
+                        contentColor = colors.onSurfaceVariantSummary,
+                        selectedBackgroundColor = if (isDark) colors.onBackground.copy(alpha = 0.16f)
+                        else colors.surfaceContainer,
+                        selectedContentColor = colors.onSurface,
+                    ),
+                    height = 42.dp,
+                    cornerRadius = 11.dp,
+                )
+            }
+            val save: (Int) -> Boolean = when (selected) {
+                OffsetTarget.GLOBAL -> controller::saveGlobalLyricsOffset
+                OffsetTarget.DEVICE -> {
+                    val deviceName = original.displayName(locale)
+                    val deviceId = keyAtOpen ?: return@EmbeddedDialogLayout
+                    { value -> controller.saveDeviceLyricsOffset(deviceId, LyricsDeviceOffset(deviceName, value)) }
+                }
+                OffsetTarget.SONG -> {
+                    val source = editingSource ?: return@EmbeddedDialogLayout
+                    { value -> controls.setOffset(idAtOpen, source, value) }
                 }
             }
-            EmbeddedDialogActions(
-                dismissText = text(ModuleText.LYRICS_OFFSET_RESET),
-                onDismiss = {
-                    pendingOffset = 0
-                    offsetInput = "0"
-                    offsetInvalid = false
-                },
-                confirmText = text(ModuleText.LYRICS_OFFSET_APPLY),
-                confirmEnabled = editable,
-                dismissEnabled = editable,
-                onConfirm = {
-                    val parsed = offsetInput.trim().toIntOrNull()
-                    if (parsed == null) offsetInvalid = true else applyOffset(parsed)
-                },
-            )
-            offsetMessage?.let { EmbeddedDialogText(it) }
+            key(selected) {
+                LyricsOffsetEditor(
+                    locale = locale,
+                    initial = current,
+                    deviceDefault = settings.globalLyricsOffsetMs.takeIf { selected == OffsetTarget.DEVICE },
+                    onDismiss = ::closeOffsetEditor,
+                    remove = if (selected == OffsetTarget.DEVICE && keyAtOpen != null && device != null) {
+                        { controller.saveDeviceLyricsOffset(keyAtOpen, null) }
+                    } else null,
+                    stillCurrent = {
+                        when (selected) {
+                            OffsetTarget.GLOBAL -> true
+                            OffsetTarget.DEVICE -> sameOutput(LyricsAudioOutput.refresh())
+                            OffsetTarget.SONG -> songs.current()?.details?.appleMusicId == idAtOpen
+                        }
+                    },
+                    save = save,
+                    failure = {
+                        if (selected == OffsetTarget.SONG) controls.snapshot(idAtOpen).message else null
+                    },
+                    onSaved = {
+                        menuSettings = readSettings()
+                        refreshSnapshot()
+                        closeOffsetEditor()
+                    },
+                )
+            }
         }
     }
 
@@ -697,13 +699,220 @@ private data class LyricsMenuIndication(val color: Color) : IndicationNodeFactor
     }
 }
 
-private fun adjustedOffset(pending: Int?, current: Int, delta: Int): Int {
-    val base = pending ?: current
-    return when {
-        delta > 0 && base > Int.MAX_VALUE - delta -> Int.MAX_VALUE
-        delta < 0 && base < Int.MIN_VALUE - delta -> Int.MIN_VALUE
-        else -> base + delta
+@Composable
+internal fun rememberLyricsOutput(activity: Activity): AudioOutputRoute {
+    var output by remember(activity) { mutableStateOf(AudioOutputRoute(AudioOutputKind.UNKNOWN)) }
+    DisposableEffect(activity) {
+        val observation = LyricsAudioOutput.observe(activity) { output = it }
+        onDispose { observation.close() }
     }
+    return output
+}
+
+private fun signedOffsetDigits(value: Long): String = when {
+    value > 0 -> "+$value"
+    value < 0 -> value.toString().replace('-', '−')
+    else -> "0"
+}
+
+internal fun formatLyricsOffset(value: Long, locale: Locale): String =
+    ModuleText.LYRICS_OFFSET_VALUE.text(signedOffsetDigits(value), locale = locale)
+
+@Composable
+private fun OffsetChanged(locale: Locale, onDismiss: () -> Unit) {
+    EmbeddedDialogText(ModuleText.LYRICS_OFFSET_CHANGED.text(locale = locale))
+    EmbeddedDialogActions(ModuleText.BACK.text(locale = locale), onDismiss)
+}
+
+@Composable
+internal fun LyricsOffsetEditor(
+    locale: Locale,
+    initial: Int,
+    deviceDefault: Int?,
+    onDismiss: () -> Unit,
+    remove: (() -> Boolean)?,
+    stillCurrent: () -> Boolean,
+    save: (Int) -> Boolean,
+    failure: () -> String? = { null },
+    onSaved: () -> Unit,
+) {
+    fun text(key: ModuleText, vararg args: Any) = key.text(*args, locale = locale)
+    val scope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+    val input = remember { TextFieldState(initial.toString()) }
+    var pendingFollowText by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var changed by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val parsed = parseLyricsOffset(input.text)
+    val restoreDefault = pendingFollowText != null && input.text.toString() == pendingFollowText
+
+    fun setValue(value: Int, follow: Boolean = false) {
+        val formatted = value.toString()
+        input.setTextAndPlaceCursorAtEnd(formatted)
+        pendingFollowText = formatted.takeIf { follow }
+        message = null
+    }
+
+    fun step(earlier: Boolean) {
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        setValue(adjustedOffset(parsed ?: initial, earlier))
+    }
+
+    fun submit(write: () -> Boolean) {
+        if (!stillCurrent()) {
+            changed = true
+            return
+        }
+        busy = true
+        message = text(ModuleText.LYRICS_OFFSET_SAVING)
+        scope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching(write).onFailure {
+                    ModernXposedRuntime.log("Lyric offset save failed", it)
+                }.getOrDefault(false)
+            }
+            busy = false
+            if (saved) onSaved() else message = failure() ?: text(ModuleText.LYRICS_OFFSET_SAVE_FAILED)
+        }
+    }
+
+    if (changed) {
+        OffsetChanged(locale, onDismiss)
+        return
+    }
+    val colors = MiuixTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        @Composable
+        fun StepButton(earlier: Boolean) {
+            val glyph = if (earlier) "−" else "+"
+            val description = text(if (earlier) ModuleText.LYRICS_OFFSET_DECREASE else ModuleText.LYRICS_OFFSET_INCREASE)
+            GlassDialogButton(
+                onClick = { step(earlier) },
+                modifier = Modifier.width(44.dp).fillMaxHeight()
+                    .semantics { contentDescription = description },
+                enabled = !busy,
+                cornerRadius = 14.dp,
+                minWidth = 44.dp,
+                minHeight = 0.dp,
+                insideMargin = PaddingValues(0.dp),
+            ) {
+                Text(glyph, style = MiuixTheme.textStyles.title4)
+            }
+        }
+        StepButton(earlier = true)
+        GlassTextField(
+            state = input,
+            modifier = Modifier.weight(1f),
+            insideMargin = DpSize(14.dp, 10.dp),
+            cornerRadius = 14.dp,
+            enabled = !busy,
+            textStyle = MiuixTheme.textStyles.title4.copy(fontFeatureSettings = "tnum"),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = ImeAction.Done),
+            lineLimits = TextFieldLineLimits.SingleLine,
+            trailingIcon = {
+                Text(
+                    "ms",
+                    modifier = Modifier.padding(end = 14.dp),
+                    color = colors.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body2,
+                )
+            },
+        )
+        StepButton(earlier = false)
+    }
+    val sliderRange = -LYRICS_OFFSET_SLIDER_MAX_MS.toFloat()..LYRICS_OFFSET_SLIDER_MAX_MS.toFloat()
+    val sliderValue = (parsed ?: initial)
+        .coerceIn(-LYRICS_OFFSET_SLIDER_MAX_MS, LYRICS_OFFSET_SLIDER_MAX_MS)
+        .toFloat()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Slider(
+            value = sliderValue,
+            onValueChange = { raw ->
+                val snapped = (raw / LYRICS_MENU_OFFSET_STEP_MS).roundToInt() * LYRICS_MENU_OFFSET_STEP_MS
+                val clamped = snapped.coerceIn(-LYRICS_OFFSET_SLIDER_MAX_MS, LYRICS_OFFSET_SLIDER_MAX_MS)
+                if (clamped != parsed) {
+                    if (clamped != 0 && clamped != -LYRICS_OFFSET_SLIDER_MAX_MS && clamped != LYRICS_OFFSET_SLIDER_MAX_MS) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    setValue(clamped)
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            enabled = !busy,
+            valueRange = sliderRange,
+            hapticEffect = SliderDefaults.SliderHapticEffect.Step,
+            showKeyPoints = true,
+            keyPoints = listOf(0f),
+            magnetThreshold = 0.04f,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            val style = MiuixTheme.textStyles.footnote1
+            val muted = colors.onSurfaceVariantSummary
+            Text(text(ModuleText.LYRICS_OFFSET_DECREASE), style = style, color = muted)
+            val center = if (deviceDefault != null && (remove == null || restoreDefault)) {
+                text(ModuleText.LYRICS_OFFSET_FOLLOWING, formatLyricsOffset(deviceDefault.toLong(), locale))
+            } else "0 ms"
+            Text(center, style = style, color = if (restoreDefault) colors.primary else muted)
+            Text(text(ModuleText.LYRICS_OFFSET_INCREASE), style = style, color = muted)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+    ) {
+        @Composable
+        fun UtilityButton(label: String, highlighted: Boolean = false, onClick: () -> Unit) {
+            GlassDialogButton(
+                onClick = onClick,
+                enabled = !busy,
+                minHeight = 36.dp,
+                cornerRadius = 18.dp,
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            ) {
+                Text(
+                    label,
+                    style = MiuixTheme.textStyles.body2,
+                    color = if (highlighted) colors.primary else colors.onSurface,
+                )
+            }
+        }
+        UtilityButton(text(ModuleText.LYRICS_OFFSET_RESET)) { setValue(0) }
+        if (remove != null && deviceDefault != null) {
+            UtilityButton(text(ModuleText.LYRICS_OFFSET_FOLLOW), highlighted = restoreDefault) {
+                setValue(deviceDefault, follow = true)
+            }
+        }
+    }
+    if (parsed == null) {
+        EmbeddedDialogText(text(ModuleText.LYRICS_OFFSET_INVALID), color = MiuixTheme.colorScheme.error)
+    } else {
+        message?.let { EmbeddedDialogText(it) }
+    }
+    EmbeddedDialogActions(
+        dismissText = text(ModuleText.CANCEL),
+        onDismiss = onDismiss,
+        confirmText = text(ModuleText.LYRICS_OFFSET_APPLY),
+        confirmEnabled = !busy && parsed != null,
+        dismissEnabled = !busy,
+        onConfirm = {
+            if (restoreDefault && remove != null) submit(remove)
+            else if (parsed != null) submit { save(parsed) }
+        },
+    )
+}
+
+internal fun parseLyricsOffset(input: CharSequence): Int? =
+    input.trim().toString().replace('−', '-').toIntOrNull()
+
+internal fun adjustedOffset(value: Int, earlier: Boolean): Int {
+    val delta = if (earlier) -LYRICS_MENU_OFFSET_STEP_MS else LYRICS_MENU_OFFSET_STEP_MS
+    return (value.toLong() + delta).coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt()
 }
 
 private fun sourceLabel(source: String, locale: Locale): String = when (source) {
@@ -727,7 +936,7 @@ internal fun formatLyricsCacheSize(bytes: Long): String {
     }
 }
 
-private fun menuLocale(activity: Activity): Locale {
+internal fun menuLocale(activity: Activity): Locale {
     val locales = activity.resources.configuration.locales
     return if (locales.isEmpty) Locale.getDefault() else locales[0]
 }

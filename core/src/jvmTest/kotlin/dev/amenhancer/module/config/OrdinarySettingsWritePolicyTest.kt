@@ -133,6 +133,8 @@ class OrdinarySettingsWritePolicyTest {
                 "apple_music_dpi_override_dpi" to 0,
                 "title_correction_enabled" to false,
                 "title_correction_mode" to "original_hyper",
+                "global_lyrics_offset_ms" to 0,
+                "device_lyrics_offsets" to "{}",
                 "custom_lyrics_enabled" to false,
                 "automatic_lyrics_enabled" to true,
                 "automatic_lyrics_source_order" to "am-lyrics,am-native,amll-ttml-db,lunabeat-ttml-hub",

@@ -25,8 +25,7 @@ internal fun assembleAppleMusicTarget(
         onOpenLyricsMenu = { activity ->
             showEmbeddedLyricsMenu(
                 activity, currentSong, automatic.playback, config::settings,
-                writeSourceOrder = settingsController::saveAutomaticLyricsSourceOrder,
-                writeAutomaticLyricsEnabled = settingsController::saveAutomaticLyricsEnabled,
+                controller = settingsController,
             )
         },
         createTabletTranslationGlass = { player ->

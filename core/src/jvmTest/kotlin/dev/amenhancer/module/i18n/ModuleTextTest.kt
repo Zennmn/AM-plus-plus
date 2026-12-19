@@ -7,6 +7,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModuleTextTest {
+    @Test fun `output offset labels follow the host language and preserve the signed total`() {
+        assertEquals("Bluetooth headphones", ModuleText.LYRICS_OUTPUT_BLUETOOTH.text(locale = Locale.US))
+        assertEquals("蓝牙音响", ModuleText.LYRICS_OUTPUT_BT_SPEAKER.text(locale = Locale.CHINESE))
+        assertEquals("Headphones · Global · 0 ms", ModuleText.LYRICS_OFFSET_SUMMARY.text(
+            "Headphones", ModuleText.LYRICS_OFFSET_FOLLOWING.text("0 ms", locale = Locale.US), locale = Locale.US,
+        ))
+        assertEquals(" · Total −150 ms", ModuleText.LYRICS_OFFSET_TOTAL.text("−150 ms", locale = Locale.ENGLISH))
+        assertEquals("内置扬声器 · 总偏移 +200 ms", "内置扬声器" +
+            ModuleText.LYRICS_OFFSET_TOTAL.text("+200 ms", locale = Locale.CHINESE))
+    }
+
+    @Test fun `offset controls label directions in both languages`() {
+        assertEquals("Earlier", ModuleText.LYRICS_OFFSET_DECREASE.text(locale = Locale.ENGLISH))
+        assertEquals("Later", ModuleText.LYRICS_OFFSET_INCREASE.text(locale = Locale.ENGLISH))
+        assertEquals("提前", ModuleText.LYRICS_OFFSET_DECREASE.text(locale = Locale.CHINESE))
+        assertEquals("延后", ModuleText.LYRICS_OFFSET_INCREASE.text(locale = Locale.CHINESE))
+    }
+
     @Test fun `Chinese locales retain the Chinese interface`() {
         for (tag in listOf("zh-CN", "zh-SG", "zh-TW", "zh-HK", "zh-Hans", "zh-Hant")) {
             assertEquals("AM++ 模块设置", ModuleText.MODULE_SETTINGS.text(locale = Locale.forLanguageTag(tag)))
