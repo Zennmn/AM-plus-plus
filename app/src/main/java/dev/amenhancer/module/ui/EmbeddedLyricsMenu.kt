@@ -557,7 +557,6 @@ private fun EmbeddedLyricsMenuDialog(
                     style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary,
                 )
             }
-            if (!showOffsetEditor) return@EmbeddedDialogLayout
             if (changed) {
                 OffsetChanged(locale, ::closeOffsetEditor)
                 return@EmbeddedDialogLayout
