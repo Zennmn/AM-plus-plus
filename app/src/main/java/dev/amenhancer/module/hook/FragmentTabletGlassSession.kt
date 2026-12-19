@@ -477,11 +477,6 @@ internal class FragmentTabletGlassSession(
     }
     private fun opacity(view: View): Float = native.opacity(view)
 
-    override fun observeContentTouch(event: MotionEvent): Boolean? {
-        backdrop?.observeHostTouch(event)
-        return null
-    }
-
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         val surface = mini ?: return null
         if (!replacing) return null

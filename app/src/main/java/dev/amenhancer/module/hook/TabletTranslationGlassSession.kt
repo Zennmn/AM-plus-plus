@@ -164,7 +164,6 @@ internal class TabletTranslationGlassSession(
             outsideGesture = expanded && !inside
             if (!expanded && !inside) return false
         }
-        backdrop?.observeHostTouch(event)
         if (!outsideGesture) return null
         if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
             outsideGesture = false

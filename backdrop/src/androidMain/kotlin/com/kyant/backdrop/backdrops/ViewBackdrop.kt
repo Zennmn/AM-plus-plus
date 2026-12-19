@@ -17,9 +17,7 @@ import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.RenderNode
 import android.os.Build
-import android.os.SystemClock
 import android.util.TypedValue
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
 import androidx.annotation.RequiresApi
@@ -108,16 +106,11 @@ class ViewBackdrop(
     private var recording = false
     private var closed = false
     private var captureEnabled = true
-    private var touching by mutableStateOf(false)
-    var lastHostMotionAt: Long = Long.MIN_VALUE
-        private set
-    private val scrollListener = ViewTreeObserver.OnScrollChangedListener {
-        if (captureEnabled) lastHostMotionAt = SystemClock.uptimeMillis()
-    }
     var chromeMotion: (() -> Boolean)? = null
     var tabMotion: (() -> Boolean)? by mutableStateOf(null)
+    // Host scrolling changes the material revision. Only capture and glass UI state gate sampling.
     val isSamplingPaused: Boolean
-        get() = closed || !captureEnabled || !ready || touching ||
+        get() = closed || !captureEnabled || !ready ||
             chromeMotion?.invoke() == true || tabMotion?.invoke() == true
     val isBorrowingHostRenderNode: Boolean get() = recordedHost != null
     var ready: Boolean = false
@@ -130,21 +123,7 @@ class ViewBackdrop(
     fun start() {
         check(!closed)
         if (observer != null) return
-        observer = source.viewTreeObserver.also {
-            it.addOnPreDrawListener(this)
-            it.addOnScrollChangedListener(scrollListener)
-        }
-    }
-
-    /** Observe the existing window/content dispatch, including host Compose gestures. */
-    fun observeHostTouch(event: MotionEvent) {
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> touching = captureEnabled
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                lastHostMotionAt = SystemClock.uptimeMillis()
-                touching = false
-            }
-        }
+        observer = source.viewTreeObserver.also { it.addOnPreDrawListener(this) }
     }
 
     /** Suspend source recording while no backdrop consumer is visible. */
@@ -154,7 +133,7 @@ class ViewBackdrop(
         if (enabled) {
             ready = false
             source.postInvalidateOnAnimation()
-        } else touching = false
+        }
         return enabled // The caller can defer this draw until the fresh capture.
     }
 
@@ -420,10 +399,7 @@ class ViewBackdrop(
     override fun close() {
         if (closed) return
         closed = true
-        observer?.takeIf { it.isAlive }?.let {
-            it.removeOnPreDrawListener(this)
-            it.removeOnScrollChangedListener(scrollListener)
-        }
+        observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
         observer = null
         sharedStrip?.let {
             it.discardDisplayList()

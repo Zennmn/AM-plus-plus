@@ -286,11 +286,6 @@ internal class FragmentGlassSession(
         if (p > .01f || !mini.isShown) cancelPress()
     }
 
-    override fun observeContentTouch(event: MotionEvent): Boolean? {
-        backdrop.observeHostTouch(event)
-        return null
-    }
-
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         if (closed || !miniDrawn || state.expansion > .01f) return null
         val glass = miniGlass ?: return null

@@ -1158,7 +1158,6 @@ internal open class PhoneGlassSession(
 
     /** Observes one root event; the host still owns dispatch and every native mini control. */
     open fun observeContentTouch(event: MotionEvent): Boolean? {
-        backdrop?.observeHostTouch(event)
         barCollapse.observeTouch(event) {
             GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass) ||
                 GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
