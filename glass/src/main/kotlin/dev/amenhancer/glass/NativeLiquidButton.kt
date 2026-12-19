@@ -69,10 +69,10 @@ fun NativeLiquidButton(
         if (!collapsed) highlight.releasePress()
     }
     val sampling = onForegroundColor != null && collapsed
-    val contrast = rememberGlassTextContrast(backdrop, enabled = sampling) { highlight.isInteracting }
+    val contrast = rememberGlassTextContrast(backdrop, isDark, enabled = sampling) { highlight.isInteracting }
     val latestForegroundSink = rememberUpdatedState(onForegroundColor)
     val latestTransform = rememberUpdatedState(transformContent)
-    val sampledForeground = contrast?.foreground
+    val sampledForeground = contrast?.nativeForeground
     LaunchedEffect(sampling, sampledForeground) { latestForegroundSink.value?.invoke(sampledForeground) }
     DisposableEffect(input, highlight) {
         input.receiver = { action, x, y ->
@@ -106,6 +106,7 @@ fun NativeLiquidButton(
             diffusion = diffusion,
             clear = clear,
             isDark = isDark,
+            darkFraction = contrast?.darkFraction,
             clipContent = false,
             pressGlow = highlight.sampleGlow,
             onSampleMaterial = sampleMaterial,

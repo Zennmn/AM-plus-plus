@@ -146,7 +146,7 @@ fun LiquidTranslationMenu(
             }
         }
     }
-    val contrast = rememberGlassTextContrast(backdrop, adaptiveForeground,
+    val contrast = rememberGlassTextContrast(backdrop, isDark, adaptiveForeground,
         sampleBounds = { (if (expanded) menu else anchor).translate(-materialOrigin) },
     ) { motion.isRunning || press.isInteracting }
     val foreground = contrast?.foreground ?: if (isDark) Color.White else Color.Black
@@ -162,6 +162,7 @@ fun LiquidTranslationMenu(
             diffusion = diffusion,
             clear = clear,
             isDark = isDark,
+            darkFraction = contrast?.darkFraction,
             pressGlow = press.sampleGlow,
             onSampleMaterial = contrast?.sampleMaterial,
             lockCaptureScaleToMinLayerSize = true,

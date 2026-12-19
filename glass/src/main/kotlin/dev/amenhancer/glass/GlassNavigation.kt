@@ -143,14 +143,11 @@ fun GlassNavigation(
     val progress: () -> Float = collapseProgress ?: { 0f }
     val liveProgress = rememberUpdatedState(progress)
     fun expandedInteractive() = GlassBarCollapsePolicy.expandedInteractive(liveProgress.value())
-    val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground)
-    val sampledForeground = contrast?.foreground
-    val labelColor = sampledForeground ?: foreground
-    val neutralCompactGlyph = searchTab?.id == selectedId
+    val contrast = rememberGlassTextContrast(backdrop, isSystemInDarkTheme(), enabled = adaptiveForeground)
     // The visible and refraction rows share only the latest layout for each current tab.
     // Keep BasicText in the visible row so its semantics and font invalidation stay native.
     val labelLayouts = if (collapseProgress != null) remember(
-        tabs, style, labelColor, LocalConfiguration.current, LocalDensity.current,
+        tabs, style, foreground, LocalConfiguration.current, LocalDensity.current,
         LocalLayoutDirection.current, LocalFontFamilyResolver.current,
     ) { HashMap<Int, Pair<Constraints, TextLayoutResult>>() } else null
     // A menu replacement must discard gestures whose indices refer to the old menu.
@@ -167,6 +164,8 @@ fun GlassNavigation(
         Box(modifier.fillMaxSize()) {
             Box(Modifier.fillMaxWidth().height(panelHeight).align(Alignment.TopStart).then(hintLayer)) {
                 val tabContent: @Composable androidx.compose.foundation.layout.RowScope.(Boolean, Int?) -> Unit = { refraction, idleAccentIndex ->
+                    val sampledForeground = if (refraction) null else contrast?.foreground
+                    val labelColor = sampledForeground ?: foreground
                     inCapsule.forEachIndexed { tabIndex, tab ->
                         val idleSelected = tabIndex == idleAccentIndex
                         LiquidBottomTab(
@@ -214,19 +213,19 @@ fun GlassNavigation(
                         Box(Modifier.width(panelHeight - 8.dp).fillMaxHeight()
                             .semantics { contentDescription = drawerDescription }
                             .clickable(onClick = open), contentAlignment = Alignment.Center) {
-                            NavigationIcon(drawerIcon, sampledForeground)
+                            NavigationIcon(drawerIcon, contrast?.foreground)
                         }
                     } },
                     collapseProgress = progress,
                     optimizeCollapseRendering = collapseProgress != null,
                     // Always present: the withdrawn capsule is the only way back, so it needs a
                     // face and a tap target whether or not search could be detached.
-                    compactContent = { CompactSelectionGlyph(tabs, selectedId, searchTab, accent, labelColor) },
+                    compactContent = { CompactSelectionGlyph(tabs, selectedId, searchTab, accent, contrast?.foreground ?: foreground) },
                     onExpandRequest = onExpandRequest,
                     collapseReboundScale = collapseReboundScale,
                     expandReboundScale = expandReboundScale,
                     onSampleMaterial = contrast?.sampleMaterial,
-                    sampleCompactForeground = neutralCompactGlyph,
+                    darkFraction = contrast?.darkFraction,
                     refractionContent = {
                         if (onDrawer != null) Spacer(Modifier.width(panelHeight - 8.dp))
                         tabContent(true, null)
@@ -377,7 +376,7 @@ private fun BoxScope.DetachedSearchControl(
         val feedback = remember(scope, longSizeDp) {
             InteractiveHighlight(scope, flexLongSizeDp = { longSizeDp.floatValue })
         }
-        val contrast = rememberGlassTextContrast(backdrop, enabled = adaptiveForeground && !selected && tab.icon != null) {
+        val contrast = rememberGlassTextContrast(backdrop, isDark, enabled = adaptiveForeground) {
             feedback.isInteracting
         }
         val materialModifier = remember(backdrop, diffusion, clear, isDark, minLayerSize, contrast, feedback) {
@@ -388,6 +387,7 @@ private fun BoxScope.DetachedSearchControl(
                 diffusion = diffusion,
                 clear = clear,
                 isDark = isDark,
+                darkFraction = contrast?.darkFraction,
                 onSampleMaterial = contrast?.sampleMaterial,
                 pressGlow = feedback.sampleGlow,
                 layerBlock = { applyDragScale(feedback.pressProgress, feedback.offset) },

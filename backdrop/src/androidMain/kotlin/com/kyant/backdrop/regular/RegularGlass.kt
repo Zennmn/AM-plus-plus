@@ -79,6 +79,8 @@ fun Modifier.regularGlass(
     lockCaptureScaleToMinLayerSize: Boolean = false,
     lobeUnion: (() -> GlassLobeUnion)? = null,
     maxLensDisplacementPx: Float = 0f,
+    /** Read in the draw phase, outside effect and atlas recording observation. */
+    darkFraction: (() -> Float)? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported()
     val surface: (DrawScope.() -> Unit)? = if (tint.alpha > 0f) {
@@ -94,7 +96,7 @@ fun Modifier.regularGlass(
         backdrop = backdrop,
         shape = shape,
         effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow,
-            minLayerSize, lobeUnion, maxLensDisplacementPx),
+            minLayerSize, lobeUnion, maxLensDisplacementPx, darkFraction),
         samplingScale = samplingScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
@@ -122,12 +124,13 @@ private data class RegularGlassEffects(
     val minLayerSize: IntSize,
     val lobeUnion: (() -> GlassLobeUnion)?,
     val maxLensDisplacementPx: Float,
+    val darkFraction: (() -> Float)?,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
             (this as BackdropEffectScopeImpl).navigationGlassFilter(
                 diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize, lobeUnion,
-                maxLensDisplacementPx,
+                maxLensDisplacementPx, darkFraction,
             )
         } else {
             blur(navigationGlassFallbackBlur(diffusion, clear).toPx())

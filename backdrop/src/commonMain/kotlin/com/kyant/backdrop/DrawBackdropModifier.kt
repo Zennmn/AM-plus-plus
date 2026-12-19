@@ -294,7 +294,6 @@ private class DrawBackdropElement(
         }
         node.onDrawBehind = onDrawBehind
         node.onDrawBackdrop = onDrawBackdrop
-        if (node.onDrawSurface != onDrawSurface || node.onSampleMaterial != onSampleMaterial) node.invalidateMaterialSample()
         node.onDrawSurface = onDrawSurface
         node.onSampleMaterial = onSampleMaterial
         node.onDrawFront = onDrawFront
@@ -399,7 +398,7 @@ private class DrawBackdropNode(
     private val padding get() = effectScope.padding
     private var effectsDirty = true
     private var layerDirty = true
-    private var materialRevision = 0L
+    private var captureRevision = 0L
     private var recordedGeneration = -1L
     private var recordedAuxiliaryGeneration = -1L
     private var recordedOrigin = Offset.Unspecified
@@ -412,12 +411,6 @@ private class DrawBackdropNode(
     private val captureObserver = delegate(object : Modifier.Node(), ObserverModifierNode {
         override fun onObservedReadsChanged() {
             layerDirty = true
-            this@DrawBackdropNode.invalidateDraw()
-        }
-    })
-    private val surfaceObserver = delegate(object : Modifier.Node(), ObserverModifierNode {
-        override fun onObservedReadsChanged() {
-            invalidateMaterialSample()
             this@DrawBackdropNode.invalidateDraw()
         }
     })
@@ -450,12 +443,13 @@ private class DrawBackdropNode(
         }
     }
 
+    // Both targets use logical panel coordinates. Only the atlas needs padding and capture scale.
+    private val drawSource: DrawScope.() -> Unit = {
+        with(backdrop) { drawBackdrop(effectScope.sourceDensity, captureCoordinates, layerBlock) }
+    }
+
     private val recordBackdropBlock: DrawScope.() -> Unit = {
-        withCaptureTransform {
-            onDrawBackdrop {
-                with(backdrop) { drawBackdrop(effectScope.sourceDensity, captureCoordinates, layerBlock) }
-            }
-        }
+        withCaptureTransform { onDrawBackdrop(drawSource) }
     }
 
     private val recordAuxiliaryBlock: DrawScope.() -> Unit = {
@@ -605,17 +599,12 @@ private class DrawBackdropNode(
         }
 
         val completion = effectScope.updateCompletion?.invoke()
-        if (completion != null) {
-            graphicsLayer?.renderEffect = completion
-            invalidateMaterialSample()
-        }
         onDrawBehind?.invoke(this)
         val captureChanged = prepareBackdropLayer()
-        if (captureChanged) invalidateMaterialSample()
-        val sample = onSampleMaterial
-        if (sample != null && onDrawSurface != null) surfaceObserver.observeReads { replayMaterial() }
-        else replayMaterial()
-        sample?.invoke(this, materialRevision, replayMaterial)
+        if (captureChanged) captureRevision++
+        onSampleMaterial?.invoke(this, captureRevision, drawSource)
+        if (completion != null) graphicsLayer?.renderEffect = completion
+        replayMaterial()
         drawContent()
         onDrawFront?.invoke(this)
 
@@ -656,12 +645,7 @@ private class DrawBackdropNode(
 
     fun invalidateDrawCache() {
         effectsDirty = true
-        invalidateMaterialSample()
         invalidateDraw()
-    }
-
-    fun invalidateMaterialSample() {
-        materialRevision++
     }
 
     fun invalidateBackdropRecording() {
@@ -670,7 +654,6 @@ private class DrawBackdropNode(
     }
 
     private fun updateEffects() {
-        invalidateMaterialSample()
         if (!isRenderEffectSupported()) return
 
         traceBackdrop("AM++/effects/update") {
@@ -685,7 +668,6 @@ private class DrawBackdropNode(
         graphicsLayer = traceBackdrop("AM++/backdrop/createLayer") { graphicsContext.createGraphicsLayer() }
         effectsDirty = true
         layerDirty = true
-        invalidateMaterialSample()
     }
 
     override fun onDetach() {

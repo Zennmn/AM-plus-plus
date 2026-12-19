@@ -22,10 +22,8 @@ import kotlin.math.pow
 @RequiresApi(33)
 internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     shader: RuntimeShader,
-    material: NavigationGlassMaterial,
     shadow: NativeNavigationShadowProfile?,
     guard: Float,
-    isDark: Boolean,
     clear: Boolean,
     outputSize: IntSize = IntSize(
         ceil(fullSize.width + 2f * guard).toInt(),
@@ -42,18 +40,26 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     shader.setFloatUniform("nativeOutputScale", samplingScale)
     shader.setFloatUniform("nativeOutputDensity", outputDensity)
     shader.setFloatUniform("nativeTextureOrigin", padding, padding)
-    shader.setFloatUniform("nativeKeyThreshold", cos(if (clear || isDark) 1.3089969389957472f else 1.8500490071139892f))
     shader.setFloatUniform("nativeClear", if (clear) 1f else 0f)
     configureNativeVibrantColorMatrix(clear) { name, row -> shader.setFloatUniform(name, row) }
-    configureNavigationMaterial(shader, material)
     if (shadow != null) shader.setFloatUniform("nativeShadow", shadow.radius * outputDensity, shadow.opacity)
 }
 
+@RequiresApi(33)
+internal fun RuntimeShader.configureGlassAppearance(darkFraction: Float, clear: Boolean, minMax: Float, normal: Float) {
+    val lightAngle = 1.8500490071139892f
+    val darkAngle = 1.3089969389957472f
+    val angle = if (clear || darkFraction == 1f) darkAngle else lightAngle + (darkAngle - lightAngle) * darkFraction
+    setFloatUniform("nativeKeyThreshold", cos(angle))
+    setFloatUniform("nativeAtlasFillWeights", minMax * darkFraction, minMax * (1f - darkFraction), normal)
+    if (darkFraction > 0f && darkFraction < 1f) setFloatUniform("materialAppearanceMix", darkFraction)
+}
+
 internal fun nativeGlassCompletionProgram(atlasSampler: String, shadow: Boolean, pressed: Boolean,
-    lobeUnion: Boolean = false): String =
+    lobeUnion: Boolean = false, mixing: Boolean = false): String =
     (if (lobeUnion) GlassLobeUnionShader else GlassSdfShader) +
         atlasSampler + NativeAtlasMaterialFunctions + NativeGlassEdgeFunctions +
-        NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + NavigationMaterialShaderFunctions +
+        NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + navigationMaterialShaderFunctions(mixing) +
         (if (shadow) NativeExteriorShadowMain else "") + (if (pressed) NativePressGlow else "") + """
 uniform float2 nativeOutputOrigin;
 uniform float2 nativeOutputSize;
@@ -129,7 +135,7 @@ internal fun configurePressGlow(
     press: GlassPressGlow,
     size: Size,
     density: Float,
-    isDark: Boolean,
+    darkFraction: Float,
     tint: Color,
     clear: Boolean,
 ) {
@@ -142,7 +148,7 @@ internal fun configurePressGlow(
         val rgb = tint.convert(ColorSpaces.Srgb)
         val luma = (.2126f * rgb.red + .7152f * rgb.green + .0722f * rgb.blue).coerceIn(0f, 1f)
         .7f - .45f * luma.pow(1.25f)
-    } else if (clear) .7f else if (isDark) .75f else .4f
+    } else if (clear) .7f else .4f + .35f * darkFraction
     shader.setFloatUniform("pressCenter", press.position.x.coerceIn(0f, size.width),
         press.position.y.coerceIn(0f, size.height))
     shader.setFloatUniform("pressRadius", radius, radius)

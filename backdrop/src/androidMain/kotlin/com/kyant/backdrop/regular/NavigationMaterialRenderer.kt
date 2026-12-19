@@ -55,28 +55,49 @@ internal data class NavigationGlassMaterial(
 }
 
 @RequiresApi(33)
-internal fun configureNavigationMaterial(shader: RuntimeShader, material: NavigationGlassMaterial) {
+internal fun configureNavigationMaterial(
+    shader: RuntimeShader,
+    material: NavigationGlassMaterial,
+    alternate: NavigationGlassMaterial? = null,
+) {
     shader.setFloatUniform("nativeFace", material.saturation, material.black, material.white, material.luminanceRollOff)
     val fill = material.faceFill
     shader.setFloatUniform("nativeFaceFill", fill.red, fill.green, fill.blue, fill.alpha)
+    if (alternate != null) {
+        shader.setFloatUniform("darkFace", alternate.saturation, alternate.black, alternate.white, alternate.luminanceRollOff)
+        val darkFill = alternate.faceFill
+        shader.setFloatUniform("darkFaceFill", darkFill.red, darkFill.green, darkFill.blue, darkFill.alpha)
+    }
     val tint = material.tint
     shader.setFloatUniform("nativeTint", tint.red, tint.green, tint.blue, (tint.alpha * 1.25f).coerceAtMost(1f))
 }
 
-internal const val NavigationMaterialShaderFunctions = """
+internal fun navigationMaterialShaderFunctions(mixing: Boolean) = """
 uniform float4 nativeFace;
 uniform float4 nativeFaceFill;
 uniform float4 nativeTint;
 float nativeMaterialLuminance(float3 color) { return dot(color, float3(.2126, .7152, .0722)); }
-float4 nativeNavigationMaterialFace(float4 sampled) {
+float4 nativeMaterialFace(float4 sampled, float4 face, float4 fill) {
     float3 color = sampled.rgb;
     float luminance = nativeMaterialLuminance(color);
-    if (nativeFace.w > 0.0) {
-        float gain = clamp(1.0 - luminance * nativeFace.w, 0.0, 1.0);
+    if (face.w > 0.0) {
+        float gain = clamp(1.0 - luminance * face.w, 0.0, 1.0);
         color = mix(float3(luminance * gain), color * gain, 1.0 + .3 * (1.0 - gain));
         luminance = nativeMaterialLuminance(color);
     }
-    color = (luminance * (nativeFace.z - nativeFace.y) + nativeFace.y) + (color - luminance) * nativeFace.x;
-    return float4(mix(color, nativeFaceFill.rgb, nativeFaceFill.a), sampled.a);
+    color = (luminance * (face.z - face.y) + face.y) + (color - luminance) * face.x;
+    return float4(mix(color, fill.rgb, fill.a), sampled.a);
+}
+""" + if (mixing) """
+uniform float4 darkFace;
+uniform float4 darkFaceFill;
+uniform float materialAppearanceMix;
+float4 nativeNavigationMaterialFace(float4 sampled) {
+    return mix(nativeMaterialFace(sampled, nativeFace, nativeFaceFill),
+        nativeMaterialFace(sampled, darkFace, darkFaceFill), materialAppearanceMix);
+}
+""" else """
+float4 nativeNavigationMaterialFace(float4 sampled) {
+    return nativeMaterialFace(sampled, nativeFace, nativeFaceFill);
 }
 """

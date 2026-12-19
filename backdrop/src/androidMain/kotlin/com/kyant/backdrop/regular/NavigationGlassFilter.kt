@@ -34,11 +34,12 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     minLayerSize: IntSize,
     lobeUnion: (() -> GlassLobeUnion)? = null,
     maxLensDisplacementPx: Float = 0f,
+    darkFraction: (() -> Float)? = null,
 ) {
     if (fullSize.isEmpty()) return
     val extent = fullSize.minDimension / sourceDensity.density
     val profile = navigationGlassGeometry(extent, clear)
-    val material = NavigationGlassMaterial.resolve(extent, isDark, tint, diffusion, clear)
+    val hostFraction = if (isDark) 1f else 0f
     val shadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(extent) else null
     val guard = regularOutputGuard(sourceDensity.density, shadow)
 
@@ -78,40 +79,66 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     val key = if (lobeUnion == null) regularKey else "$regularKey.menu"
     val outputDensity = sourceDensity.density
     val textureDensity = density
-    fun completion(pressed: Boolean): android.graphics.RuntimeShader {
-        val shaderKey = if (pressed) "$key.press" else key
+    val cornerRadii = if (lobeUnion == null) glassCornerRadii(shape, size, layoutDirection, this) else null
+    fun completion(pressed: Boolean, mixing: Boolean): RuntimeShader {
+        val appearanceKey = if (mixing) "$key.mix" else key
+        val shaderKey = if (pressed) "$appearanceKey.press" else appearanceKey
         val program = cachedResource("$shaderKey.source") {
-            nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed, lobeUnion != null)
+            nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed, lobeUnion != null, mixing)
         }
         val shader = obtainRuntimeShader(shaderKey, program).asAndroidRuntimeShader()
         atlas.configure(shader, rawBase)
-        if (lobeUnion == null) {
+        if (cornerRadii != null) {
             shader.setFloatUniform("size", size.width, size.height)
-            shader.setFloatUniform("cornerRadii", glassCornerRadii(shape, size, layoutDirection, this))
+            shader.setFloatUniform("cornerRadii", cornerRadii)
         }
         shader.setFloatUniform("pointScale", density)
         shader.setFloatUniform("nativeAtlasRadii", radius, fillRadius)
         shader.setFloatUniform("nativeAtlasBlurParameters", profile.mainBlurDistance0, profile.mainBlurAlpha0, profile.mainBlurAlpha1)
         shader.setFloatUniform("nativeAtlasLensParameters", 1f / (profile.innerHeight * density), -profile.innerAmount * density,
             1f / (profile.outerHeight * density), profile.outerAmount * density)
-        shader.setFloatUniform("nativeAtlasFillWeights", if (isDark) minMax else 0f, if (isDark) 0f else minMax, normal)
         shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
-        configureNativeGlassCompletion(shader, material, shadow, guard, isDark, clear, outputSize)
+        configureNativeGlassCompletion(shader, shadow, guard, clear, outputSize)
         return shader
     }
-    if (lobeUnion != null) {
-        var lastUnion: GlassLobeUnion? = null
-        var lastPress: GlassPressGlow? = null
-        var idleShader: RuntimeShader? = null
-        var pressedShader: RuntimeShader? = null
-        updateCompletion = update@{
-            val union = lobeUnion()
-            val press = pressGlow?.invoke(fullSize)?.takeIf { it.progress > 0f }
-            if (union == lastUnion && press == lastPress) return@update null
-            lastUnion = union
-            lastPress = press
-            val shader = if (press == null) idleShader ?: completion(false).also { idleShader = it }
-                else pressedShader ?: completion(true).also { pressedShader = it }
+
+    // A transition shares the atlas and filtered sample. Endpoint programs contain no mix.
+    fun RuntimeShader.configureFace(liveExtent: Float, isDark: Boolean, menuTint: Color, mixing: Boolean) {
+        val face = NavigationGlassMaterial.resolve(liveExtent, isDark, menuTint, diffusion, clear)
+        val alternate = if (mixing) NavigationGlassMaterial.resolve(liveExtent, true, menuTint, diffusion, clear) else null
+        configureNavigationMaterial(this, face, alternate)
+    }
+
+    var lastUnion: GlassLobeUnion? = null
+    var lastPress: GlassPressGlow? = null
+    var lastFraction = Float.NaN
+    var lastShader: RuntimeShader? = null
+    var idle: androidx.compose.ui.graphics.RenderEffect? = null
+    updateCompletion = update@{
+        // Clear has identical light/dark recipes, including the edge and press glow.
+        val fraction = if (clear) hostFraction else darkFraction?.invoke()?.coerceIn(0f, 1f) ?: hostFraction
+        val union = lobeUnion?.invoke()
+        val press = pressGlow?.invoke(fullSize)?.takeIf { it.progress > 0f }
+        if (fraction == lastFraction && union == lastUnion && press == lastPress) return@update null
+
+        val mixing = fraction > 0f && fraction < 1f
+        val wasMixing = lastFraction > 0f && lastFraction < 1f
+        val switchShader = mixing != wasMixing || (press == null) != (lastPress == null)
+        val appearanceChanged = fraction != lastFraction
+        val faceChanged = switchShader || union != lastUnion || (appearanceChanged && !mixing)
+        lastUnion = union
+        lastPress = press
+        lastFraction = fraction
+        if (appearanceChanged) idle = null
+        if (switchShader) lastShader = null
+        if (press == null && union == null) idle?.let { return@update it }
+
+        val shader = lastShader ?: completion(press != null, mixing).also { lastShader = it }
+        if (appearanceChanged || switchShader) shader.configureGlassAppearance(fraction, clear, minMax, normal)
+        if (union == null) {
+            if (faceChanged) shader.configureFace(extent, fraction == 1f, tint, mixing)
+            if (press != null) configurePressGlow(shader, press, fullSize, outputDensity, fraction, tint, clear)
+        } else if (faceChanged || press != null) {
             shader.configureUnion(union, samplingScale, guard)
             val progress = union.lensProgress
             val face = union.primary.bounds
@@ -128,34 +155,20 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
             // The shared configurator boosts preset tint alpha by 1.25. Keep menu tint
             // literal so a bright white source still reveals its refracted backing.
             val menuTint = if (union.tint == Color.Unspecified) tint else union.tint.copy(alpha = union.tint.alpha / 1.25f)
-            configureNavigationMaterial(shader, NavigationGlassMaterial.resolve(liveExtent, isDark, menuTint, diffusion, clear))
+            shader.configureFace(liveExtent, fraction == 1f, menuTint, mixing)
             if (shadow != null) {
                 val liveShadow = navigationNativeShadowProfile(liveExtent)
                 shader.setFloatUniform("nativeShadow", liveShadow.radius * outputDensity, liveShadow.opacity)
             }
             if (press != null) {
                 configurePressGlow(shader, press.copy(position = press.position - source.topLeft),
-                    source.size, outputDensity, isDark, menuTint, clear)
+                    source.size, outputDensity, fraction, menuTint, clear)
                 shader.setFloatUniform("pressCenter", press.position.x, press.position.y)
             }
-            RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         }
-        return
-    }
-    val idle = RenderEffect.createRuntimeShaderEffect(completion(false), "content").asComposeRenderEffect()
-    renderEffect = idle
-    if (pressGlow != null) {
-        var lastPress: GlassPressGlow? = null
-        var pressedShader: android.graphics.RuntimeShader? = null
-        updateCompletion = update@{
-            val press = pressGlow(fullSize)?.takeIf { it.progress > 0f }
-            if (press == lastPress) return@update null
-            lastPress = press
-            if (press == null) return@update idle
-            val shader = pressedShader ?: completion(true).also { pressedShader = it }
-            configurePressGlow(shader, press, fullSize, sourceDensity.density, isDark, tint, clear)
-            RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
-        }
+        val effect = RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        if (press == null && union == null && !mixing) idle = effect
+        effect
     }
 }
 

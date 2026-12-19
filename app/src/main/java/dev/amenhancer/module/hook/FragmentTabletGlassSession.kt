@@ -20,6 +20,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableFloatStateOf
@@ -100,7 +101,8 @@ internal class FragmentTabletGlassSession(
     private var failed = false
     private var failurePending = false
     private var activationPending = false
-    private var active = true
+    private var active by mutableStateOf(true)
+    private val adaptiveNavigation by derivedStateOf { adaptiveForeground && active && glassExpansion < 1f }
     private var nextSettingsCheck = android.os.SystemClock.uptimeMillis() + 500L
     var replacing = false
         private set
@@ -143,7 +145,6 @@ internal class FragmentTabletGlassSession(
             if (now >= nextSettingsCheck) {
                 nextSettingsCheck = now + 500L
                 settings = config.settings()
-                adaptiveForeground = settings.glassAdaptiveForegroundEnabled
                 bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
                     settings.phoneLiquidGlassBottomGapDp)
                 updateGlassMaterial(settings)
@@ -309,7 +310,7 @@ internal class FragmentTabletGlassSession(
                                 panelHeight = panelHeight, diffusion = glassDiffusion, clear = clearGlass,
                                 style = GlassNavigationStyle.TabletLabels, drawerIcon = drawerIcon,
                                 drawerDescription = ModuleText.OPEN_SIDEBAR.text(), onDrawer = { safely { this@FragmentTabletGlassSession.surface.navigation.openDrawer() } },
-                                adaptiveForeground = adaptiveForeground)
+                                adaptiveForeground = adaptiveNavigation)
                         }
                     } else {
                         val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
@@ -534,6 +535,8 @@ internal class FragmentTabletGlassSession(
     override fun updateGlassMaterial(settings: ModuleSettings) {
         glassDiffusion = settings.glassDiffusion
         clearGlass = settings.clearGlass
+        adaptiveForeground = settings.glassAdaptiveForegroundEnabled
+        if (!adaptiveForeground) updateMiniForeground(false)
     }
 
     private fun scheduleRemove() {

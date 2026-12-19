@@ -110,7 +110,7 @@ internal open class PhoneGlassSession(
     private var sheetMoving by mutableStateOf(false)
     private var returningToMini = false
     private var miniReturnStartSlide = 0f
-    private var foregroundActive = true
+    private var foregroundActive by mutableStateOf(true)
     private var miniForegroundEnabled by mutableStateOf(false)
     protected val isCollapsed: Boolean get() = slide <= 0.001f
     protected val glassMenuReady: Boolean get() = tabs.size > 1 && tabs.any { it.id == selectedId }
@@ -155,6 +155,7 @@ internal open class PhoneGlassSession(
     protected var glassSettings = config.settings()
         private set
     private var adaptiveForeground by mutableStateOf(glassSettings.glassAdaptiveForegroundEnabled)
+    private val adaptiveNavigation by derivedStateOf { adaptiveForeground && foregroundActive && glassExpansion < 1f }
     private val barCollapse = GlassBarCollapseController(activity, hostBinding,
         inputActive = { activated && !closed && slide == 0f }, failure = ::scheduleFailure)
     private val collapseSupported: Boolean get() = !geometry.sideBySide && hostBinding.supportsScrollCollapse
@@ -339,7 +340,7 @@ internal open class PhoneGlassSession(
                 ViewBackdrop(content, ::scheduleFailure, sourceRenderer = { hostBinding.drawContentBackdrop(content, it) })
             }
             backdrop = bg
-            bg.chromeMotion = { sheetMoving || barCollapse.isRunning || barCollapse.isHinting }
+            bg.chromeMotion = { sheetMoving }
             bg.start()
             refreshMenu()
             // Bottom fade: blurred, washed-out strip under the tabs, matching the
@@ -366,7 +367,7 @@ internal open class PhoneGlassSession(
                         onExpandRequest = barCollapse::expand,
                         collapseReboundScale = barCollapse.appearance.collapseReboundScale,
                         expandReboundScale = barCollapse.appearance.expandReboundScale,
-                        adaptiveForeground = adaptiveForeground,
+                        adaptiveForeground = adaptiveNavigation,
                         modifier = navigationPlacement,
                         collapseHint = { if (glassExpansion == 0f) barCollapse.hintProgress else 0f })
                 }
@@ -568,7 +569,6 @@ internal open class PhoneGlassSession(
             if (now >= nextSettingsCheck) {
                 nextSettingsCheck = now + 500
                 glassSettings = config.settings()
-                adaptiveForeground = glassSettings.glassAdaptiveForegroundEnabled
                 updateGlassMaterial(glassSettings)
                 if (!sessionEligible()) {
                     activity.window.decorView.post { close() }
@@ -1184,13 +1184,15 @@ internal open class PhoneGlassSession(
     final override fun updateGlassMaterial(settings: ModuleSettings) {
         glassDiffusion = settings.glassDiffusion
         clearGlass = settings.clearGlass
+        adaptiveForeground = settings.glassAdaptiveForegroundEnabled
+        if (!adaptiveForeground) updateMiniForeground(false)
     }
 
     override fun foreground(active: Boolean) {
         foregroundActive = active
         if (active) {
             glassSettings = config.settings()
-            adaptiveForeground = glassSettings.glassAdaptiveForegroundEnabled
+            updateGlassMaterial(glassSettings)
             nextSettingsCheck = android.os.SystemClock.uptimeMillis() + 500L
             hostBinding.invalidateViews()
             hierarchyDirty = true

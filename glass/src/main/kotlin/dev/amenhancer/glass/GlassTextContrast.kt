@@ -2,6 +2,8 @@ package dev.amenhancer.glass
 
 import android.os.Build
 import android.os.SystemClock
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -17,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import com.kyant.backdrop.Backdrop
@@ -29,39 +32,46 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.pow
 
 @Composable
 internal fun rememberGlassTextContrast(
     backdrop: Backdrop,
+    isDark: Boolean,
     enabled: Boolean = true,
     sampleBounds: (() -> Rect)? = null,
     paused: () -> Boolean = { false },
 ): GlassTextContrast? {
     if (!enabled) return null
-    return key(backdrop) {
+    return key(backdrop, isDark) {
         val layer = rememberGraphicsLayer()
         val scope = rememberCoroutineScope()
         val latestPause = rememberUpdatedState(paused)
         val latestBounds = rememberUpdatedState(sampleBounds)
         remember(layer, scope) {
-            GlassTextContrast(layer, scope, backdrop as? ViewBackdrop, { latestBounds.value?.invoke() }) { latestPause.value() }
+            GlassTextContrast(layer, scope, backdrop as? ViewBackdrop, isDark,
+                { latestBounds.value?.invoke() }, { latestPause.value() })
         }
     }
 }
 
-/** Sample changed material at most once per interval, including during host scrolling. */
+/** Sample the raw background at most once per interval, including during host scrolling. */
 internal class GlassTextContrast(
     private val layer: GraphicsLayer,
     private val scope: CoroutineScope,
     private val backdrop: ViewBackdrop?,
+    private val isDark: Boolean,
     private val sampleBounds: () -> Rect?,
     private val paused: () -> Boolean,
 ) {
-    var foreground by mutableStateOf<Color?>(null)
-        private set
+    private var targetDark by mutableStateOf<Boolean?>(null)
+    private val appearance = Animatable(if (isDark) 1f else 0f)
+    val darkFraction: () -> Float = { appearance.value.coerceIn(0f, 1f) }
+    val foreground: Color? get() = targetDark?.let { lerp(Color.Black, Color.White, darkFraction()) }
+    val nativeForeground: Color? get() = targetDark?.let { if (it) Color.White else Color.Black }
+
     private val pixels = IntArray(SAMPLE_SIZE * SAMPLE_SIZE)
-    private var materialReplay: (DrawScope.() -> Unit)? = null
+    private var sourceReplay: (DrawScope.() -> Unit)? = null
+    private var attemptedBounds: Rect? = null
     private var attemptedRevision = -1L
     private var nextSampleAt = 0L
     private var readback: Job? = null
@@ -70,14 +80,17 @@ internal class GlassTextContrast(
 
     val sampleMaterial: DrawScope.(Long, DrawScope.() -> Unit) -> Unit = sample@{ revision, paint ->
         // The replay is stable for one draw node. Revisions can repeat across new nodes.
-        if (materialReplay !== paint) {
+        if (sourceReplay !== paint) {
             readback?.cancel()
-            materialReplay = paint
+            sourceReplay = paint
             attemptedRevision = -1L
         }
         // A cancelled readPixels can still own the array until its worker returns.
         val reading = readback?.isCompleted == false
-        if (!reading && revision == attemptedRevision) return@sample
+        // A menu can switch sampling regions without changing its reserved capture.
+        val bounds = sampleBounds()
+        val unchanged = revision == attemptedRevision && bounds == attemptedBounds
+        if (!reading && unchanged) return@sample
         if (isPaused()) {
             if (reading) {
                 readback?.cancel()
@@ -87,9 +100,9 @@ internal class GlassTextContrast(
             return@sample
         }
         drawRequest // Observe both deferred draws and pauses detected outside the draw pass.
-        if (revision == attemptedRevision) return@sample
+        if (unchanged) return@sample
         val panel = size
-        val face = sampleBounds() ?: Rect(Offset.Zero, panel)
+        val face = bounds ?: Rect(Offset.Zero, panel)
         if (face.width < SAMPLE_SIZE || face.height < SAMPLE_SIZE) return@sample
         if (reading || SystemClock.uptimeMillis() < nextSampleAt) {
             requestDeferredDraw()
@@ -99,7 +112,7 @@ internal class GlassTextContrast(
         deferredDraw?.cancel()
         layer.record(this, layoutDirection, IntSize(SAMPLE_SIZE, SAMPLE_SIZE)) {
             val sampleSize = size
-            // Replay the middle of the panel into the tiny target, clear of rounded edges.
+            // Draw the raw panel centre directly into the tiny target.
             withTransform({
                 scale(sampleSize.width / (face.width * .7f), sampleSize.height / (face.height * .5f), Offset.Zero)
                 translate(-face.left - face.width * .15f, -face.top - face.height * .25f)
@@ -112,6 +125,7 @@ internal class GlassTextContrast(
                 }
             }
         }
+        attemptedBounds = bounds
         attemptedRevision = revision
         readback = scope.launch {
             if (pausedDuringReadback()) return@launch
@@ -125,18 +139,23 @@ internal class GlassTextContrast(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: IllegalStateException) {
-                // A failed snapshot waits for new material just like a transparent sample.
+                // A failed snapshot waits for a changed background just like a transparent sample.
                 null
             }
             ensureActive()
             if (pausedDuringReadback() || luminance == null) return@launch
-            // Split near equal black/white contrast, with a gap to prevent flicker.
-            val boundary = when (foreground) {
-                Color.Black -> .16
-                Color.White -> .20
-                else -> .18
+            val previous = targetDark ?: isDark
+            val dark = when {
+                luminance < (if (isDark) .6f else .2f) -> true
+                luminance > (if (isDark) .9f else .5f) -> false
+                else -> previous
             }
-            foreground = if (luminance >= boundary) Color.Black else Color.White
+            targetDark = dark
+            // Keep the spring independent of the readback job and its throttle.
+            if (dark != previous) scope.launch {
+                appearance.animateTo(if (dark) 1f else 0f,
+                    spring(dampingRatio = 1f, stiffness = 157.91367f, visibilityThreshold = .001f))
+            }
         }
     }
 
@@ -160,24 +179,23 @@ internal class GlassTextContrast(
         }
     }
 
-    private fun averageLuminance(): Double? {
-        var total = 0.0
-        var opaque = 0
+    private fun averageLuminance(): Float? {
+        // Round only the final mean so uniform grey at a threshold stays inside the band.
+        var weighted = 0.0
+        var totalAlpha = 0.0
         for (pixel in pixels) {
-            if (pixel ushr 24 < 250) continue
-            total += .2126 * linear[pixel ushr 16 and 255] +
-                .7152 * linear[pixel ushr 8 and 255] + .0722 * linear[pixel and 255]
-            opaque++
+            val alpha = (pixel ushr 24) / 255.0
+            val red = (pixel ushr 16 and 255) / 255.0
+            val green = (pixel ushr 8 and 255) / 255.0
+            val blue = (pixel and 255) / 255.0
+            weighted += alpha * (.2126 * red + .7152 * green + .0722 * blue)
+            totalAlpha += alpha
         }
-        return if (opaque >= pixels.size * 3 / 4) total / opaque else null
+        return if (totalAlpha > 0.0) (weighted / totalAlpha).toFloat() else null
     }
 
     private companion object {
         const val SAMPLE_SIZE = 8
-        const val SAMPLE_INTERVAL_MS = 150L
-        val linear = DoubleArray(256) { channel ->
-            val srgb = channel / 255.0
-            if (srgb <= .04045) srgb / 12.92 else ((srgb + .055) / 1.055).pow(2.4)
-        }
+        const val SAMPLE_INTERVAL_MS = 50L
     }
 }

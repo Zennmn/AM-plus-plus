@@ -143,7 +143,7 @@ fun LiquidBottomTabs(
     /** Collapse-capable hosts reserve transition backing and suspend the withdrawn source. */
     optimizeCollapseRendering: Boolean = false,
     onSampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = null,
-    sampleCompactForeground: Boolean = false,
+    darkFraction: (() -> Float)? = null,
     /** Complete recording-only accent row, including any leading slot. */
     refractionContent: (@Composable RowScope.() -> Unit)? = null,
     content: @Composable RowScope.(idleAccentIndex: Int?) -> Unit
@@ -431,21 +431,6 @@ fun LiquidBottomTabs(
                 onDispose { backdrop.tabMotion = null }
             }
         }
-        val sampleMaterial: (DrawScope.(Long, DrawScope.() -> Unit) -> Unit)? = if (optimizeCollapseRendering) {
-            remember(onSampleMaterial, gates, sampleCompactForeground) {
-                onSampleMaterial?.let { sample ->
-                    { revision, replay ->
-                        val visibility = gates.value
-                        if (visibility.expandedVisible || (sampleCompactForeground && visibility.compactVisible)) {
-                            sample(revision, replay)
-                        }
-                    }
-                }
-            }
-        } else onSampleMaterial.takeIf {
-            val visibility = gates.value
-            visibility.expandedVisible || (sampleCompactForeground && visibility.compactVisible)
-        }
         val panelScale = remember(readFrame, density, expandedWidthPx, expandedPanelHeightPx, controlPx, interactiveHighlight) {
             {
                 GlassPressGeometry.platterScale(Size(expandedWidthPx, expandedPanelHeightPx), controlPx,
@@ -460,7 +445,7 @@ fun LiquidBottomTabs(
             }
         }
         val panelMaterial = remember(backdrop, diffusion, clear, isLightTheme, shape,
-            panelLayerSize, lensActive, sampleMaterial, interactiveHighlight, panelPressLayer) {
+            panelLayerSize, lensActive, onSampleMaterial, darkFraction, interactiveHighlight, panelPressLayer) {
             Modifier.regularGlass(
                 backdrop = backdrop,
                 shape = shape,
@@ -471,7 +456,9 @@ fun LiquidBottomTabs(
                 layerBlock = panelPressLayer,
                 exportedBackdrop = panelBackdrop.takeIf { lensActive },
                 pressGlow = interactiveHighlight.sampleGlow,
-                onSampleMaterial = sampleMaterial,
+                // The capsule adapts even when its compact glyph uses the accent.
+                onSampleMaterial = onSampleMaterial,
+                darkFraction = darkFraction,
             )
         }
         var visibleCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null, neverEqualPolicy()) }
