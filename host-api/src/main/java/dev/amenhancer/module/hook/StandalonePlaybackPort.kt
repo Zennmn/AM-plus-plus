@@ -17,6 +17,10 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
     fun refresh()
+    suspend fun queueArtwork(uri: String): Bitmap?
+    val miniArtworkRadius: Float
+    fun miniArtwork(content: View): View?
+    fun onExpand(request: (lyrics: Boolean) -> Boolean)
     fun positionMs(): Long
     fun durationMs(): Long?
     fun perform(action: PlaybackAction, value: Long = 0)
@@ -27,7 +31,7 @@ enum class PlaybackVariant { LOSSLESS, HI_RES, ATMOS, DOLBY_AUDIO }
 
 data class PlaybackTrack(
     val queueId: Long, val mediaId: String?, val title: String, val artist: String,
-    val queued: Boolean, val continuous: Boolean,
+    val queued: Boolean, val continuous: Boolean, val artworkUri: String? = null,
 )
 
 data class PlaybackQueue(
@@ -52,4 +56,5 @@ data class PlaybackSnapshot(
     val variant: PlaybackVariant?, val bitDepth: Int?, val sampleRate: Int?, val codec: String?,
     val hiResAvailable: Boolean, val artworkKey: String?, val generation: Long,
     val bitmap: Bitmap?, val color: Int?, val lyrics: PlaybackLyrics, val artworkPending: Boolean = false,
+    val canFavorite: Boolean = favorite != null,
 )

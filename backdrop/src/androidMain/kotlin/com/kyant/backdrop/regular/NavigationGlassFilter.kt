@@ -35,9 +35,10 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     lobeUnion: (() -> GlassLobeUnion)? = null,
     maxLensDisplacementPx: Float = 0f,
     darkFraction: (() -> Float)? = null,
+    materialReferenceSize: Size? = null,
 ) {
     if (fullSize.isEmpty()) return
-    val extent = fullSize.minDimension / sourceDensity.density
+    val extent = navigationMaterialExtent(fullSize, sourceDensity.density, materialReferenceSize)
     val profile = navigationGlassGeometry(extent, clear)
     val hostFraction = if (isDark) 1f else 0f
     val shadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(extent) else null

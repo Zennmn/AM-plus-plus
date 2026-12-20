@@ -2,6 +2,9 @@
 
 package dev.amenhancer.glass
 
+import androidx.compose.ui.geometry.Size
+import com.kyant.backdrop.regular.navigationMaterialExtent
+import com.kyant.backdrop.regular.TransitionCaptureScale
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.regular.NativeGlassMipAtlas
@@ -21,6 +24,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationGlassAtlasTest {
+    @Test fun morphUsesMiniOpticsWhileOrdinaryGlassTracksLiveSize() {
+        val mini = Size(960f, 168f)
+        val host = Size(1080f, 2400f)
+        val extent = navigationMaterialExtent(host, 3f, mini)
+        assertEquals(56f, extent, 0f)
+        assertEquals(360f, navigationMaterialExtent(host, 3f, null), 0f)
+        assertEquals(.5f, TransitionCaptureScale, 0f)
+        for (clear in listOf(true, false)) {
+            assertEquals(navigationGlassGeometry(56f, clear), navigationGlassGeometry(extent, clear))
+            assertFalse(navigationGlassGeometry(360f, clear) == navigationGlassGeometry(extent, clear))
+        }
+        assertEquals(navigationNativeShadowProfile(56f), navigationNativeShadowProfile(extent))
+    }
+
     @Test fun foldingSurfacesKeepTheSameAtlasAndMipChain() {
         val policy = GlassBarCollapsePolicy
         for (density in listOf(1f, 2.625f, 3.5f)) {

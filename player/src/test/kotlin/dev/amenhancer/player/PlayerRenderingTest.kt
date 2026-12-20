@@ -5,6 +5,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
+import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.containsPoint
 import dev.amenhancer.player.sheet.playerBackgroundActive
@@ -47,6 +49,22 @@ class PlayerRenderingTest {
         assertFalse(state.containsPoint(Offset(15f, 743f)))
     }
 
+    @Test fun nativeArtworkIsAlreadyInHostCoordinatesAndSamplingStopsAtHandoff() {
+        val state = state()
+        val start = ArtworkFrame(Rect(42f, 716f, 96f, 770f), 8f)
+        state.updateGeometry(shell.copy(nativeArtwork = start))
+        val artwork = SheetArtwork(state)
+        state.beginDrag()
+        state.dragBy(-80f)
+        assertEquals(start, artwork.startFrame)
+        assertTrue(state.needsGlass)
+        state.dragBy(-559f)
+        assertFalse(state.needsGlass)
+        state.dragBy(200f)
+        assertTrue(state.needsGlass)
+        assertEquals(start, artwork.startFrame)
+    }
+
     @Test fun movingShellHitTestFollowsCurrentBoundsAndRadius() {
         val state = state()
         state.beginDrag()
@@ -62,13 +80,15 @@ class PlayerRenderingTest {
     @Test fun closingDragUsesOnlyTheVisibleMovingShell() {
         val state = state(initiallyExpanded = true)
         assertEquals(PlayerSheetStatus.EXPANDED, state.status)
-        assertEquals(28f, state.shellCornerRadiusPx(), .001f)
-        assertFalse(state.containsPoint(Offset(1f, 1f)))
+        assertEquals(0f, state.shellCornerRadiusPx(), .001f)
+        assertTrue(state.containsPoint(Offset(1f, 1f)))
+        assertFalse(state.needsGlass)
         assertTrue(state.containsPoint(Offset(28f, 28f)))
         state.beginDrag()
         state.dragBy(100f)
         assertFalse(state.containsPoint(Offset(200f, 50f)))
         assertTrue(state.containsPoint(Offset(200f, 150f)))
+        assertEquals(28f, state.shellCornerRadiusPx(), .001f)
         assertFalse(state.containsPoint(Offset(1f, 101f)))
         assertFalse(state.containsPoint(Offset(200f, 850f)))
     }
@@ -86,8 +106,8 @@ class PlayerRenderingTest {
     @Test fun shellCornerRadiusMorphsSmoothlyToBothEndpoints() {
         assertEquals(43f, playerContainerCornerRadius(43f, 28f, 0f), 0f)
         assertEquals(35.5f, playerContainerCornerRadius(43f, 28f, .5f), 0f)
-        assertEquals(28f, playerContainerCornerRadius(43f, 28f, 1f), 0f)
-        assertEquals(28f, playerContainerCornerRadius(43f, 28f, 2f), 0f)
+        assertEquals(0f, playerContainerCornerRadius(43f, 28f, 1f), 0f)
+        assertEquals(0f, playerContainerCornerRadius(43f, 28f, 2f), 0f)
         assertEquals(43f, playerContainerCornerRadius(43f, 28f, -1f), 0f)
         assertEquals(43f, playerContainerCornerRadius(43f, 28f, Float.NaN), 0f)
     }

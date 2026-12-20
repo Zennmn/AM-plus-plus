@@ -8,6 +8,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.view.ViewGroup
 import android.widget.OverScroller
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
@@ -16,7 +17,7 @@ import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
-import java.util.concurrent.Executor
+import kotlinx.coroutines.*
 import java.util.concurrent.Future
 import org.json.JSONObject
 
@@ -40,43 +41,31 @@ internal fun safeArtworkColor(color: Int): Int? {
     return color.takeIf { 2126 * red * red + 7152 * green * green + 722 * blue * blue <= 10000 * 108 * 108 }
 }
 
-/** Both the cached Future and its pixels belong to the host. Only the local ticket expires. */
-internal class ArtworkRequest<T : Any>(private val edge: (T) -> Int) {
-    private var ticket: Any? = null
-    private var retryAt = 0L
-    private var loaded = false
-    private var best: T? = null
-    val pending get() = ticket != null && cover == null
-    val cover get() = best?.takeIf { edge(it) > 2 }
+internal class FavoriteState {
+    var confirmed: Boolean? = null
+        private set
+    private var pendingUntil = 0L
 
-    fun offer(image: T) {
-        if (edge(image) > (cover?.let(edge) ?: 2)) best = image
+    fun observe(value: Int) {
+        val liked = when (value) {
+            2 -> true
+            1, 3 -> false
+            else -> return
+        }
+        if (liked != confirmed) pendingUntil = 0L
+        confirmed = liked
     }
 
-    fun detach() { ticket = null }
+    fun available(value: Int, now: Long) = value in 1..3 && now >= pendingUntil
 
-    fun load(now: Long, fetch: () -> Future<*>, listen: (Future<*>, Runnable) -> Unit,
-             decode: (Any?) -> T?, clock: () -> Long, changed: () -> Unit, failed: (Throwable) -> Unit) {
-        if (ticket != null || now < retryAt || loaded && cover != null) return
-        val current = Any()
-        ticket = current
-        fun finish(image: T?) {
-            if (ticket !== current) return
-            ticket = null
-            loaded = image != null && edge(image) > 2
-            if (loaded) {
-                offer(checkNotNull(image))
-                changed()
-            } else retryAt = clock() + 5000L
+    fun submit(value: Int, now: Long, send: () -> Unit) {
+        if (!available(value, now)) return
+        observe(value)
+        pendingUntil = now + 10_000L
+        try { send() } catch (error: Throwable) {
+            pendingUntil = 0L
+            throw error
         }
-        runCatching {
-            val future = fetch()
-            listen(future, Runnable {
-                if (ticket !== current) return@Runnable
-                val image = runCatching { decode(future.get()) }.onFailure(failed).getOrNull()
-                finish(image)
-            })
-        }.onFailure { finish(null); failed(it) }
     }
 }
 
@@ -152,6 +141,9 @@ internal class StandalonePlayback(
                 if (field("eventName", checkNotNull(args[0])) == AUDIO_EVENT)
                     main.post { sessions.toList().forEach(Session::refresh) }
             }
+            after("setLikeState") { item, _ ->
+                main.post { sessions.toList().forEach { it.likeChanged(item) } }
+            }
             after("submitBitmap") { model, args ->
                 val bitmap = args[0] as? Bitmap ?: return@after
                 val song = cache.current() ?: return@after
@@ -174,7 +166,10 @@ internal class StandalonePlayback(
                         runCatching {
                             if (!intercept(owner)) return
                             if (role == "initialize") members.field("pane").set(owner, songPane)
-                            else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") param.result = null
+                            else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") {
+                                sessions.firstOrNull { it.isPlayer(owner) }?.expand(true)
+                                param.result = null
+                            }
                         }.onFailure { ModernXposedRuntime.log("Standalone pane guard failed", it) }
                     }
                 }, scope))
@@ -192,9 +187,14 @@ internal class StandalonePlayback(
             before("backCancel") { param -> callbackSession(param)?.cancelPredictiveBack() }
             before("requestState") { param ->
                 val behavior = param.thisObject ?: return@before
-                val session = motionSession(behavior) ?: return@before
-                param.result = null
-                session.requestMotionTarget(param.args[0] as Int)
+                val state = param.args[0] as Int
+                val session = motionSession(behavior)
+                if (session != null) {
+                    param.result = null
+                    session.requestMotionTarget(state)
+                } else if (state == 3 && sessions.firstOrNull { it.isBehavior(behavior) }?.expand(false) == true) {
+                    param.result = null
+                }
             }
             before("settleSheet") { param ->
                 val behavior = param.thisObject ?: return@before
@@ -231,7 +231,11 @@ internal class StandalonePlayback(
         val url: String?, val color: Int?, val previous: Boolean, val next: Boolean,
     )
 
-    private fun readQueue(controller: Any, includeUpcoming: Boolean, previousQueue: PlaybackQueue?): QueueState? {
+    private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
+        (call("getArtworkUrl", media, pixels, pixels) as? String)?.takeIf(String::isNotBlank)
+    }.onFailure { ModernXposedRuntime.log("Standalone artwork URL unavailable", it) }.getOrNull()
+
+    private fun readQueue(controller: Any, pixels: Int, includeUpcoming: Boolean, previousQueue: PlaybackQueue?): QueueState? {
         val current = call("getCurrentItem", controller) ?: return null
         val item = checkNotNull(call("getItem", current))
         fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
@@ -239,7 +243,8 @@ internal class StandalonePlayback(
                 ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
             return PlaybackTrack(call("getPlaybackQueueId", entry) as Long, id,
                 (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
-                call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean)
+                call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean,
+                artworkUrl(media, QueueArtworkPixels))
         }
         val now = track(current, item)
         val index = call("getPlaybackQueueIndex", controller) as Int
@@ -252,7 +257,7 @@ internal class StandalonePlayback(
                     call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size))
             }
         return QueueState(queue, now, call("getPersistentId", item) as Long,
-            (call("getAlbumTitle", item) as? String).orEmpty(), call("getArtworkUrl", item, 1024, 1024) as? String,
+            (call("getAlbumTitle", item) as? String).orEmpty(), artworkUrl(item, pixels),
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
             call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean)
     }
@@ -265,6 +270,25 @@ internal class StandalonePlayback(
     ) : StandalonePlaybackPort {
         private val player get() = chrome.playerOf.invoke(owner)
         private val behavior get() = player?.let(chrome.playerBehavior::get)
+        private var requestExpand: ((Boolean) -> Boolean)? = null
+        override fun onExpand(request: (Boolean) -> Boolean) { requestExpand = request }
+        fun expand(lyrics: Boolean) = requestExpand?.invoke(lyrics) == true
+        fun isPlayer(candidate: Any) = player === candidate
+        fun isBehavior(candidate: Any) = behavior === candidate
+        private val artworkId = activity.resources.getIdentifier(resources.getString("artwork"), "id", activity.packageName)
+            .also { check(it != 0) { "Missing mini artwork container" } }
+        private val radiusId = activity.resources.getIdentifier(resources.getString("artworkRadius"), "dimen", activity.packageName)
+            .also { check(it != 0) { "Missing mini artwork radius" } }
+        override val miniArtworkRadius get() = activity.resources.getDimension(radiusId)
+        override fun miniArtwork(content: View): View? {
+            val container = content.findViewById<ViewGroup>(artworkId) ?: return null
+            val method = members.method("artworkView")
+            for (index in 0 until container.childCount) {
+                val child = container.getChildAt(index)
+                if (method.declaringClass.isInstance(child)) return method.invoke(child) as? View
+            }
+            return null
+        }
         override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
         private var motionBehavior: Any? = null
         private var motionPlayer: Any? = null
@@ -341,6 +365,17 @@ internal class StandalonePlayback(
 
         private val modes = TabletPlaybackModes(loader, profile) { player }
         private var state: QueueState? = null
+        private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
+        private var favorite = FavoriteState()
+        private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
+        private fun decoder(limit: Int? = null): Any {
+            val builder = members.constructor("artworkBuilder").newInstance(activity.applicationContext)
+            if (limit != null) members.field("artworkLimit").setInt(builder, limit)
+            return members.constructor("artworkDecoder").newInstance(builder)
+        }
+        private val fullDecoder by lazy { decoder() }
+        private val queueDecoder by lazy { decoder(QueueArtworkPixels) }
         private var artwork = ArtworkRequest<Bitmap> { it.edge() }
         private var generation = 0L
         private var queueTicks = 0
@@ -376,11 +411,15 @@ internal class StandalonePlayback(
 
         override fun close() {
             foreground(false)
-            releaseMotion()
-            sessions -= this
-            identity?.close()
-            fallback[activity] = true
-            receiver.close()
+            thumbnails.close()
+            artScope.cancel()
+            requestExpand = null
+            try { releaseMotion() } finally {
+                sessions -= this
+                identity?.close()
+                fallback[activity] = true
+                receiver.close()
+            }
         }
 
         fun back() = active && runCatching(handleBack).onFailure(failure).getOrDefault(false)
@@ -429,8 +468,9 @@ internal class StandalonePlayback(
                     val source = service
                     val old = state?.queue
                     val full = queueTicks++ % 4 == 0
+                    val size = pixels
                     pending = controller { controller ->
-                        val next = readQueue(controller, full, old)
+                        val next = readQueue(controller, size, full, old)
                         main.post {
                             if (!active || epoch != expected) return@post
                             pending = false
@@ -472,8 +512,10 @@ internal class StandalonePlayback(
                 return
             }
             metadataLag = false
-            if (state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
-                state?.url != next.url) {
+            val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
+                state?.persistent != next.persistent
+            if (changed) favorite = FavoriteState()
+            if (changed || state?.url != next.url) {
                 generation++
                 artwork.detach()
                 artwork = ArtworkRequest { it.edge() }
@@ -482,29 +524,70 @@ internal class StandalonePlayback(
             publish(next, browser, metadata)
         }
 
-        private fun song(now: QueueState): Any? {
-            val song = player?.let { field("song", it) } ?: return null
-            if (!members.method("storeId").declaringClass.isInstance(song)) return null
-            if (call("itemQueueId", song) != now.track.queueId) return null
-            return song.takeIf {
-                (now.track.mediaId != null && call("storeId", it) == now.track.mediaId) ||
-                    (now.persistent != 0L && call("persistentId", it) == now.persistent)
+        private fun matchesSong(now: QueueState, item: Any): Boolean =
+            members.method("storeId").declaringClass.isInstance(item) && call("itemQueueId", item) == now.track.queueId &&
+                ((now.track.mediaId != null && call("storeId", item) == now.track.mediaId) ||
+                    (now.persistent != 0L && call("persistentId", item) == now.persistent))
+
+        private fun song(now: QueueState) = player?.let { field("song", it) }?.takeIf { matchesSong(now, it) }
+
+        private fun libraryArtwork(uri: Uri): String? {
+            if (uri.authority != "com.apple.android.music.provider.ArtworkProvider") return null
+            val path = uri.pathSegments
+            if (path.firstOrNull() != "library") return null
+            val type = path.getOrNull(1)?.toIntOrNull() ?: return null
+            val id = path.getOrNull(2)?.toLongOrNull() ?: return null
+            val track = uri.getQueryParameter("trackPid")?.toLongOrNull() ?: 0L
+            return call("libraryArtwork", null, type, id, track, uri.getQueryParameter("token")) as? String
+        }
+
+        private suspend fun decode(url: String, size: Int, decoder: Any): Bitmap? = runInterruptible(Dispatchers.IO) {
+            val uri = Uri.parse(url)
+            fun read(source: Uri): Bitmap? {
+                val future = call("load", decoder, source) as Future<*>
+                return (future.get() as? Bitmap)?.takeIf { it.edge() > 2 }
+            }
+            if (uri.scheme != "content") return@runInterruptible read(Uri.parse(sizedArtwork(url, size)))
+            val direct = try {
+                libraryArtwork(uri)?.takeIf { it.isNotBlank() }?.let { read(Uri.parse(sizedArtwork(it, size))) }
+            } catch (error: InterruptedException) {
+                throw error
+            } catch (error: Exception) {
+                ModernXposedRuntime.log("Standalone library artwork unavailable", error)
+                null
+            }
+            direct ?: read(uri)
+        }
+
+        override suspend fun queueArtwork(uri: String): Bitmap? = thumbnails.load(uri, QueueArtworkPixels) {
+            try { decode(uri, QueueArtworkPixels, queueDecoder) }
+            catch (cancelled: CancellationException) { throw cancelled }
+            catch (error: Exception) {
+                ModernXposedRuntime.log("Standalone queue artwork unavailable", error)
+                null
             }
         }
 
-        private fun artwork(now: QueueState, browser: Any): Bitmap? {
-            val url = now.url?.takeIf { it.isNotBlank() } ?: return artwork.cover
-            artwork.load(SystemClock.uptimeMillis(), fetch = {
-                val loader = checkNotNull(field("imageLoader", modes.backend(browser)))
-                call("load", loader, Uri.parse(url)) as Future<*>
-            }, listen = { future, callback ->
-                call("listen", future, callback, Executor { main.post(it) })
-            }, decode = { it as? Bitmap }, clock = SystemClock::uptimeMillis, changed = ::refresh,
-                failed = { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
+        private fun artwork(now: QueueState): Bitmap? {
+            val url = now.url ?: return artwork.cover
+            val size = pixels
+            artwork.load(artScope, size, { decode(url, size, fullDecoder) }, ::refresh,
+                { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
             return artwork.cover
         }
 
-        private fun canFavorite() = call("library", null)?.let { call("libraryReady", it) == true } == true
+        private fun canFavorite(item: Any) = members.method("canFavorite").parameterTypes[0].isInstance(item) &&
+            call("canFavorite", null, item) == true && call("library", null)?.let { call("libraryReady", it) } == true
+
+        fun likeChanged(item: Any) {
+            val now = state ?: return
+            if (!active) return
+            runCatching {
+                if (!matchesSong(now, item)) return
+                favorite.observe(call("getLikeState", item) as Int)
+                refresh()
+            }.onFailure(failure)
+        }
 
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
             val cached = cache.current()?.takeIf {
@@ -522,19 +605,22 @@ internal class StandalonePlayback(
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
+            val like = item?.let { call("getLikeState", it) as Int } ?: 0
+            favorite.observe(like)
+            val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
             update(PlaybackSnapshot(now.queue,
                 item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
                 item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
                 item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
                 call("isPlaying", browser) as Boolean, call("getPlaybackState", browser) == 2,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
-                if (actions && canFavorite()) call("getLikeState", item) == 2 else null, actions,
+                favorite.confirmed, actions,
                 modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
                 variant, format?.let { call("getBitDepth", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
-                (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now, browser), now.color,
-                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending))
+                (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
+                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending, canLike))
         }
 
         override fun perform(action: PlaybackAction, value: Long) {
@@ -555,7 +641,9 @@ internal class StandalonePlayback(
                         val player = checkNotNull(player)
                         val actions = checkNotNull(field("actions", player))
                         if (action == PlaybackAction.MORE) call("more", actions, activity, item, field("container", player))
-                        else if (canFavorite()) call("favorite", actions, activity, item)
+                        else if (canFavorite(item)) favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
+                            call("favorite", actions, activity, item)
+                        }
                     }
                     else -> controller { target ->
                         when (action) {
@@ -594,14 +682,15 @@ internal class StandalonePlayback(
                 "getDuration", "getCurrentPosition", "isPlaying", "getPlaybackState", "seekTo", "pause", "resume",
                 "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
                 "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
-                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "listen", "back",
+                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "libraryArtwork", "back",
                 "backStart", "backProgress", "backCancel", "itemQueueId", "library", "libraryReady", "initialize",
                 "selectPane", "requestState", "motionStateToTop", "motionSyncProgress", "motionSyncState",
                 "settleSheet", "touchIntercept", "touchEvent", "nestedStart", "nestedPreScroll", "nestedStop",
-                "dragState",
+                "dragState", "artworkView", "canFavorite", "setLikeState",
             ),
+            constructors = setOf("artworkBuilder", "artworkDecoder"),
             fields = setOf("metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
-                "actions", "coverModel", "imageLoader", "backOwner", "backProgressValue", "pane", "dragHelper",
+                "actions", "coverModel", "artworkLimit", "backOwner", "backProgressValue", "pane", "dragHelper",
                 "dragScroller", "settleHelper", "settleRunning", "settleRunnable"),
         )
     }

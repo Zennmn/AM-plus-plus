@@ -9,7 +9,8 @@ import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
+import com.kyant.shapes.RoundedRectangle
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -83,9 +84,11 @@ internal fun PlayerSheetContainer(
     val expanded = status == PlayerSheetStatus.EXPANDED
     val scope = rememberCoroutineScope()
     val light = remember(state) { PlayerPressLight(scope) }
-    val shape = remember(state) { { RoundedCornerShape(state.shellCornerRadiusPx()) } }
+    val density = LocalDensity.current
+    val shape = remember(state, density) { { RoundedRectangle(with(density) { state.shellCornerRadiusPx().toDp() }) } }
     val backdrop = chrome.backdrop
-    val glass = !expanded && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
+    val sampling by remember(state) { derivedStateOf { state.needsGlass } }
+    val glass = sampling && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
         isDark = chrome.isDark,
@@ -109,10 +112,11 @@ internal fun PlayerSheetContainer(
             darkFraction = contrast?.darkFraction,
             exteriorShadow = true,
             minLayerSize = minLayerSize,
+            materialReferenceSize = source.size.takeIf { state.transitioning },
             clipContent = false,
             onSampleMaterial = contrast?.sampleMaterial,
         )
-    } else fallbackMaterial(state, chrome.isDark)
+    } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
     val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }

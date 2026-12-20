@@ -2,7 +2,10 @@ package dev.amenhancer.module.hook
 
 import android.content.res.Configuration
 import android.os.Build
+import android.graphics.RectF
 import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
 import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewGroup
@@ -12,8 +15,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.AndroidUiDispatcher
@@ -29,13 +30,16 @@ import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.playerMiniBounds
+import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.containsPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
-internal fun PlaybackQueue.playerQueue(generation: Long): PlayerQueueSnapshot {
+internal fun PlaybackQueue.playerQueue(
+    generation: Long, load: suspend (String) -> android.graphics.Bitmap? = { null },
+): PlayerQueueSnapshot {
     val queued = mutableListOf<PlayerQueueItem>()
     val upNext = mutableListOf<PlayerQueueItem>()
     val autoplay = mutableListOf<PlayerQueueItem>()
@@ -45,42 +49,56 @@ internal fun PlaybackQueue.playerQueue(generation: Long): PlayerQueueSnapshot {
             it.queued -> queued
             else -> upNext
         }
-        section += PlayerQueueItem(it.queueId, it.mediaId, it.title, it.artist)
+        val artwork = it.artworkUri?.let { uri ->
+            PlayerArtworkState(it.queueId, it.mediaId, uri, generation, load = { load(uri) })
+        }
+        section += PlayerQueueItem(it.queueId, it.mediaId, it.title, it.artist, artwork)
     }
     return PlayerQueueSnapshot(generation, currentId, index.takeIf { it >= 0 }, count.takeIf { it >= 0 },
         queued = queued, upNext = upNext, autoplay = autoplay, canSkipToQueueItem = canSkip, isTruncated = truncated)
 }
 
-/** A pending first draw belongs to one uninterrupted non-empty queue. */
+/** A queue snapshot alone never takes ownership of the native player. */
 internal class PlayerOwnership(private val release: () -> Unit) {
     var owned = false
         private set
-    var firstDraw = false
-        private set
-    private var generation = 0L
 
-    fun drawn(post: (() -> Unit) -> Unit, valid: () -> Boolean, takeOver: () -> Unit) {
-        if (firstDraw || !valid()) return
-        firstDraw = true
-        val stamp = generation
-        post {
-            if (stamp == generation) {
-                if (valid()) {
-                    owned = true
-                    takeOver()
-                } else firstDraw = false
-            }
+    fun acquire(status: PlayerSheetStatus, takeOver: () -> Unit): Boolean {
+        if (status == PlayerSheetStatus.HIDDEN) return false
+        if (!owned) {
+            owned = true
+            takeOver()
         }
+        return true
+    }
+
+    // A host request can precede resume, the first queue snapshot, or the composition.
+    var pending = false
+        private set
+    private var lyrics = false
+
+    fun request(showLyrics: Boolean) {
+        pending = true
+        lyrics = lyrics || showLyrics
+    }
+
+    fun consumeRequest(): Boolean {
+        pending = false
+        return lyrics.also { lyrics = false }
     }
 
     fun clear() {
-        generation++
-        firstDraw = false
-        if (owned) {
-            owned = false
-            release()
-        }
+        consumeRequest()
+        if (!owned) return
+        owned = false
+        release()
     }
+}
+
+internal fun miniDragIntent(dx: Float, dy: Float, slop: Int): Boolean? {
+    val horizontal = kotlin.math.abs(dx)
+    if (horizontal <= slop && kotlin.math.abs(dy) <= slop) return null
+    return -dy > horizontal
 }
 
 internal fun playerCornerRadius(sdk: Int, multiWindow: Boolean, pip: Boolean, radius: (Int) -> Int): Float =
@@ -137,6 +155,9 @@ internal class StandalonePlayerSession(
             ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
         }
         surface.ownPlayer(null)
+        layer.visibility = View.INVISIBLE
+        syncGlass(false)
+        releaseTouch()
     }
     private var settings = config.settings()
     private var lastPublishedSettings: ModuleSettings? = null
@@ -148,16 +169,23 @@ internal class StandalonePlayerSession(
     private var plainMaterial = false
     private val origin = IntArray(2)
     private val point = IntArray(2)
+    private var reported = false
+    private val slop = ViewConfiguration.get(activity).scaledTouchSlop
+    private var tracker: VelocityTracker? = null
+    private var down = Offset.Zero
+    private var lastY = 0f
+    private var draggingMini = false
+    private var cancelling = false
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        if (!closed && active && layer.isLaidOut) runCatching {
-            val visible = state.currentQueueId != null
-            val sampling = visible && !plainMaterial && sheet.status != PlayerSheetStatus.EXPANDED
-            if (Build.VERSION.SDK_INT >= 33) when (val chrome = glass()) {
-                is FragmentPhoneGlassSession -> chrome.setStandaloneMiniVisible(visible, sampling)
-                is FragmentTabletGlassSession -> chrome.setStandaloneMiniVisible(sampling)
-            }
-            if (visible) {
-                if (!ownership.owned) sheet.reset(playback.expanded)
+        if (!closed && active && layer.isLaidOut && state.currentQueueId != null) runCatching {
+            if (ownership.pending || !ownership.owned && playback.expanded) open(false)
+            if (!ownership.owned) {
+                if (sheet.status == PlayerSheetStatus.HIDDEN || layer.width.toFloat() != sheet.geometry.hostBounds.width ||
+                    layer.height.toFloat() != sheet.geometry.hostBounds.height) {
+                    sheet.reset(false)
+                    updateGeometry(surface.snapshot())
+                }
+            } else {
                 updateGeometry(surface.snapshot())
                 syncMotion(sheet.p, sheet.status)
             }
@@ -168,14 +196,98 @@ internal class StandalonePlayerSession(
     fun start() {
         mountLayer()
         root.viewTreeObserver.addOnPreDrawListener(preDraw)
+        playback.onExpand(::open)
         playback.start(::publish, ::fail)
     }
 
-    /** The collapse observer receives contentRoot-local events before child dispatch. */
-    fun containsRootTouch(event: MotionEvent) = ownership.owned && active &&
-        sheet.containsPoint(Offset(event.x - layer.left, event.y - layer.top))
+    private fun open(lyrics: Boolean): Boolean {
+        if (closed || failing) return false
+        ownership.request(lyrics)
+        if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
+        if (!ownership.owned) {
+            sheet.reset(playback.expanded)
+            updateGeometry(surface.snapshot())
+            if (sheet.status == PlayerSheetStatus.HIDDEN) return true
+            if (back == null) {
+                root.postInvalidateOnAnimation()
+                return true
+            }
+            ownership.acquire(sheet.status, ::takeOver)
+        }
+        if (ownership.consumeRequest()) selectDetail(PlayerDetail.Lyrics)
+        sheet.expand()
+        return true
+    }
+
+    private fun releaseTouch() {
+        tracker?.recycle()
+        tracker = null
+        draggingMini = false
+    }
+
+    /** Observe at the root before CoordinatorLayout can intercept the first vertical MOVE. */
+    fun observeContentTouch(event: MotionEvent): Boolean? {
+        if (cancelling || closed || !active || failing) return null
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            releaseTouch()
+            if (ownership.owned || ownership.pending || state.currentQueueId == null || back == null) return null
+            val content = surface.snapshot().miniContent ?: return null
+            val touch = Offset(event.x - layer.left, event.y - layer.top)
+            if (!content.isShown || !localBounds(content).contains(touch)) return null
+            down = Offset(event.x, event.y)
+            lastY = down.y
+            tracker = VelocityTracker.obtain()
+        }
+        val velocity = tracker ?: return null
+        velocity.addMovement(event)
+        if (!draggingMini && (ownership.owned || event.pointerCount != 1 ||
+                event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())) {
+            releaseTouch()
+            return null
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (!draggingMini) {
+                    val up = miniDragIntent(event.x - down.x, event.y - down.y, slop) ?: return null
+                    if (!up) { releaseTouch(); return null }
+                    sheet.reset(false)
+                    updateGeometry(surface.snapshot())
+                    if (sheet.status == PlayerSheetStatus.HIDDEN) { releaseTouch(); return null }
+                    // Cancel through the original parent so its entire touch-target chain is cleared.
+                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                    cancelling = true
+                    try { root.dispatchTouchEvent(cancel) } finally { cancelling = false; cancel.recycle() }
+                    ownership.acquire(sheet.status, ::takeOver)
+                    draggingMini = true
+                    sheet.beginDrag()
+                }
+                sheet.dragBy(event.y - lastY)
+                lastY = event.y
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val claimed = draggingMini
+                if (claimed) {
+                    velocity.computeCurrentVelocity(1000)
+                    sheet.endDrag(velocity.yVelocity, event.actionMasked == MotionEvent.ACTION_CANCEL)
+                }
+                releaseTouch()
+                return true.takeIf { claimed }
+            }
+        }
+        return true.takeIf { draggingMini }
+    }
+
+    private fun syncGlass(owned: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val sampling = owned && !plainMaterial && sheet.needsGlass
+        when (val chrome = glass()) {
+            is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling)
+            is FragmentTabletGlassSession -> chrome.setStandaloneMotion(owned, sampling)
+        }
+    }
 
     private fun mountLayer() {
+        layer.visibility = if (ownership.owned) View.VISIBLE else View.INVISIBLE
         layer.onRenderFailure = ::renderFailed
         // Consume unhandled DOWN inside our hit area, even between controls during motion.
         layer.isClickable = true
@@ -194,17 +306,7 @@ internal class StandalonePlayerSession(
                     LocalLayoutDirection provides geometry.layoutDirection,
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
-                        modifier = Modifier.drawWithContent {
-                            drawContent()
-                            if (state.currentQueueId != null && !closed && !ownership.firstDraw) {
-                                ownership.drawn({ layer.post(it) }, {
-                                    !closed && !failing && active && layer.isAttachedToWindow && back != null &&
-                                        sheet.status != PlayerSheetStatus.HIDDEN &&
-                                        geometry == sheet.geometry && geometry.hostBounds.width == layer.width.toFloat() &&
-                                        geometry.hostBounds.height == layer.height.toFloat()
-                                }, ::takeOver)
-                            }
-                        }, dualPane = dualPane, lyrics = lyrics, onBackHandlerChanged = { back = it })
+                        dualPane = dualPane, lyrics = lyrics, onBackHandlerChanged = { back = it })
                 }
             }
         }
@@ -224,7 +326,9 @@ internal class StandalonePlayerSession(
             playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
             surface.ownPlayer { back?.handleBack() == true }
             surface.ownPredictiveBack(predictiveBack)
-            ready()
+            syncGlass(true)
+            layer.visibility = View.VISIBLE
+            if (!reported) { reported = true; ready() }
         }.onFailure(::fail)
     }
 
@@ -237,13 +341,33 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.COLLAPSED -> 4
             PlayerSheetStatus.HIDDEN -> return
         }
-        runCatching { playback.syncMotion(progress, code) }.onFailure(::fail)
+        runCatching {
+            playback.syncMotion(progress, code)
+            if (status == PlayerSheetStatus.COLLAPSED) {
+                updateGeometry(surface.snapshot(), returning = true)
+                ownership.clear()
+            } else syncGlass(true)
+        }.onFailure(::fail)
+    }
+
+    /** Map the local image through every native scale, translation, and parent scroll. */
+    private fun localBounds(view: View): Rect {
+        val rect = RectF(0f, 0f, view.width.toFloat(), view.height.toFloat())
+        var child = view
+        while (child !== root) {
+            val parent = child.parent as? View ?: return Rect.Zero
+            child.matrix.mapRect(rect)
+            rect.offset((child.left - parent.scrollX).toFloat(), (child.top - parent.scrollY).toFloat())
+            child = parent
+        }
+        rect.offset(-layer.left.toFloat(), -layer.top.toFloat())
+        return Rect(rect.left, rect.top, rect.right, rect.bottom)
     }
 
     @Suppress("DEPRECATION")
-    private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot) {
+    private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false) {
         if (layer.width <= 0 || layer.height <= 0) {
-            ownership.clear()
+            if (ownership.owned) ownership.clear()
             return
         }
         val resources = root.resources
@@ -288,31 +412,44 @@ internal class StandalonePlayerSession(
         val coordinatorTop = (playback.coordinator.top - layer.top).toFloat()
         val collapsedTop = coordinatorTop + playback.collapsedTop
         val expandedTop = coordinatorTop + playback.expandedTop
-        val mini = slot?.bounds?.let {
+        val frozen = sheet.geometry.takeIf { ownership.owned && !returning && it.hostBounds == host &&
+            sheet.status != PlayerSheetStatus.EXPANDED }
+        val offset = (playback.collapsedTop - snapshot.playerSheet.top).toFloat()
+        val content = snapshot.miniContent
+        val native = if (frozen != null) frozen.nativeArtwork else content?.let(playback::miniArtwork)?.let { view ->
+            val bounds = localBounds(view).translate(0f, offset)
+            if (bounds.isEmpty) null else ArtworkFrame(bounds, playback.miniArtworkRadius * bounds.width / view.width)
+        } ?: sheet.geometry.nativeArtwork?.takeIf { ownership.owned }
+        // Capture the actual, possibly collapsed, material before the sheet starts moving.
+        val material = if (!ownership.owned || returning) phone?.miniMaterialView ?: tablet?.miniMaterialView else null
+        val measured = material?.takeIf { it.isShown && it.isLaidOut }?.let(::localBounds)
+            ?.takeIf { !it.isEmpty && host.intersect(it) == it }
+        val mini = frozen?.miniMaterialBounds ?: measured ?: slot?.bounds?.let {
             Rect(it.left.toFloat() - layer.left, it.top.toFloat() - layer.top,
                 it.right.toFloat() - layer.left, it.bottom.toFloat() - layer.top)
-        } ?: snapshot.miniContent?.takeIf { it.width > 0 && it.height > 0 }?.let { content ->
-            // Use layout offsets only. A host translation during exit cannot move the resting anchor.
-            var child = content
-            var bottom = collapsedTop + content.height
-            while (child !== snapshot.playerSheet) {
-                bottom += child.top
-                child = child.parent as? View ?: return@let Rect.Zero
-            }
-            nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
-        } ?: Rect.Zero
+        } ?: content?.let { localBounds(it).translate(0f, offset) }?.takeIf { !it.isEmpty && host.intersect(it) == it }
+            ?: content?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                var child = it
+                var bottom = collapsedTop + it.height
+                while (child !== snapshot.playerSheet) {
+                    bottom += child.top
+                    child = child.parent as? View ?: return@let Rect.Zero
+                }
+                nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
+            } ?: Rect.Zero
         sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
             topBarBounds = nav.takeIf { topNavigation }, bottomBarBounds = nav.takeUnless { topNavigation },
             systemBars = safe, cutout = cutout ?: PlayerInsets(), density = density, fontScale = configuration.fontScale,
             layoutDirection = if (layer.layoutDirection == View.LAYOUT_DIRECTION_RTL) LayoutDirection.Rtl else LayoutDirection.Ltr,
             miniVisible = state.currentQueueId != null, backdrop = backdrop, glassEnabled = backdrop != null,
-            screenCornerRadiusPx = screenRadius, collapseHorizontal = slot?.horizontal ?: 0f,
-            collapseVertical = slot?.vertical ?: 0f, collapseContent = slot?.content ?: 0f,
+            screenCornerRadiusPx = screenRadius, collapseHorizontal = frozen?.collapseHorizontal ?: slot?.horizontal ?: 0f,
+            collapseVertical = frozen?.collapseVertical ?: slot?.vertical ?: 0f,
+            collapseContent = frozen?.collapseContent ?: slot?.content ?: 0f, nativeArtwork = native,
             isDark = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
             regular = !settings.clearGlass, diffusion = settings.glassDiffusion,
             adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
         layer.z = playerLayerZ(sheet.status, navigation.z, snapshot.navigationBlur?.z ?: navigation.z)
-        if (sheet.status == PlayerSheetStatus.HIDDEN && ownership.firstDraw) ownership.clear()
+        if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN) ownership.clear()
     }
 
     private fun publish(next: PlaybackSnapshot) {
@@ -323,7 +460,7 @@ internal class StandalonePlayerSession(
         lastPublishedSettings = settings
         this.settings = settings
         dualPane = settings.dualPaneEnabled
-        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(state.queue.generation + 1)
+        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(state.queue.generation + 1, playback::queueArtwork)
         last = next
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
@@ -345,18 +482,19 @@ internal class StandalonePlayerSession(
         state = StandalonePlayerState(next.mediaId, next.title, next.artist, next.album, queue,
             next.playing, next.buffering, next.shuffle == true,
             when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },
-            next.favorite == true, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
-                next.shuffle != null, next.repeat != null, next.favorite != null, next.more, true, variant != null),
+            next.favorite, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
+                next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null),
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
                 pending = next.artworkPending),
             page = state.page.copy(lyrics = availability),
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
         if (hadTrack != (queue.currentQueueId != null)) {
             if (queue.currentQueueId == null) {
+                releaseTouch()
                 ownership.clear()
                 sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
             } else {
-                layer.invalidate()
+                root.invalidate()
             }
         }
     }
@@ -413,7 +551,11 @@ internal class StandalonePlayerSession(
 
     fun foreground(active: Boolean) {
         this.active = active
-        if (!active) predictiveBack.cancel() else layer.invalidate()
+        if (!active) {
+            if (draggingMini) sheet.endDrag(0f, cancelled = true)
+            releaseTouch()
+            predictiveBack.cancel()
+        } else root.invalidate()
         layer.foreground(active)
         playback.foreground(active)
     }
@@ -435,6 +577,7 @@ internal class StandalonePlayerSession(
         if (closed) return
         closed = true
         root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
+        releaseTouch()
         scope.cancel()
         try { ownership.clear() } finally {
             try { playback.close() } finally { detachLayer() }

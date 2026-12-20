@@ -16,7 +16,6 @@ internal class FragmentPhoneGlassSession(
     config: TargetConfigClient,
     private val ready: () -> Unit,
     private val failure: (Throwable) -> Unit,
-    override val standalone: Boolean = false,
 ) : PhoneGlassSession(surface.activity, config, checkNotNull(surface.phoneChrome), failure), FragmentGlassSessionLifecycle {
     private val native = checkNotNull(surface.phoneChrome)
     private val root = native.contentRoot
@@ -57,10 +56,11 @@ internal class FragmentPhoneGlassSession(
     override fun reconcileCollapsedPlayer(): Boolean =
         !standalone && playerBehavior?.let(native::reconcileCollapsedSheet) == true
     override val miniVisible: Boolean get() {
-        if (standalone) return standaloneMiniShown
+        if (standalone) return true
         if (progress <= .001f) visibleMini = miniRoot?.isShown == true
         return visibleMini
     }
+    val miniMaterialView: View? get() = miniGlass
     fun playerMiniSlot(): PlayerMiniSlot? = phonePlayerMiniSlot(root)
     private fun navigationFrame(): FrameLayout = frame ?: FragmentPhoneMaterialIsland(activity).apply {
         clipChildren = false; clipToPadding = false
@@ -132,7 +132,7 @@ internal class FragmentPhoneGlassSession(
         // BlurView can reuse a recorded RenderNode without entering draw(). Own the actual
         // native alpha too, so a resume-time setAlpha(1) cannot reveal it behind the glass.
         surface.setNavigationGlassReady(activated && glassMenuReady && !closed)
-        surface.setMiniGlassReady(activated && !closed && !standalone)
+        surface.setMiniGlassReady(activated && !closed)
     }
     override fun foreground(active: Boolean) {
         super.foreground(active)

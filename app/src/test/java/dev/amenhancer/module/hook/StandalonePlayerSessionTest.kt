@@ -11,49 +11,50 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
-    @Test fun emptyQueueReleasesAndInvalidatesAnyPostedFirstDraw() {
+    @Test fun nativeMiniRemainsOwnerUntilRequestedAndResumesAfterRelease() {
         val events = mutableListOf<String>()
         val ownership = PlayerOwnership { events += "release" }
-        lateinit var draw: () -> Unit
-        fun frame() = ownership.drawn({ draw = it }, { true }) { events += "acquire" }
-        frame()
-        ownership.clear()
-        draw()
         assertFalse(ownership.owned)
-        frame()
-        draw()
+        assertFalse(ownership.acquire(PlayerSheetStatus.HIDDEN) { fail() })
+        assertTrue(ownership.acquire(PlayerSheetStatus.COLLAPSED) { events += "acquire" })
+        assertTrue(ownership.acquire(PlayerSheetStatus.DRAGGING) { fail() })
+        ownership.clear()
         ownership.clear()
         assertFalse(ownership.owned)
-        assertFalse(ownership.firstDraw)
-        frame()
-        draw()
-        assertTrue(ownership.owned)
-        assertEquals(listOf("acquire", "release", "acquire"), events)
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "restored" })
+        assertEquals(listOf("acquire", "release", "restored"), events)
     }
 
-    @Test fun takeoverRequiresAnInBoundsDrawThatIsStillValidWhenPosted() = runBlocking {
-        val host = Rect(0f, 0f, 400f, 800f)
-        val mini = Rect(16f, 640f, 384f, 683f)
-        fun geometry(bounds: Rect) = StandalonePlayerChromeGeometry(host, bounds, 640f, 0f)
-        val sheet = PlayerSheetState(this, geometry(Rect.Zero))
-        val ownership = PlayerOwnership { fail("unexpected release") }
-        var posted: (() -> Unit)? = null
-        fun draw() = ownership.drawn({ posted = it }, { sheet.status != PlayerSheetStatus.HIDDEN }) {}
-        draw()
-        assertNull(posted)
-        sheet.updateGeometry(geometry(mini.copy(left = -1f)))
-        draw()
-        assertNull(posted)
-        sheet.updateGeometry(geometry(mini))
-        draw()
+    @Test fun externalLyricsSurvivesAnExpandRequestBeforeLayoutAndClearsOnTeardown() {
+        val ownership = PlayerOwnership { fail() }
+        ownership.request(true)
+        ownership.request(false)
+        assertTrue(ownership.pending)
         assertFalse(ownership.owned)
-        sheet.updateGeometry(geometry(Rect.Zero))
-        posted!!.invoke()
-        assertFalse(ownership.owned)
-        sheet.updateGeometry(geometry(mini))
-        draw()
-        posted!!.invoke()
-        assertTrue(ownership.owned)
+        assertTrue(ownership.consumeRequest())
+        assertFalse(ownership.pending)
+        ownership.request(true)
+        ownership.clear()
+        assertFalse(ownership.pending)
+        assertFalse(ownership.consumeRequest())
+    }
+
+    @Test fun onlyVerticalUpwardSlopClaimsNativeGesture() {
+        assertNull(miniDragIntent(0f, -8f, 8))
+        assertEquals(false, miniDragIntent(12f, -10f, 8))
+        assertEquals(false, miniDragIntent(2f, 10f, 8))
+        assertEquals(true, miniDragIntent(2f, -10f, 8))
+    }
+
+    @Test fun queueOnlyLoadsWhenRowAsksAndUriPreservesSnapshotEquality() = runBlocking {
+        val item = PlaybackTrack(1, "id", "song", "artist", true, false, "art")
+        val queue = PlaybackQueue(0, 1, 1, listOf(item), true, false)
+        assertEquals(queue, queue.copy(tracks = listOf(item.copy())))
+        val requests = mutableListOf<String>()
+        val ui = queue.playerQueue(2) { requests += it; null }
+        assertTrue(requests.isEmpty())
+        assertNull(ui.queued.single().artwork!!.load!!(128))
+        assertEquals(listOf("art"), requests)
     }
 
     @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {

@@ -44,6 +44,8 @@ class PlayerSheetState(
     private var settling by mutableStateOf(false)
     private var dragging by mutableStateOf(false)
     private var targetOpen = initiallyExpanded
+    internal var closing by mutableStateOf(false)
+        private set
     private var lastDeltaY = 0f
     private var predictiveStart: Float? = null
     private var rigidStart by mutableStateOf<PlayerSheetMotionFrame?>(null)
@@ -75,6 +77,7 @@ class PlayerSheetState(
         }
 
     val morphProgress get() = frame.morphProgress
+    val needsGlass get() = playerBackgroundAlpha(morphProgress) < 1f
 
     override fun updateGeometry(geometry: StandalonePlayerChromeGeometry) {
         val previous = this.geometry
@@ -96,6 +99,7 @@ class PlayerSheetState(
         release = null
         rigidStart = null
         predictiveStart = null
+        closing = false
         targetOpen = expanded
         p = if (expanded) 1f else 0f
     }
@@ -104,8 +108,9 @@ class PlayerSheetState(
     override fun collapse() = settle(false)
     override fun interruptForBack() = collapse()
 
-    internal fun beginDrag() {
+    fun beginDrag() {
         if (status == PlayerSheetStatus.HIDDEN || dragging) return
+        if (!transitioning) closing = p == 1f
         startP = p
         rigidStart = if (release != null || status == PlayerSheetStatus.EXPANDED) frame else null
         motion?.cancel()
@@ -116,14 +121,14 @@ class PlayerSheetState(
         onFrame(p, status)
     }
 
-    internal fun dragBy(deltaY: Float) {
+    fun dragBy(deltaY: Float) {
         if (!dragging || predictiveStart != null) return
         if (deltaY != 0f) lastDeltaY = deltaY
         p = (p - deltaY / geometry.travel).coerceIn(0f, 1f)
         onFrame(p, status)
     }
 
-    internal fun endDrag(velocityY: Float, cancelled: Boolean = false) {
+    fun endDrag(velocityY: Float, cancelled: Boolean = false) {
         if (!dragging || predictiveStart != null) return
         val opens = if (cancelled) targetOpen else playerDragOpens(velocityY, lastDeltaY, targetOpen)
         settle(opens, if (cancelled) 0f else velocityY)
@@ -152,6 +157,7 @@ class PlayerSheetState(
 
     private fun settle(open: Boolean, velocityY: Float = 0f, retarget: Boolean = false) {
         if (!geometry.isUsable() || (!dragging && targetOpen == open && !retarget)) return
+        if (!transitioning) closing = p == 1f
         val start = if (rigidStart != null || release != null) frame else null
         val target = if (open) geometry.hostBounds else geometry.miniMaterialBounds
         val end = if (open) 1f else 0f

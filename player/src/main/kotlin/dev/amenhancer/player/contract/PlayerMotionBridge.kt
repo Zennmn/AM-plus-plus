@@ -3,6 +3,7 @@ package dev.amenhancer.player.contract
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
+import dev.amenhancer.player.sheet.ArtworkFrame
 
 data class PlayerInsets(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
 
@@ -34,6 +35,7 @@ data class StandalonePlayerChromeGeometry(
     val diffusion: Float = dev.amenhancer.glass.GlassPolicy.DIFFUSION,
     val regular: Boolean = true,
     val adaptiveForeground: Boolean = true,
+    val nativeArtwork: ArtworkFrame? = null,
 )
 
 enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }

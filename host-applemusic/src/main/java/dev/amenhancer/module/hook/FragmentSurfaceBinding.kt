@@ -114,7 +114,9 @@ internal class FragmentSurfaceBinding(
 
     private fun updatePlayerOwnership() {
         if (back != null) {
-            for (view in listOfNotNull(nativeMini ?: miniTouch, playerContent, playerBackground, playerMotion, coordinator, miniBlur)) {
+            // The coordinator already contains both the mini and full player. Leave descendant
+            // alpha factors with the phone/tablet glass session so they survive a round trip.
+            for (view in listOfNotNull(coordinator, miniBlur)) {
                 alphas.getOrPut(view) { alphaLease(view) }.hide(true)
                 val access = hidden.getOrPut(view) {
                     OwnedHostProperty({ view.importantForAccessibility }, { view.importantForAccessibility = it })
@@ -166,7 +168,7 @@ internal class FragmentSurfaceBinding(
             progress.seed(nativeProgress, expanded)
         } }
         val night = root.resources.configuration.uiMode and 0x30 == 0x20
-        return FragmentPlayerSurfaceSnapshot(root, source, nav, navBlur, mini, miniTouch, miniBlur, sheet, materialParent, playerContent,
+        return FragmentPlayerSurfaceSnapshot(root, source, nav, navBlur, mini, nativeMini ?: miniTouch, miniBlur, sheet, materialParent, playerContent,
             expansion, alphas.getValue(nav).native, if (accentId != 0) activity.getColor(accentId) else 0xfffa233b.toInt(),
             if (night) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
     }

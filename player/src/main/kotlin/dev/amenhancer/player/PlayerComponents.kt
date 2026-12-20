@@ -145,16 +145,16 @@ internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, action
             val scale = remember { Animatable(1f) }
             var previous by remember { mutableStateOf(state.isFavorite) }
             LaunchedEffect(state.isFavorite) {
-                if (state.isFavorite != previous) {
+                if (state.isFavorite != previous && state.isFavorite != null) {
                     previous = state.isFavorite
-                    scale.animateTo(if (previous) 1.28f else .78f, tween(100))
+                    scale.animateTo(if (previous == true) 1.28f else .78f, tween(100))
                     scale.animateTo(1f, spring(.48f, 450f))
                 }
             }
             Box(Modifier.size(target * (24f / 34f)).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
-                if (state.isFavorite) Icon(Glyph.StarFill,
+                if (state.isFavorite == true) Icon(Glyph.StarFill,
                     Modifier.fillMaxSize().blur(2.dp, BlurredEdgeTreatment.Unbounded), foreground.copy(alpha = .28f))
-                Icon(if (state.isFavorite) Glyph.StarFill else Glyph.Star,
+                Icon(if (state.isFavorite == true) Glyph.StarFill else Glyph.Star,
                     Modifier.fillMaxSize(), foreground.copy(alpha = .8f))
             }
         }

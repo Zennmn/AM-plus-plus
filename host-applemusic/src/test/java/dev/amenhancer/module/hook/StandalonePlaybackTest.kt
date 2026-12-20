@@ -3,7 +3,7 @@ package dev.amenhancer.module.hook
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import org.junit.Assert.*
 import org.junit.Test
-import java.util.concurrent.CompletableFuture
+import kotlinx.coroutines.*
 
 class StandalonePlaybackTest {
     @Test fun onlyExactReleaseEndpointsHaveTheCompletePlayerContract() {
@@ -21,6 +21,29 @@ class StandalonePlaybackTest {
             assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
             assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
             val newer = build.versionCode == 1635L
+            val constructors = player.getJSONObject("constructors")
+            assertEquals(StandalonePlayback.inventory.constructors, constructors.keys().asSequence().toSet())
+            val decoder = if (newer) "ke5" else "F3.k"
+            assertFalse(fields.has("imageLoader"))
+            assertEquals(decoder + "\$a", constructors.getJSONObject("artworkBuilder").getString("owner"))
+            assertEquals(decoder, constructors.getJSONObject("artworkDecoder").getString("owner"))
+            assertEquals(decoder + "\$a", fields.getJSONObject("artworkLimit").getString("owner"))
+            assertEquals("b", fields.getJSONObject("artworkLimit").getString("name"))
+            fun signature(role: String, owner: String, name: String, params: String, result: String, static: Boolean) {
+                val method = methods.getJSONObject(role)
+                assertEquals(owner, method.getString("owner"))
+                assertEquals(name, method.getString("name"))
+                val arguments = method.getJSONArray("parameters")
+                assertEquals(params, (0 until arguments.length()).joinToString(",") { arguments.getString(it) })
+                assertEquals(result, method.getString("returns"))
+                assertEquals(static, method.getBoolean("static"))
+            }
+            val music = "com.apple.android.music"
+            signature("load", decoder, if (newer) "a" else "b", "android.net.Uri", if (newer) "qyb" else "ag.q", false)
+            signature("libraryArtwork", "$music.provider.ArtworkContentProvider", "a", "int,long,long,java.lang.String", "java.lang.String", true)
+            signature("canFavorite", if (newer) "gad" else "F9.m", "s", "$music.model.BaseContentItem", "boolean", true)
+            signature("setLikeState", "$music.model.BasePlaybackItem", "setLikeState", "int", "void", false)
+            signature("artworkView", "$music.player.NowPlayingContentView", "getArtworkView", "", "$music.player.PlayerTransitionImageView", false)
             val behavior = "com.google.android.material.bottomsheet.BottomSheetBehavior"
             for ((role, name) in mapOf("motionStateToTop" to "G", "requestState" to "M",
                 "motionSyncProgress" to "B", "motionSyncState" to "N", "settleSheet" to "P",
@@ -117,50 +140,126 @@ class StandalonePlaybackTest {
         assertEquals(listOf("start", "progress 0.25", "cancel", "start", "progress 0.5", "commit"), events)
     }
 
-    @Test fun onlyLargerCoversWinAndLeavingDoesNotCancelTheSharedFuture() {
+    @Test fun largerRequestSupersedesPreviewAndDetachesWithoutCancellingSharedWork() = runBlocking {
         val request = ArtworkRequest<Int> { it }
-        val shared = CompletableFuture<Int>()
-        var completed = 0
-        val callbacks = mutableListOf<Runnable>()
-        fun start() = request.load(0, { shared }, { _, callback -> callbacks += callback },
-            { it as Int }, { 0 }, { completed++ }, { throw it })
-        start()
+        val shared = CompletableDeferred<Int>()
+        var changed = 0
+        fun load(size: Int, fetch: suspend () -> Int?) = request.load(this, size, fetch, { changed++ }, { throw it }) { 0L }
+        load(144) { shared.await() }
+        yield()
         assertTrue(request.pending)
         request.offer(64)
         assertFalse(request.pending)
-        start()
-        assertEquals(1, callbacks.size)
-        request.detach()
+        load(144) { error("duplicate") }
+        load(1080) { 1080 }
+        yield()
         assertFalse(shared.isCancelled)
-        start()
-        shared.complete(1024)
-        callbacks.first().run()
-        assertEquals(64, request.cover)
-        callbacks.last().run()
+        shared.complete(144)
         request.offer(128)
-        assertEquals(1024, request.cover)
-        assertEquals(1, completed)
+        assertEquals(1080, request.cover)
+        assertEquals(1, changed)
+        load(1440) { 1440 }
+        request.detach()
+        yield()
+        assertEquals(1080, request.cover)
     }
 
-    @Test fun loaderMissPlaceholderCancellationAndFailureBackOffThenRecover() {
-        for (future in listOf(CompletableFuture.completedFuture(null), CompletableFuture.completedFuture(2),
-            CompletableFuture<Int>().apply { cancel(false) },
-            CompletableFuture<Int>().apply { completeExceptionally(IllegalStateException()) })) {
-            val request = ArtworkRequest<Int> { it }
-            var count = 0
-            fun load(now: Long) = request.load(now, {
-                if (++count == 1) future else CompletableFuture.completedFuture(1024)
-            }, { _, callback -> callback.run() }, { it as? Int }, { now }, {}, { assertTrue(it is Exception) })
-            load(0)
-            load(500)
-            assertFalse(request.pending)
-            assertNull(request.cover)
-            assertEquals(1, count)
-            load(5000)
-            assertEquals(1024, request.cover)
-            load(10000)
-            assertEquals(2, count)
+    @Test fun loaderBackoffAllowsRetryAndHigherResolution() = runBlocking {
+        val request = ArtworkRequest<Int> { it }
+        var count = 0
+        suspend fun load(now: Long, size: Int, result: Int) {
+            request.load(this, size, { count++; result }, {}, { throw it }) { now }
+            yield()
         }
+        load(0, 144, 2)
+        load(500, 144, 144)
+        assertNull(request.cover)
+        load(5000, 144, 144)
+        load(5001, 1200, 1200)
+        load(5002, 1200, 60)
+        assertEquals(3, count)
+        assertEquals(1200, request.cover)
+        assertEquals("https://a/1200x1200bb-85.jpg?s=60x60", sizedArtwork("https://a/600x600bb-85.jpg?s=60x60", 1200))
+        assertEquals("https://a/144x144bb.jpg", sizedArtwork("https://a/{w}x{h}{c}.jpg", 144))
+        assertEquals("content://a/library/1/2", sizedArtwork("content://a/library/1/2", 144))
+    }
+
+    @Test fun queueSharesBySizeEvictsByBytesAndBacksOff() = runBlocking {
+        var now = 0L
+        val cache = QueueArtworkCache<Int>(this, { it }, limit = 8, clock = { now })
+        var calls = 0
+        suspend fun load(uri: String, pixels: Int = 144, size: Int? = 4) = cache.load(uri, pixels) {
+            calls++; yield(); size
+        }
+        List(8) { async { load("a") } }.awaitAll()
+        assertEquals(1, calls)
+        load("a", 128)
+        load("a")
+        load("b")
+        load("a", 128)
+        assertEquals(4, calls)
+        assertNull(load("bad", size = null))
+        assertNull(load("bad"))
+        now = 5000
+        assertEquals(4, load("bad"))
+        assertEquals(6, calls)
+        cache.close()
+        assertNull(load("bad"))
+    }
+
+    @Test fun fastScrollSkipsRowsThatLeftBeforeDecode() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, clock = { 0L })
+        val gate = CompletableDeferred<Int>()
+        val busy = List(3) { async { cache.load("$it", 144) { gate.await() } } }
+        yield(); yield()
+        var started = false
+        val gone = launch { cache.load("gone", 144) { started = true; 4 } }
+        yield(); yield()
+        gone.cancelAndJoin()
+        gate.complete(4)
+        busy.awaitAll()
+        yield()
+        assertFalse(started)
+        assertEquals(2, cache.load("gone", 144) { 2 })
+        cache.close()
+    }
+
+    @Test fun queueLimitsConcurrencyAndReleasesWaiters() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, clock = { 0L })
+        val gate = CompletableDeferred<Int>()
+        var started = 0
+        val jobs = List(12) { async { cache.load("$it", 144) { started++; gate.await() } } }
+        yield(); yield()
+        assertEquals(3, started)
+        cache.close()
+        jobs.joinAll()
+        assertTrue(jobs.all { it.isCancelled })
+        assertFalse(gate.isCancelled)
+    }
+
+    @Test fun unknownRetainsConfirmationAndOnlyChangedWritebackUnlocks() {
+        val favorite = FavoriteState()
+        var sent = 0
+        favorite.observe(0)
+        assertNull(favorite.confirmed)
+        favorite.submit(0, 0) { sent++ }
+        favorite.observe(1)
+        assertEquals(false, favorite.confirmed)
+        favorite.submit(1, 0) { sent++ }
+        favorite.observe(0)
+        favorite.observe(1)
+        favorite.submit(1, 100) { sent++ }
+        assertEquals(1, sent)
+        favorite.observe(2)
+        favorite.observe(0)
+        assertEquals(true, favorite.confirmed)
+        assertFalse(favorite.available(0, 110))
+        favorite.submit(2, 120) { sent++ }
+        assertEquals(2, sent)
+        assertTrue(favorite.available(2, 10120))
+        favorite.observe(3)
+        assertEquals(false, favorite.confirmed)
+        assertNull(FavoriteState().confirmed)
     }
 
     @Test fun standaloneExcludesNativeLayoutAndUnsafeColors() {

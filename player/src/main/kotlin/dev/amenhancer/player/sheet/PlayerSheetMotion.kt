@@ -122,7 +122,7 @@ internal fun playerMiniContentOrigin(
 )
 
 internal fun playerContainerCornerRadius(source: Float, target: Float, progress: Float): Float =
-    mix(source, target, if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f)
+    if (progress >= 1f) 0f else mix(source, target, if (progress.isFinite()) progress.coerceAtLeast(0f) else 0f)
 
 internal fun playerDragOpens(velocityY: Float, lastDeltaY: Float, originOpen: Boolean): Boolean = when {
     velocityY < 0f -> true

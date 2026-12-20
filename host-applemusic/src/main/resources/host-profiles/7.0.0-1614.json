@@ -3059,7 +3059,9 @@
     "resources": {
       "root": "content_container",
       "coordinator": "player_coordinator",
-      "mini": "mini_player"
+      "mini": "mini_player",
+      "artwork": "video_surface_container",
+      "artworkRadius": "mini_player_thumbnail_radius"
     },
     "methods": {
       "getCurrentItem": {
@@ -3457,23 +3459,12 @@
         "static": false
       },
       "load": {
-        "owner": "C3.g",
+        "owner": "F3.k",
         "name": "b",
         "parameters": [
           "android.net.Uri"
         ],
         "returns": "ag.q",
-        "static": false,
-        "invocationOnly": true
-      },
-      "listen": {
-        "owner": "ag.q",
-        "name": "m",
-        "parameters": [
-          "java.lang.Runnable",
-          "java.util.concurrent.Executor"
-        ],
-        "returns": "void",
         "static": false,
         "invocationOnly": true
       },
@@ -3668,6 +3659,43 @@
         ],
         "returns": "void",
         "static": false
+      },
+      "libraryArtwork": {
+        "owner": "com.apple.android.music.provider.ArtworkContentProvider",
+        "name": "a",
+        "parameters": [
+          "int",
+          "long",
+          "long",
+          "java.lang.String"
+        ],
+        "returns": "java.lang.String",
+        "static": true
+      },
+      "canFavorite": {
+        "owner": "F9.m",
+        "name": "s",
+        "parameters": [
+          "com.apple.android.music.model.BaseContentItem"
+        ],
+        "returns": "boolean",
+        "static": true
+      },
+      "setLikeState": {
+        "owner": "com.apple.android.music.model.BasePlaybackItem",
+        "name": "setLikeState",
+        "parameters": [
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "artworkView": {
+        "owner": "com.apple.android.music.player.NowPlayingContentView",
+        "name": "getArtworkView",
+        "parameters": [],
+        "returns": "com.apple.android.music.player.PlayerTransitionImageView",
+        "static": false
       }
     },
     "fields": {
@@ -3716,11 +3744,6 @@
         "name": "V",
         "type": "com.apple.android.music.player.viewmodel.PlayerCoverArtViewModel"
       },
-      "imageLoader": {
-        "owner": "J4.n1",
-        "name": "f",
-        "type": "J4.e"
-      },
       "backOwner": {
         "owner": "com.apple.android.music.common.fragment.MusicContentFragment$f",
         "name": "d",
@@ -3760,6 +3783,11 @@
         "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior$e",
         "name": "c",
         "type": "com.google.android.material.bottomsheet.BottomSheetBehavior$e$a"
+      },
+      "artworkLimit": {
+        "owner": "F3.k$a",
+        "name": "b",
+        "type": "int"
       }
     },
     "lyrics": {
@@ -3864,6 +3892,20 @@
             "s3.a"
           ]
         }
+      }
+    },
+    "constructors": {
+      "artworkBuilder": {
+        "owner": "F3.k$a",
+        "parameters": [
+          "android.content.Context"
+        ]
+      },
+      "artworkDecoder": {
+        "owner": "F3.k",
+        "parameters": [
+          "F3.k$a"
+        ]
       }
     }
   },

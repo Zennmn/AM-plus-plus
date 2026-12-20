@@ -123,8 +123,9 @@ internal open class PhoneGlassSession(
     protected var navFrame: FrameLayout? = null
     private var navigation: View? = null
     private var source: ViewGroup? = null
-    protected open val standalone = false
-    internal var standaloneMiniHit: ((MotionEvent) -> Boolean)? = null
+    // Temporary ownership only. Keep the original mini mounted through the handoff.
+    protected var standalone = false
+        private set
     internal val playerBackdrop get() = backdrop?.takeIf { !closed && (activated || (standalone && it.ready)) }
 
     private var backdrop: ViewBackdrop? = null
@@ -218,14 +219,12 @@ internal open class PhoneGlassSession(
     private fun dp(value: Int) = (value * density).roundToInt()
     protected val bottomInset get() = activity.window.decorView.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
     protected open val miniVisible get() = miniRoot?.isShown == true
-    protected var standaloneMiniShown = false
-        private set
     private var standaloneSampling = false
-    /** Called by the standalone player with whether a song exists, independent of sheet expansion. */
-    fun setStandaloneMiniVisible(visible: Boolean, sampling: Boolean) {
-        if (standaloneMiniShown == visible && standaloneSampling == sampling) return
-        standaloneMiniShown = visible
+    fun setStandaloneMotion(owned: Boolean, sampling: Boolean) {
+        if (standalone == owned && standaloneSampling == sampling) return
+        standalone = owned
         standaloneSampling = sampling
+        if (owned) backdrop?.setCaptureStrip(null)
         activity.window.decorView.invalidate()
     }
     // AM++: user-adjustable glass lift/material, captured with the session so every
@@ -463,7 +462,6 @@ internal open class PhoneGlassSession(
             overflowClips.retainOnly((overflowAncestors(navFrame) + overflowAncestors(root)).asIterable())
             miniRoot = root
             miniContent = content
-            if (standalone) return
             miniForeground = GlassMiniForeground(content)
             val bg = backdrop ?: return
             val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also {
@@ -974,7 +972,7 @@ internal open class PhoneGlassSession(
         glassExpansion = materialProgress
         if (standalone) {
             glassConsumersVisible = foregroundActive &&
-                (standaloneSampling || progress < MiniHiddenSlide || backdropConsumerVisible(navGlass))
+                (standaloneSampling || backdropConsumerVisible(navGlass))
             return backdrop?.setCaptureEnabled(glassConsumersVisible) == true && glassConsumersVisible
         }
         val miniAlpha = if (!miniVisible && progress == 0f) 0f else 1f - blend(MiniMaterialEnd, MiniHiddenSlide)
@@ -1235,8 +1233,7 @@ internal open class PhoneGlassSession(
     /** Observes one root event; the host still owns dispatch and every native mini control. */
     open fun observeContentTouch(event: MotionEvent): Boolean? {
         barCollapse.observeTouch(event) {
-            val miniHit = standaloneMiniHit?.invoke(event) ?:
-                GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass)
+            val miniHit = GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass)
             miniHit ||
                 GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
                     hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL, tabs.size,

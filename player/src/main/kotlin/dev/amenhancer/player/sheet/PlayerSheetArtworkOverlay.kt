@@ -20,7 +20,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.player.ArtworkImage
 
-internal data class ArtworkFrame(val bounds: Rect, val radius: Float, val shadow: Float = 0f, val opacity: Float = 1f)
+data class ArtworkFrame(val bounds: Rect, val radius: Float, val shadow: Float = 0f, val opacity: Float = 1f)
 
 internal class ArtworkAnchor {
     private var slot: LayoutCoordinates? = null
@@ -56,8 +56,12 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
     var bitmap by mutableStateOf<Bitmap?>(null)
     var track by mutableStateOf<Pair<Long?, String?>?>(null)
     val fullActive by derivedStateOf { playerFullContentActive(sheet.morphProgress) }
+    val startFrame get() = sheet.geometry.nativeArtwork ?: mini.frame?.let {
+        it.copy(bounds = it.bounds.translate(sheet.geometry.miniContentBounds.topLeft))
+    }
     val sharing by derivedStateOf {
-        sheet.transitioning && mini.frame?.bounds?.isUsable() == true && full.frame?.bounds?.isUsable() == true
+        sheet.transitioning && startFrame?.bounds?.isUsable() == true &&
+            (sheet.geometry.nativeArtwork != null || full.frame?.bounds?.isUsable() == true)
     }
 }
 
@@ -69,14 +73,13 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
     val side = with(LocalDensity.current) { minOf(host.width, host.height).toDp() }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
         ArtworkLayer(artwork.bitmap, Modifier.size(side)) {
-            val start = artwork.mini.frame
-            val end = artwork.full.frame
-            if (!artwork.sharing || start == null || end == null) {
-                return@ArtworkLayer null
-            }
+            val start = artwork.startFrame
+            if (!artwork.sharing || start == null) return@ArtworkLayer null
+            // The full slot reports its coordinates after the first transition layout.
+            val end = artwork.full.frame ?: return@ArtworkLayer start.copy(opacity = playerMiniContentAlpha(sheet.morphProgress))
             val frame = sheet.frame
             val p = frame.morphProgress.coerceIn(0f, 1f)
-            val rect = playerArtworkRect(start.bounds.translate(chrome.miniContentBounds.topLeft),
+            val rect = playerArtworkRect(start.bounds,
                 end.bounds.translate(host.topLeft), chrome.miniMaterialBounds, host, frame)
             ArtworkFrame(rect, mix(start.radius, end.radius, p), mix(start.shadow, end.shadow, p),
                 mix(1f, end.opacity, p))

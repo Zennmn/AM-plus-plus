@@ -82,6 +82,8 @@ fun Modifier.regularGlass(
     maxLensDisplacementPx: Float = 0f,
     /** Read in the draw phase, outside effect and atlas recording observation. */
     darkFraction: (() -> Float)? = null,
+    /** Freeze the optical profile and sample at half resolution during a sheet morph. */
+    materialReferenceSize: Size? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported()
     val surface: (DrawScope.() -> Unit)? = if (tint.alpha > 0f) {
@@ -90,14 +92,16 @@ fun Modifier.regularGlass(
             onDrawSurface?.invoke(this)
         }
     } else onDrawSurface
-    val samplingScale = if (lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0) {
+    val samplingScale = if (materialReferenceSize != null) {
+        { _: Size, _: Density, _: Shape -> TransitionCaptureScale }
+    } else if (lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0) {
         { _: Size, density: Density, outline: Shape -> RegularCaptureScale(minLayerSize.toSize(), density, outline) }
     } else RegularCaptureScale
     return drawMaterialBackdrop(
         backdrop = backdrop,
         shape = shape,
         effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow,
-            minLayerSize, lobeUnion, maxLensDisplacementPx, darkFraction),
+            minLayerSize, lobeUnion, maxLensDisplacementPx, darkFraction, materialReferenceSize),
         samplingScale = samplingScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
@@ -126,12 +130,13 @@ private data class RegularGlassEffects(
     val lobeUnion: (() -> GlassLobeUnion)?,
     val maxLensDisplacementPx: Float,
     val darkFraction: (() -> Float)?,
+    val materialReferenceSize: Size?,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
             (this as BackdropEffectScopeImpl).navigationGlassFilter(
                 diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize, lobeUnion,
-                maxLensDisplacementPx, darkFraction,
+                maxLensDisplacementPx, darkFraction, materialReferenceSize,
             )
         } else {
             blur(navigationGlassFallbackBlur(diffusion, clear).toPx())

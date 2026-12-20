@@ -6,8 +6,10 @@ import kotlin.math.abs
 
 /** Matches the rounded shell drawn by PlayerSheetContainer, including its animated radius. */
 internal fun PlayerSheetState.shellCornerRadiusPx(): Float {
-    return playerContainerCornerRadius(geometry.miniMaterialBounds.height / 2f,
-        geometry.screenCornerRadiusPx, morphProgress)
+    val source = geometry.miniMaterialBounds.height / 2f
+    val target = geometry.screenCornerRadiusPx
+    return if (transitioning && closing) mix(source, target, morphProgress.coerceIn(0f, 1f))
+        else playerContainerCornerRadius(source, target, morphProgress)
 }
 
 /** Distance from the inset rectangle covers the four corners even for fractional animation frames. */

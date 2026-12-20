@@ -105,7 +105,7 @@ internal object FragmentContentRuntime {
                                 { report(FeatureState.ACTIVE) }) { error ->
                                 players.remove(identity)?.close()
                                 report(if (error == null) FeatureState.DISABLED else FeatureState.FAILED, error)
-                                if (glass && surface.snapshot().contentRoot.isAttachedToWindow) mountGlass(surface, false)
+                                if (glass && surface.snapshot().contentRoot.isAttachedToWindow) mountGlass(surface)
                             }
                             players[identity] = session
                             session.start()
@@ -114,10 +114,10 @@ internal object FragmentContentRuntime {
                             report(FeatureState.FAILED, error)
                         }
                     }
-                    if (glass) mountGlass(surface, players.containsKey(identity))
+                    if (glass) mountGlass(surface)
                 }
                 @RequiresApi(33)
-                private fun mountGlass(surface: FragmentPlayerSurfacePort, standalone: Boolean) {
+                private fun mountGlass(surface: FragmentPlayerSurfacePort) {
                     val identity = surface.viewSessionIdentity
                     sessions.remove(identity)?.let { it.close(); surface.resetPhoneChrome() }
                     if (!config.settings().phoneLiquidGlassEnabled) return
@@ -130,10 +130,8 @@ internal object FragmentContentRuntime {
                         }
                         val failure: (Throwable) -> Unit = { error -> glassFailed(identity, error) }
                         sessions[identity] = if (surface.tabletChrome != null)
-                            FragmentTabletGlassSession(surface, config, ready, failure, standalone)
-                        else FragmentPhoneGlassSession(surface, config, ready, failure, standalone).also { phone ->
-                            phone.standaloneMiniHit = players[identity]?.let { it::containsRootTouch }
-                        }
+                            FragmentTabletGlassSession(surface, config, ready, failure)
+                        else FragmentPhoneGlassSession(surface, config, ready, failure)
                     } catch (error: Throwable) { glassFailed(identity, error) }
                 }
                 override fun onDestroyed(identity: Any) {
@@ -143,7 +141,7 @@ internal object FragmentContentRuntime {
                 override fun onMiniTouch(identity: Any, event: MotionEvent): Boolean? =
                     sessions[identity]?.observeMiniTouch(event)
                 override fun onContentTouch(identity: Any, event: MotionEvent): Boolean? =
-                    sessions[identity]?.observeContentTouch(event)
+                    players[identity]?.observeContentTouch(event) ?: sessions[identity]?.observeContentTouch(event)
                 override fun onFailure(identity: Any?, error: Throwable) {
                     if (identity == null) {
                         players.values.toList().forEach { it.close() }

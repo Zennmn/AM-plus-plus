@@ -13,7 +13,7 @@ data class StandalonePlayerState(
     val isBuffering: Boolean = false,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.Off,
-    val isFavorite: Boolean = false,
+    val isFavorite: Boolean? = null,
     val capabilities: PlayerCapabilities = PlayerCapabilities(),
     val artwork: PlayerArtworkState = PlayerArtworkState(),
     val nextArtwork: PlayerArtworkState? = null,
