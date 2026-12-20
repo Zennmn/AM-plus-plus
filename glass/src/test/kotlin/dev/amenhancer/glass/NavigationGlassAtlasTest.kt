@@ -7,6 +7,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
@@ -29,9 +30,11 @@ import com.kyant.backdrop.regular.regularCapturePadding
 import com.kyant.backdrop.regular.regularOutputGuard
 import com.kyant.backdrop.regular.transitionGlassBlurProgram
 import com.kyant.backdrop.regular.transitionGlassBounds
+import com.kyant.backdrop.regular.transitionGlassInputSamples
 import com.kyant.backdrop.regular.transitionGlassProgram
 import com.kyant.backdrop.regular.transitionGlassRegion
 import com.kyant.backdrop.regular.transitionGlassShadowBounds
+import com.kyant.backdrop.regular.transitionLayerCapacity
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
@@ -206,6 +209,52 @@ class NavigationGlassAtlasTest {
             assertTrue(cropped.x >= 32.5f && cropped.y >= 32.5f)
             assertTrue(cropped.x + 32.5f <= region.samples.width && cropped.y + 32.5f <= region.samples.height)
         }
+    }
+
+    @Test fun transitionLayerCapacityReusesBucketsAcrossReversalsAndKeepsEdgeSupport() {
+        val viewport = Size(2560f, 1600f)
+        val screen = Rect(Offset.Zero, viewport)
+        val padding = 97f
+        val texture = paddedCaptureSize(viewport * TransitionCaptureScale, padding)
+        val finishes = (246..266).map { width ->
+            Rect(2560f - width, 1424f, 2564f, 1604f).intersect(screen)
+        }
+        val capacities = mutableListOf<IntSize>()
+        var capacity = IntSize.Zero
+        for (finish in finishes + finishes.asReversed()) {
+            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f)
+            capacity = transitionLayerCapacity(region.storage, capacity)
+            capacities += capacity
+            assertTrue(capacity.width >= region.storage.width && capacity.height >= region.storage.height)
+            val localFinish = finish.translate(-region.origin)
+            assertTrue(localFinish.left >= 0f && localFinish.top >= 0f)
+            assertTrue(localFinish.right <= capacity.width && localFinish.bottom <= capacity.height)
+            val pixel = finish.bottomRight - Offset(.5f, .5f)
+            val sample = region.sampleOrigin + (pixel - region.origin) * TransitionCaptureScale
+            assertEquals(pixel * TransitionCaptureScale + Offset(padding, padding),
+                sample + Offset(region.samples.left.toFloat(), region.samples.top.toFloat()))
+            assertTrue(sample.x + 32.5f <= region.samples.width && sample.y + 32.5f <= region.samples.height)
+        }
+        assertEquals(setOf(IntSize(256, 256), IntSize(384, 256)), capacities.toSet())
+        assertEquals(IntSize(384, 256), capacities.last())
+        assertEquals(IntSize(128, 256), transitionLayerCapacity(IntSize(90, 200), capacity))
+    }
+
+    @Test fun consumerInputKeepsItsRecordingUntilTheRefractionFootprintMovesOutsideIt() {
+        val texture = IntSize(1420, 900)
+        val capacity = IntSize(384, 256)
+        val start = IntRect(1150, 739, 1396, 894)
+        val cached = transitionGlassInputSamples(start, capacity, texture, null)
+        assertEquals(IntRect(1118, 707, 1420, 900), cached)
+        for (i in listOf(1, 4, 12, 24, 8, 0, -16)) {
+            val samples = IntRect(start.left + i, start.top + i / 4, start.right + i, start.bottom + i / 4)
+            assertEquals(cached, transitionGlassInputSamples(samples, capacity, texture, cached))
+        }
+        val moved = IntRect(1090, 739, 1336, 894)
+        val next = transitionGlassInputSamples(moved, capacity, texture, cached)
+        assertEquals(IntRect(1058, 707, 1368, 900), next)
+        val tight = IntSize(start.width, start.height)
+        assertEquals(start, transitionGlassInputSamples(start, tight, texture, cached))
     }
 
     @Test fun tabletInteriorReadsOneBakedTexelAndRefractionIsConfinedToTheEdge() {

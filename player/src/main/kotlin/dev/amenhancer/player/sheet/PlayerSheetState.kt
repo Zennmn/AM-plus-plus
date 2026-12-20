@@ -3,10 +3,12 @@ package dev.amenhancer.player.sheet
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.geometry.Offset
 import dev.amenhancer.player.contract.PlayerMotionBridge
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -36,6 +38,7 @@ class PlayerSheetState(
 ) : PlayerMotionBridge {
     var geometry by mutableStateOf(initialGeometry)
         private set
+    private val geometryUsable by derivedStateOf { geometry.isUsable() }
     override var p by mutableFloatStateOf(if (initiallyExpanded) 1f else 0f)
         private set
     override val sheetTopPx get() = geometry.collapsedSheetTop - p * geometry.travel
@@ -60,7 +63,7 @@ class PlayerSheetState(
     internal fun pauseContentMotion(tablet: Boolean) = tablet && transitioning
     override val status: PlayerSheetStatus
         get() = when {
-            !geometry.isUsable() -> PlayerSheetStatus.HIDDEN
+            !geometryUsable -> PlayerSheetStatus.HIDDEN
             dragging -> PlayerSheetStatus.DRAGGING
             transitioning -> PlayerSheetStatus.SETTLING
             p == 1f -> PlayerSheetStatus.EXPANDED
@@ -91,18 +94,19 @@ class PlayerSheetState(
         }
     }
 
-    internal val frame: PlayerSheetMotionFrame
-        get() {
-            release?.frame?.let { return it }
-            val start = rigidStart
-            if (start != null) {
-                if (startP == 1f && start.bounds == geometry.hostBounds) {
-                    return playerClosingDragFrame(geometry.hostBounds, p, geometry.travel)
-                }
-                return start.copy(bounds = start.bounds.translate(Offset(0f, (startP - p) * geometry.travel)))
+    internal val frame by derivedStateOf(structuralEqualityPolicy()) { motionFrame() }
+
+    private fun motionFrame(): PlayerSheetMotionFrame {
+        release?.frame?.let { return it }
+        val start = rigidStart
+        if (start != null) {
+            if (startP == 1f && start.bounds == geometry.hostBounds) {
+                return playerClosingDragFrame(geometry.hostBounds, p, geometry.travel)
             }
-            return PlayerSheetMotionFrame(playerContainerRect(miniMaterial, geometry.hostBounds, p), p)
+            return start.copy(bounds = start.bounds.translate(Offset(0f, (startP - p) * geometry.travel)))
         }
+        return PlayerSheetMotionFrame(playerContainerRect(miniMaterial, geometry.hostBounds, p), p)
+    }
 
     val morphProgress get() = frame.morphProgress
     val needsGlass get() = playerBackgroundAlpha(morphProgress) < 1f
@@ -115,6 +119,10 @@ class PlayerSheetState(
         } else if (release != null && (previous.hostBounds != geometry.hostBounds ||
                 previous.miniMaterialBounds != geometry.miniMaterialBounds)) {
             settle(targetOpen, retarget = true)
+        } else if (previous.hostBounds != geometry.hostBounds && startP == 1f) {
+            // A rigid drag from the expanded page follows its new viewport after rotation.
+            val start = rigidStart
+            if (start?.bounds == previous.hostBounds) rigidStart = start.copy(bounds = geometry.hostBounds)
         }
     }
 

@@ -24,7 +24,11 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -37,9 +41,10 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -102,6 +107,9 @@ internal fun PlayerSheetContainer(
     val source = chrome.miniMaterialBounds
     val collapsed = status == PlayerSheetStatus.COLLAPSED
     val expanded = status == PlayerSheetStatus.EXPANDED
+    val transitioning = state.transitioning
+    val tabletSurface = reuseTransitionLayers || chrome.topBarBounds != null
+    val tabletTransition = tabletSurface && transitioning
     val scope = rememberCoroutineScope()
     val light = remember(state) { PlayerPressLight(scope) }
     val density = LocalDensity.current
@@ -111,7 +119,7 @@ internal fun PlayerSheetContainer(
     val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val backgroundOpacity = remember(state) { { playerBackgroundAlpha(state.morphProgress) } }
     val glassAvailable = chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
-    val glass = sampling && glassAvailable
+    val glass = glassAvailable && (tabletTransition || sampling)
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
         isDark = chrome.isDark,
@@ -127,10 +135,11 @@ internal fun PlayerSheetContainer(
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
-    val measuringArtwork = artwork != null && state.transitioning
+    val fixedShell = tabletSurface && !collapsed
+    val measuringArtwork = artwork != null && transitioning
     Box(modifier.fillMaxSize().clipToBounds()) {
         // The tablet morph paints in viewport coordinates, outside the clipped content layer.
-        if (reuseTransitionLayers && state.transitioning && glassAvailable) {
+        if (tabletTransition && glassAvailable) {
             Box(Modifier.fillMaxSize().transitionGlass(
                 backdrop = backdrop,
                 materialReferenceSize = source.size,
@@ -142,6 +151,8 @@ internal fun PlayerSheetContainer(
                 bounds = { state.frame.bounds },
                 cornerRadius = state::shellCornerRadiusPx,
             ))
+        } else if (tabletTransition) {
+            if (sampling) Box(Modifier.fillMaxSize().fallbackMaterial(state, chrome.isDark) { state.frame.bounds.pixelBounds() })
         } else {
             val material = if (glass) {
                 Modifier.regularGlass(
@@ -158,7 +169,7 @@ internal fun PlayerSheetContainer(
                     onSampleMaterial = contrast?.sampleMaterial,
                     materialEnabled = { state.needsGlass },
                 )
-            } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
+            } else if (sampling) Modifier.fallbackMaterial(state, chrome.isDark) else Modifier
             Box(Modifier.inBounds { state.frame.bounds }.then(material))
         }
 
@@ -182,36 +193,58 @@ internal fun PlayerSheetContainer(
                     { host.topLeft },
                     verticalDragEnabled,
                 )) {
-                Box(Modifier.inBounds { state.frame.bounds.translate(-host.topLeft.x, -host.topLeft.y) }
-                    .graphicsLayer { this.shape = shape(); clip = true }
-                    .drawBehind { light.draw(this, source, state.morphProgress) }
+                val shellOffset = { if (fixedShell) state.shellDrawBounds(host).topLeft else Offset.Zero }
+                Box(Modifier.inBounds { state.shellLayoutBounds(host, fixedShell) }
+                    .graphicsLayer {
+                        this.shape = if (fixedShell && transitioning) {
+                            PlayerShellOutline(state.shellDrawBounds(host), state.shellCornerRadiusPx())
+                        } else shape()
+                        clip = true
+                    }
+                    .drawBehind { light.draw(this, source, { state.morphProgress }, shellOffset) }
                     .then(if (collapsed) Modifier.clickable(
                         interactionSource = miniClickInteraction,
                         indication = null,
                         onClick = onExpandRequest,
                     ) else Modifier)) {
-                    if (!expanded && (miniActive || measuringArtwork)) {
-                        val placement = Modifier.inBounds {
-                            val content = state.miniContent
-                            val material = state.miniMaterial
-                            Rect(playerMiniContentOrigin(content, material, Rect(Offset.Zero, material.size)), content.size)
-                        }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
-                        val snapshot = chrome.miniSnapshot
-                        if (snapshot != null && measuringArtwork) {
-                            Box(placement.nativeMini(snapshot))
+                    if (!expanded && (measuringArtwork || miniActive)) {
+                        val recording = chrome.miniRecording.takeIf { measuringArtwork }
+                        val placement = Modifier.inBounds { state.miniLayoutBounds(fixedShell) }.graphicsLayer {
+                            alpha = playerMiniContentAlpha(state.morphProgress)
+                            // Keep the recorded native commands rasterized at the Mini's fixed size during the fade.
+                            if (recording != null) compositingStrategy = CompositingStrategy.Offscreen
+                            if (fixedShell) {
+                                val target = state.miniDrawBounds().pixelBounds()
+                                val origin = shellOffset() + target.topLeft
+                                transformOrigin = TransformOrigin(0f, 0f)
+                                translationX = origin.x
+                                translationY = origin.y
+                                scaleX = target.width / size.width
+                                scaleY = target.height / size.height
+                            }
+                        }
+                        val nativeMini = if (measuringArtwork) {
+                            recording?.let { placement.nativeMini(it) }
+                                ?: chrome.miniSnapshot?.let { placement.nativeMini(it) }
+                        } else null
+                        if (nativeMini != null) {
+                            Box(nativeMini)
                         } else {
                             CompositionLocalProvider(LocalPlayerForeground provides foreground) {
-                                Box(placement.then(captureMini(state.transitioning, artwork))
+                                Box(placement.then(captureMini(transitioning, artwork))
                                     .then(artwork?.mini?.slotModifier() ?: Modifier)) { mini() }
                             }
                         }
                     }
-                    if (keepPrepared || backgroundActive || fullActive || measuringArtwork) {
+                    if (keepPrepared || measuringArtwork || backgroundActive || fullActive) {
                         // Measure the real page at rest. An unplaced subtree cannot draw or receive input.
                         Box(Modifier.inBounds(place = !collapsed) { Rect(Offset.Zero, host.size) }
                             .graphicsLayer {
                                 val scale = playerFullContentRect(state.frame.bounds, host).width / host.width
+                                val origin = shellOffset()
                                 transformOrigin = TransformOrigin(0f, 0f)
+                                translationX = origin.x
+                                translationY = origin.y
                                 scaleX = scale
                                 scaleY = scale
                             }) {
@@ -219,7 +252,7 @@ internal fun PlayerSheetContainer(
                             val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
                                 if (keepPrepared || backgroundActive) background(backgroundOpacity)
-                                if (keepPrepared || fullActive || measuringArtwork) {
+                                if (keepPrepared || measuringArtwork || fullActive) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerContentAlpha(state.morphProgress)
                                         // The tablet's controls and detail pane fade independently of the cover.
@@ -239,13 +272,39 @@ internal fun PlayerSheetContainer(
                 }
             }
         }
-        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork)
+        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork, nativeClip = tabletSurface)
     }
 }
 
-private fun fallbackMaterial(state: PlayerSheetState, isDark: Boolean): Modifier = Modifier.drawBehind {
-    val radius = minOf(state.shellCornerRadiusPx(), size.minDimension / 2f)
-    drawRoundRect(playerFallbackMaterialColor(isDark), cornerRadius = CornerRadius(radius))
+private fun Modifier.fallbackMaterial(
+    state: PlayerSheetState, isDark: Boolean, bounds: (() -> Rect)? = null,
+): Modifier = drawBehind {
+    val rect = bounds?.invoke() ?: Rect(Offset.Zero, size)
+    val radius = minOf(state.shellCornerRadiusPx(), rect.size.minDimension / 2f)
+    drawRoundRect(playerFallbackMaterialColor(isDark), rect.topLeft, rect.size, CornerRadius(radius))
+}
+
+internal fun PlayerSheetState.shellLayoutBounds(host: Rect, fixed: Boolean) =
+    if (fixed) Rect(Offset.Zero, host.size) else frame.bounds.translate(-host.topLeft)
+
+internal fun PlayerSheetState.shellDrawBounds(host: Rect) = frame.bounds.translate(-host.topLeft).pixelBounds()
+
+internal fun PlayerSheetState.miniLayoutBounds(fixed: Boolean) =
+    if (fixed) Rect(Offset.Zero, geometry.miniContentBounds.size) else miniDrawBounds()
+
+internal fun PlayerSheetState.miniDrawBounds(): Rect {
+    val content = miniContent
+    return Rect(content.topLeft - miniMaterial.topLeft, content.size)
+}
+
+private fun Rect.pixelBounds() = Rect(
+    Offset(left.roundToInt().toFloat(), top.roundToInt().toFloat()),
+    Size(width.roundToInt().toFloat(), height.roundToInt().toFloat()),
+)
+
+internal data class PlayerShellOutline(val bounds: Rect, val radius: Float) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline =
+        Outline.Rounded(RoundRect(bounds, CornerRadius(radius.coerceIn(0f, bounds.size.minDimension / 2f))))
 }
 
 /** Place in absolute pixels without converting back through dp or mirroring for RTL. */

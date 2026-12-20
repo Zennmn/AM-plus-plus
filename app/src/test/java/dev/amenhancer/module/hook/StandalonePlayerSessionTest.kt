@@ -14,14 +14,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
-    @Test fun tabletPreDrawResyncsOnlyWhenNativeLayoutMovesTheSheetOrItsEndpoints() {
+    @Test fun tabletPreDrawOnlyResyncsAnOwnedExpandedEndpointAfterNativeLayout() {
         val endpoints = IntOffset(1460, 32)
-        val syncedTop = 1150
-        assertFalse(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, endpoints))
-        assertTrue(tabletMotionNeedsResync(null, syncedTop, endpoints, endpoints))
-        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop + 20, endpoints, endpoints))
-        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, IntOffset(1450, 32)))
-        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, IntOffset(1460, 40)))
+        val syncedTop = endpoints.y
+        val expanded = PlayerSheetStatus.EXPANDED
+        assertFalse(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints))
+        assertTrue(tabletMotionNeedsResync(expanded, null, syncedTop))
+        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop + 20))
+        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, IntOffset(1450, 32)))
+        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, IntOffset(1460, 40)))
+        for (status in PlayerSheetStatus.entries - expanded) {
+            assertFalse(tabletMotionNeedsResync(status, syncedTop, 400, endpoints, IntOffset(1840, 20)))
+        }
     }
 
     @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {

@@ -10,6 +10,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.translate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -19,6 +20,8 @@ internal class PlayerPressLight(private val scope: CoroutineScope) {
     private var position by mutableStateOf<Offset?>(null)
     private var fade by mutableStateOf<Animatable<Float, *>?>(null)
     private var job: Job? = null
+    private var lastRadius = 0f
+    private var gradient: Brush? = null
 
     fun capture(point: Offset) {
         job?.cancel()
@@ -40,17 +43,21 @@ internal class PlayerPressLight(private val scope: CoroutineScope) {
         }
     }
 
-    fun draw(scope: DrawScope, source: Rect, progress: Float) = with(scope) {
+    fun draw(scope: DrawScope, source: Rect, progress: () -> Float, offset: () -> Offset) = with(scope) {
         val point = position ?: return@with
-        val amount = playerPressHighlightAlpha(progress) * (fade?.value ?: 1f)
+        val amount = playerPressHighlightAlpha(progress()) * (fade?.value ?: 1f)
         if (amount > 0f) {
-            drawRect(
-                Brush.radialGradient(
-                    listOf(Color.White.copy(alpha = 0.22f * amount), Color.Transparent),
-                    point, source.height * 1.6f,
-                ),
-                size = source.size,
-            )
+            val radius = source.height * 1.6f
+            val brush = gradient?.takeIf { radius == lastRadius } ?: Brush.radialGradient(
+                listOf(Color.White.copy(alpha = 0.22f), Color.Transparent), Offset.Zero, radius,
+            ).also {
+                gradient = it
+                lastRadius = radius
+            }
+            val origin = offset() + point
+            translate(origin.x, origin.y) {
+                drawRect(brush, topLeft = -point, size = source.size, alpha = amount)
+            }
         }
     }
 }

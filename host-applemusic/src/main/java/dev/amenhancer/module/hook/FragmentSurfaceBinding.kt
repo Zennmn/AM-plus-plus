@@ -66,7 +66,11 @@ internal class FragmentSurfaceBinding(
     private val expansion get() = progress.value
     private var writing = false
     private val tree = root.viewTreeObserver
-    private val layout = ViewTreeObserver.OnGlobalLayoutListener { resolveMini() }
+    private var navigationLayoutChanged = false
+    private val layout = ViewTreeObserver.OnGlobalLayoutListener {
+        resolveMini()
+        navigationLayoutChanged = true
+    }
     private val miniStartup = if (chrome == null || miniBlur == null) null else FragmentMiniStartup(owner, root, miniBlur, chrome)
     override val tabletChrome: FragmentTabletChromeBinding? by lazy {
         if (chrome == null || placement != NavigationPlacement.TOP) null else FragmentTabletChromeBinding(root, { region ->
@@ -92,6 +96,7 @@ internal class FragmentSurfaceBinding(
     private var predictiveBack: FragmentPlayerPredictiveBack? = null
     private var coordinator: View? = null
     private var nativeMini: View? = null
+    private var tabletTransitioning = false
     private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
 
     override fun standalonePlayback(): StandalonePlaybackPort {
@@ -103,15 +108,20 @@ internal class FragmentSurfaceBinding(
         coordinator = anchor
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
-        return playback.Session(owner, activity, anchor, sheet, contract,
-            { back?.invoke() == true }, { predictiveBack }) { endpoint, state ->
+        return playback.Session(owner, activity, anchor, sheet, contract, placement == NavigationPlacement.TOP,
+            { back?.invoke() == true }, { predictiveBack }, onMotionState = { state ->
+                tabletTransitioning = placement == NavigationPlacement.TOP && state in 1..2
+            }) { endpoint, state ->
             restoreCollapsedMini(endpoint, state, nativeMini ?: miniTouch, mini)
         }
     }
 
     override fun ownPlayer(back: (() -> Boolean)?) {
         this.back = back
-        if (back == null) predictiveBack = null
+        if (back == null) {
+            predictiveBack = null
+            tabletTransitioning = false
+        }
         applyOwnership()
     }
 
@@ -171,11 +181,14 @@ internal class FragmentSurfaceBinding(
     override fun regions() = PlayerRegions(nav, placement, mini, sheet, true)
     override fun snapshot(): FragmentPlayerSurfaceSnapshot {
         // Native state changes can update progress directly, without an onSlide callback.
-        playerIdentity?.let { player -> contract.playerSlide.get(player)?.let { callback ->
-            val nativeProgress = contract.slideProgress.getFloat(callback)
-            val expanded = contract.playerBehavior.get(player)?.let { contract.behaviorState.getInt(it) == 3 } == true
-            progress.seed(nativeProgress, expanded)
-        } }
+        // The owned tablet only publishes native slide progress at the anchors.
+        if (placement != NavigationPlacement.TOP || back == null) {
+            playerIdentity?.let { player -> contract.playerSlide.get(player)?.let { callback ->
+                val nativeProgress = contract.slideProgress.getFloat(callback)
+                val expanded = contract.playerBehavior.get(player)?.let { contract.behaviorState.getInt(it) == 3 } == true
+                progress.seed(nativeProgress, expanded)
+            } }
+        }
         val night = root.resources.configuration.uiMode and 0x30 == 0x20
         return FragmentPlayerSurfaceSnapshot(root, source, nav, navBlur, mini, nativeMini ?: miniTouch, miniBlur, sheet, materialParent, playerContent,
             expansion, alphas.getValue(nav).native, if (accentId != 0) activity.getColor(accentId) else 0xfffa233b.toInt(),
@@ -297,7 +310,12 @@ internal class FragmentSurfaceBinding(
         if (closed) return true
         try {
             alphas.values.forEach { it.observe() }
-            chromeNavigation?.refresh()
+            // The independently fading tablet bar already has its menu model. A native layout or
+            // an explicit selection can refresh it while the sheet is moving.
+            if (back == null || !tabletTransitioning || navigationLayoutChanged) {
+                navigationLayoutChanged = false
+                chromeNavigation?.refresh()
+            }
             applyOwnership()
             val state = snapshot()
             publish(state)

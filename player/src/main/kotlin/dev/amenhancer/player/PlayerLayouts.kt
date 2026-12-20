@@ -53,7 +53,7 @@ internal fun keepTabletLyricsPrepared(layout: PlayerLayout, detail: PlayerDetail
 
 @Composable
 private fun PlayerUi.DetailPages(
-    modifier: Modifier, entry: Float, layout: PlayerLayout, header: Dp = 0.dp,
+    modifier: Modifier, entry: () -> Float, layout: PlayerLayout, header: Dp = 0.dp,
     controlsTop: Dp = 0.dp, shift: Float = 0f, travel: Dp = 0.dp,
     coverCenter: Float? = null, queuePosition: QueuePosition? = null, controlsHeight: Dp = 0.dp,
 ) {
@@ -63,7 +63,8 @@ private fun PlayerUi.DetailPages(
     var last by remember { mutableStateOf(detail) }
     if (detail != null) SideEffect { last = detail }
     val page = detail ?: last ?: return
-    val showPages = fullActive && entry > .08f
+    val entryVisible by remember(entry) { derivedStateOf { entry() > .08f } }
+    val showPages = fullActive && entryVisible
     if (!showPages && !prepareLyrics) return
     val density = LocalDensity.current
     val tablet = layout == PlayerLayout.Tablet
@@ -77,13 +78,14 @@ private fun PlayerUi.DetailPages(
         val height = maxHeight
         for (type in PlayerDetail.entries) {
             if (!showPages && type != PlayerDetail.Lyrics) continue
-            val opacity by transition.animateFloat(transitionSpec = {
+            val opacity = transition.animateFloat(transitionSpec = {
                 if (targetState == type) tween(250, delayMillis = 50) else tween(250)
             }) { if (it == type) 1f else 0f }
-            if (opacity == 0f && page != type) continue
+            val fading by remember(opacity) { derivedStateOf { opacity.value > 0f } }
+            if (page != type && !fading) continue
             val layer = Modifier.fillMaxSize().zIndex(if (page == type) 1f else 0f).graphicsLayer {
                 translationY = travel.toPx()
-                alpha = detailAlpha(entry) * opacity
+                alpha = detailAlpha(entry()) * opacity.value
                 compositingStrategy = CompositingStrategy.ModulateAlpha
             }
             if (type == PlayerDetail.Lyrics) {
@@ -94,7 +96,7 @@ private fun PlayerUi.DetailPages(
                 }
             } else {
                 PlayerQueuePage(layer, layout, header, queuePosition,
-                    entry == 1f && detail == PlayerDetail.Queue && queuePosition?.settled == true,
+                    queuePosition?.settled == true && detail == PlayerDetail.Queue && entry() == 1f,
                     if (tablet) null else with(density) {
                         controlsFadeRange(height.toPx(), shift, travel.toPx(), controlsTop.toPx())
                     })
@@ -111,7 +113,7 @@ private fun PlayerUi.Cover(
     val density = LocalDensity.current
     val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
     val target = if (state.isPlaying) 0f else 1f
-    val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)).value else target
+    val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)) else null
     val change = remember { Animatable(1f) }
     val track = artwork.track
     var previous by remember { mutableStateOf(track) }
@@ -128,7 +130,7 @@ private fun PlayerUi.Cover(
     artwork.full.Image(modifier, artwork) { base ->
         with(density) {
             val p = entry?.value ?: 0f
-            val playback = 1f - (1f - pausedScale) * paused
+            val playback = 1f - (1f - pausedScale) * (paused?.value ?: target)
             val scale = mix(playback, 1f, p) * (.92f + .08f * change.value)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
@@ -183,7 +185,7 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
                     header = header, queue = queue)
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
-                DetailPages(Modifier.fillMaxSize().padding(top = headerTop), entry, PlayerLayout.Portrait, header,
+                DetailPages(Modifier.fillMaxSize().padding(top = headerTop), { entry }, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
                     queuePosition = queue, controlsHeight = footer)
                 if (entry < 1f || detail != PlayerDetail.Queue || !queue.settled) {
@@ -248,7 +250,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 val inset = 28.dp.roundToPx()
                 val child = measurable.measure(constraints.offset(horizontal = inset * 2))
                 layout(constraints.maxWidth, child.height) { child.placeRelative(-inset, 0) }
-            }, entry, PlayerLayout.Narrow, titleHeight,
+            }, { entry }, PlayerLayout.Narrow, titleHeight,
                 available - top - target, .6f * (1f - visibility), bodyHeight * (1f - entry),
                 queuePosition = queue, controlsHeight = target + bottom)
             if (queue.opacity > 0f || entry < 1f) {
@@ -272,7 +274,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val g = TabletArtworkLayoutPolicy.songColumn(constraints.maxWidth, constraints.maxHeight,
             nativeProgressLabelHeightPx = 24.dp.roundToPx()) ?: return@BoxWithConstraints
-        val pane by detailProgress()
+        val pane = detailProgress()
         val split = maxWidth * TabletArtworkLayoutPolicy.SONG_WIDTH_FRACTION
         val width = g.contentWidth.toDp()
         val centered = (maxWidth - width) / 2
@@ -287,7 +289,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         val metadataTop = minOf(g.metadataTop.toDp(), maxHeight - controls - footer)
         val cover = minOf(width, (metadataTop - top - 6.dp).coerceAtLeast(0.dp))
         val target = minOf(width / 5, transport, g.mediaButtonSize.toDp().coerceAtLeast(36.dp))
-        Column(Modifier.absoluteOffset(x = lerp(centered, g.contentLeft.toDp(), pane))
+        Column(Modifier.absoluteOffset { IntOffset(lerp(centered, g.contentLeft.toDp(), pane.value).roundToPx(), 0) }
             .width(width).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
             Handle(Modifier.height(top).width(104.dp), g.thumbWidth.toDp().coerceIn(42.dp, 72.dp),
                 g.thumbHeight.toDp().coerceIn(3.dp, 6.dp))
@@ -305,8 +307,8 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         }
         val rightWidth = maxWidth - split
         DetailPages(Modifier.absoluteOffset(x = split).width(rightWidth).fillMaxHeight()
-            .graphicsLayer { translationX = size.width * .12f * (1f - pane) },
-            pane, PlayerLayout.Tablet, coverCenter = (top + cover / 2).toPx())
+            .graphicsLayer { translationX = size.width * .12f * (1f - pane.value) },
+            { pane.value }, PlayerLayout.Tablet, coverCenter = (top + cover / 2).toPx())
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
         val offset = (g.outputSize.toDp() - outputSize) / 2
         Box(Modifier.absoluteOffset(g.outputLeft.toDp() + offset, g.outputTop.toDp() + offset)) {

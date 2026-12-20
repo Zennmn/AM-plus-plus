@@ -197,6 +197,78 @@ class StandalonePlaybackTest {
         assertFalse(sync.writeback)
     }
 
+    @Test fun tabletWritesOnlyStateWhileMovingAndReconcilesBothAnchorsAfterLayout() {
+        val events = mutableListOf<String>()
+        var collapsed = 1400
+        var expanded = 20
+        var top = collapsed
+        var reads = 0
+        val sync = PlayerMotionSync(
+            readTop = { reads++; if (it == 4) collapsed else expanded },
+            readSheetTop = { top },
+            offsetSheet = { top += it; events += "move $top" },
+            notifyProgress = { events += "B $it" },
+            notifyState = { events += "N $it" },
+            moveWhileTransitioning = false,
+        )
+
+        sync.sync(0f, 4)
+        events.clear()
+        reads = 0
+        // Crossing either progress endpoint early and reversing still leaves the sheet in place.
+        for (progress in listOf(0f, .25f, .8f, .37f, .98f)) sync.sync(progress, 1)
+        sync.sync(1f, 2)
+        sync.sync(1f, 2)
+        assertEquals(listOf("N 1", "N 2"), events)
+        assertEquals(0, reads)
+        assertEquals(collapsed, top)
+
+        // A layout during settle provides new anchors. The settled state pins its exact anchor.
+        collapsed = 970
+        expanded = 36
+        sync.sync(.999f, 3)
+        assertEquals(listOf("move 36", "B 36", "N 3"), events.takeLast(3))
+        top = 66
+        sync.sync(1f, 3)
+        assertEquals(listOf("move 36", "B 36"), events.takeLast(2))
+
+        // Cancel a predictive back to the expanded anchor, then complete one to the Mini.
+        events.clear()
+        sync.sync(.35f, 1)
+        sync.sync(1f, 2)
+        sync.sync(1f, 3)
+        assertEquals(listOf("N 1", "N 2", "B 36", "N 3"), events)
+        events.clear()
+        sync.sync(.5f, 1)
+        sync.sync(0f, 2)
+        assertEquals(36, top)
+        sync.sync(.001f, 4)
+        assertEquals(listOf("N 1", "N 2", "move 970", "B 970", "N 4"), events)
+        assertFalse(sync.writeback)
+    }
+
+    @Test fun tabletRestoresFromIndependentProgressAndCanReturnExpandedForVideo() {
+        var top = 800
+        var hostState = 4
+        val sync = PlayerMotionSync({ if (it == 4) 800 else 0 }, { top }, { top += it }, {}, { hostState = it },
+            moveWhileTransitioning = false)
+        sync.sync(.8f, 1)
+        assertEquals(800, top)
+        assertTrue(sync.restoreExpanded())
+        sync.sync(.5f, 1)
+        assertFalse(sync.restoreExpanded())
+        sync.sync(.2f, 2)
+        sync.sync(1f, 3) // Video handoff explicitly keeps the host expanded.
+        assertEquals(0, top)
+        assertEquals(3, hostState)
+        assertTrue(sync.restoreExpanded())
+        sync.sync(.1f, 1)
+        assertEquals(0, top)
+        assertFalse(sync.restoreExpanded())
+        sync.reset()
+        assertTrue(sync.restoreExpanded())
+    }
+
     @Test fun motionFailureRestoresWritebackAndAllowsNewOwnership() {
         val events = mutableListOf<Int>()
         val sync = PlayerMotionSync({ if (it == 4) 80 else 0 }, { 80 }, {},

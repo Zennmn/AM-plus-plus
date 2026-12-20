@@ -72,6 +72,7 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
     private var coordinates: LayoutCoordinates? = null
     private val recording = TransitionGlassRecording(NativeGlassTransitionPyramid::release)
     private var consumer: GraphicsLayer? = null
+    private var consumerSamples: IntRect? = null
     private var shadow: TransitionGlassShadow? = null
     private var material: TransitionGlassMaterial? = null
     private val programs = arrayOfNulls<RuntimeShader>(2)
@@ -153,35 +154,45 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
         val previous = frame
         if (next != previous) {
             val samples = region.samples
-            if (previous?.baked !== baked || previous.region.samples != samples || output.size != region.storage) {
-                output.record(this, layoutDirection, region.storage) {
-                    clipRect(0f, 0f, samples.width.toFloat(), samples.height.toFloat()) {
-                        translate(-samples.left.toFloat(), -samples.top.toFloat()) { drawLayer(baked.blurred) }
+            val capacity = transitionLayerCapacity(region.storage, output.size)
+            val input = transitionGlassInputSamples(samples, capacity, baked.blurred.size, consumerSamples)
+            if (previous?.baked !== baked || consumerSamples != input || output.size != capacity) {
+                output.record(this, layoutDirection, capacity) {
+                    clipRect(0f, 0f, input.width.toFloat(), input.height.toFloat()) {
+                        translate(-input.left.toFloat(), -input.top.toFloat()) { drawLayer(baked.blurred) }
                     }
                 }
+                consumerSamples = input
             }
-            val mixing = dark > 0f && dark < 1f
+            val mixing = dark.isMixedAppearance()
             val index = if (mixing) 1 else 0
             val shader = programs[index] ?: RuntimeShader(transitionGlassProgram(mixing)).also { programs[index] = it }
-            if (previous?.material !== material || dark != previous.dark) {
+            if (previous?.material !== material || mixing != previous.dark.isMixedAppearance() || !mixing && dark != previous.dark) {
                 material.configureEdges(shader)
-                shader.setFloatUniform("nativeKeyThreshold", nativeGlassKeyThreshold(dark, material.clear))
-                if (mixing) shader.setFloatUniform("materialAppearanceMix", dark)
                 configureNavigationMaterial(shader, if (dark == 1f) material.dark else material.light,
                     if (mixing) material.dark else null)
             }
+            if (previous?.material !== material || dark != previous.dark) {
+                shader.setFloatUniform("nativeKeyThreshold", nativeGlassKeyThreshold(dark, material.clear))
+                if (mixing) shader.setFloatUniform("materialAppearanceMix", dark)
+            }
             val localBody = bounds.topLeft - region.origin
             val localFinish = finish.translate(-region.origin)
+            val sampleX = (samples.left - input.left).toFloat()
+            val sampleY = (samples.top - input.top).toFloat()
             shader.setFloatUniform("size", bounds.width, bounds.height)
             shader.setFloatUniform("cornerRadii", radius, radius, radius, radius)
             shader.setFloatUniform("bodyOrigin", localBody.x, localBody.y)
             shader.setFloatUniform("finish", localFinish.left, localFinish.top, localFinish.right, localFinish.bottom)
-            shader.setFloatUniform("sampleOrigin", region.sampleOrigin.x, region.sampleOrigin.y)
-            shader.setFloatUniform("sampleSize", samples.width.toFloat(), samples.height.toFloat())
+            shader.setFloatUniform("sampleOrigin", region.sampleOrigin.x + sampleX, region.sampleOrigin.y + sampleY)
+            shader.setFloatUniform("sampleClamp", sampleX + .5f, sampleY + .5f,
+                sampleX + samples.width - .5f, sampleY + samples.height - .5f)
             output.renderEffect = RenderEffect.createRuntimeShaderEffect(shader, "blurred").asComposeRenderEffect()
             frame = next
         }
-        translate(region.origin.x, region.origin.y) { drawLayer(output) }
+        clipRect(finish.left, finish.top, finish.right, finish.bottom) {
+            translate(region.origin.x, region.origin.y) { drawLayer(output) }
+        }
     }
 
     override fun onDetach() {
@@ -190,6 +201,7 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
             requireGraphicsContext().releaseGraphicsLayer(it)
         }
         consumer = null
+        consumerSamples = null
         frame = null
         programs.fill(null)
         recording.release()
@@ -280,6 +292,36 @@ internal data class TransitionGlassRegion(
     val origin: Offset,
     val sampleOrigin: Offset,
 )
+
+/** Keep a spare bucket on shrink so reversing across a boundary reuses the same HWUI layer. */
+internal fun transitionLayerCapacity(required: IntSize, current: IntSize): IntSize {
+    fun axis(pixels: Int, capacity: Int): Int {
+        val rounded = (pixels + TransitionLayerBucket - 1) / TransitionLayerBucket * TransitionLayerBucket
+        return if (capacity in rounded..(rounded + TransitionLayerBucket)) capacity else rounded
+    }
+    return IntSize(axis(required.width, current.width), axis(required.height, current.height))
+}
+
+private const val TransitionLayerBucket = 128
+
+/** Reuse the recorded texels while the current refracted footprint fits inside them. */
+internal fun transitionGlassInputSamples(
+    samples: IntRect, capacity: IntSize, texture: IntSize, previous: IntRect?,
+): IntRect {
+    if (previous != null && previous.left <= samples.left && previous.top <= samples.top &&
+        previous.right >= samples.right && previous.bottom >= samples.bottom &&
+        previous.width <= capacity.width && previous.height <= capacity.height &&
+        previous.right <= texture.width && previous.bottom <= texture.height) return previous
+
+    val slack = 32 // Half-resolution pixels to absorb movement in either direction.
+    val left = maxOf(0, samples.left - slack, samples.right - capacity.width)
+    val top = maxOf(0, samples.top - slack, samples.bottom - capacity.height)
+    return IntRect(left, top,
+        minOf(texture.width, samples.right + slack, left + capacity.width),
+        minOf(texture.height, samples.bottom + slack, top + capacity.height))
+}
+
+private fun Float.isMixedAppearance() = this > 0f && this < 1f
 
 internal fun transitionGlassRegion(
     finish: Rect, viewport: Size, texture: IntSize, padding: Float, lensOutset: Float,

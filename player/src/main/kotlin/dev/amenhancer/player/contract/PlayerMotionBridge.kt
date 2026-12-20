@@ -1,6 +1,7 @@
 package dev.amenhancer.player.contract
 
 import android.graphics.Bitmap
+import android.graphics.Picture
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
@@ -40,6 +41,8 @@ data class StandalonePlayerChromeGeometry(
     /** Artwork-free pixels owned by the native session, borrowed only for the handoff. */
     val miniSnapshot: Bitmap? = null,
     val miniDarkFraction: Float? = null,
+    /** Artwork-free native drawing commands for the tablet handoff. */
+    val miniRecording: Picture? = null,
 )
 
 enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }

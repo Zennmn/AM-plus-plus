@@ -9,6 +9,7 @@ internal class PlayerMotionSync(
     private val offsetSheet: (Int) -> Unit,
     private val notifyProgress: (Int) -> Unit,
     private val notifyState: (Int) -> Unit,
+    private val moveWhileTransitioning: Boolean = true,
 ) {
     var writeback = false
         private set
@@ -16,6 +17,7 @@ internal class PlayerMotionSync(
     private var notifiedState: Int? = null
     private var lastCollapsed = 0
     private var lastExpanded = 0
+    private var lastProgress: Float? = null
 
     val collapsedTop: Int get() = readTop(4)
     val expandedTop: Int get() = readTop(3)
@@ -23,6 +25,7 @@ internal class PlayerMotionSync(
     fun reset() {
         notifiedTop = null
         notifiedState = null
+        lastProgress = null
         writeback = false
     }
 
@@ -32,23 +35,18 @@ internal class PlayerMotionSync(
 
     fun sync(progress: Float, state: Int): Boolean {
         if (writeback || !progress.isFinite() || state !in 1..4) return false
-        val collapsed = collapsedTop
-        val expanded = expandedTop
-        if (collapsed <= expanded) return false
-        val target = collapsed - ((collapsed - expanded) * progress.coerceIn(0f, 1f)).roundToInt()
+        val stateChanged = notifiedState != state
+        val move = moveWhileTransitioning || state >= 3
+        if (!move && !stateChanged) {
+            lastProgress = progress
+            return true
+        }
         writeback = true
         try {
-            val current = readSheetTop()
-            val moved = current != target
-            if (moved) offsetSheet(target - current)
-            val actual = readSheetTop()
-            if (moved || notifiedTop != actual || lastCollapsed != collapsed || lastExpanded != expanded) {
-                lastCollapsed = collapsed
-                lastExpanded = expanded
-                notifiedTop = actual
-                notifyProgress(actual)
-            }
-            if (notifiedState != state) {
+            val position = if (moveWhileTransitioning) progress else if (state == 3) 1f else 0f
+            if (move && !syncPosition(position, forceProgress = !moveWhileTransitioning && stateChanged)) return false
+            lastProgress = if (move) position else progress
+            if (stateChanged) {
                 notifiedState = state
                 notifyState(state)
             }
@@ -57,6 +55,36 @@ internal class PlayerMotionSync(
         }
         return true
     }
+
+    private fun syncPosition(progress: Float, forceProgress: Boolean): Boolean {
+        val collapsed = collapsedTop
+        val expanded = expandedTop
+        if (collapsed <= expanded) return false
+        val target = topAt(progress, collapsed, expanded)
+        val current = readSheetTop()
+        val moved = current != target
+        if (moved) offsetSheet(target - current)
+        val actual = readSheetTop()
+        if (forceProgress || moved || notifiedTop != actual || lastCollapsed != collapsed || lastExpanded != expanded) {
+            lastCollapsed = collapsed
+            lastExpanded = expanded
+            notifiedTop = actual
+            notifyProgress(actual)
+        }
+        return true
+    }
+
+    /** The hidden tablet sheet stays at its last anchor. Use independent progress on an interrupted handoff. */
+    fun restoreExpanded(): Boolean {
+        val collapsed = collapsedTop
+        val expanded = expandedTop
+        val progress = lastProgress
+        val top = if (!moveWhileTransitioning && progress != null) topAt(progress, collapsed, expanded) else readSheetTop()
+        return top - expanded < collapsed - top
+    }
+
+    private fun topAt(progress: Float, collapsed: Int, expanded: Int) =
+        collapsed - ((collapsed - expanded) * progress.coerceIn(0f, 1f)).roundToInt()
 }
 
 /** Routes host predictive-back events to the player callback and guarantees one commit. */

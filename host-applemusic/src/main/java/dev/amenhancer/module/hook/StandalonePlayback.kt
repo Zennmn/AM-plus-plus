@@ -308,8 +308,10 @@ internal class StandalonePlayback(
     inner class Session(
         val owner: Any, private val activity: Activity, override val coordinator: View,
         private val sheet: View, private val chrome: FragmentContentContract,
+        tablet: Boolean,
         private val handleBack: () -> Boolean,
         private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
+        onMotionState: (Int) -> Unit,
         private val restoreMini: (Float, Int?) -> Unit,
     ) : StandalonePlaybackPort {
         private val player get() = chrome.playerOf.invoke(owner)
@@ -346,7 +348,11 @@ internal class StandalonePlayback(
             readSheetTop = { sheet.top },
             offsetSheet = sheet::offsetTopAndBottom,
             notifyProgress = { top -> call("motionSyncProgress", motionBehavior, top) },
-            notifyState = { state -> call("motionSyncState", motionBehavior, state) },
+            notifyState = { state ->
+                call("motionSyncState", motionBehavior, state)
+                onMotionState(state)
+            },
+            moveWhileTransitioning = !tablet,
         )
         private val predictive = PlayerPredictiveBackControl({ predictiveBack() }, { failure(it) })
         override val collapsedTop get() = motionSync.collapsedTop
@@ -381,7 +387,7 @@ internal class StandalonePlayback(
                 if (!sheet.isAttachedToWindow || nativePlayer !== player) return
                 // Syncing the nearest endpoint would overwrite STATE_HIDDEN with COLLAPSED.
                 if (behavior?.let(chrome.behaviorState::getInt) == 5) return
-                val expanded = sheet.top - expandedTop < collapsedTop - sheet.top
+                val expanded = motionSync.restoreExpanded()
                 endpoint = if (expanded) 1f else 0f
                 motionSync.sync(endpoint, if (expanded) 3 else 4)
             } finally {

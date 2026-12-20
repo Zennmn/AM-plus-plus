@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.unit.IntSize
 import kotlin.math.ceil
 
 internal data class NativeNavigationShadowProfile(val radius: Float, val opacity: Float)
@@ -55,20 +56,29 @@ internal class TransitionGlassShadow {
         val bounds = transitionGlassShadowBounds(body, scope.size, scope.density, profile)
         if (bounds.isEmpty) return
         val next = MaskGeometry(body.size, bounds.size, bounds.topLeft - body.topLeft, radius, scope.density, profile)
-        if (next != recorded) {
+        val previous = recorded
+        if (next != previous) {
             shader.setFloatUniform("size", body.width, body.height)
             shader.setFloatUniform("cornerRadii", radius, radius, radius, radius)
             shader.setFloatUniform("shadowOrigin", next.origin.x, next.origin.y)
-            shader.setFloatUniform("shadowScale", TransitionCaptureScale)
-            shader.setFloatUniform("shadowOffsetY", 8f * scope.density)
-            // Over an opaque backdrop the old .7 * original contribution leaves
-            // the same exterior attenuation as a black mask at .3 of that alpha.
-            shader.setFloatUniform("nativeShadow", profile.radius * scope.density, .3f * profile.opacity)
+            if (previous == null) shader.setFloatUniform("shadowScale", TransitionCaptureScale)
+            if (previous?.density != scope.density || previous.profile != profile) {
+                shader.setFloatUniform("shadowOffsetY", 8f * scope.density)
+                // Over an opaque backdrop the old .7 * original contribution leaves
+                // the same exterior attenuation as a black mask at .3 of that alpha.
+                shader.setFloatUniform("nativeShadow", profile.radius * scope.density, .3f * profile.opacity)
+            }
             val raster = paddedCaptureSize(bounds.size * TransitionCaptureScale, padding = 0f)
-            node.setPosition(0, 0, raster.width, raster.height)
+            // One duplicated edge texel preserves linear sampling at the viewport clip.
+            val padded = IntSize(raster.width + 1, raster.height + 1)
+            val capacity = transitionLayerCapacity(padded, IntSize(node.width, node.height))
+            if (capacity.width != node.width || capacity.height != node.height) {
+                node.setPosition(0, 0, capacity.width, capacity.height)
+            }
+            shader.setFloatUniform("rasterLimit", raster.width - .5f, raster.height - .5f)
             val canvas = node.beginRecording()
             try {
-                canvas.drawRect(0f, 0f, raster.width.toFloat(), raster.height.toFloat(), paint)
+                canvas.drawRect(0f, 0f, padded.width.toFloat(), padded.height.toFloat(), paint)
             } finally {
                 node.endRecording()
             }
@@ -101,10 +111,11 @@ internal class TransitionGlassShadow {
 
 private const val TransitionShadowProgram = GlassSdfShader + NativeGlassEdgeFunctions + NativeExteriorShadowMain + """
 uniform float2 shadowOrigin;
+uniform float2 rasterLimit;
 uniform float shadowScale;
 uniform float shadowOffsetY;
 half4 main(float2 coordinate) {
-    float2 p = shadowOrigin + coordinate / shadowScale;
+    float2 p = shadowOrigin + min(coordinate, rasterLimit) / shadowScale;
     float coverage = nativeGlassShapeCoverage(glassField(p, 0.0), 1.0);
     if (coverage >= 1.0) return half4(0.0);
     float shiftedDistance = glassField(p - float2(0.0, shadowOffsetY), 0.0).x;

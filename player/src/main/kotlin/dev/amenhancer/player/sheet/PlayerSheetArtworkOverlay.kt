@@ -110,13 +110,13 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
 }
 
 @Composable
-internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
+internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, nativeClip: Boolean) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
     val side = with(LocalDensity.current) { minOf(host.width, host.height).toDp() }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
-        ArtworkLayer(artwork, Modifier.size(side)) {
+        ArtworkLayer(artwork, Modifier.size(side), nativeClip) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
             val frame = sheet.frame
@@ -134,7 +134,7 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
 
 /** Keep the analytic shadow outside the continuous image clip on both sides of the handoff. */
 @Composable
-private fun ArtworkLayer(artwork: SheetArtwork, modifier: Modifier, frame: (Size) -> ArtworkFrame?) {
+private fun ArtworkLayer(artwork: SheetArtwork, modifier: Modifier, nativeClip: Boolean = false, frame: (Size) -> ArtworkFrame?) {
     Box(modifier.graphicsLayer {
         val pose = frame(size)
         if (pose == null || !pose.bounds.isUsable()) {
@@ -149,15 +149,17 @@ private fun ArtworkLayer(artwork: SheetArtwork, modifier: Modifier, frame: (Size
         scaleY = pose.bounds.height / size.height
         alpha = pose.opacity
         shape = RoundedCornerShape((pose.radius / scaleX).toDp())
+        clip = nativeClip
         shadowElevation = pose.shadow / scaleX
     }) {
-        ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().graphicsLayer {
+        val continuousClip = if (nativeClip) Modifier else Modifier.graphicsLayer {
             val pose = frame(size) ?: return@graphicsLayer
             if (pose.bounds.isUsable()) {
                 shape = RoundedRectangle((pose.radius * size.width / pose.bounds.width).toDp())
                 clip = true
             }
-        }.drawWithContent {
+        }
+        ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().then(continuousClip).drawWithContent {
             drawContent()
             artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
                 0f, 0f, size.width, size.height, 0f)

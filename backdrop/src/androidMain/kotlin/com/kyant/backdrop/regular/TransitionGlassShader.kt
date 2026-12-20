@@ -13,7 +13,7 @@ internal fun transitionGlassProgram(mixing: Boolean): String =
         NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + navigationMaterialShaderFunctions(mixing) + """
 uniform shader blurred;
 uniform float2 sampleOrigin;
-uniform float2 sampleSize;
+uniform float4 sampleClamp;
 uniform float2 bodyOrigin;
 uniform float4 finish;
 uniform float edgeDensity;
@@ -24,7 +24,7 @@ uniform float nativeKeyThreshold;
 uniform float nativeClear;
 
 float4 readBlurred(float2 address) {
-    return float4(blurred.eval(clamp(address, float2(.5), sampleSize - .5)));
+    return float4(blurred.eval(clamp(address, sampleClamp.xy, sampleClamp.zw)));
 }
 
 half4 transitionInterior(float2 address) {

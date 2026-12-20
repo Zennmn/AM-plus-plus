@@ -1,8 +1,15 @@
 package dev.amenhancer.player
 
 import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.runtime.snapshots.SnapshotStateObserver
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -37,6 +44,49 @@ internal suspend fun awaitSettled(state: PlayerSheetState) {
 }
 
 class PlayerSheetTest {
+    @Test fun tabletDragInvalidatesDrawBoundsWithoutInvalidatingLayoutOrRootPhase() = runBlocking(TestFrameClock()) {
+        val host = Rect(10f, 20f, 2010f, 1220f)
+        val mini = Rect(410f, 1085f, 1610f, 1185f)
+        val chrome = StandalonePlayerChromeGeometry(host, mini, 1060f, 20f,
+            miniContentBounds = mini.deflate(8f), screenCornerRadiusPx = 25f)
+        val sheet = PlayerSheetState(this, chrome)
+        sheet.beginDrag()
+        Snapshot.sendApplyNotifications()
+
+        var layoutInvalidations = 0
+        var phaseInvalidations = 0
+        var drawInvalidations = 0
+        val observer = SnapshotStateObserver { it() }
+        observer.start()
+        try {
+            observer.observeReads("layout", { layoutInvalidations++ }) {
+                assertEquals(Rect(Offset.Zero, host.size), sheet.shellLayoutBounds(host, fixed = true))
+                assertEquals(Rect(Offset.Zero, Size(1184f, 84f)), sheet.miniLayoutBounds(fixed = true))
+            }
+            observer.observeReads("root", { phaseInvalidations++ }) {
+                assertEquals(PlayerSheetStatus.DRAGGING, sheet.status)
+                assertTrue(sheet.pauseContentMotion(tablet = true))
+            }
+            val start = sheet.shellDrawBounds(host)
+            observer.observeReads("draw", { drawInvalidations++ }) { sheet.shellDrawBounds(host) }
+            listOf(-110f, -240f, 107f, -400f, 250f).forEach {
+                sheet.dragBy(it)
+                Snapshot.sendApplyNotifications()
+            }
+            val bounds = sheet.shellDrawBounds(host)
+            assertNotEquals(start, bounds)
+            val outline = PlayerShellOutline(bounds, sheet.shellCornerRadiusPx())
+                .createOutline(host.size, LayoutDirection.Ltr, Density(2f)) as Outline.Rounded
+            assertEquals(bounds, outline.bounds)
+            assertEquals(0, layoutInvalidations)
+            assertEquals(0, phaseInvalidations)
+            assertTrue(drawInvalidations > 0)
+        } finally {
+            observer.stop()
+            observer.clear()
+        }
+    }
+
     @Test fun reversedFlingKeepsNavigationProgressContinuousUntilRest() = runBlocking(TestFrameClock()) {
         val progress = mutableListOf<Float>()
         val sheet = PlayerSheetState(this, geometry, onFrame = { p, _ -> progress += p })
@@ -341,6 +391,29 @@ class PlayerSheetTest {
         awaitSettled(state)
         assertEquals(620f, state.sheetTopPx, 0f)
         assertEquals(resized.miniMaterialBounds, state.frame.bounds)
+    }
+
+    @Test fun predictiveBackKeepsItsRigidFrameOnRotationAndCancelsToTheNewAnchor() = runBlocking(TestFrameClock()) {
+        val state = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        state.startPredictiveBack()
+        state.updatePredictiveBack(.4f)
+        val rotated = geometry.copy(
+            hostBounds = Rect(0f, 0f, 800f, 400f),
+            collapsedMiniBounds = Rect(190f, 330f, 610f, 385f),
+            miniContentBounds = Rect(200f, 335f, 600f, 380f),
+            miniMaterialBounds = Rect(190f, 330f, 610f, 385f),
+            miniTouchBounds = Rect(190f, 330f, 610f, 385f),
+            collapsedSheetTop = 320f,
+            expandedSheetTop = 10f,
+        )
+        state.updateGeometry(rotated)
+        val expected = playerClosingDragFrame(rotated.hostBounds, state.p, 310f)
+        assertEquals(expected, state.frame)
+        state.cancelPredictiveBack()
+        awaitSettled(state)
+        assertEquals(PlayerSheetStatus.EXPANDED, state.status)
+        assertEquals(rotated.expandedSheetTop, state.sheetTopPx, 0f)
+        assertEquals(rotated.hostBounds, state.frame.bounds)
     }
 
     @Test fun flingUsesExpansionAxisAndResolvesZeroVelocityByLastMovement() {

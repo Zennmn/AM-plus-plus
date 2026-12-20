@@ -1,6 +1,8 @@
 package dev.amenhancer.player.sheet
 
 import android.graphics.Bitmap
+import android.graphics.Picture
+import android.graphics.Rect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -8,6 +10,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.toIntSize
@@ -27,6 +30,10 @@ internal class PlayerSheetCaptures {
 internal fun Modifier.nativeMini(snapshot: Bitmap) = drawBehind {
     // The session may have released this capture before the next composition is applied.
     if (!snapshot.isRecycled) drawImage(snapshot.asImageBitmap(), dstSize = size.toIntSize())
+}
+
+internal fun Modifier.nativeMini(recording: Picture) = drawBehind {
+    drawContext.canvas.nativeCanvas.drawPicture(recording, Rect(0, 0, size.width.toInt(), size.height.toInt()))
 }
 
 @Composable
