@@ -534,4 +534,42 @@ class PlayerSheetTest {
         assertEquals(-1, miniPlayerSwipeDirection(-5f, 100, 500f))
         assertEquals(0, miniPlayerSwipeDirection(5f, 0, 700f))
     }
+
+    @Test fun tabletExpandCollapseAndReleaseSettlePromptlyWithoutAbruptCutoff() = runBlocking(TestFrameClock()) {
+        val travel = 1440f
+        val chrome = StandalonePlayerChromeGeometry(
+            hostBounds = Rect(0f, 0f, 2560f, 1600f),
+            collapsedMiniBounds = Rect(680f, 1436f, 1880f, 1564f),
+            collapsedSheetTop = travel,
+            expandedSheetTop = 0f,
+        )
+        val samples = mutableListOf<Float>()
+        val sheet = PlayerSheetState(this, chrome, onFrame = { p, _ -> samples += p })
+
+        sheet.expand()
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+        val expandFrames = samples.size
+        val expandLastGapPx = (1f - samples[samples.lastIndex - 1]) * travel
+        assertTrue("expand took $expandFrames frames (lastGap=${expandLastGapPx}px)", expandFrames in 25..42)
+        assertTrue("expand lastGap=${expandLastGapPx}px", expandLastGapPx <= 1.5f)
+
+        samples.clear()
+        sheet.collapse()
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.COLLAPSED, sheet.status)
+        val collapseFrames = samples.size
+        val collapseLastGapPx = samples[samples.lastIndex - 1] * travel
+        assertTrue("collapse took $collapseFrames frames (lastGap=${collapseLastGapPx}px)", collapseFrames in 25..42)
+        assertTrue("collapse lastGap=${collapseLastGapPx}px", collapseLastGapPx <= 1.5f)
+
+        samples.clear()
+        sheet.reset(true)
+        sheet.beginDrag()
+        sheet.dragBy(480f)
+        sheet.endDrag(1200f)
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.COLLAPSED, sheet.status)
+        assertTrue("release took ${samples.size} frames", samples.size <= 46)
+    }
 }

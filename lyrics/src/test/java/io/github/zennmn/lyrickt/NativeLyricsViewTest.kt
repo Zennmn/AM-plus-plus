@@ -98,13 +98,15 @@ class NativeLyricsViewTest {
             view.resetFrameWorkCountersForTest()
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
             assertEquals(0L, view.frameWorkCountersForTest().frames)
-            assertTrue(view.row().reduceMotion)
+            assertTrue(view.row().motionPaused)
+            assertFalse(view.row().reduceMotion)
             assertEquals(1_000L, view.row().position)
 
             view.confirmSeek(1_900L, playing = false)
             assertEquals(1_900L, view.row().position)
             view.setMotionPaused(false)
             view.runSingleFrameForTest()
+            assertFalse(view.row().motionPaused)
             assertFalse(view.row().reduceMotion)
         }
     }

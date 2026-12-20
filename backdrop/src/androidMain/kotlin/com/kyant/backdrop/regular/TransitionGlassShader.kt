@@ -19,6 +19,7 @@ uniform float4 finish;
 uniform float edgeDensity;
 uniform float edgeDepth;
 uniform float4 lens;
+uniform float3 edgeFillWeights;
 uniform float outerOpacity;
 uniform float nativeKeyThreshold;
 uniform float nativeClear;
@@ -28,7 +29,10 @@ float4 readBlurred(float2 address) {
 }
 
 half4 transitionInterior(float2 address) {
-    return half4(nativeNavigationMaterialFace(readBlurred(address)));
+    float4 completed = nativeNavigationMaterialFace(readBlurred(address));
+    float tintAlpha = nativeTint.a;
+    completed = float4(nativeTint.rgb * tintAlpha, tintAlpha) + completed * (1.0 - tintAlpha);
+    return half4(completed);
 }
 
 half4 transitionEdge(float2 p, float2 address, float3 field) {
@@ -36,10 +40,27 @@ half4 transitionEdge(float2 p, float2 address, float3 field) {
     float key = coverage < 1.0 ? nativeGlassStrokeKeyFill(field, edgeDensity, 1.0, nativeKeyThreshold) : 0.0;
     if (coverage <= 0.0 && key <= .000001) return half4(0.0);
 
+    float4 local = float4(0.0);
+    bool hasLocal = false;
     float4 covered = float4(0.0);
     if (coverage > 0.0) {
         float inner = field.x * lens.x > -1.0 ? nativeGlassDisplacement(field.x, lens.x, lens.y) : 0.0;
-        float4 filtered = readBlurred(address + field.yz * inner);
+        float4 filtered;
+        if (inner != 0.0) {
+            filtered = readBlurred(address + field.yz * inner);
+            if (edgeFillWeights.x > 0.0 || edgeFillWeights.y > 0.0 || edgeFillWeights.z > 0.0) {
+                local = readBlurred(address);
+                hasLocal = true;
+                float3 color = edgeFillWeights.x * min(filtered.rgb, local.rgb)
+                    + edgeFillWeights.y * max(filtered.rgb, local.rgb)
+                    + (1.0 - edgeFillWeights.x - edgeFillWeights.y) * filtered.rgb;
+                filtered = float4(mix(color, local.rgb, edgeFillWeights.z), 1.0);
+            }
+        } else {
+            local = readBlurred(address);
+            hasLocal = true;
+            filtered = local;
+        }
         float exterior = nativeGlassRefractionWeight(field.x, -edgeDensity, 0.0, outerOpacity);
         if (exterior > 0.0) {
             float outer = nativeGlassDisplacement(field.x, lens.z, lens.w);
@@ -55,7 +76,7 @@ half4 transitionEdge(float2 p, float2 address, float3 field) {
     float highlight = -field.x < 8.0 * edgeDensity + 1.0
         ? nativeCasdfHighlightCoverage(field.x, field.yz, edgeDensity, 0.0, .75) : 0.0;
     float3 original = covered.a < 1.0 && (highlight > 0.0 || key > .000001)
-        ? readBlurred(address).rgb : float3(0.0);
+        ? (hasLocal ? local.rgb : readBlurred(address).rgb) : float3(0.0);
     float3 originalFace = key > .000001 && covered.a < 1.0
         ? nativeNavigationMaterialFace(float4(original, 1.0)).rgb : float3(0.0);
     float4 completed = nativeGlassBackgroundCompletion(covered, original, originalFace, key, 1.0, -.3);

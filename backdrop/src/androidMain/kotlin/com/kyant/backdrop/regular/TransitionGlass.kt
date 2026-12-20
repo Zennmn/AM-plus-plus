@@ -174,6 +174,8 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
             }
             if (previous?.material !== material || dark != previous.dark) {
                 shader.setFloatUniform("nativeKeyThreshold", nativeGlassKeyThreshold(dark, material.clear))
+                shader.setFloatUniform("edgeFillWeights", material.optics.minMax * dark,
+                    material.optics.minMax * (1f - dark), material.optics.normal)
                 if (mixing) shader.setFloatUniform("materialAppearanceMix", dark)
             }
             val localBody = bounds.topLeft - region.origin

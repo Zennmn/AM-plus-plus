@@ -32,6 +32,7 @@ internal class ArtworkAnchor {
     private var slot: LayoutCoordinates? = null
     private var local by mutableStateOf(Rect.Zero)
     private var transform by mutableStateOf<((Rect) -> ArtworkFrame)?>(null)
+    val baseSize get() = local.size.takeIf { local.isUsable() }
     val frame get() = if (local.isUsable()) transform?.invoke(local) else null
 
     fun slotModifier() = Modifier.onPlaced { slot = it }
@@ -109,14 +110,29 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
     }
 }
 
+internal fun playerArtworkOverlaySidePx(fullBaseSize: Size?, host: Rect): Float =
+    fullBaseSize?.takeIf { it.width > 0f && it.height > 0f }?.minDimension ?: minOf(host.width, host.height)
+
+internal fun playerArtworkContinuousCornerRadiusPx(end: ArtworkFrame?, overlaySidePx: Float): Float? {
+    if (end == null || !end.bounds.isUsable() || overlaySidePx <= 0f) return null
+    return (end.radius * overlaySidePx / end.bounds.width).takeIf { it.isFinite() && it > 0f }
+}
+
 @Composable
 internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
-    val side = with(LocalDensity.current) { minOf(host.width, host.height).toDp() }
+    val density = LocalDensity.current
+    val sidePx = playerArtworkOverlaySidePx(artwork.full.baseSize, host)
+    val side = with(density) { sidePx.toDp() }
+    val continuousRadiusPx = playerArtworkContinuousCornerRadiusPx(artwork.full.frame, sidePx)
+    val staticContinuousShape = remember(continuousRadiusPx, density) {
+        continuousRadiusPx?.let { RoundedRectangle(with(density) { it.toDp() }) }
+    }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
-        ArtworkLayer(artwork, Modifier.size(side), nativeClip = true) {
+        ArtworkLayer(artwork, Modifier.size(side), nativeClip = true,
+            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
             val frame = sheet.frame
@@ -134,7 +150,14 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
 
 /** Keep the analytic shadow outside the continuous image clip on both sides of the handoff. */
 @Composable
-private fun ArtworkLayer(artwork: SheetArtwork, modifier: Modifier, nativeClip: Boolean = false, frame: (Size) -> ArtworkFrame?) {
+private fun ArtworkLayer(
+    artwork: SheetArtwork,
+    modifier: Modifier,
+    nativeClip: Boolean = false,
+    staticContinuousShape: RoundedRectangle? = null,
+    staticContinuousRadiusPx: Float? = null,
+    frame: (Size) -> ArtworkFrame?,
+) {
     Box(modifier.graphicsLayer {
         val pose = frame(size)
         if (pose == null || !pose.bounds.isUsable()) {
@@ -148,15 +171,28 @@ private fun ArtworkLayer(artwork: SheetArtwork, modifier: Modifier, nativeClip: 
         scaleX = pose.bounds.width / size.width
         scaleY = pose.bounds.height / size.height
         alpha = pose.opacity
-        shape = RoundedCornerShape((pose.radius / scaleX).toDp())
-        clip = nativeClip
+        val localRadius = pose.radius / scaleX
+        shape = RoundedCornerShape(localRadius.toDp())
+        clip = if (staticContinuousShape != null && staticContinuousRadiusPx != null) {
+            localRadius > staticContinuousRadiusPx + .5f
+        } else nativeClip
         shadowElevation = pose.shadow / scaleX
     }) {
-        val continuousClip = if (nativeClip) Modifier else Modifier.graphicsLayer {
-            val pose = frame(size) ?: return@graphicsLayer
-            if (pose.bounds.isUsable()) {
-                shape = RoundedRectangle((pose.radius * size.width / pose.bounds.width).toDp())
-                clip = true
+        val continuousClip = when {
+            staticContinuousShape != null && staticContinuousRadiusPx != null -> Modifier.graphicsLayer {
+                val pose = frame(size) ?: return@graphicsLayer
+                if (pose.bounds.isUsable()) {
+                    shape = staticContinuousShape
+                    clip = pose.radius * size.width / pose.bounds.width >= staticContinuousRadiusPx - .5f
+                }
+            }
+            nativeClip -> Modifier
+            else -> Modifier.graphicsLayer {
+                val pose = frame(size) ?: return@graphicsLayer
+                if (pose.bounds.isUsable()) {
+                    shape = RoundedRectangle((pose.radius * size.width / pose.bounds.width).toDp())
+                    clip = true
+                }
             }
         }
         ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().then(continuousClip).drawWithContent {

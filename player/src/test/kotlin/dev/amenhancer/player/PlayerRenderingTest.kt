@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -9,6 +10,8 @@ import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.containsPoint
+import dev.amenhancer.player.sheet.playerArtworkContinuousCornerRadiusPx
+import dev.amenhancer.player.sheet.playerArtworkOverlaySidePx
 import dev.amenhancer.player.sheet.playerBackgroundActive
 import dev.amenhancer.player.sheet.playerContainerCornerRadius
 import dev.amenhancer.player.sheet.playerFullContentActive
@@ -165,5 +168,21 @@ class PlayerRenderingTest {
         assertTrue(playerBackgroundPauseMotion(transitioning = false, focused = false))
         assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = true))
         assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = false))
+    }
+
+    @Test fun sharedArtworkOverlayMatchesFullAnchorBaseSizeAndStaticContinuousRadius() {
+        val tabletHost = Rect(0f, 0f, 2560f, 1600f)
+        assertEquals(1600f, playerArtworkOverlaySidePx(null, tabletHost), 0f)
+        val fullSlot = Size(560f, 560f)
+        val side = playerArtworkOverlaySidePx(fullSlot, tabletHost)
+        assertEquals(560f, side, 0f)
+
+        val playing = ArtworkFrame(Rect(120f, 220f, 680f, 780f), radius = 24f, shadow = 36f)
+        val paused = ArtworkFrame(Rect(190f, 290f, 610f, 710f), radius = 18f, shadow = 27f)
+        assertEquals(24f, playerArtworkContinuousCornerRadiusPx(playing, side)!!, .001f)
+        assertEquals(24f, playerArtworkContinuousCornerRadiusPx(paused, side)!!, .001f)
+        // Shadow elevation normalized by scale matches the full anchor in both playing and paused poses.
+        assertEquals(playing.shadow / (playing.bounds.width / fullSlot.width), playing.shadow / (playing.bounds.width / side), 0f)
+        assertEquals(paused.shadow / (paused.bounds.width / fullSlot.width), paused.shadow / (paused.bounds.width / side), 0f)
     }
 }

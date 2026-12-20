@@ -13,6 +13,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 internal const val PlayerSheetStiffness = 300f
+internal const val PlayerSheetPositionVisibilityThresholdPx = 1f
+internal const val PlayerSheetMorphVisibilityThreshold = 0.001f
 internal const val PlayerBackgroundHandoffEnd = 0.99f
 internal const val PlayerMiniContentFadeEnd = 0.8f
 internal const val PlayerPressHighlightFadeEnd = PlayerBackgroundHandoffEnd
@@ -78,14 +80,14 @@ internal class PlayerSheetRelease {
                     morph.animateTo(0f, spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = PlayerSheetStiffness,
-                        visibilityThreshold = 0.0001f,
+                        visibilityThreshold = PlayerSheetMorphVisibilityThreshold,
                     ))
                 }
                 launch {
                     top.animateTo(target.top, spring(
                         dampingRatio = if (returning) Spring.DampingRatioNoBouncy else PlayerReleasePositionDamping,
                         stiffness = PlayerSheetStiffness,
-                        visibilityThreshold = 0.1f,
+                        visibilityThreshold = PlayerSheetPositionVisibilityThresholdPx,
                     ), initialVelocity = velocityY)
                 }
             }

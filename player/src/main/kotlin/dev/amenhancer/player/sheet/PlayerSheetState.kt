@@ -227,7 +227,10 @@ class PlayerSheetState(
             animate(
                 initialValue = p, targetValue = end,
                 initialVelocity = playerFlingVelocity(velocityY, travel),
-                animationSpec = spring(stiffness = PlayerSheetStiffness, visibilityThreshold = 0.1f / travel),
+                animationSpec = spring(
+                    stiffness = PlayerSheetStiffness,
+                    visibilityThreshold = PlayerSheetPositionVisibilityThresholdPx / travel,
+                ),
             ) { value, _ ->
                 p = value.coerceIn(0f, 1f)
                 onFrame(p, status)

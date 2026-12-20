@@ -129,11 +129,7 @@ internal fun PlayerSheetContainer(
         if (glass) contrast?.foreground else null,
         if (glass && nativeDarkFraction != null) nativeDarkFraction >= .5f else chrome.isDark,
     )
-    val darkFraction = nativeDarkFraction?.let { native ->
-        {
-            mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress))
-        }
-    } ?: contrast?.darkFraction
+    val darkFraction = nativeDarkFraction?.let { native -> { native } } ?: contrast?.darkFraction
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
