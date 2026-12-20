@@ -57,6 +57,20 @@ class StandalonePlayerSessionTest {
         assertEquals(listOf("art"), requests)
     }
 
+    @Test fun historyUsesQueueIdsAndSharesLazyArtworkWithoutAppearingInUpcoming() = runBlocking {
+        val now = PlaybackTrack(7, "same", "song", "artist", false, false)
+        val previous = now.copy(queueId = 2, artworkUri = "prior")
+        val requests = mutableListOf<String>()
+        val queue = PlaybackQueue(1, 2, 7, listOf(now), true, false, listOf(previous), canMove = true)
+            .playerQueue(3) { requests += it; null }
+        assertEquals(7L, queue.upNext.single().queueId)
+        assertEquals(2L, queue.history.single().queueId)
+        assertTrue(queue.canMove && queue.canPlay(queue.history.single()))
+        assertTrue(requests.isEmpty())
+        assertNull(queue.history.single().artwork!!.load!!(128))
+        assertEquals(listOf("prior"), requests)
+    }
+
     @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {
         val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
         val mount = source.substringAfter("private fun mountGlass(").substringBefore("override fun onDestroyed")

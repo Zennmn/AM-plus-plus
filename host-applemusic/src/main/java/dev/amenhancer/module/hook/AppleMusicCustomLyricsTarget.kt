@@ -50,9 +50,9 @@ internal class AppleMusicCustomLyricsTarget(
         standaloneBridge.installStandalone(registration)
     }
 
-    fun newStandaloneReceiver(activity: android.app.Activity, changed: () -> Unit) =
+    fun newStandaloneReceiver(activity: android.app.Activity, changed: () -> Unit, selection: () -> LyricSelection) =
         StandaloneLyricsReceiver(activity, standaloneBridge, autoLyricsRuntime?.playback, timingObservations,
-            { manualLookup?.details?.appleMusicId == it }, changed)
+            { manualLookup?.details?.appleMusicId == it }, changed, selection)
 
     private var installedResult: TargetCapabilityInstall? = null
     private val registration = HookRegistrationScope()

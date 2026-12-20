@@ -106,6 +106,7 @@ object AppleMusicHostFactory {
         currentSong: CurrentSongIdentityCache = CurrentSongIdentityCache(),
         autoLyricsRuntime: AutoLyricsRuntime? = null,
         onOpenLyricsMenu: (Activity) -> Unit = {},
+        saveAutoMix: ((Boolean) -> Boolean)? = null,
         createTabletTranslationGlass: (android.view.ViewGroup) -> TabletTranslationGlass? = { null },
     ): TargetAdaptation {
         val build = targetBuild(application)
@@ -173,11 +174,13 @@ object AppleMusicHostFactory {
                 }
             },
         )
+        val autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled)
         if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
             runCatching {
                 customLyrics.installStandalone()
-                FragmentChromeFactory.playback = StandalonePlayback(classLoader, profile, currentSong, customLyrics)
-                    .also { it.install() }
+                FragmentChromeFactory.playback = StandalonePlayback(
+                    classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix,
+                ).also { it.install() }
             }.onFailure { error ->
                 ModernXposedRuntime.log("Standalone player installation failed", error)
                 config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
@@ -225,7 +228,7 @@ object AppleMusicHostFactory {
             build = build,
             currentSong = currentSong,
             playerRecovery = FragmentPlayerRecoveryTarget(resolver, build),
-            autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled),
+            autoMix = autoMix,
             startupPagePrewarm = FragmentStartupPagePrewarmTarget(
                 application, classLoader, { config.settings().startupPagePrewarmEnabled },
                 onFailure = { error -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(

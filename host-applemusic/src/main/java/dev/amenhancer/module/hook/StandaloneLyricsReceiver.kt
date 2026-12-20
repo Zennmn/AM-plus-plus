@@ -8,7 +8,6 @@ import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.model.CustomLyricsSources
 import io.github.zennmn.lyrickt.LyricSong
-import io.github.zennmn.lyrickt.LyricTypography
 import io.github.zennmn.lyrickt.TtmlLyricsParser
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -19,6 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+internal data class LyricSelection(val translation: Boolean, val pronunciation: Boolean, val layout: Enum<*>?)
 
 internal fun LyricsDocumentSelection.emptyState(nativeObserved: Boolean): PlaybackLyrics =
     if (waitingForSource || !nativeObserved) PlaybackLyrics.Pending else PlaybackLyrics.Missing
@@ -31,6 +32,7 @@ internal class StandaloneLyricsReceiver(
     private val observations: TtmlTimingObservationRegistry,
     private val manualPending: (Long) -> Boolean,
     private val changed: () -> Unit,
+    private val readSelection: () -> LyricSelection = { LyricSelection(false, false, null) },
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var parse: Job? = null
@@ -39,6 +41,28 @@ internal class StandaloneLyricsReceiver(
     private var song: LyricSong? = null
     val hasDocument get() = song != null
     private var chinese = false
+    private var annotations = LyricsComponentPresentation.Annotations(false, false)
+    private var selection = LyricSelection(false, false, null)
+    private var selectionJob: Job? = null
+
+    fun refreshSelection() {
+        selectionJob?.cancel()
+        selectionJob = scope.launch {
+            val next = try {
+                withContext(Dispatchers.IO) { readSelection() }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                ModernXposedRuntime.log("Standalone lyric preference read failed", error)
+                return@launch
+            }
+            if (next != selection) {
+                selection = next
+                changed()
+            }
+        }
+    }
+
     private var empty: PlaybackLyrics = PlaybackLyrics.Pending
     private var deviceKey: String? = null
     private val output = LyricsAudioOutput.observe(activity) { deviceKey = it.stableKey; changed() }
@@ -64,11 +88,10 @@ internal class StandaloneLyricsReceiver(
             document.audioOffsets.values.lastOrNull() ?: 0L, settings.globalLyricsOffsetMs,
             settings.deviceLyricsOffsets[deviceKey]?.offsetMs)
         controls?.onEffectiveOffset(this, offset)
-        val typography = settings.lyricsTypography
-        return PlaybackLyrics.Available(document, LyricTypography(
-            textSizeOffsetSp = typography.textSizeOffsetSp.toFloat(),
-            lineSpacingOffsetDp = typography.lineSpacingOffsetDp.toFloat(),
-        ), offset, translation = true, pronunciation = !(settings.hideChinesePronunciation && chinese))
+        val pronunciation = annotations.pronunciation && selection.pronunciation &&
+            !(settings.hideChinesePronunciation && chinese)
+        return PlaybackLyrics.Available(document, offset, annotations.translation && selection.translation,
+            pronunciation, pronunciation && annotations.pronunciationAsPrimary(selection.layout))
     }
 
     fun accept(id: Long, selection: LyricsDocumentSelection, direct: OpaqueTtmlParser.Document?,
@@ -96,7 +119,7 @@ internal class StandaloneLyricsReceiver(
             val prepared = try {
                 withContext(Dispatchers.Default) {
                     val lyrics = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
-                    lyrics.takeIf { it.lines.isNotEmpty() } to ChineseLyricsPronunciation.shouldHide(text)
+                    Triple(lyrics.takeIf { it.lines.isNotEmpty() }, ChineseLyricsPronunciation.shouldHide(text), lyrics.annotations())
                 }
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -106,6 +129,7 @@ internal class StandaloneLyricsReceiver(
             }
             song = prepared?.first
             chinese = prepared?.second == true
+            if (prepared != null) annotations = prepared.third
             val ready = song
             if (ready == null) empty = selection.emptyState(observed)
             else controls?.onDisplayed(this@StandaloneLyricsReceiver, id, selection.source, ready.timing != "None")

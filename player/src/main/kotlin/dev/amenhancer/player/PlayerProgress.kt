@@ -9,6 +9,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.*
@@ -112,7 +114,7 @@ internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, 
 }
 
 @Composable
-internal fun PlayerUi.Progress(modifier: Modifier) {
+internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)? = null) {
     key(clock, state.currentQueueId, state.mediaId) {
         var position by remember { mutableLongStateOf(clock.positionMs()) }
         var duration by remember { mutableStateOf(clock.durationMs()) }
@@ -139,10 +141,13 @@ internal fun PlayerUi.Progress(modifier: Modifier) {
         var pressed by remember { mutableStateOf(false) }
         val elapsed = preview?.let { (it * total.toDouble()).roundToLong() } ?: (pending?.target ?: position).coerceIn(0, total)
         val fraction = if (total > 0) unitFraction(elapsed.toFloat() / total) else 0f
+        val railHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 7.dp.toPx() }
         val amount by animateFloatAsState(if (pressed) 1f else 0f, spring(.6f, 200f))
         Column(modifier.graphicsLayer { scaleX = 1f + .05f * amount; scaleY = scaleX },
             verticalArrangement = Arrangement.Center) {
-            Canvas(Modifier.fillMaxWidth().height(23.dp).playerSlider(text(PLAYER_POSITION),
+            Canvas(Modifier.fillMaxWidth().height(23.dp).onGloballyPositioned {
+                onTrackTop?.invoke(it.positionInRoot().y + (it.size.height - railHeight) / 2f)
+            }.playerSlider(text(PLAYER_POSITION),
                 caps.canSeek && total > 0, fraction, press = { pressed = it }, preview = {
                     if (it != null) pending = null
                     preview = it?.let(::unitFraction)

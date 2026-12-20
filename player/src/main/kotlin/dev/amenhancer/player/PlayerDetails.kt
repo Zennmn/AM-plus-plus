@@ -1,83 +1,73 @@
 package dev.amenhancer.player
 
 import android.content.Context
+import android.os.SystemClock
 import android.view.MotionEvent
-import androidx.compose.foundation.background
+import android.view.ViewConfiguration
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.amenhancer.module.hook.TabletLyricVisualPolicy
+import dev.amenhancer.module.hook.*
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
+import io.github.zennmn.lyrickt.LyricInkTheme
 import io.github.zennmn.lyrickt.NativeLyricsView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-@Composable
-internal fun PlayerUi.DetailPage(page: PlayerDetail, modifier: Modifier, tablet: Boolean = false) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        when (page) {
-            PlayerDetail.Queue -> QueuePage(state.queue)
-            PlayerDetail.Lyrics -> LyricsPage(tablet)
-        }
+internal class LyricSeek(private val seek: (Long) -> Unit) {
+    var receipt by mutableStateOf<PendingLyricSeek?>(null)
+        private set
+
+    fun request(position: Long, from: Long, now: Long) {
+        receipt = PendingLyricSeek(position, from, now)
+        seek(position)
+    }
+
+    fun pending(position: Long, now: Long): Boolean {
+        val request = receipt ?: return false
+        // The browser has no discontinuity callback here. An exact landing is authoritative.
+        if (!request.expired(now) && !request.landed(position, false, position == request.targetMs, now)) return true
+        receipt = null
+        return false
     }
 }
 
-@Composable
-private fun PlayerUi.QueuePage(queue: PlayerQueueSnapshot) {
-    val sections = listOf(PLAYER_HISTORY to queue.history, PLAYER_QUEUED to queue.queued,
-        PLAYER_UP_NEXT to queue.upNext, PLAYER_AUTOPLAY to queue.autoplay)
-    LazyColumn(Modifier.fillMaxSize()) {
-        for ((label, tracks) in sections) {
-            if (tracks.isEmpty()) continue
-            item {
-                BasicText(text(label), Modifier.padding(vertical = 10.dp).semantics { heading() },
-                    TextStyle(Color.White, 18.sp, FontWeight.Bold))
-            }
-            items(tracks) { track ->
-                val current = track.queueId != null && track.queueId == queue.currentQueueId
-                val canPlay = queue.canPlay(track)
-                Row(Modifier.fillMaxWidth().semantics { selected = current }
-                    .background(if (current) Color.White.copy(alpha = .18f) else Color.Transparent,
-                        RoundedCornerShape(10.dp))
-                    .playerClick(canPlay) {
-                        if (queue.canPlay(track)) actions.playQueueItem(requireNotNull(track.queueId))
-                    }.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Artwork(track.artwork, Modifier.size(42.dp), 6.dp, 42.dp)
-                    Metadata(track.title, track.artist, Modifier.weight(1f).padding(horizontal = 10.dp), 15)
-                    if (current) Icon(Glyph.Wave, Modifier.size(22.dp))
-                }
-            }
-        }
-        if (queue.isTruncated || sections.all { it.second.isEmpty() }) item {
-            BasicText(text(if (queue.isTruncated) PLAYER_TRUNCATED else PLAYER_EMPTY_QUEUE),
-                Modifier.padding(vertical = 16.dp), TextStyle(Color.White.copy(alpha = .7f), 15.sp))
-        }
-    }
-}
+private class LyricHost(context: Context, theme: LyricInkTheme) :
+    NativeLyricsView(context, theme, applyViewportFade = false) {
+    init { wordLeadMs = 50L }
 
-private class LyricHost(context: Context, tablet: Boolean) :
-    NativeLyricsView(context, applyViewportFade = !tablet) {
     var touch: ((Boolean) -> Unit)? = null
+    var swipe: ((Boolean) -> Unit)? = null
     var installed: PreparedSong? = null
+    private var origin = 0f
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
-        if (action == MotionEvent.ACTION_DOWN) touch?.invoke(true)
+        when (action) {
+            MotionEvent.ACTION_DOWN -> {
+                origin = event.y
+                touch?.invoke(true)
+            }
+            MotionEvent.ACTION_MOVE -> lyricSwipe(event.y - origin, slop)?.let {
+                swipe?.invoke(it)
+                origin = event.y
+            }
+        }
         var handled = false
         try {
             handled = super.dispatchTouchEvent(event)
@@ -95,6 +85,7 @@ private class LyricHost(context: Context, tablet: Boolean) :
     fun release() {
         touch?.invoke(false)
         touch = null
+        swipe = null
         onSeek = null
         onLyricLongPress = null
         playbackPositionReader = null
@@ -107,44 +98,103 @@ private val tabletFade = Brush.verticalGradient(
     .85f to Color.White, 1f to Color.Transparent,
 )
 
+internal fun Modifier.viewportFade(
+    top: Dp, tablet: Boolean = false,
+    range: (Float) -> ClosedFloatingPointRange<Float>,
+) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
+    val h = size.height.coerceAtLeast(1f)
+    val fade = range(h)
+    val start = (fade.start / h).coerceIn(0f, 1f)
+    val end = (fade.endInclusive / h).coerceIn(start, 1f)
+    val tail = when {
+        fade.start >= h -> 1f
+        fade.endInclusive <= h -> 0f
+        else -> (fade.endInclusive - h) / (fade.endInclusive - fade.start)
+    }
+    val mask = if (tablet) tabletFade else Brush.verticalGradient(
+        0f to if (top > 0.dp) Color.Transparent else Color.Black,
+        (top.toPx() / h).coerceIn(0f, start) to Color.Black,
+        start to Color.Black,
+        end to Color.Black.copy(alpha = tail),
+        endY = h,
+    )
+    onDrawWithContent {
+        drawContent()
+        drawRect(mask, blendMode = BlendMode.DstIn)
+    }
+}
+
+private fun Modifier.revealControls(actions: StandalonePlayerActions) =
+    semantics { onClick { actions.setControlsVisible(true); true } }.pointerInput(actions) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.position.y < size.height - 60.dp.toPx()) return@awaitEachGesture
+            while (true) {
+                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed ||
+                    change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
+                    (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                if (change.changedToUpIgnoreConsumed()) {
+                    change.consume()
+                    actions.setControlsVisible(true)
+                    break
+                }
+            }
+        }
+    }
+
 @Composable
-private fun PlayerUi.LyricsPage(tablet: Boolean) {
+internal fun PlayerUi.LyricsPage(
+    modifier: Modifier, layout: PlayerLayout, coverCenter: Float?,
+    fade: (Float) -> ClosedFloatingPointRange<Float>,
+) {
+    val tablet = layout == PlayerLayout.Tablet
     val song = lyrics.song
     val prepared = key(song) {
         produceState<NativeLyricsView.PreparedSong?>(null) {
             if (song != null) value = withContext(Dispatchers.Default) { NativeLyricsView.prepareSong(song) }
         }.value
     }
-    if (prepared == null) {
-        BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
-            PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))
-        return
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        val typography = lyrics.typography
+    val gestures = !tablet && detail == PlayerDetail.Lyrics
+    val reveal = if (gestures && !state.page.controlsVisible) Modifier.revealControls(actions) else Modifier
+    BoxWithConstraints(modifier.then(reveal), contentAlignment = Alignment.Center) {
+        if (prepared == null || song == null) {
+            BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
+                PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))
+            return@BoxWithConstraints
+        }
+        val bounds = artwork.sheet.geometry.hostBounds
         val density = LocalDensity.current
-        val style = if (tablet && typography.mainTextSizeSp == null) typography.copy(
-            mainTextSizeSp = TabletLyricVisualPolicy.textSizeSp(constraints.maxWidth.toFloat(),
-                constraints.maxHeight.toFloat(), density.density * density.fontScale),
-        ) else typography
-        val fade = if (tablet) Modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(tabletFade, blendMode = BlendMode.DstIn)
-            } else Modifier
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val handset = remember(context, density) { HandsetLyricInsets(context) }
+        val viewport = remember(bounds, density, constraints, coverCenter) {
+            if (coverCenter != null) {
+                val metrics = TabletTypographyMetrics(bounds.width.toInt(), bounds.height.toInt(),
+                    constraints.maxWidth, 0, density.density, density.fontScale)
+                LyricViewport(lyricFocusCenter(coverCenter, constraints.maxHeight),
+                    tabletTypography(metrics, context.resources.displayMetrics))
+            } else handset.viewport(bounds.height.toInt())
+        }
+        val plain = song.timing == "None"
+        val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
+        val seek = remember(prepared, actions) { LyricSeek(actions::seekTo) }
         var host by remember { mutableStateOf<LyricHost?>(null) }
         AndroidView(
-            modifier = Modifier.fillMaxSize().then(fade),
-            factory = { LyricHost(it, tablet).also { view -> host = view } },
+            modifier = Modifier.fillMaxSize().viewportFade(if (layout == PlayerLayout.Narrow) 20.dp else 60.dp, tablet, fade),
+            factory = { LyricHost(it, lyrics.theme).also { view -> host = view } },
             onRelease = { it.release() },
             update = { view ->
                 view.touch = onLyricTouch
+                view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
                 view.lyricOffsetMs = lyrics.offsetMs
-                view.onSeek = if (caps.canSeek) actions::seekTo else null
+                view.onSeek = if (caps.canSeek) { target ->
+                    seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
+                } else null
                 view.onLyricLongPress = lyrics.onLyricLongPress
-                view.setTypography(style)
-                view.setFontWeight(lyrics.fontWeight)
+                view.setViewport(viewport.focusCenter, style, viewport.topInset(plain, 0, handset.staticMargin))
+                view.setFontWeight(lyrics.typography.fontWeight)
+                view.setLightweightMode(lyrics.lightweight)
                 view.setDistanceBlur(lyrics.distanceBlur, lyrics.blurOffsetPx)
                 view.showAnnotations(lyrics.translation, lyrics.pronunciation)
                 if (view.installed !== prepared) {
@@ -153,12 +203,19 @@ private fun PlayerUi.LyricsPage(tablet: Boolean) {
                 }
             },
         )
-        // NativeLyricsView reads the clock on animation frames. Also sync paused seeks.
-        LaunchedEffect(host, clock, state.isPlaying) {
+        DisposableEffect(host, lyrics.observeTypeface) {
+            val observation = host?.let { lyrics.observeTypeface?.invoke(it::refreshTypeface) }
+            onDispose { observation?.close() }
+        }
+        LaunchedEffect(host, clock, state.isPlaying, seek, seek.receipt) {
             val view = host ?: return@LaunchedEffect
             while (true) {
-                view.syncPlayback(clock.positionMs().coerceAtLeast(0), state.isPlaying)
-                delay(500)
+                val position = clock.positionMs().coerceAtLeast(0)
+                val target = seek.receipt?.targetMs
+                if (target != null && !seek.pending(position, SystemClock.uptimeMillis())) {
+                    view.confirmSeek(position, state.isPlaying, target)
+                } else view.syncPlayback(position, state.isPlaying)
+                delay(if (seek.receipt != null) 50 else 500)
             }
         }
     }

@@ -6,6 +6,13 @@ import org.junit.Test
 import kotlinx.coroutines.*
 
 class StandalonePlaybackTest {
+    @Test fun autoplayOnlyTogglesSupportedModes() {
+        assertEquals(false, continuousPlaybackEnabled(1, true))
+        assertEquals(true, continuousPlaybackEnabled(2, true))
+        for (state in listOf(0, 3, 4)) assertNull(continuousPlaybackEnabled(state, true))
+        assertNull(continuousPlaybackEnabled(2, false))
+    }
+
     @Test fun onlyExactReleaseEndpointsHaveTheCompletePlayerContract() {
         val expected = mapOf(1614L to "7.0.0", 1635L to "7.1.0")
         for (profile in AppleMusicHostProfiles.all) {
@@ -39,6 +46,26 @@ class StandalonePlaybackTest {
                 assertEquals(static, method.getBoolean("static"))
             }
             val music = "com.apple.android.music"
+            val controller = "$music.playback.controller.MediaPlayerController"
+            signature("getAllQueueItems", controller, "getAllQueueItems", "", "java.util.List", false)
+            signature("canEditPlaybackQueue", controller, "canEditPlaybackQueue", "", "boolean", false)
+            signature("moveQueueItemWithId", controller, "moveQueueItemWithId", "long,long,int", "void", false)
+            signature("canSetContinuousPlaybackMode", controller, "canSetContinuousPlaybackMode", "", "boolean", false)
+            signature("getContinuousPlaybackState", controller, "getContinuousPlaybackState", "", "int", false)
+            signature("setContinuousPlaybackState", controller, "setContinuousPlaybackState", "boolean", "void", false)
+            val prefs = if (newer) "o7c" else "ja.i0"
+            val store = if (newer) "okg" else "ja.E0"
+            val key = if (newer) "dkg\$a" else "O2.e\$a"
+            signature("lyricPreferences", prefs, "h", "", store, true)
+            signature("readLyricPreference", store, "d", "$key,java.lang.Object", "java.lang.Object", false)
+            signature("lyricDisplayOption", prefs, "c", "", if (newer) "z6c" else "$music.player.L", true)
+            for ((role, name) in listOf("translationKey" to "l", "pronunciationKey" to "k")) {
+                val field = fields.getJSONObject(role)
+                assertEquals(prefs, field.getString("owner"))
+                assertEquals(key, field.getString("type"))
+                assertEquals(name, field.getString("name"))
+                assertTrue(field.getBoolean("static"))
+            }
             signature("load", decoder, if (newer) "a" else "b", "android.net.Uri", if (newer) "qyb" else "ag.q", false)
             signature("libraryArtwork", "$music.provider.ArtworkContentProvider", "a", "int,long,long,java.lang.String", "java.lang.String", true)
             signature("canFavorite", if (newer) "gad" else "F9.m", "s", "$music.model.BaseContentItem", "boolean", true)

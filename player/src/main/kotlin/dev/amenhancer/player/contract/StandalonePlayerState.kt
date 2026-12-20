@@ -19,6 +19,8 @@ data class StandalonePlayerState(
     val nextArtwork: PlayerArtworkState? = null,
     val page: PlayerPageState = PlayerPageState(),
     val audioQuality: PlayerAudioQualityState = PlayerAudioQualityState(),
+    val autoMixEnabled: Boolean? = null,
+    val autoplay: Boolean? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
 }
@@ -54,7 +56,7 @@ data class PlayerPageState(
     fun selectDetail(target: PlayerDetail?, keepControls: Boolean) = copy(
         detail = target ?: detail,
         detailVisible = target != null,
-        controlsVisible = target == null || keepControls,
+        controlsVisible = true,
         tabletDetailOpen = if (keepControls) target != null else tabletDetailOpen,
     )
 }
@@ -106,6 +108,7 @@ data class PlayerQueueSnapshot(
     val autoplay: List<PlayerQueueItem> = emptyList(),
     val canSkipToQueueItem: Boolean = false,
     val isTruncated: Boolean = false,
+    val canMove: Boolean = false,
 ) {
     fun canPlay(item: PlayerQueueItem) = canSkipToQueueItem && item.queueId != null
 }
@@ -122,10 +125,13 @@ interface StandalonePlayerActions {
     fun seekTo(positionMs: Long)
     fun toggleShuffle()
     fun cycleRepeat()
+    fun toggleAutoMix()
+    fun toggleAutoplay()
     fun toggleFavorite()
     fun showMore()
     fun selectOutput()
     fun showQualityDetails()
+    fun moveQueueItem(id: Long, target: Long)
     fun playQueueItem(queueId: Long)
     fun selectDetail(detail: PlayerDetail?)
     fun setControlsVisible(visible: Boolean)

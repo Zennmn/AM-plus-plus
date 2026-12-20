@@ -206,7 +206,10 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(components.contains("rows.lyricViewport(gradients, 0, 0)"))
         assertTrue(components.contains("rows.lyricRightPadding(find(gradients, \"lyrics_main_content\")"))
         assertTrue(component.contains("pane.lyricRightClearance - hostContainer.paddingRight"))
-        assertTrue(component.contains("viewport.rightClearance / density"))
+        val viewportPath = "host-api/src/main/java/dev/amenhancer/module/hook/LyricViewport.kt"
+        val viewport = sequenceOf(File(viewportPath), File("../" + viewportPath)).first(File::isFile).readText()
+        assertTrue(component.contains("tabletTypography(metrics, resources.displayMetrics)"))
+        assertTrue(viewport.contains("viewport.rightClearance / density"))
     }
 
     @Test

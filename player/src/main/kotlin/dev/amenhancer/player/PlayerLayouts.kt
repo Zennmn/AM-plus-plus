@@ -1,5 +1,9 @@
 package dev.amenhancer.player
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -7,12 +11,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -36,18 +45,59 @@ private fun PlayerUi.detailProgress() = animateFloatAsState(if (detail != null) 
 
 private fun detailAlpha(progress: Float) = ((progress - .08f) / .82f).coerceIn(0f, 1f)
 
+private fun controlsSpring(shown: Boolean) = spring<Float>(1f, if (shown) 405f else 105f)
+
 @Composable
-private fun PlayerUi.FadingDetail(modifier: Modifier, progress: Float, tablet: Boolean = false) {
+private fun PlayerUi.DetailPages(
+    modifier: Modifier, entry: Float, layout: PlayerLayout, header: Dp = 0.dp,
+    controlsTop: Dp = 0.dp, shift: Float = 0f, travel: Dp = 0.dp,
+    coverCenter: Float? = null, queuePosition: QueuePosition? = null,
+) {
     var last by remember { mutableStateOf(detail) }
     if (detail != null) SideEffect { last = detail }
     val page = detail ?: last ?: return
-    if (progress > .08f) DetailPage(page, modifier.graphicsLayer { alpha = detailAlpha(progress) }, tablet)
+    if (entry <= .08f) return
+    val density = LocalDensity.current
+    val tablet = layout == PlayerLayout.Tablet
+    val inset = when (layout) {
+        PlayerLayout.Portrait -> header - 2.dp
+        PlayerLayout.Narrow -> header + 16.dp
+        PlayerLayout.Tablet -> 0.dp
+    }
+    val transition = updateTransition(page, label = "Player detail")
+    BoxWithConstraints(modifier.clipToBounds()) {
+        val height = maxHeight
+        for (type in PlayerDetail.entries) {
+            val opacity by transition.animateFloat(transitionSpec = {
+                if (targetState == type) tween(250, delayMillis = 50) else tween(250)
+            }) { if (it == type) 1f else 0f }
+            if (opacity == 0f && page != type) continue
+            val layer = Modifier.fillMaxSize().zIndex(if (page == type) 1f else 0f).graphicsLayer {
+                translationY = travel.toPx()
+                alpha = detailAlpha(entry) * opacity
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }
+            if (type == PlayerDetail.Lyrics) {
+                LyricsPage(layer.padding(top = inset, start = if (tablet) 0.dp else 12.dp,
+                    end = if (tablet) 0.dp else 12.dp), layout, coverCenter) { h ->
+                    with(density) { controlsFadeRange(h, shift, travel.toPx(), (controlsTop - inset).toPx()) }
+                }
+            } else {
+                val bottom = if (tablet) 0.dp else (height - controlsTop).coerceAtLeast(0.dp)
+                PlayerQueuePage(Modifier.padding(bottom = bottom).clipToBounds().then(layer), layout, header, queuePosition,
+                    entry == 1f && detail == PlayerDetail.Queue && queuePosition?.settled == true,
+                    if (tablet) null else with(density) {
+                        controlsFadeRange(height.toPx(), shift, travel.toPx(), controlsTop.toPx())
+                    })
+            }
+        }
+    }
 }
 
 @Composable
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
-    shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp,
+    shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
 ) {
     val density = LocalDensity.current
     val paused by animateFloatAsState(if (state.isPlaying) 0f else 1f, playerPlaybackSpec(state.isPlaying))
@@ -68,10 +118,10 @@ private fun PlayerUi.Cover(
             val playback = 1f - (1f - pausedScale) * paused
             val scale = mix(playback, 1f, p) * (.92f + .08f * change.value)
             val side = mix(base.width, header.toPx(), p) * scale
-            val center = base.center + Offset(shiftX.toPx(), shiftY.toPx()) * p
+            val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
-                18.dp.toPx() * (1f - p) * scale, change.value)
+                18.dp.toPx() * (1f - p) * scale, change.value * mix(1f, queue?.opacity ?: 1f, p))
         }
     }
 }
@@ -94,7 +144,8 @@ internal class PortraitGeometry(screenWidth: Dp, height: Dp) {
     val size = minOf(width * .878f, (titleTop - handle - if (compact) 8.dp else 20.dp).coerceAtLeast(0.dp))
     val artworkY = handle + (titleTop - handle - size - 46.dp).coerceAtLeast(0.dp) * .5f
     val header = minOf(68.dp, (titleTop - handle).coerceAtLeast(0.dp))
-    val detailY = handle + header + 8.dp
+    val headerTop = if (compact) handle else 42.dp
+    val detailY = headerTop + header - 2.dp
 }
 
 @Composable
@@ -104,27 +155,47 @@ internal fun PlayerUi.PortraitPlayer() {
         with(PortraitGeometry(maxWidth, height)) {
             val motion = detailProgress()
             val entry = motion.value
-            val titleY = lerp(titleTop, handle + (header - title) / 2, entry)
-            val titleX = inset + (header + 10.dp) * entry
-            Box(Modifier.width(width).fillMaxHeight()) {
+            val queue = rememberQueuePosition(entry)
+            val headerX = 28.5.dp
+            val titleY = lerp(titleTop, headerTop + (header - title) / 2, entry)
+            val titleX = lerp(inset, headerX + header + 12.dp, entry)
+            val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
+            val shift by animateFloatAsState(if (shown) 0f else .6f, controlsSpring(shown))
+            var rootTop by remember { mutableFloatStateOf(0f) }
+            var trackTop by remember { mutableStateOf<Float?>(null) }
+            val progressY = with(LocalDensity.current) { trackTop?.let { (it - rootTop).toDp() } ?: (height - footer) }
+            Box(Modifier.width(width).fillMaxHeight().onGloballyPositioned { rootTop = it.positionInRoot().y }) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
-                    shiftX = inset + (header - width) / 2, shiftY = handle + (header - size) / 2 - artworkY, header = header)
+                    shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
+                    header = header, queue = queue)
                 if (!artwork.fullActive) return@Box
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
-                TitleRow(Modifier.absoluteOffset(titleX, titleY).width((width - inset - titleX).coerceAtLeast(0.dp))
-                    .height(title), if (entry > .5f) 16 else 18, 34.dp)
-                Box(Modifier.offset(y = detailY).fillMaxWidth()
-                    .height((height - footer - detailY).coerceAtLeast(0.dp)).clipToBounds()) {
-                    FadingDetail(Modifier.fillMaxSize().graphicsLayer {
-                        translationY = (1f - entry) * (titleTop + title - detailY).toPx().coerceAtLeast(0f)
-                    }.padding(horizontal = if (detail == PlayerDetail.Queue) inset else 12.dp), entry)
+                DetailPages(Modifier.fillMaxSize().padding(top = headerTop), entry, PlayerLayout.Portrait, header,
+                    progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
+                    queuePosition = queue)
+                if (entry < 1f || detail != PlayerDetail.Queue || !queue.settled) {
+                    TitleRow(Modifier.absoluteOffset(titleX, titleY).width((width - lerp(inset, headerX, entry) - titleX).coerceAtLeast(0.dp))
+                        .height(title).graphicsLayer {
+                            translationY = queue.offset * entry
+                            alpha = mix(1f, queue.opacity, entry)
+                        },
+                        if (entry > .5f) 16 else 18, 34.dp)
                 }
-                Column(Modifier.align(Alignment.BottomCenter).width(controls).padding(bottom = bottom)) {
-                    Progress(Modifier.fillMaxWidth().height(progress))
-                    Transport(Modifier.fillMaxWidth().height(transport), 64.dp,
-                        44.dp, 44.dp, modes = false)
-                    PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
-                    Toolbar(Modifier.fillMaxWidth().height(toolbar), minOf(48.dp, toolbar))
+                AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically { it }, exit = slideOutVertically { it }) {
+                    val opacity by transition.animateFloat(
+                        transitionSpec = { spring(stiffness = Spring.StiffnessMediumLow) },
+                    ) { if (it == EnterExitState.Visible) 1f else 0f }
+                    DisposableEffect(Unit) { onDispose { trackTop = null } }
+                    Column(Modifier.width(controls).padding(bottom = bottom).graphicsLayer {
+                        alpha = opacity
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }) {
+                        Progress(Modifier.fillMaxWidth().height(progress)) { trackTop = it }
+                        Transport(Modifier.fillMaxWidth().height(transport), 64.dp, 44.dp, 44.dp, modes = false)
+                        PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
+                        Toolbar(Modifier.fillMaxWidth().height(toolbar), minOf(48.dp, toolbar))
+                    }
                 }
             }
         }
@@ -132,21 +203,24 @@ internal fun PlayerUi.PortraitPlayer() {
 }
 
 @Composable
-internal fun PlayerUi.NarrowLandscapePlayer() {
+internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val entry by detailProgress()
-        val side = minOf(maxHeight, (maxWidth - 32.dp).coerceAtLeast(0.dp) * .46f)
-        val short = maxHeight < 228.dp
+        val available = (maxHeight - bottom).coerceAtLeast(1.dp)
+        val side = minOf(available, (maxWidth - 32.dp).coerceAtLeast(0.dp) * .46f)
+        val short = available < 228.dp
         val target = if (short) 40.dp else 48.dp
-        val titleHeight = 42.dp
+        val titleHeight = with(LocalDensity.current) { maxOf(42.sp.toDp(), 34.dp) }
         val top = if (short) 0.dp else lerp(32.dp, 8.dp, entry)
         val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
-        val bodyHeight = (maxHeight - bodyTop - target).coerceAtLeast(0.dp)
+        val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
         Cover(Modifier.size(side), pausedScale = .95f)
         if (!artwork.fullActive) return@BoxWithConstraints
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
-            TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth(), 18, 34.dp)
+            val queue = rememberQueuePosition(entry)
+            val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
+            val visibility by animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
             val body = Modifier.offset(y = bodyTop).height(bodyHeight).fillMaxWidth()
             if (entry < .9f) {
                 val width = maxWidth
@@ -158,8 +232,24 @@ internal fun PlayerUi.NarrowLandscapePlayer() {
                         44.dp, 44.dp, modes)
                 }
             }
-            FadingDetail(body, entry)
-            Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target), target)
+            DetailPages(Modifier.fillMaxSize().padding(top = top).layout { measurable, constraints ->
+                val inset = 28.dp.roundToPx()
+                val child = measurable.measure(constraints.offset(horizontal = inset * 2))
+                layout(constraints.maxWidth, child.height) { child.placeRelative(-inset, 0) }
+            }, entry, PlayerLayout.Narrow, titleHeight,
+                available - top - target, .6f * (1f - visibility), bodyHeight * (1f - entry), queuePosition = queue)
+            if (queue.opacity > 0f || entry < 1f) {
+                TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth().graphicsLayer {
+                    translationY = queue.offset * entry
+                    alpha = mix(1f, queue.opacity, entry)
+                }, 18, 34.dp)
+            }
+            if (visibility > 0f) Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target)
+                .graphicsLayer {
+                    alpha = visibility
+                    translationY = size.height - (bottom.toPx() + size.height) * visibility
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }, target)
         }
     }
 }
@@ -203,9 +293,9 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         }
         if (!artwork.fullActive) return@BoxWithConstraints
         val rightWidth = maxWidth - split
-        FadingDetail(Modifier.absoluteOffset(x = split).width(rightWidth).fillMaxHeight()
-            .graphicsLayer { translationX = size.width * .12f * (1f - pane) }
-            .padding(horizontal = rightWidth * .08f).padding(top = 24.dp, bottom = 72.dp), pane, tablet = true)
+        DetailPages(Modifier.absoluteOffset(x = split).width(rightWidth).fillMaxHeight()
+            .graphicsLayer { translationX = size.width * .12f * (1f - pane) },
+            pane, PlayerLayout.Tablet, coverCenter = (top + cover / 2).toPx())
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
         val offset = (g.outputSize.toDp() - outputSize) / 2
         Box(Modifier.absoluteOffset(g.outputLeft.toDp() + offset, g.outputTop.toDp() + offset)) {

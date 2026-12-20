@@ -43,19 +43,23 @@ internal fun PlaybackQueue.playerQueue(
     val queued = mutableListOf<PlayerQueueItem>()
     val upNext = mutableListOf<PlayerQueueItem>()
     val autoplay = mutableListOf<PlayerQueueItem>()
+    fun item(track: PlaybackTrack): PlayerQueueItem {
+        val artwork = track.artworkUri?.let { uri ->
+            PlayerArtworkState(track.queueId, track.mediaId, uri, generation, load = { load(uri) })
+        }
+        return PlayerQueueItem(track.queueId, track.mediaId, track.title, track.artist, artwork)
+    }
     tracks.forEach {
         val section = when {
             it.continuous -> autoplay
             it.queued -> queued
             else -> upNext
         }
-        val artwork = it.artworkUri?.let { uri ->
-            PlayerArtworkState(it.queueId, it.mediaId, uri, generation, load = { load(uri) })
-        }
-        section += PlayerQueueItem(it.queueId, it.mediaId, it.title, it.artist, artwork)
+        section += item(it)
     }
     return PlayerQueueSnapshot(generation, currentId, index.takeIf { it >= 0 }, count.takeIf { it >= 0 },
-        queued = queued, upNext = upNext, autoplay = autoplay, canSkipToQueueItem = canSkip, isTruncated = truncated)
+        history = history.map(::item), queued = queued, upNext = upNext, autoplay = autoplay,
+        canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove)
 }
 
 /** A queue snapshot alone never takes ownership of the native player. */
@@ -475,8 +479,13 @@ internal class StandalonePlayerSession(
             is PlaybackLyrics.Available -> LyricsAvailability.Available
         }
         lyrics = (next.lyrics as? PlaybackLyrics.Available)?.let {
-            PlayerLyricsState(it.song, it.typography, settings.lyricsTypography.fontWeight, settings.futureBlurEnabled,
-                settings.lyricBlurRadiusOffsetPx, it.translation, it.pronunciation, it.offsetMs)
+            PlayerLyricsState(
+                song = it.song, typography = settings.lyricsTypography,
+                theme = playback.lyricsTheme, observeTypeface = playback::observeTypeface,
+                lightweight = settings.lyricsLightweightMode, pronunciationAsPrimary = it.pronunciationAsPrimary,
+                distanceBlur = settings.futureBlurEnabled, blurOffsetPx = settings.lyricBlurRadiusOffsetPx,
+                translation = it.translation, pronunciation = it.pronunciation, offsetMs = it.offsetMs,
+            )
         } ?: PlayerLyricsState()
         val hadTrack = state.currentQueueId != null
         state = StandalonePlayerState(next.mediaId, next.title, next.artist, next.album, queue,
@@ -487,6 +496,8 @@ internal class StandalonePlayerSession(
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
                 pending = next.artworkPending),
             page = state.page.copy(lyrics = availability),
+            autoMixEnabled = settings.autoMixEnabled.takeIf { playback.canSetAutoMix },
+            autoplay = next.autoplay,
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
         if (hadTrack != (queue.currentQueueId != null)) {
             if (queue.currentQueueId == null) {
@@ -506,10 +517,16 @@ internal class StandalonePlayerSession(
     override fun next() = playback.perform(PlaybackAction.NEXT)
     override fun seekTo(positionMs: Long) = playback.perform(PlaybackAction.SEEK, positionMs)
     override fun toggleShuffle() = playback.perform(PlaybackAction.SHUFFLE)
+    override fun toggleAutoplay() = playback.perform(PlaybackAction.AUTOPLAY)
+    override fun toggleAutoMix() {
+        val enabled = state.autoMixEnabled ?: return
+        if (playback.setAutoMix(!enabled)) state = state.copy(autoMixEnabled = !enabled)
+    }
     override fun cycleRepeat() = playback.perform(PlaybackAction.REPEAT)
     override fun toggleFavorite() = playback.perform(PlaybackAction.FAVORITE)
     override fun showMore() = playback.perform(PlaybackAction.MORE)
     override fun selectOutput() = playback.perform(PlaybackAction.OUTPUT)
+    override fun moveQueueItem(id: Long, target: Long) = playback.moveQueueItem(id, target)
     override fun playQueueItem(queueId: Long) = playback.perform(PlaybackAction.PLAY_QUEUE, queueId)
     override fun requestExpand() = sheet.expand()
     override fun requestCollapse() = sheet.collapse()
@@ -517,6 +534,7 @@ internal class StandalonePlayerSession(
     override fun closeOverlay() { state = state.copy(page = state.page.copy(overlay = null)) }
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
+        playback.showQueue(detail == PlayerDetail.Queue)
         val host = sheet.geometry.hostBounds
         state = state.copy(page = state.page.selectDetail(detail, dualPane && host.width > host.height && host.height >= 600 * sheet.geometry.density))
     }

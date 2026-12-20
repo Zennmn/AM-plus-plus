@@ -29,6 +29,7 @@ internal class AppleMusicAutoMixTarget(
     private var initialEnabled: Boolean,
 ) : AutoMixTarget {
     private var session: AutoMixPlayback? = null
+    val installed get() = session != null
 
     override fun install(): TargetCapabilityInstall {
         val contract = AppleMusicHostProfiles.autoMixMembers(profile)

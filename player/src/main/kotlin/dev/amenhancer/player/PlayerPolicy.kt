@@ -93,3 +93,21 @@ internal fun PlayerAudioQualityState.description(locale: Locale): String {
     val format = listOfNotNull(bits, rate).joinToString("/").ifEmpty { null }
     return listOfNotNull(format, codec).joinToString(" ")
 }
+
+internal const val LyricsHideDelayMs = 5_000L
+
+internal fun canHideLyricsControls(
+    layout: PlayerLayout, detail: PlayerDetail?, expanded: Boolean, playing: Boolean, blocked: Boolean,
+) = layout != PlayerLayout.Tablet && detail == PlayerDetail.Lyrics && expanded && playing && !blocked
+
+internal fun lyricSwipe(delta: Float, slop: Int): Boolean? =
+    if (kotlin.math.abs(delta) > slop) delta > 0f else null
+
+internal fun controlsFadeRange(
+    height: Float, shift: Float, translationY: Float, controlsTop: Float,
+): ClosedFloatingPointRange<Float> {
+    val end = controlsTop.coerceIn(0f, height)
+    val start = end - height * .15f
+    val travel = (height - start) * (shift / .6f).coerceIn(0f, 1f)
+    return (start + travel - translationY)..(end + travel - translationY)
+}

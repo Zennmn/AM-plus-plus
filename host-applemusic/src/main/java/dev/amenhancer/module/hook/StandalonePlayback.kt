@@ -21,6 +21,9 @@ import kotlinx.coroutines.*
 import java.util.concurrent.Future
 import org.json.JSONObject
 
+internal fun continuousPlaybackEnabled(mode: Int, canSet: Boolean): Boolean? =
+    if (canSet && mode in 1..2) mode == 2 else null
+
 internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
     2 -> PlaybackVariant.LOSSLESS
     3 -> PlaybackVariant.HI_RES
@@ -75,6 +78,9 @@ internal class StandalonePlayback(
     private val profile: AppleMusicHostProfile,
     private val cache: CurrentSongIdentityCache,
     private val lyrics: AppleMusicCustomLyricsTarget,
+    private val typefaceSession: LyricsTypefaceSession,
+    private val autoMix: AppleMusicAutoMixTarget,
+    private val saveAutoMix: ((Boolean) -> Boolean)?,
 ) {
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
@@ -228,14 +234,19 @@ internal class StandalonePlayback(
 
     private data class QueueState(
         val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
-        val url: String?, val color: Int?, val previous: Boolean, val next: Boolean,
+        val url: String?, val color: Int?, val previous: Boolean, val next: Boolean, val autoplay: Boolean?,
     )
 
     private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
         (call("getArtworkUrl", media, pixels, pixels) as? String)?.takeIf(String::isNotBlank)
     }.onFailure { ModernXposedRuntime.log("Standalone artwork URL unavailable", it) }.getOrNull()
 
-    private fun readQueue(controller: Any, pixels: Int, includeUpcoming: Boolean, previousQueue: PlaybackQueue?): QueueState? {
+    private fun autoplay(controller: Any) = continuousPlaybackEnabled(
+        call("getContinuousPlaybackState", controller) as Int,
+        call("canSetContinuousPlaybackMode", controller) as Boolean,
+    )
+
+    private fun readQueue(controller: Any, pixels: Int, includeUpcoming: Boolean, previousQueue: PlaybackQueue?, includeHistory: Boolean): QueueState? {
         val current = call("getCurrentItem", controller) ?: return null
         val item = checkNotNull(call("getItem", current))
         fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
@@ -251,15 +262,20 @@ internal class StandalonePlayback(
         val count = call("getPlaybackQueueItemCount", controller) as Int
         val queue = previousQueue?.takeIf { !includeUpcoming && it.index == index && it.count == count && it.currentId == now.queueId }
             ?: run {
-                val upcoming = (call("getQueueItems", controller) as List<*>).map { track(checkNotNull(it)) }
-                    .filter { it.queueId != now.queueId }
+                // The full queue can materialize an entire library. Only ask while the page owns the sheet.
+                val all = if (includeHistory) (call("getAllQueueItems", controller) as? List<*>).orEmpty() else emptyList()
+                val cursor = all.indexOfFirst { it != null && call("getPlaybackQueueId", it) == now.queueId }
+                val history = if (cursor > 0) all.subList(0, cursor).filterNotNull().map { track(it) } else emptyList()
+                val remaining = if (cursor >= 0) all.subList(cursor + 1, all.size) else call("getQueueItems", controller) as List<*>
+                val upcoming = remaining.filterNotNull().map { track(it) }.filter { it.queueId != now.queueId }
                 PlaybackQueue(index, count, now.queueId, listOf(now) + upcoming,
-                    call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size))
+                    call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size), history,
+                    call("canEditPlaybackQueue", controller) == true)
             }
         return QueueState(queue, now, call("getPersistentId", item) as Long,
             (call("getAlbumTitle", item) as? String).orEmpty(), artworkUrl(item, pixels),
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
-            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean)
+            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean, autoplay(controller))
     }
 
     inner class Session(
@@ -317,6 +333,8 @@ internal class StandalonePlayback(
             motionBehavior = current
             motionPlayer = nativePlayer
             motionTarget = onTarget
+            receiver.refreshSelection()
+            queueTicks = 0
             motionSync.reset()
             cancelNativeSettle(current)
         }
@@ -379,6 +397,15 @@ internal class StandalonePlayback(
         private var artwork = ArtworkRequest<Bitmap> { it.edge() }
         private var generation = 0L
         private var queueTicks = 0
+        private var queueVisible = false
+        override fun showQueue(visible: Boolean) {
+            queueVisible = visible
+            if (visible) {
+                queueTicks = 0
+                refresh()
+            } else receiver.refreshSelection()
+        }
+
         private var metadataLag = false
         private var pending = false
         @Volatile private var epoch = 0L
@@ -386,7 +413,18 @@ internal class StandalonePlayback(
         private lateinit var update: (PlaybackSnapshot) -> Unit
         private lateinit var failure: (Throwable) -> Unit
         private val tick = Runnable { refresh() }
-        private val receiver = lyrics.newStandaloneReceiver(activity) { main.post(tick) }
+        override val lyricsTheme by lazy { AppleMusicLyricsTypefaceTheme(activity, typefaceSession) }
+        override fun observeTypeface(refresh: () -> Unit) = typefaceSession.observeTypeface(refresh)
+        override val canSetAutoMix get() = autoMix.installed && saveAutoMix != null
+        override fun setAutoMix(enabled: Boolean) = saveAutoMix?.invoke(enabled) == true
+
+        private val receiver = lyrics.newStandaloneReceiver(activity, { main.post(tick) }) {
+            val store = call("lyricPreferences", null)
+            fun selected(key: String, default: Boolean) =
+                call("readLyricPreference", store, members.field(key).get(null), default) == true
+            LyricSelection(selected("translationKey", true), selected("pronunciationKey", false),
+                call("lyricDisplayOption", null) as? Enum<*>)
+        }
         private var identity: HostSubscription? = null
 
         override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
@@ -406,7 +444,10 @@ internal class StandalonePlayback(
             }
             this.active = active
             main.removeCallbacks(tick)
-            if (active) refresh()
+            if (active) {
+                receiver.refreshSelection()
+                refresh()
+            }
         }
 
         override fun close() {
@@ -469,8 +510,9 @@ internal class StandalonePlayback(
                     val old = state?.queue
                     val full = queueTicks++ % 4 == 0
                     val size = pixels
+                    val includeHistory = queueVisible && motionPlayer != null
                     pending = controller { controller ->
-                        val next = readQueue(controller, size, full, old)
+                        val next = readQueue(controller, size, full, old, includeHistory)
                         main.post {
                             if (!active || epoch != expected) return@post
                             pending = false
@@ -620,7 +662,21 @@ internal class StandalonePlayback(
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
-                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending, canLike))
+                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending, canLike, now.autoplay))
+        }
+
+        override fun moveQueueItem(id: Long, target: Long) {
+            val queue = state?.queue ?: return
+            if (!active || metadataLag || !queue.canMove || id == target) return
+            fun upcoming(value: Long) = value != queue.currentId && queue.tracks.any { it.queueId == value }
+            if (!upcoming(id) || !upcoming(target)) return
+            controller { native ->
+                if (call("canEditPlaybackQueue", native) == true) {
+                    // Mode 1 uses the target index after removal, including downward moves.
+                    call("moveQueueItemWithId", native, id, target, 1)
+                    main.post { queueTicks = 0; refresh() }
+                }
+            }
         }
 
         override fun perform(action: PlaybackAction, value: Long) {
@@ -647,10 +703,11 @@ internal class StandalonePlayback(
                     }
                     else -> controller { target ->
                         when (action) {
+                            PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
                             PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
                             PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
                             PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
-                                now.queue.tracks.any { it.queueId == value }) {
+                                (now.queue.tracks.any { it.queueId == value } || now.queue.history.any { it.queueId == value })) {
                                 call("skipToQueueItemWithId", target, value)
                                 call("play", target)
                             }
@@ -674,6 +731,8 @@ internal class StandalonePlayback(
 
         val inventory = FragmentMemberRequirements(
             methods = setOf(
+                "canEditPlaybackQueue", "moveQueueItemWithId", "getAllQueueItems", "getContinuousPlaybackState", "canSetContinuousPlaybackMode", "setContinuousPlaybackState",
+                "lyricPreferences", "readLyricPreference", "lyricDisplayOption",
                 "getCurrentItem", "getQueueItems", "getPlaybackQueueIndex", "getPlaybackQueueItemCount",
                 "canSkipToQueueItem", "skipToQueueItemWithId", "canSkipToNextItem", "canSkipToPreviousItem",
                 "skipToNextItem", "skipToPreviousItem", "play", "getItem", "getPlaybackQueueId", "isInQueueSection",
@@ -689,7 +748,7 @@ internal class StandalonePlayback(
                 "dragState", "artworkView", "canFavorite", "setLikeState",
             ),
             constructors = setOf("artworkBuilder", "artworkDecoder"),
-            fields = setOf("metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
+            fields = setOf("translationKey", "pronunciationKey", "metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
                 "actions", "coverModel", "artworkLimit", "backOwner", "backProgressValue", "pane", "dragHelper",
                 "dragScroller", "settleHelper", "settleRunning", "settleRunnable"),
         )

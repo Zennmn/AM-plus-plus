@@ -28,6 +28,7 @@ internal fun assembleAppleMusicTarget(
                 controller = settingsController,
             )
         },
+        saveAutoMix = settingsController.saveAutoMix,
         createTabletTranslationGlass = { player ->
             if (Build.VERSION.SDK_INT >= 33) FragmentGlassRuntime.tabletTranslation(player, config) else null
         },

@@ -49,7 +49,7 @@ class PlayerContractTest {
         val song = PlayerPageState(lyrics = LyricsAvailability.Missing)
         val queue = song.selectDetail(PlayerDetail.Queue, keepControls = false)
         assertTrue(queue.detailVisible)
-        assertFalse(queue.controlsVisible)
+        assertTrue(queue.controlsVisible)
         val split = queue.selectDetail(PlayerDetail.Lyrics, keepControls = true)
         assertTrue(split.controlsVisible && split.detailVisible)
         assertEquals(LyricsAvailability.Missing, split.lyrics)

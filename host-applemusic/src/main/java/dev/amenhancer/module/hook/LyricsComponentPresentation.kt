@@ -1,5 +1,7 @@
 package dev.amenhancer.module.hook
 
+import io.github.zennmn.lyrickt.LyricSong
+
 import android.view.View
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import org.json.JSONObject
@@ -292,4 +294,18 @@ internal class LyricsComponentPresentation private constructor(
                 .getOrNull()
         }
     }
+}
+
+internal fun LyricSong.annotations(): LyricsComponentPresentation.Annotations {
+    var translation = false
+    var pronunciation = false
+    for (line in lines) {
+        translation = translation || line.main.translation.isNotBlank() || line.background.translation.isNotBlank()
+        pronunciation = pronunciation || line.main.pronunciation.isNotBlank() ||
+            line.background.pronunciation.isNotBlank() ||
+            line.main.tokens.any { it.pronunciation.isNotBlank() } ||
+            line.background.tokens.any { it.pronunciation.isNotBlank() }
+        if (translation && pronunciation) break
+    }
+    return LyricsComponentPresentation.Annotations(translation, pronunciation)
 }

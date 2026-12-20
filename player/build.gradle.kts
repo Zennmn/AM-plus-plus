@@ -27,6 +27,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":host-api"))
     api(project(":glass"))
     api(project(":lyrics"))
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")

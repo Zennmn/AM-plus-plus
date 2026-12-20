@@ -3,7 +3,8 @@ package dev.amenhancer.module.hook
 import android.graphics.Bitmap
 import android.view.View
 import io.github.zennmn.lyrickt.LyricSong
-import io.github.zennmn.lyrickt.LyricTypography
+import io.github.zennmn.lyrickt.LyricInkTheme
+import kotlin.math.abs
 
 /** Main-thread facade. The service queue and the UI controller have different loopers. */
 interface StandalonePlaybackPort : AutoCloseable {
@@ -17,16 +18,22 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
     fun refresh()
+    val lyricsTheme: LyricInkTheme
+    fun observeTypeface(refresh: () -> Unit): AutoCloseable
+    val canSetAutoMix: Boolean
+    fun showQueue(visible: Boolean)
+    fun setAutoMix(enabled: Boolean): Boolean
     suspend fun queueArtwork(uri: String): Bitmap?
     val miniArtworkRadius: Float
     fun miniArtwork(content: View): View?
     fun onExpand(request: (lyrics: Boolean) -> Boolean)
     fun positionMs(): Long
     fun durationMs(): Long?
+    fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
 }
 
-enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, FAVORITE, MORE, OUTPUT, PLAY_QUEUE }
+enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, MORE, OUTPUT, PLAY_QUEUE }
 enum class PlaybackVariant { LOSSLESS, HI_RES, ATMOS, DOLBY_AUDIO }
 
 data class PlaybackTrack(
@@ -36,15 +43,30 @@ data class PlaybackTrack(
 
 data class PlaybackQueue(
     val index: Int, val count: Int, val currentId: Long?, val tracks: List<PlaybackTrack>,
-    val canSkip: Boolean, val truncated: Boolean,
+    val canSkip: Boolean, val truncated: Boolean, val history: List<PlaybackTrack> = emptyList(),
+    val canMove: Boolean = false,
 )
+
+/** Keep the tap preview until the host acknowledges the latest lyric seek. */
+data class PendingLyricSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long) {
+    fun expired(now: Long) = now - requestedAt >= 2_500L
+
+    fun landed(positionMs: Long, playing: Boolean, discontinuity: Boolean, now: Long): Boolean {
+        val tolerance = 350L
+        val error = positionMs - targetMs
+        if (abs(error) <= tolerance) {
+            return discontinuity || abs(positionMs - originMs) > tolerance || targetMs == originMs
+        }
+        return discontinuity && playing && error in 0L..(now - requestedAt + tolerance)
+    }
+}
 
 sealed interface PlaybackLyrics {
     data object Pending : PlaybackLyrics
     data object Missing : PlaybackLyrics
     data class Available(
-        val song: LyricSong, val typography: LyricTypography, val offsetMs: Long,
-        val translation: Boolean, val pronunciation: Boolean,
+        val song: LyricSong, val offsetMs: Long,
+        val translation: Boolean, val pronunciation: Boolean, val pronunciationAsPrimary: Boolean,
     ) : PlaybackLyrics
 }
 
@@ -57,4 +79,5 @@ data class PlaybackSnapshot(
     val hiResAvailable: Boolean, val artworkKey: String?, val generation: Long,
     val bitmap: Bitmap?, val color: Int?, val lyrics: PlaybackLyrics, val artworkPending: Boolean = false,
     val canFavorite: Boolean = favorite != null,
+    val autoplay: Boolean? = null,
 )

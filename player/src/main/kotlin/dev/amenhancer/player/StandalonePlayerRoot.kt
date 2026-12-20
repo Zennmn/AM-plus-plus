@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.background.PlayerFluidBackground
@@ -13,6 +14,7 @@ import dev.amenhancer.player.sheet.PlayerSheetContainer
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
 import java.util.Locale
+import kotlinx.coroutines.delay
 
 internal class PlayerUi(
     val state: StandalonePlayerState,
@@ -78,6 +80,17 @@ fun StandalonePlayerRoot(
         onBackHandlerChanged?.invoke(back)
         onDispose { onBackHandlerChanged?.invoke(null) }
     }
+    val expanded = sheet.status == PlayerSheetStatus.EXPANDED
+    val blocked = page.overlay != null || !LocalWindowInfo.current.isWindowFocused
+    val autoHide = canHideLyricsControls(layout, detail, expanded, state.isPlaying, blocked)
+    LaunchedEffect(layout, detail, expanded, state.isPlaying, blocked, page.controlsVisible) {
+        if (!expanded || detail != PlayerDetail.Lyrics || layout == PlayerLayout.Tablet) {
+            if (!page.controlsVisible) actions.setControlsVisible(true)
+        } else if (autoHide && page.controlsVisible) {
+            delay(LyricsHideDelayMs)
+            actions.setControlsVisible(false)
+        }
+    }
     val qualityOpen = page.overlay == PlayerOverlay.QualityDetails
     LaunchedEffect(qualityOpen, state.audioQuality.variant) {
         if (qualityOpen && state.audioQuality.variant == null) actions.closeOverlay()
@@ -96,6 +109,7 @@ fun StandalonePlayerRoot(
         full = {
             val bars = chrome.systemBars
             val cutout = chrome.cutout
+            val bottom = with(LocalDensity.current) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
             val safe = with(LocalDensity.current) {
                 val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
                 val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp
@@ -103,13 +117,13 @@ fun StandalonePlayerRoot(
                     left = maxOf(maxOf(bars.left, cutout.left, 0).toDp(), horizontal),
                     top = maxOf(maxOf(bars.top, cutout.top, 0).toDp(), vertical),
                     right = maxOf(maxOf(bars.right, cutout.right, 0).toDp(), horizontal),
-                    bottom = maxOf(maxOf(bars.bottom, cutout.bottom, 0).toDp(), vertical),
+                    bottom = if (layout == PlayerLayout.Narrow) 0.dp else bottom,
                 )
             }
             Box(safe) {
                 when (layout) {
                     PlayerLayout.Portrait -> ui.PortraitPlayer()
-                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer()
+                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, bottom))
                     PlayerLayout.Tablet -> ui.TabletPlayerLayout()
                 }
             }

@@ -10,6 +10,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
@@ -110,6 +112,7 @@ internal fun Modifier.playerClick(enabled: Boolean = true, onClick: () -> Unit) 
 @Composable
 internal fun PlayerUi.Button(
     label: ModuleText, enabled: Boolean, target: Dp, onClick: () -> Unit, selected: Boolean? = null,
+    pageButton: Boolean = false,
     content: @Composable (Int) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -132,7 +135,11 @@ internal fun PlayerUi.Button(
     }.clickable(interaction, null, enabled, role = Role.Button) {
         clicks++
         onClick()
-    }.alpha(if (enabled) 1f else .28f).drawBehind { drawCircle(foreground.copy(alpha = wash)) },
+    }.alpha(when {
+        !enabled -> .3f
+        pageButton && pressed && selected != true -> .6f
+        else -> 1f
+    }).drawBehind { if (!pageButton) drawCircle(foreground.copy(alpha = wash)) },
         contentAlignment = Alignment.Center) { content(clicks) }
 }
 
@@ -168,7 +175,7 @@ internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, action
 @Composable
 private fun SymbolBadge(glyph: Glyph, icon: Dp, selected: Boolean, badge: Dp = 36.dp, mode: Boolean = false) {
     if (!selected) {
-        Icon(glyph, Modifier.size(icon), Color.White.copy(alpha = if (mode) .88f else .5f))
+        Icon(glyph, Modifier.size(icon), Color.White.copy(alpha = if (mode) .88f else 1f))
         return
     }
     Box(Modifier.size(badge).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -229,14 +236,14 @@ internal fun PlayerUi.Transport(
 internal fun PlayerUi.OutputButton(target: Dp, tablet: Boolean, modeSize: Dp = target) {
     Button(PLAYER_OUTPUT, caps.canSelectOutput, target, actions::selectOutput) {
         Icon(Glyph.Output, Modifier.size(if (tablet) modeSize * .68f else 22.dp),
-            Color.White.copy(alpha = if (tablet) .45f else .5f))
+            Color.White.copy(alpha = if (tablet) .45f else 1f))
     }
 }
 
 @Composable
 internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = false, tablet: Boolean = false) {
     val distributed = !mini && !tablet
-    Row(modifier, verticalAlignment = Alignment.CenterVertically,
+    Row(if (mini) modifier else modifier.playerAdditiveBlend().alpha(.5f), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 0.dp)) {
         @Composable fun DetailButton(value: PlayerDetail, label: ModuleText, enabled: Boolean, glyph: Glyph) {
             val active = detail == value
@@ -244,9 +251,9 @@ internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = fa
                 Button(label, enabled, target, {
                     actions.selectDetail(if (!mini && active) null else value)
                     if (mini) actions.requestExpand()
-                }, active) {
+                }, active, pageButton = !mini) {
                     if (mini) Icon(glyph, Modifier.size(24.dp))
-                    else SymbolBadge(glyph, if (tablet) 22.dp else 24.dp, active)
+                    else SymbolBadge(glyph, if (tablet || value == PlayerDetail.Queue) 22.dp else 24.dp, active)
                 }
             }
         }
@@ -257,6 +264,39 @@ internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = fa
             if (mini) Glyph.LyricsSemi else if (detail == PlayerDetail.Lyrics) Glyph.LyricsFill else Glyph.Lyrics)
         if (distributed) Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { OutputButton(target, false) }
         if (!mini || queueEnabled) DetailButton(PlayerDetail.Queue, PLAYER_QUEUE, queueEnabled,
-            if (mini) Glyph.QueueSemi else Glyph.Queue)
+            Glyph.QueueSemi)
     }
+}
+
+internal fun Modifier.playerAdditiveBlend(): Modifier = composed {
+    val window = LocalView.current.rootView.layoutParams as? android.view.WindowManager.LayoutParams
+    if (android.os.Build.VERSION.SDK_INT >= 36 &&
+        window?.colorMode == android.content.pm.ActivityInfo.COLOR_MODE_HDR) {
+        drawWithCache {
+            val paint = android.graphics.Paint().apply { xfermode = PlayerBlendApi36.additiveXfermode }
+            onDrawWithContent {
+                val canvas = drawContext.canvas.nativeCanvas
+                val checkpoint = canvas.saveLayer(0f, 0f, size.width, size.height, paint)
+                try { drawContent() } finally { canvas.restoreToCount(checkpoint) }
+            }
+        }
+    } else graphicsLayer {
+        compositingStrategy = CompositingStrategy.Offscreen
+        blendMode = BlendMode.Plus
+    }
+}
+
+@android.annotation.TargetApi(36)
+private object PlayerBlendApi36 {
+    val additiveXfermode = android.graphics.RuntimeXfermode(
+        """
+        half4 main(half4 source, half4 destination) {
+            half alpha = min(source.a + destination.a, 1.0);
+            // Android can scale SDR white below 1 in a normalized HDR destination.
+            half3 white = fromLinearSrgb(half3(1.0));
+            half3 ceiling = max(destination.rgb, white * alpha);
+            return half4(min(source.rgb + destination.rgb, ceiling), alpha);
+        }
+        """.trimIndent(),
+    )
 }
