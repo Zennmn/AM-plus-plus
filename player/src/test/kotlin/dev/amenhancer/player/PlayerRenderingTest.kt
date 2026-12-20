@@ -152,4 +152,18 @@ class PlayerRenderingTest {
         assertEquals(portraitMiniLayout(0f, 1f), collapsed)
         assertEquals(expanded, portraitMiniLayout(-2f, Float.NaN))
     }
+
+    @Test fun backgroundStaysVisibleWhenUnfocusedAndOnlyPausesMotion() {
+        for (status in listOf(PlayerSheetStatus.EXPANDED, PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING)) {
+            assertTrue(playerBackgroundVisible(hostVisible = true, status = status))
+            assertFalse(playerBackgroundVisible(hostVisible = false, status = status))
+        }
+        assertFalse(playerBackgroundVisible(hostVisible = true, status = PlayerSheetStatus.COLLAPSED))
+        assertFalse(playerBackgroundVisible(hostVisible = true, status = PlayerSheetStatus.HIDDEN))
+
+        assertFalse(playerBackgroundPauseMotion(transitioning = false, focused = true))
+        assertTrue(playerBackgroundPauseMotion(transitioning = false, focused = false))
+        assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = true))
+        assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = false))
+    }
 }

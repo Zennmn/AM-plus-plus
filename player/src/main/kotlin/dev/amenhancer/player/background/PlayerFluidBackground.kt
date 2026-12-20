@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.IntSize
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.player.backgroundProgress
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerAutoMix
@@ -54,6 +55,9 @@ internal interface BackgroundRenderer {
     fun discardLayer() = Unit
 }
 
+internal fun shouldPromoteAutoMix(pair: PlayerAutoMix?, currentQueueId: Long?): Boolean =
+    pair != null && (currentQueueId == pair.followId || pair.sample.stamp.phase == Phase.Complete)
+
 /** One prepared album per player. A second renderer only lives through a visible crossfade. */
 internal class BackgroundFrames {
     var current by mutableStateOf<BackgroundRenderer?>(null)
@@ -64,6 +68,9 @@ internal class BackgroundFrames {
     var incoming by mutableStateOf<BackgroundRenderer?>(null)
         private set
 
+    var promotedQueueId: Long? = null
+        private set
+
     fun stage(next: BackgroundRenderer?) {
         if (incoming === next) return
         current?.setAutoMix(null, 0f)
@@ -71,15 +78,39 @@ internal class BackgroundFrames {
         incoming = next
     }
 
-    fun finishMix(promote: Boolean) {
+    fun finishMix(promote: Boolean, followId: Long? = null) {
         val next = incoming ?: return
         current?.setAutoMix(null, 0f)
         incoming = null
-        if (promote) install(next, false, 1f) else next.discardLayer()
+        if (promote) {
+            install(next, false, 1f)
+            promotedQueueId = followId
+        } else {
+            next.discardLayer()
+        }
+    }
+
+    fun applyArtwork(
+        prepared: BackgroundRenderer,
+        queueId: Long?,
+        hasSource: Boolean,
+        activeMixFollowId: Long?,
+        visible: Boolean,
+        mix: Float,
+    ) {
+        if (activeMixFollowId != null && activeMixFollowId == queueId && current != null) {
+            // Upgrade the queue thumbnail in place. Keep the promoted texture without a second normal fade.
+            if (hasSource || incoming == null) stage(prepared) else prepared.discardLayer()
+        } else if (queueId != null && promotedQueueId == queueId && current != null) {
+            if (hasSource) install(prepared, false, mix) else prepared.discardLayer()
+        } else {
+            install(prepared, visible, mix)
+        }
     }
 
     fun install(next: BackgroundRenderer, visible: Boolean, mix: Float) {
         if (next === current) return
+        promotedQueueId = null
         if (incoming != null) current?.setAutoMix(null, 0f)
         if (visible && (outgoing == null || mix >= .5f)) {
             finishFade()
@@ -101,6 +132,37 @@ internal class BackgroundFrames {
         finishFade()
         current?.discardLayer()
         current = null
+        promotedQueueId = null
+    }
+}
+
+internal fun drawBackgroundFrame(
+    frames: BackgroundFrames,
+    tier: BackgroundTier,
+    canvas: Canvas,
+    viewport: IntSize,
+    nanos: Long,
+    pinchMix: Float,
+    fadeMix: Float,
+    sheetOpacity: Float,
+    retainFrame: Boolean,
+    mixWeight: Float,
+    drawBase: (Float) -> Unit,
+) {
+    val current = frames.current
+    val next = frames.incoming
+    val outgoing = frames.outgoing
+    val currentAlpha = if (current == null) 0f else (if (outgoing == null) 1f else fadeMix) * sheetOpacity
+    val underlayAlpha = if (retainFrame) meshUnderlayOpacity(sheetOpacity, currentAlpha) else 1f
+    if (underlayAlpha > 0f) {
+        outgoing?.draw(canvas, viewport, nanos, pinchMix, underlayAlpha, retainFrame)
+        if (retainFrame && outgoing == null) drawBase(underlayAlpha)
+    }
+    val weight = if (next == null) 0f else mixWeight
+    if (tier == BackgroundTier.Mesh && next != null) current?.setAutoMix(next, weight)
+    if (currentAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, currentAlpha, retainFrame)
+    if (tier != BackgroundTier.Mesh && weight > 0f) {
+        next?.draw(canvas, viewport, nanos, pinchMix, weight)
     }
 }
 
@@ -163,20 +225,29 @@ fun PlayerFluidBackground(
             mix.snapTo(0f)
             mix.animateTo(1f, tween(667))
             frames.finishFade()
+        } else if (mix.value != 1f) {
+            mix.snapTo(1f)
         }
     }
     val pair = autoMix.takeIf { active }
     val incoming = pair?.incoming?.artwork
     val latestMix by rememberUpdatedState(pair)
     val fullIncoming = pair != null && pair.followId == artwork.queueId && artwork.bitmap != null
+    val serialPair = remember(pair?.serial) { arrayOf(pair) }
+    if (pair != null) serialPair[0] = pair
     DisposableEffect(pair?.serial) {
-        onDispose { frames.finishMix(pair != null && latest.queueId == pair.followId) }
+        onDispose {
+            val finished = serialPair[0]
+            frames.finishMix(shouldPromoteAutoMix(finished, latest.queueId), finished?.followId)
+        }
     }
     val sameArt = incoming != null && incoming.artworkKey == pair.outgoing?.artwork?.artworkKey
     LaunchedEffect(pair?.serial, incoming?.artworkKey, sameArt, fullIncoming) {
         if (pair == null || fullIncoming) return@LaunchedEffect
-        frames.stage(null)
-        if (sameArt || incoming == null) return@LaunchedEffect
+        if (sameArt || incoming == null) {
+            frames.stage(null)
+            return@LaunchedEffect
+        }
         val source = incoming.readBitmap(256) ?: return@LaunchedEffect
         frames.stage(prepareBackground(incoming, source, tier, false))
     }
@@ -187,11 +258,7 @@ fun PlayerFluidBackground(
         if (source == null && artwork.pending && (frames.current != null || !visible)) return@LaunchedEffect
         val prepared = prepareBackground(artwork, source, tier, !visible)
         if (prepared == null || !latest.matches(artwork)) return@LaunchedEffect
-        val activePair = latestMix
-        if (activePair != null && activePair.followId == artwork.queueId && frames.current != null) {
-            // Upgrade the queue thumbnail in place. Keep the promoted texture without a second normal fade.
-            if (source != null || frames.incoming == null) frames.stage(prepared)
-        } else frames.install(prepared, visible, mix.value)
+        frames.applyArtwork(prepared, artwork.queueId, source != null, latestMix?.followId, visible, mix.value)
     }
 
     if (!active) return
@@ -223,23 +290,19 @@ fun PlayerFluidBackground(
     Canvas(modifier.fillMaxSize().clipToBounds().then(surface).then(blur)) {
         val sheetOpacity = meshOpacity?.invoke() ?: 1f
         if (size.isEmpty() || sheetOpacity <= 0f) return@Canvas
-        val canvas = drawContext.canvas.nativeCanvas
-        val viewport = IntSize(size.width.toInt(), size.height.toInt())
-        val nanos = elapsed.longValue
-        val pinchMix = frozenPinch ?: pinch
-        val currentAlpha = if (current == null) 0f else mix.value * sheetOpacity
-        val outgoing = frames.outgoing
-        val underlayAlpha = if (retainFrame) meshUnderlayOpacity(sheetOpacity, currentAlpha) else 1f
-        if (underlayAlpha > 0f) {
-            outgoing?.draw(canvas, viewport, nanos, pinchMix, underlayAlpha, retainFrame)
-            if (retainFrame && outgoing == null) drawRect(PlayerBackgroundBase.copy(alpha = underlayAlpha))
-        }
-        val weight = if (next == null) 0f else frozenWeight ?: pair?.sample?.backgroundProgress() ?: 0f
-        if (tier == BackgroundTier.Mesh && next != null) current?.setAutoMix(next, weight)
-        if (currentAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, currentAlpha, retainFrame)
-        if (tier != BackgroundTier.Mesh && weight > 0f) {
-            next?.draw(canvas, viewport, nanos, pinchMix, weight)
-        }
+        drawBackgroundFrame(
+            frames = frames,
+            tier = tier,
+            canvas = drawContext.canvas.nativeCanvas,
+            viewport = IntSize(size.width.toInt(), size.height.toInt()),
+            nanos = elapsed.longValue,
+            pinchMix = frozenPinch ?: pinch,
+            fadeMix = mix.value,
+            sheetOpacity = sheetOpacity,
+            retainFrame = retainFrame,
+            mixWeight = frozenWeight ?: pair?.sample?.backgroundProgress() ?: 0f,
+            drawBase = { alpha -> drawRect(PlayerBackgroundBase.copy(alpha = alpha)) },
+        )
     }
 }
 

@@ -177,7 +177,9 @@ internal object FragmentContentRuntime {
             }, glass = glass)
             val lifecycle = object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
-                override fun onActivityStarted(activity: Activity) = Unit
+                override fun onActivityStarted(activity: Activity) {
+                    players.values.filter { it.activity === activity }.forEach { it.visible(true) }
+                }
                 override fun onActivityResumed(activity: Activity) {
                     players.values.filter { it.activity === activity }.forEach { it.foreground(true) }
                     sessions.values.filter { it.activity === activity }.forEach { it.foreground(true) }
@@ -186,7 +188,9 @@ internal object FragmentContentRuntime {
                     players.values.filter { it.activity === activity }.forEach { it.foreground(false) }
                     sessions.values.filter { it.activity === activity }.forEach { it.foreground(false) }
                 }
-                override fun onActivityStopped(activity: Activity) = Unit
+                override fun onActivityStopped(activity: Activity) {
+                    players.values.filter { it.activity === activity }.forEach { it.visible(false) }
+                }
                 override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
                 override fun onActivityDestroyed(activity: Activity) {
                     players.entries.filter { it.value.activity === activity }.map { it.key }

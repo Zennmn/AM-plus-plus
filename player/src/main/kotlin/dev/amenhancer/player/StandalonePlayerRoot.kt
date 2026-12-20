@@ -52,6 +52,12 @@ internal class PlayerUi(
     fun text(key: ModuleText) = key.text(locale = locale)
 }
 
+internal fun playerBackgroundVisible(hostVisible: Boolean, status: PlayerSheetStatus): Boolean =
+    hostVisible && status != PlayerSheetStatus.COLLAPSED && status != PlayerSheetStatus.HIDDEN
+
+internal fun playerBackgroundPauseMotion(transitioning: Boolean, focused: Boolean): Boolean =
+    transitioning || !focused
+
 /**
  * Mount in the same fixed coordinate space as sheet.geometry. The owner publishes page
  * changes through state and routes expand/collapse requests to the supplied sheet.
@@ -70,6 +76,7 @@ fun StandalonePlayerRoot(
     lyricsEnabled: Boolean = true,
     queueEnabled: Boolean = true,
     foreground: Boolean = true,
+    visible: Boolean = foreground,
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
 ) {
     val chrome = sheet.geometry
@@ -93,8 +100,8 @@ fun StandalonePlayerRoot(
         prepared = true
     }
     val focused = foreground && LocalWindowInfo.current.isWindowFocused
-    val visible = focused && sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
-    val mix = state.autoMix.takeIf { visible }
+    val backgroundActive = playerBackgroundVisible(visible, sheet.status)
+    val mix = state.autoMix.takeIf { backgroundActive }
     artwork.MixCover(mix)
     val art = state.artwork
     val pixels = minOf(host.width, host.height).toInt()
@@ -153,7 +160,8 @@ fun StandalonePlayerRoot(
         },
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
-                active = visible, autoMix = mix, pauseMotion = sheet.transitioning, opacity = opacity)
+                active = backgroundActive, autoMix = mix,
+                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
         },
         full = {
             val bars = chrome.systemBars

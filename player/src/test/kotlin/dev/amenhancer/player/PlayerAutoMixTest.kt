@@ -7,6 +7,10 @@ import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.hook.AutoMixVisualSample
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
+import dev.amenhancer.player.background.BackgroundTier
+import dev.amenhancer.player.background.drawBackgroundFrame
+import dev.amenhancer.player.background.shouldPromoteAutoMix
+import dev.amenhancer.player.contract.PlayerAutoMix
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -78,5 +82,97 @@ class PlayerAutoMixTest {
         frames.clear()
         frames.clear()
         assertEquals(1, promoted.releases)
+    }
+
+    @Test fun autoMixPromotionHandlesBothTrackSyncOrdersAndRejectsPreHandoffAbort() {
+        val lead = sample.copy(leadId = 11, followId = 33)
+        val completed = PlayerAutoMix(lead, null, null).apply {
+            sample = AutoMixVisualSample(Stamp(1, Phase.Complete, 200))
+        }
+        val handedOff = PlayerAutoMix(lead.copy(stamp = Stamp(1, Phase.HandedOff, 150), handoffMs = 150), null, null)
+        val aborted = PlayerAutoMix(lead, null, null).apply {
+            sample = AutoMixVisualSample(Stamp(1, Phase.Abort, 200))
+        }
+        assertTrue(shouldPromoteAutoMix(completed, 11))
+        assertTrue(shouldPromoteAutoMix(completed, 33))
+        assertTrue(shouldPromoteAutoMix(handedOff, 33))
+        assertFalse(shouldPromoteAutoMix(handedOff, 11))
+        assertFalse(shouldPromoteAutoMix(aborted, 11))
+        assertTrue(shouldPromoteAutoMix(aborted, 33))
+        assertFalse(shouldPromoteAutoMix(handedOff, 99))
+        assertFalse(shouldPromoteAutoMix(null, 33))
+    }
+
+    @Test fun autoMixEndFrameDrawsOnlyPromotedTrackAcrossMeshAndBitmapTiersAndSkipsRedundantFade() {
+        class RecordingLayer : BackgroundRenderer {
+            var releases = 0
+            var draws = 0
+            var lastOpacity = -1f
+            var lastRetain = false
+            var mixInput: BackgroundRenderer? = null
+            var mixWeight = -1f
+            override fun setAutoMix(next: BackgroundRenderer?, progress: Float) {
+                mixInput = next
+                mixWeight = progress
+            }
+            override fun discardLayer() { releases++ }
+            override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
+                retainFrame: Boolean) {
+                draws++
+                lastOpacity = opacity
+                lastRetain = retainFrame
+            }
+        }
+        val canvas = Canvas()
+        val viewport = IntSize(1080, 1920)
+        for (tier in listOf(BackgroundTier.Mesh, BackgroundTier.Bitmap)) {
+            val retain = tier == BackgroundTier.Mesh
+            val frames = BackgroundFrames()
+            val prev = RecordingLayer()
+            val thumb = RecordingLayer()
+            val full = RecordingLayer()
+            val nextTrack = RecordingLayer()
+            frames.install(prev, false, 1f)
+            frames.stage(thumb)
+
+            // Active AutoMix near completion.
+            drawBackgroundFrame(frames, tier, canvas, viewport, 10L, 0f, 1f, 1f, retain, 1f) { fail("unexpected base") }
+            assertEquals(1, prev.draws)
+            if (tier == BackgroundTier.Mesh) {
+                assertSame(thumb, prev.mixInput)
+                assertEquals(1f, prev.mixWeight, 0f)
+                assertEquals(0, thumb.draws)
+            } else {
+                assertEquals(1, thumb.draws)
+                assertEquals(1f, thumb.lastOpacity, 0f)
+            }
+
+            // AutoMix ends before the same frame's Canvas draw (mixWeight = 0f, stale fadeMix = 0.3f).
+            prev.draws = 0
+            thumb.draws = 0
+            frames.finishMix(true, followId = 33L)
+            drawBackgroundFrame(frames, tier, canvas, viewport, 10L, 0f, .3f, .75f, retain, 0f) { fail("unexpected base") }
+            assertEquals(0, prev.draws)
+            assertEquals(1, prev.releases)
+            assertEquals(1, thumb.draws)
+            assertEquals(.75f, thumb.lastOpacity, 0f)
+            assertEquals(retain, thumb.lastRetain)
+            assertNull(frames.outgoing)
+
+            // Settled missing source never overwrites the promoted thumbnail; real full cover upgrades without fade.
+            val miss = RecordingLayer()
+            frames.applyArtwork(miss, queueId = 33L, hasSource = false, activeMixFollowId = null, visible = true, mix = 1f)
+            assertSame(thumb, frames.current)
+            assertEquals(1, miss.releases)
+            frames.applyArtwork(full, queueId = 33L, hasSource = true, activeMixFollowId = null, visible = true, mix = 1f)
+            assertSame(full, frames.current)
+            assertNull(frames.outgoing)
+            assertEquals(1, thumb.releases)
+
+            // A subsequent track change resumes normal visible crossfading.
+            frames.applyArtwork(nextTrack, queueId = 44L, hasSource = true, activeMixFollowId = null, visible = true, mix = 1f)
+            assertSame(nextTrack, frames.current)
+            assertSame(full, frames.outgoing)
+        }
     }
 }

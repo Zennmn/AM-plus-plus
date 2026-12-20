@@ -249,4 +249,17 @@ class StandalonePlayerSessionTest {
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
         assertEquals(listOf("acquire", "keepExpanded", "release", "retake"), events)
     }
+
+    @Test fun runtimeSplitsPlayerVisibilityOnStartStopFromFocusOnResumePause() {
+        val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
+        val lifecycle = source.substringAfter("val lifecycle = object : Application.ActivityLifecycleCallbacks")
+            .substringBefore("override fun onActivitySaveInstanceState")
+        val started = lifecycle.substringAfter("override fun onActivityStarted").substringBefore("override fun onActivityResumed")
+        val paused = lifecycle.substringAfter("override fun onActivityPaused").substringBefore("override fun onActivityStopped")
+        val stopped = lifecycle.substringAfter("override fun onActivityStopped")
+        assertTrue(started.contains("it.visible(true)"))
+        assertTrue(paused.contains("it.foreground(false)"))
+        assertFalse(paused.contains("it.visible(false)"))
+        assertTrue(stopped.contains("it.visible(false)"))
+    }
 }

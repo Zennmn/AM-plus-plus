@@ -248,6 +248,7 @@ internal class StandalonePlayerSession(
     private var dualPane by mutableStateOf(settings.dualPaneEnabled)
     private var closed = false
     private var active by mutableStateOf(true)
+    private var started by mutableStateOf(true)
     private var failing = false
     private var last: PlaybackSnapshot? = null
     private val isVideo get() = last?.isVideo == true
@@ -410,7 +411,7 @@ internal class StandalonePlayerSession(
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
-                        onBackHandlerChanged = { back = it })
+                        visible = started && !isVideo, onBackHandlerChanged = { back = it })
                     // The Compose Mini fallback and native recording share the first-frame handoff.
                     ownership.handoff?.takeIf { it.pending }?.let { frame ->
                         SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
@@ -804,7 +805,16 @@ internal class StandalonePlayerSession(
         }
     }
 
+    fun visible(started: Boolean) {
+        this.started = started
+        if (started) {
+            geometryDirty = true
+            root.invalidate()
+        }
+    }
+
     fun foreground(active: Boolean) {
+        if (active) started = true
         this.active = active
         if (!active) {
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
