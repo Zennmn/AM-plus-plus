@@ -13,6 +13,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModuleSettingsSchemaTest {
+    @Test fun standalonePlayerIsOptInAndSurvivesOrdinaryWrites() {
+        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).standalonePlayerEnabled)
+        val settings = ModuleSettings(standalonePlayerEnabled = true)
+        val values = ModuleSettingsSchema.encodeOrdinarySettings(settings)
+        assertEquals(true, values["standalone_player_enabled"])
+        assertEquals(settings, ModuleSettingsSchema.decodeOrdinarySettings(values))
+    }
+
     @Test
     fun `device zero survives ordinary settings and invalid records do not mask valid offsets`() {
         val settings = ModuleSettings(globalLyricsOffsetMs = -120,
@@ -131,6 +139,7 @@ class ModuleSettingsSchemaTest {
                 "dual_pane_enabled" to false,
                 "dual_pane_hide_status_bar_enabled" to false,
                 "disable_editorial_video_on_tablet" to false,
+                "standalone_player_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
@@ -201,6 +210,7 @@ class ModuleSettingsSchemaTest {
                 "dual_pane_enabled" to false,
                 "dual_pane_hide_status_bar_enabled" to false,
                 "disable_editorial_video_on_tablet" to true,
+                "standalone_player_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,

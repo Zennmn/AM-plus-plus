@@ -42,6 +42,7 @@ object ModuleSettingsSchema {
             KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
             default = true,
         ),
+        standalonePlayerEnabled = values.boolean(KEY_STANDALONE_PLAYER, default = false),
         phoneLiquidGlassEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS,
             default = false,
@@ -155,6 +156,7 @@ object ModuleSettingsSchema {
             KEY_DUAL_PANE to settings.dualPaneEnabled,
             KEY_DUAL_PANE_HIDE_STATUS_BAR to settings.dualPaneHideStatusBarEnabled,
             KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET to settings.disableEditorialVideoOnTablet,
+            KEY_STANDALONE_PLAYER to settings.standalonePlayerEnabled,
             KEY_PHONE_LIQUID_GLASS to settings.phoneLiquidGlassEnabled,
             KEY_GLASS_ADAPTIVE_FOREGROUND to settings.glassAdaptiveForegroundEnabled,
             KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP to
@@ -488,6 +490,7 @@ object ModuleSettingsSchema {
         KEY_DUAL_PANE,
         KEY_DUAL_PANE_HIDE_STATUS_BAR,
         KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
+        KEY_STANDALONE_PLAYER,
         KEY_PHONE_LIQUID_GLASS,
         KEY_GLASS_ADAPTIVE_FOREGROUND,
         KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
@@ -552,6 +555,7 @@ object ModuleSettingsSchema {
     private const val KEY_DUAL_PANE_HIDE_STATUS_BAR = "dual_pane_hide_status_bar_enabled"
     private const val KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET =
         "disable_editorial_video_on_tablet"
+    private const val KEY_STANDALONE_PLAYER = "standalone_player_enabled"
     private const val KEY_PHONE_LIQUID_GLASS = "phone_liquid_glass_enabled"
     private const val KEY_GLASS_ADAPTIVE_FOREGROUND = "glass_adaptive_foreground_enabled"
     private const val KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP = "phone_liquid_glass_bottom_gap_dp"

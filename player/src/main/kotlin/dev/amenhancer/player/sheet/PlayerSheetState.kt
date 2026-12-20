@@ -27,6 +27,7 @@ class PlayerSheetState(
     private val scope: CoroutineScope,
     initialGeometry: StandalonePlayerChromeGeometry,
     initiallyExpanded: Boolean = false,
+    private val onTargetChanged: (Boolean) -> Unit = {},
 ) : PlayerMotionBridge {
     var geometry by mutableStateOf(initialGeometry)
         private set
@@ -143,7 +144,9 @@ class PlayerSheetState(
         val end = if (open) 1f else 0f
         val travel = geometry.travel
         motion?.cancel()
+        val changed = targetOpen != open
         targetOpen = open
+        if (changed) onTargetChanged(open)
         predictiveStart = null
         rigidStart = null
         dragging = false

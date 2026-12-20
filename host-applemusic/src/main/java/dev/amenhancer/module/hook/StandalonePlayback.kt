@@ -1,0 +1,393 @@
+package dev.amenhancer.module.hook
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import dev.amenhancer.host.applemusic.AppleMusicHostProfile
+import dev.amenhancer.module.ModuleConstants
+import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
+import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Future
+import org.json.JSONObject
+
+internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
+    2 -> PlaybackVariant.LOSSLESS
+    3 -> PlaybackVariant.HI_RES
+    4 -> PlaybackVariant.ATMOS
+    5 -> PlaybackVariant.DOLBY_AUDIO.takeIf { dolbyAudio }
+    else -> null
+}
+
+internal fun truncatedQueue(index: Int, count: Int, upcoming: Int) =
+    if (index >= 0 && count > index) count - index - 1 > upcoming else upcoming >= 100
+
+/** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
+internal class StandalonePlayback(
+    private val loader: ClassLoader,
+    private val profile: AppleMusicHostProfile,
+    private val cache: CurrentSongIdentityCache,
+    private val lyrics: AppleMusicLyricsComponentTarget?,
+) {
+    private val names = profile.document.getJSONObject("standalonePlayer")
+    val resources: JSONObject = names.getJSONObject("resources")
+    private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val dolbyAudio = names.getBoolean("dolbyAudio")
+    private val hiRes = members.method("capability").let { method ->
+        method.invoke(checkNotNull(method.declaringClass.enumConstants).single { (it as Enum<*>).name == "HiResLossless" }) as Int
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private val sessions = mutableSetOf<Session>()
+    // submitBitmap can precede the first queue snapshot or even the content view.
+    private val nativeCovers = WeakHashMap<Any, Pair<Long, WeakReference<Bitmap>>>()
+    @Volatile private var service: Any? = null
+    private val scope = HookRegistrationScope()
+
+    private fun call(role: String, receiver: Any?, vararg args: Any?) =
+        members.method(role).invoke(receiver, *args)
+    private fun field(role: String, receiver: Any) = members.field(role).get(receiver)
+
+    fun install() {
+        fun after(role: String, action: (Any, Array<Any?>) -> Unit) {
+            check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.throwable != null) return
+                    runCatching { action(checkNotNull(param.thisObject), param.args) }
+                        .onFailure { ModernXposedRuntime.log("Standalone callback $role", it) }
+                }
+            }, scope))
+        }
+        try {
+            after("onCreate") { owner, _ -> service = owner }
+            after("onDestroy") { owner, _ -> if (owner === service) service = null }
+            after("event") { _, args ->
+                if (field("eventName", checkNotNull(args[0])) == AUDIO_EVENT)
+                    main.post { sessions.toList().forEach(Session::refresh) }
+            }
+            after("submitBitmap") { model, args ->
+                val bitmap = args[0] as? Bitmap ?: return@after
+                val id = cache.current()?.details?.appleMusicId ?: return@after
+                main.post {
+                    if (scope.isActive && bitmap.valid() && cache.current()?.details?.appleMusicId == id) {
+                        nativeCovers[model] = id to WeakReference(bitmap)
+                        sessions.toList().forEach(Session::refresh)
+                    }
+                }
+            }
+            check(ModernXposedRuntime.hookMethod(members.method("back"), object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val owner = field("backOwner", checkNotNull(param.thisObject))
+                    if (sessions.firstOrNull { it.owner === owner }?.back() == true) param.result = null
+                }
+            }, scope))
+            scope.activate()
+        } catch (error: Throwable) {
+            scope.close()
+            throw error
+        }
+    }
+
+    fun close() {
+        scope.close()
+        nativeCovers.clear()
+        service = null
+    }
+
+    private data class QueueState(
+        val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
+        val url: String?, val color: Int?, val previous: Boolean, val next: Boolean,
+    )
+
+    private fun readQueue(controller: Any, includeUpcoming: Boolean, previousQueue: PlaybackQueue?): QueueState? {
+        val current = call("getCurrentItem", controller) ?: return null
+        val item = checkNotNull(call("getItem", current))
+        fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
+            val id = (call("getSubscriptionStoreId", media) as? String)?.takeIf { it.isNotBlank() && it != "0" }
+                ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
+            return PlaybackTrack(call("getPlaybackQueueId", entry) as Long, id,
+                (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
+                call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean)
+        }
+        val now = track(current, item)
+        val index = call("getPlaybackQueueIndex", controller) as Int
+        val count = call("getPlaybackQueueItemCount", controller) as Int
+        val queue = previousQueue?.takeIf { !includeUpcoming && it.index == index && it.count == count && it.currentId == now.queueId }
+            ?: run {
+                val upcoming = (call("getQueueItems", controller) as List<*>).map { track(checkNotNull(it)) }
+                    .filter { it.queueId != now.queueId }
+                PlaybackQueue(index, count, now.queueId, listOf(now) + upcoming,
+                    call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size))
+            }
+        return QueueState(queue, now, call("getPersistentId", item) as Long,
+            (call("getAlbumTitle", item) as? String).orEmpty(), call("getArtworkUrl", item, 1024, 1024) as? String,
+            (call("getArtworkBackgroundColor", item) as Int).takeIf { it != 0 },
+            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean)
+    }
+
+    inner class Session(
+        val owner: Any, private val activity: Activity, override val coordinator: View,
+        private val chrome: FragmentContentContract, private val handleBack: () -> Boolean,
+    ) : StandalonePlaybackPort {
+        private val player get() = chrome.playerOf.invoke(owner)
+        private val behavior get() = player?.let(chrome.playerBehavior::get)
+        override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
+        override fun target(expanded: Boolean) {
+            call("target", checkNotNull(behavior), if (expanded) 3 else 4)
+        }
+
+        private val modes = TabletPlaybackModes(loader, profile) { player }
+        private var state: QueueState? = null
+        private var request: Future<*>? = null
+        private var generation = 0L
+        private var cover: Bitmap? = null
+        private var queueTicks = 0
+        private var pending = false
+        @Volatile private var epoch = 0L
+        @Volatile private var active = false
+        private lateinit var update: (PlaybackSnapshot) -> Unit
+        private lateinit var failure: (Throwable) -> Unit
+        private val tick = Runnable { refresh() }
+        private var identity: HostSubscription? = null
+
+        override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
+            this.update = update
+            this.failure = failure
+            sessions += this
+            identity = cache.addListener { main.post(tick) }
+            foreground(true)
+        }
+
+        override fun foreground(active: Boolean) {
+            if (!active) {
+                epoch++
+                pending = false
+                request?.cancel(false)
+                request = null
+            }
+            this.active = active
+            main.removeCallbacks(tick)
+            if (active) refresh()
+        }
+
+        override fun close() {
+            foreground(false)
+            sessions -= this
+            identity?.close()
+            request?.cancel(false)
+            cover = null
+        }
+
+        fun back() = active && runCatching(handleBack).onFailure(failure).getOrDefault(false)
+
+        private fun clock(role: String): Long? {
+            if (!active) return null
+            return runCatching {
+                val browser = modes.connectedBrowser() ?: return null
+                (call(role, browser) as Long).takeIf { it >= 0 }
+            }.onFailure(failure).getOrNull()
+        }
+        override fun positionMs() = clock("getCurrentPosition") ?: 0L
+        override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
+
+        // MediaPlaybackService creates the manager on its own HandlerThread.
+        private fun controller(block: (Any) -> Unit): Boolean {
+            val current = service ?: return false
+            val handler = field("handler", current) as Handler
+            val expected = epoch
+            return handler.post {
+                if (!active || expected != epoch) return@post
+                if (current !== service) {
+                    main.post { if (active && expected == epoch) { pending = false; unavailable() } }
+                    return@post
+                }
+                runCatching {
+                    check(Looper.myLooper() === handler.looper)
+                    val manager = checkNotNull(field("manager", current))
+                    block(checkNotNull(field("controller", manager)))
+                }.onFailure { error -> main.post { if (active) failure(error) } }
+            }
+        }
+
+        fun refresh() {
+            if (!active) return
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, 500)
+            runCatching {
+                if (modes.connectedBrowser() == null) return unavailable()
+                if (!pending) {
+                    val expected = epoch
+                    val old = state?.queue
+                    val full = queueTicks++ % 4 == 0
+                    pending = controller { controller ->
+                        val next = readQueue(controller, full, old)
+                        main.post {
+                            if (!active || epoch != expected) return@post
+                            pending = false
+                            runCatching { accept(next) }.onFailure(failure)
+                        }
+                    }
+                    if (!pending) return unavailable()
+                }
+            }.onFailure(failure)
+        }
+
+        private fun unavailable() {
+            if (state == null) return
+            generation++
+            request?.cancel(false)
+            request = null
+            cover = null
+            state = null
+            update(PlaybackSnapshot(
+                queue = PlaybackQueue(-1, 0, null, emptyList(), false, false),
+                title = "", artist = "", album = "", mediaId = null,
+                playing = false, buffering = false, shuffle = null, repeat = null, favorite = null,
+                more = false, canToggle = false, canSeek = false, previous = false, next = false,
+                variant = null, bitDepth = null, sampleRate = null, codec = null, hiResAvailable = false,
+                artworkKey = null, generation = generation, bitmap = null, color = null, lyrics = null,
+            ))
+        }
+
+        private fun accept(next: QueueState?) {
+            if (next == null) return unavailable()
+            if (state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
+                state?.url != next.url) {
+                generation++
+                request?.cancel(false)
+                request = null
+                cover = null
+            }
+            state = next
+            val browser = modes.connectedBrowser() ?: return unavailable()
+            publish(next, browser)
+        }
+
+        private fun song(now: QueueState): Any? {
+            val song = player?.let { field("song", it) } ?: return null
+            if (!members.method("storeId").declaringClass.isInstance(song)) return null
+            return song.takeIf {
+                (now.track.mediaId != null && call("storeId", it) == now.track.mediaId) ||
+                    (now.persistent != 0L && call("persistentId", it) == now.persistent)
+            }
+        }
+
+        private fun artwork(now: QueueState, browser: Any): Bitmap? {
+            cover?.takeIf { it.valid() }?.let { return it }
+            val url = now.url?.takeIf { it.isNotBlank() } ?: return null
+            if (request == null) runCatching {
+                val loader = checkNotNull(field("imageLoader", modes.backend(browser)))
+                val future = call("load", loader, Uri.parse(url)) as Future<*>
+                request = future
+                val expected = generation
+                call("listen", future, Runnable {
+                    if (!active || request !== future || generation != expected || future.isCancelled || cover?.valid() == true) return@Runnable
+                    runCatching { (future.get() as? Bitmap)?.takeIf { it.valid() } }.onSuccess {
+                        cover = it
+                        refresh()
+                    }.onFailure { ModernXposedRuntime.log("Standalone artwork unavailable", it) }
+                }, Executor { main.post(it) })
+            }.onFailure { ModernXposedRuntime.log("Standalone image loader unavailable", it) }
+            return null
+        }
+
+        private fun publish(now: QueueState, browser: Any) {
+            val item = song(now)
+            val id = now.track.mediaId?.toLongOrNull()
+            val cached = cache.current()?.takeIf { it.details.appleMusicId == id }
+            val native = player?.let { field("coverModel", it) }?.let(nativeCovers::get)
+            if (item != null && native != null && native.first == id) {
+                native.second.get()?.takeIf { it.valid() && it !== cover }?.let {
+                    cover = it
+                    request?.cancel(false)
+                    request = null
+                }
+            }
+            val mode = modes.state(browser)
+            val extras = call("extras", browser) as? Bundle
+            val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
+            val format = extras?.let { call("readPlaybackFormat", null, it) }
+            val metadata = call("metadata", browser)?.let { field("metadataExtras", it) as? Bundle }
+            val actions = item != null && field("actions", checkNotNull(player)) != null
+            update(PlaybackSnapshot(now.queue,
+                item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
+                item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
+                item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
+                call("isPlaying", browser) as Boolean, call("getPlaybackState", browser) == 2,
+                mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
+                if (actions) call("getLikeState", item) == 2 else null, actions,
+                modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
+                variant, format?.let { call("getBitDepth", it) as Int }?.takeIf { it > 0 },
+                format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
+                format?.let { call("getCodecMimeType", it) as? String },
+                ((metadata?.getInt(FLAVOR) ?: 0) and hiRes) != 0, now.url, generation, artwork(now, browser), now.color,
+                cached?.let { lyrics?.standaloneLyrics(coordinator, it.details.appleMusicId) }))
+        }
+
+        override fun perform(action: PlaybackAction, value: Long) {
+            if (!active) return
+            runCatching {
+                val browser = modes.connectedBrowser() ?: return unavailable()
+                val now = state ?: return
+                when (action) {
+                    PlaybackAction.TOGGLE -> if (modes.command(browser, 1))
+                        call(if (call("isPlaying", browser) == true) "pause" else "resume", browser)
+                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) call("seekTo", browser, value.coerceAtLeast(0))
+                    PlaybackAction.SHUFFLE -> modes.toggleShuffle()
+                    PlaybackAction.REPEAT -> modes.cycleRepeat()
+                    PlaybackAction.OUTPUT -> PlatformAudioOutputSwitcher.open(activity)
+                    PlaybackAction.MORE, PlaybackAction.FAVORITE -> {
+                        val item = song(now) ?: return
+                        val player = checkNotNull(player)
+                        val actions = checkNotNull(field("actions", player))
+                        if (action == PlaybackAction.MORE) call("more", actions, activity, item, field("container", player))
+                        else call("favorite", actions, activity, item)
+                    }
+                    else -> controller { target ->
+                        when (action) {
+                            PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
+                            PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
+                            PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
+                                now.queue.tracks.any { it.queueId == value }) {
+                                call("skipToQueueItemWithId", target, value)
+                                call("play", target)
+                            }
+                        }
+                        main.post(tick)
+                    }
+                }
+                queueTicks = 0
+                refresh()
+            }.onFailure(failure)
+        }
+    }
+
+    companion object {
+        private const val VARIANT = "com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_AUDIO_VARIANT"
+        private const val FLAVOR = "com.apple.android.music.playback.metadata.METADATA_KEY_AUDIO_FLAVOR"
+        private const val AUDIO_EVENT = "com.apple.android.music.playback.event.EVENT_AUDIO_VARIANT_CHANGED"
+
+        private fun Bitmap.valid() = !isRecycled && width > 2 && height > 2
+
+        val inventory = FragmentMemberRequirements(
+            methods = setOf(
+                "getCurrentItem", "getQueueItems", "getPlaybackQueueIndex", "getPlaybackQueueItemCount",
+                "canSkipToQueueItem", "skipToQueueItemWithId", "canSkipToNextItem", "canSkipToPreviousItem",
+                "skipToNextItem", "skipToPreviousItem", "play", "getItem", "getPlaybackQueueId", "isInQueueSection",
+                "getTitle", "getAlbumTitle", "getArtistName", "getArtworkUrl", "getArtworkBackgroundColor",
+                "getReportingAdamId", "getSubscriptionStoreId", "getPersistentId", "isFromContinuousPlayback",
+                "getDuration", "getCurrentPosition", "isPlaying", "getPlaybackState", "seekTo", "pause", "resume",
+                "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
+                "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
+                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "listen", "back", "target",
+            ),
+            fields = setOf("metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
+                "actions", "coverModel", "imageLoader", "backOwner"),
+        )
+    }
+}

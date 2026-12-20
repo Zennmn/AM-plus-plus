@@ -56,7 +56,7 @@ fun StandalonePlayerRoot(
     val ui = PlayerUi(state, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail,
         { lyricTouchActive = it })
-    val page by rememberUpdatedState(state.page)
+    val page by rememberUpdatedState(state.page.copy(detailVisible = detail != null))
     val back = remember(sheet, actions) {
         PlayerBackHandler({ page }, sheet, actions::closeOverlay, actions::selectDetail)
     }

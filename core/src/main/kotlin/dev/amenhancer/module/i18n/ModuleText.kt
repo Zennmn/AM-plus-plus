@@ -8,6 +8,10 @@ import java.util.Locale
  * installed as a package. English is the fallback; zh locales use Chinese.
  */
 enum class ModuleText(internal val english: String, internal val chinese: String) {
+    STANDALONE_PLAYER("Standalone player (experimental)", "独立播放器（实验性）"),
+    STANDALONE_PLAYER_SUMMARY("Restart Apple Music to enable on builds 1614 and 1635. Turn off to restore the native player.", "仅支持 1614 和 1635。开启后重启 Apple Music 生效，关闭后恢复原生播放器。"),
+    STANDALONE_ACTIVE("Standalone player is ready", "独立播放器已就绪"),
+    STANDALONE_FAILED("Restored the native player", "已恢复原生播放器"),
     PLAYER_PLAY("Play", "播放"),
     PLAYER_COLLAPSE("Collapse player", "收起播放器"),
     PLAYER_PAUSE("Pause", "暂停"),
@@ -33,7 +37,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     PLAYER_HI_RES("Hi-Res Lossless", "高解析度无损"),
     PLAYER_ATMOS("Dolby Atmos", "杜比全景声"),
     PLAYER_DOLBY("Dolby Audio", "杜比音频"),
-    PLAYER_BITS("%1\$d-bit", "%1\$d 位"),
+    PLAYER_BITS("%1\$s-bit", "%1\$s 位"),
     PLAYER_RATE("%1\$s kHz", "%1\$s 千赫"),
     PLAYER_ALAC("ALAC", "ALAC"),
     PLAYER_FLAC("FLAC", "FLAC"),

@@ -15,7 +15,7 @@ internal class FragmentSurfaceBinding(
     private val owner: Any,
     override val activity: Activity,
     private val root: ViewGroup,
-    private val contract: FragmentChromeContract,
+    private val contract: FragmentContentContract,
     callbacks: IdentityHashMap<Any, Any>,
     private val fail: (Throwable) -> Unit,
 ) : FragmentPlayerSurfacePort, ViewTreeObserver.OnPreDrawListener {
@@ -42,7 +42,9 @@ internal class FragmentSurfaceBinding(
     private var playerOutline: OwnedHostProperty<Boolean>? = null
     private val accentId = root.resources.getIdentifier(contract.names.getString("accentColor"), "color", ModuleConstants.TARGET_PACKAGE)
     private val observers = LinkedHashSet<(FragmentPlayerSurfaceSnapshot) -> Unit>()
-    override val navigation = FragmentChromeNavigation(owner, nav, placement, contract, callbacks)
+    private val chrome = contract as? FragmentChromeContract
+    private val chromeNavigation = chrome?.let { FragmentChromeNavigation(owner, nav, placement, it, callbacks) }
+    override val navigation get() = checkNotNull(chromeNavigation)
     override val pageFamily = HostPageFamily.FRAGMENT_VIEW
     override val viewSessionIdentity: Any get() = root
     private val alphas = IdentityHashMap<View, FragmentNativeAlphaLease>()
@@ -58,9 +60,9 @@ internal class FragmentSurfaceBinding(
     private var writing = false
     private val tree = root.viewTreeObserver
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { resolveMini() }
-    private val miniStartup = miniBlur?.let { FragmentMiniStartup(owner, root, it, contract) }
+    private val miniStartup = if (chrome == null || miniBlur == null) null else FragmentMiniStartup(owner, root, miniBlur, chrome)
     override val tabletChrome: FragmentTabletChromeBinding? by lazy {
-        if (placement != NavigationPlacement.TOP) null else FragmentTabletChromeBinding(root, { region ->
+        if (chrome == null || placement != NavigationPlacement.TOP) null else FragmentTabletChromeBinding(root, { region ->
             when (region) {
                 TabletChromeRegion.NAVIGATION -> nav
                 TabletChromeRegion.NAVIGATION_MATERIAL -> navBlur
@@ -70,11 +72,53 @@ internal class FragmentSurfaceBinding(
                 TabletChromeRegion.SHEET -> sheet
                 TabletChromeRegion.PLAYER -> materialParent
             }
-        }, ::find, { FragmentTabletDualPaneCoordinator.coverReady(materialParent) }, contract,
+        }, ::find, { FragmentTabletDualPaneCoordinator.coverReady(materialParent) }, chrome,
             { playerIdentity?.let(contract.playerBehavior::get) })
     }
-    override val phoneChrome: FragmentPhoneChromeBinding? by lazy {
-        if (placement != NavigationPlacement.BOTTOM) null else FragmentPhoneChromeBinding(owner, activity, root, contract)
+    override fun resetPhoneChrome() { phone?.close(); phone = null }
+    private var phone: FragmentPhoneChromeBinding? = null
+    override val phoneChrome: FragmentPhoneChromeBinding?
+        get() = if (chrome == null || placement != NavigationPlacement.BOTTOM) null
+            else phone ?: FragmentPhoneChromeBinding(owner, activity, root, chrome).also { phone = it }
+
+    private var back: (() -> Boolean)? = null
+    private var coordinator: View? = null
+    private var nativeMini: View? = null
+    private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
+
+    override fun standalonePlayback(): StandalonePlaybackPort {
+        val playback = checkNotNull(FragmentChromeFactory.playback)
+        fun resource(key: String) = root.resources.getIdentifier(playback.resources.getString(key), "id", ModuleConstants.TARGET_PACKAGE)
+        check(root.id == resource("root"))
+        val anchor = checkNotNull(root.findViewById<View>(resource("coordinator")))
+        check(anchor.parent === root)
+        coordinator = anchor
+        ids["nativeMini"] = resource("mini")
+        nativeMini = find("nativeMini")
+        return playback.Session(owner, activity, anchor, contract) { back?.invoke() == true }
+    }
+
+    override fun ownPlayer(back: (() -> Boolean)?) {
+        this.back = back
+        applyOwnership()
+    }
+
+    fun blocksPlayerTouch(view: View) = back != null && view === coordinator
+
+    private fun updatePlayerOwnership() {
+        if (back != null) {
+            for (view in listOfNotNull(nativeMini ?: miniTouch, playerContent, playerBackground, playerMotion, coordinator, miniBlur)) {
+                alphas.getOrPut(view) { alphaLease(view) }.hide(true)
+                val access = hidden.getOrPut(view) {
+                    OwnedHostProperty({ view.importantForAccessibility }, { view.importantForAccessibility = it })
+                }
+                if (view.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+                    access.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
+            }
+        } else if (hidden.isNotEmpty()) {
+            hidden.forEach { (view, access) -> alphas.getValue(view).hide(false); access.close() }
+            hidden.clear()
+        }
     }
 
     init {
@@ -87,6 +131,7 @@ internal class FragmentSurfaceBinding(
     }
 
     private fun resolveMini() {
+        if (coordinator != null) nativeMini = find("nativeMini")
         val next = find("miniContent")
         if (next !== mini) {
             setMiniGlassReady(false)
@@ -211,7 +256,8 @@ internal class FragmentSurfaceBinding(
             if (navReady) accessibility.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             else accessibility.close()
             navBlur?.let { alphas.getValue(it).hide(navReady) }
-            miniBlur?.let { alphas.getValue(it).hide(miniReady) }
+            updatePlayerOwnership()
+            miniBlur?.let { alphas.getValue(it).hide(miniReady || back != null) }
             mini?.let { view ->
                 if (miniReady) backgrounds.getOrPut(view) {
                     OwnedHostProperty({ view.background }, { view.background = it })
@@ -225,7 +271,7 @@ internal class FragmentSurfaceBinding(
         if (closed) return true
         try {
             alphas.values.forEach { it.observe() }
-            navigation.refresh()
+            chromeNavigation?.refresh()
             applyOwnership()
             val state = snapshot()
             observers.toList().forEach { it(state) }
@@ -244,11 +290,13 @@ internal class FragmentSurfaceBinding(
         miniStartup?.close()
         if (tree.isAlive) { tree.removeOnPreDrawListener(this); tree.removeOnGlobalLayoutListener(layout) }
         observers.clear()
-        navigation.close()
+        chromeNavigation?.close()
         tabletChrome?.close()
-        phoneChrome?.close()
+        phone?.close()
+        back = null
         writing = true
         try {
+            updatePlayerOwnership()
             alphas.values.forEach { it.hide(false) }
             backgrounds.values.forEach { it.close() }
             clip.close(); accessibility.close(); playerOutline?.close()

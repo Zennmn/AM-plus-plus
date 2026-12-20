@@ -29,7 +29,8 @@ class PlayerContractTest {
     }
 
     @Test fun backClosesOverlayThenDetailThenSheetAndFinallyDefersToHost() = runBlocking(TestFrameClock()) {
-        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        val targets = mutableListOf<Boolean>()
+        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true) { targets += it }
         var page = PlayerPageState(PlayerDetail.Queue, detailVisible = true, overlay = PlayerOverlay.QualityDetails)
         val handler = PlayerBackHandler({ page }, motion, { page = page.copy(overlay = null) }) {
             page = page.selectDetail(it, keepControls = true)
@@ -44,6 +45,11 @@ class PlayerContractTest {
         awaitSettled(motion)
         assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
         assertFalse(handler.handleBack())
+        assertEquals(listOf(false), targets)
+        motion.expand()
+        motion.expand()
+        awaitSettled(motion)
+        assertEquals(listOf(false, true), targets)
     }
 
     @Test fun queueSelectionRequiresPermissionAndAnActualHostId() {

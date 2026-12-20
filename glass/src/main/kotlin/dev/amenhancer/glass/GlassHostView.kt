@@ -24,6 +24,7 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -55,6 +56,21 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
             compose.alpha = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         }
 
+    /** Optional failure boundary for a replaceable window. The owner detaches it after traversal. */
+    var onRenderFailure: ((Throwable) -> Unit)? = null
+    private var failed = false
+
+    private inline fun render(block: () -> Unit) {
+        if (failed) return
+        try {
+            block()
+        } catch (error: Throwable) {
+            val report = onRenderFailure ?: throw error
+            failed = true
+            report(error)
+        }
+    }
+
     var routeTouch: ((MotionEvent) -> Boolean?)? = null
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean =
@@ -78,17 +94,17 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
         // Measure the composition once at the final bleed size. FrameLayout's first pass at
         // the unpadded size followed by a second pass made pressed controls alternate constraints.
         setMeasuredDimension(MeasureSpec.getSize(widthMeasureSpec), MeasureSpec.getSize(heightMeasureSpec))
-        compose.measure(
+        render { compose.measure(
             MeasureSpec.makeMeasureSpec(measuredWidth + bleed * 2, MeasureSpec.EXACTLY),
             MeasureSpec.makeMeasureSpec(measuredHeight + bleed * 2, MeasureSpec.EXACTLY),
-        )
+        ) }
     }
 
     override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) = traceBackdrop(layoutTrace) {
-        compose.layout(-bleed, -bleed, width + bleed, height + bleed)
+        render { compose.layout(-bleed, -bleed, width + bleed, height + bleed) }
     }
 
-    override fun dispatchDraw(canvas: Canvas) = traceBackdrop(drawTrace) { super.dispatchDraw(canvas) }
+    override fun dispatchDraw(canvas: Canvas) = traceBackdrop(drawTrace) { render { super.dispatchDraw(canvas) } }
 
     private fun bindOwners() {
         setViewTreeLifecycleOwner(owner)
@@ -103,7 +119,9 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
         owner.registry.currentState = Lifecycle.State.RESUMED
         // WindowRecomposer searches the host's content root, whose obfuscated AndroidX
         // owners cannot satisfy our module's types. Keep recomposition inside this island.
-        val context = AndroidUiDispatcher.CurrentThread
+        val context = onRenderFailure?.let { report ->
+            AndroidUiDispatcher.CurrentThread + CoroutineExceptionHandler { _, error -> report(error) }
+        } ?: AndroidUiDispatcher.CurrentThread
         val ownRecomposer = Recomposer(context).also { recomposer = it }
         compositionScope = CoroutineScope(context + SupervisorJob()).also { scope ->
             scope.launch { ownRecomposer.runRecomposeAndApplyChanges() }

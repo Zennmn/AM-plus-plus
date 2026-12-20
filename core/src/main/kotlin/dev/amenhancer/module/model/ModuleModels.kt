@@ -12,6 +12,7 @@ data class ModuleSettings(
     val dualPaneHideStatusBarEnabled: Boolean = false,
     /** Legacy storage key; Editorial Video suppression now follows dualPaneEnabled. */
     val disableEditorialVideoOnTablet: Boolean = true,
+    val standalonePlayerEnabled: Boolean = false,
     val phoneLiquidGlassEnabled: Boolean = false,
     /** Chooses black or white glass foregrounds from the sampled material. */
     val glassAdaptiveForegroundEnabled: Boolean = true,

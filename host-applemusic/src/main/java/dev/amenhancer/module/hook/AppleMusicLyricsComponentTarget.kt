@@ -65,7 +65,11 @@ internal class AppleMusicLyricsComponentTarget(
         val direct: OpaqueTtmlParser.Document? = null,
         val onFallback: (() -> Unit)? = null,
     )
+    fun standaloneLyrics(root: View, id: Long): PlaybackLyrics? =
+        sessions.values.firstNotNullOfOrNull { it.standaloneLyrics(root, id) }
+
     private data class Prepared(
+        val source: io.github.zennmn.lyrickt.LyricSong,
         val song: NativeLyricsView.PreparedSong,
         val annotations: LyricsComponentPresentation.Annotations,
         val chinesePronunciation: Boolean,
@@ -617,7 +621,7 @@ internal class AppleMusicLyricsComponentTarget(
                             if (translation && pronunciation) break
                         }
                         Prepared(
-                            NativeLyricsView.prepareSong(song),
+                            song, NativeLyricsView.prepareSong(song),
                             LyricsComponentPresentation.Annotations(translation, pronunciation),
                             chinesePronunciation = pronunciation && ChineseLyricsPronunciation.shouldHide(xml),
                             direct = next.direct != null,
@@ -999,6 +1003,25 @@ internal class AppleMusicLyricsComponentTarget(
                 syncNativeAnnotations()
                 pronunciationLayoutChanged()
             }
+        }
+
+        fun standaloneLyrics(content: View, id: Long): PlaybackLyrics? {
+            if (closed || root.windowToken !== content.windowToken) return null
+            val document = if (delivery?.appleMusicId == id && prepared != null) prepared
+                else displayedDocument?.takeIf { documentId == id }
+            document ?: return null
+            val fragment = fragmentRef.get() ?: return null
+            val adapter = playback.nativeAdapter.get(fragment)
+            val translation = presentation?.translationSelected(fragment)
+                ?: (adapter != null && playback.translationSelected.getBoolean(adapter))
+            val pronunciation = presentation?.pronunciationSelected(fragment)
+                ?: (adapter != null && playback.pronunciationSelected.getBoolean(adapter))
+            return PlaybackLyrics(document.source, appliedViewport.typography.copy(
+                textSizeOffsetSp = typographyOverrides.textSizeOffsetSp.toFloat(),
+                lineSpacingOffsetDp = typographyOverrides.lineSpacingOffsetDp.toFloat(),
+                pronunciationAsPrimary = presentation?.pronunciationAsPrimary(fragment) == true,
+            ), publishedOffsetMs?.takeIf { documentId == id } ?: 0L, translation,
+                pronunciation && !(hideChinesePronunciation && document.chinesePronunciation))
         }
 
         private fun syncNativeAnnotations() {

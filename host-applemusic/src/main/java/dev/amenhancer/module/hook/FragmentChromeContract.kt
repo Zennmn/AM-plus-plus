@@ -6,12 +6,48 @@ import android.view.View
 import android.view.ViewGroup
 import org.json.JSONObject
 
-/** The complete native chrome inventory is resolved before any callback is registered. */
-internal class FragmentChromeContract(loader: ClassLoader, val names: JSONObject) {
-    private val members = FragmentProfileMembers(loader, names.getJSONObject("members"), "fragmentChrome.members",
-        FragmentChromeInventory.required)
+/** Only the Fragment lifecycle and sheet contracts are needed below API 33. */
+internal open class FragmentContentContract(
+    val names: JSONObject,
+    protected val members: FragmentProfileMembers,
+) {
     val content = members.type(names.getString("contentClass"))
     val player = members.type(names.getString("playerClass"))
+    val slide = members.method("slide")
+    val slidePlayer = members.field("slidePlayer")
+    val progress = members.method("progress")
+    val playerBehavior = members.field("playerBehavior")
+    val behaviorState = members.field("behaviorState")
+    val playerSlide = members.field("playerSlide")
+    val slideProgress = members.field("slideProgress")
+    val playerOf = members.method("playerOf")
+    val activityOf = members.method("getActivity")
+    val createView = members.method("createView")
+    val viewCreated = members.method("viewCreated")
+    val destroyView = members.method("destroyView")
+    val resources = names.getJSONObject("resources")
+
+    companion object {
+        fun resolve(loader: ClassLoader, names: JSONObject): FragmentContentContract {
+            val roles = FragmentMemberRequirements(
+                methods = setOf("getActivity", "createView", "viewCreated", "destroyView", "playerOf", "slide", "progress"),
+                fields = setOf("slidePlayer", "playerBehavior", "behaviorState", "playerSlide", "slideProgress"),
+            )
+            val all = names.getJSONObject("members")
+            val subset = JSONObject().apply {
+                put("methods", JSONObject(all.getJSONObject("methods"), roles.methods.toTypedArray()))
+                put("fields", JSONObject(all.getJSONObject("fields"), roles.fields.toTypedArray()))
+            }
+            return FragmentContentContract(names, FragmentProfileMembers(loader, subset, "fragmentChrome.members", roles))
+        }
+    }
+}
+
+/** The complete native chrome inventory is resolved before any glass callback is registered. */
+internal class FragmentChromeContract(loader: ClassLoader, names: JSONObject) : FragmentContentContract(
+    names, FragmentProfileMembers(loader, names.getJSONObject("members"), "fragmentChrome.members",
+        FragmentChromeInventory.required),
+) {
     val model = members.type(names.getString("navigationModelClass"))
     val kind = members.type(names.getString("navigationKindClass"))
     val renderTab = members.method("renderTab")
@@ -21,14 +57,6 @@ internal class FragmentChromeContract(loader: ClassLoader, val names: JSONObject
     val kindLabel = members.method("kindLabel")
     val kindIcon = members.method("kindIcon")
     val invokeCallback = members.method("invokeCallback")
-    val slide = members.method("slide")
-    val slidePlayer = members.field("slidePlayer")
-    val progress = members.method("progress")
-    val playerBehavior = members.field("playerBehavior")
-    val behaviorState = members.field("behaviorState")
-    val playerSlide = members.field("playerSlide")
-    val slideProgress = members.field("slideProgress")
-    val playerOf = members.method("playerOf")
     val libraryModel = members.method("libraryViewModel")
     val libraryTitle = members.method("libraryTitle")
     val drawerOf = members.method("drawerOf")
@@ -38,10 +66,6 @@ internal class FragmentChromeContract(loader: ClassLoader, val names: JSONObject
     val activityTouch = members.method("activityTouch")
     val tabletMiniMargins = members.method("miniMargins")
     val blurDraw = members.method("blurDraw")
-    val activityOf = members.method("getActivity")
-    val createView = members.method("createView")
-    val viewCreated = members.method("viewCreated")
-    val destroyView = members.method("destroyView")
     val view = members.method("getView")
     val selectedTab = members.method("selectedTab")
     val navigationTabs = members.method("navigationTabs")
@@ -74,7 +98,6 @@ internal class FragmentChromeContract(loader: ClassLoader, val names: JSONObject
     val currentItem = members.method("currentItem")
     val accountReady = members.method("accountReady")
     val miniVisible = members.method("miniVisible")
-    val resources = names.getJSONObject("resources")
 
     init {
         // Descriptors must also fit the role's caller, not merely exist somewhere in the APK.

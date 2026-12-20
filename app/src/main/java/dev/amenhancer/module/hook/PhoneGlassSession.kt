@@ -78,6 +78,11 @@ internal open class PhoneGlassSession(
     protected var navFrame: FrameLayout? = null
     private var navigation: View? = null
     private var source: ViewGroup? = null
+    protected open val standalone = false
+    internal val playerBackdrop get() = backdrop?.takeIf { activated && !closed }
+    internal fun playerMiniSlot(): Triple<Int, Int, Float>? =
+        if (activated && standalone) Triple(miniMarginPx[0], miniMarginPx[1], miniDropPx()) else null
+
     private var backdrop: ViewBackdrop? = null
     private val backdropStrip = GlassBackdropStrip()
     protected var navGlass: GlassHostView? = null
@@ -398,6 +403,7 @@ internal open class PhoneGlassSession(
             overflowClips.retainOnly((overflowAncestors(navFrame) + overflowAncestors(root)).asIterable())
             miniRoot = root
             miniContent = content
+            if (standalone) return
             miniForeground = GlassMiniForeground(content)
             val bg = backdrop ?: return
             val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also { miniGlass = it }
@@ -454,23 +460,7 @@ internal open class PhoneGlassSession(
         )
     }
 
-    private fun moduleContext(): Context {
-        // Package-name lookup is filtered inside the host process. The framework supplies
-        // the installed module's ApplicationInfo, including its readable APK paths.
-        val info = checkNotNull(ModernXposedRuntime.activeModule()).moduleApplicationInfo
-        val apkResources = activity.packageManager.getResourcesForApplication(info)
-        @Suppress("DEPRECATION")
-        val isolatedResources = Resources(apkResources.assets, activity.resources.displayMetrics, Configuration(activity.resources.configuration))
-        val moduleTheme = isolatedResources.newTheme().apply {
-            applyStyle(info.theme.takeIf { it != 0 } ?: android.R.style.Theme_Material_Light_NoActionBar, true)
-        }
-        return object : ContextWrapper(activity) {
-            override fun getResources(): Resources = isolatedResources
-            override fun getAssets() = isolatedResources.assets
-            override fun getClassLoader(): ClassLoader = GlassHostView::class.java.classLoader!!
-            override fun getTheme(): Resources.Theme = moduleTheme
-        }
-    }
+    private fun moduleContext() = moduleContext(activity)
 
     private fun refreshMenu() {
         val resources = activity.resources
@@ -669,6 +659,7 @@ internal open class PhoneGlassSession(
     }
 
     private fun prepareMini() {
+        if (standalone) return
         miniRoot?.let(::allowGlassOverflow)
         miniRoot?.let { save(it); it.background = null; it.clipChildren = false; it.clipToPadding = false }
         miniRoot?.let { root ->
@@ -750,7 +741,7 @@ internal open class PhoneGlassSession(
             // A new mini_player can arrive without a frame-width change. Its native
             // content must still occupy the cached slot, without resetting the
             // animated miniGlass margins on every transition frame.
-            if (slotsChanged || slottedMiniContent !== miniContent) {
+            if (!standalone && (slotsChanged || slottedMiniContent !== miniContent)) {
                 applySlot(miniContent, miniSlot)
                 slottedMiniContent = miniContent
             }
@@ -893,7 +884,7 @@ internal open class PhoneGlassSession(
         // Keep Z ordering (also used for touch dispatch); remove only the old
         // rectangular shadow outline, not the navigation view's elevation.
         navFrame?.let { if (it.outlineProvider != null) it.outlineProvider = null }
-        miniRoot?.background = null
+        if (!standalone) miniRoot?.background = null
         val progress = slide.coerceIn(0f, 1f)
         driveNavFrameExit(progress)
         fun blend(start: Float, end: Float): Float {
@@ -902,6 +893,10 @@ internal open class PhoneGlassSession(
         }
         val materialProgress = blend(0f, MiniMaterialEnd)
         glassExpansion = materialProgress
+        if (standalone) {
+            glassConsumersVisible = foregroundActive && (progress < MiniHiddenSlide || backdropConsumerVisible(navGlass))
+            return backdrop?.setCaptureEnabled(glassConsumersVisible) == true && glassConsumersVisible
+        }
         val miniAlpha = if (!miniVisible && progress == 0f) 0f else 1f - blend(MiniMaterialEnd, MiniHiddenSlide)
         val hideTransparentMiniGlass = miniAlpha <= 0f
         updateMiniForeground(adaptiveForeground && foregroundActive && isCollapsed && miniVisible && backdrop?.ready == true)
@@ -1065,6 +1060,7 @@ internal open class PhoneGlassSession(
     } == true
 
     private fun updateCaptureStrip() {
+        if (standalone) return
         val backdrop = backdrop ?: return
         if (slide != 0f || barCollapse.isRunning) return
         val source = source ?: return
@@ -1321,5 +1317,23 @@ internal open class PhoneGlassSession(
     private companion object {
         const val MiniMaterialEnd = 0.35f
         const val MiniHiddenSlide = 0.6f
+    }
+}
+
+internal fun moduleContext(activity: Activity): Context {
+    // Package-name lookup is filtered inside the host process. The framework supplies
+    // the installed module's ApplicationInfo, including its readable APK paths.
+    val info = checkNotNull(ModernXposedRuntime.activeModule()).moduleApplicationInfo
+    val apkResources = activity.packageManager.getResourcesForApplication(info)
+    @Suppress("DEPRECATION")
+    val isolatedResources = Resources(apkResources.assets, activity.resources.displayMetrics, Configuration(activity.resources.configuration))
+    val moduleTheme = isolatedResources.newTheme().apply {
+        applyStyle(info.theme.takeIf { it != 0 } ?: android.R.style.Theme_Material_Light_NoActionBar, true)
+    }
+    return object : ContextWrapper(activity) {
+        override fun getResources(): Resources = isolatedResources
+        override fun getAssets() = isolatedResources.assets
+        override fun getClassLoader(): ClassLoader = GlassHostView::class.java.classLoader!!
+        override fun getTheme(): Resources.Theme = moduleTheme
     }
 }

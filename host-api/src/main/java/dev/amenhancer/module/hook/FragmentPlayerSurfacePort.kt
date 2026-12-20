@@ -30,6 +30,9 @@ interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
     val navigation: NavigationPort
     val tabletChrome: FragmentTabletChromePort? get() = null
     val phoneChrome: FragmentPhoneChromePort? get() = null
+    fun resetPhoneChrome() = Unit
+    fun standalonePlayback(): StandalonePlaybackPort = error("Standalone player unavailable")
+    fun ownPlayer(back: (() -> Boolean)?) = Unit
     fun snapshot(): FragmentPlayerSurfaceSnapshot
     /** Suppression belongs to this view identity and requires a fully rendered replacement. */
     fun setNavigationGlassReady(ready: Boolean)

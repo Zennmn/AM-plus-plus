@@ -776,6 +776,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             EmbeddedLyricsEffectsPage(activity, settings, revision, onEdit) { onOpen(EmbeddedSettingsPage.LYRICS_OFFSET) }
         EmbeddedSettingsPage.INTERFACE -> {
             EmbeddedSettingsGroup {
+                Setting(ModuleText.STANDALONE_PLAYER, ModuleText.STANDALONE_PLAYER_SUMMARY,
+                    settings.standalonePlayerEnabled) { value -> onEdit { it.copy(standalonePlayerEnabled = value) } }
                 Setting(ModuleText.TABLET_DUAL_PANE, ModuleText.TABLET_DUAL_PANE_SUMMARY,
                     settings.dualPaneEnabled) { value -> onEdit { it.copy(dualPaneEnabled = value) } }
                 EmbeddedSettingVisibility(visible = settings.dualPaneEnabled) {

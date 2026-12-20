@@ -16,6 +16,7 @@ import dev.amenhancer.module.config.EmbeddedLyricsMutationResult
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
 import dev.amenhancer.module.hook.FragmentGlassRuntime
+import dev.amenhancer.module.hook.FragmentContentRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.hook.PhoneGlassRuntime
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
@@ -66,6 +67,9 @@ internal class EmbeddedRuntimeSettingsController(
         if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
             before.customLyricsEnabled != settings.customLyricsEnabled
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
+        if (before.standalonePlayerEnabled && !settings.standalonePlayerEnabled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.disablePlayer() }
+        }
         if (before.autoMixEnabled != settings.autoMixEnabled) onAutoMixChanged(settings.autoMixEnabled)
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
             PhoneGlassRuntime.updateGlassMaterial(settings)

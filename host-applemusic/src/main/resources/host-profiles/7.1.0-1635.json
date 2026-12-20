@@ -98,6 +98,7 @@
     }
   },
   "capabilities": {
+    "standalonePlayer": true,
     "glass": true,
     "glassScrollCollapse": true,
     "cellular": true,
@@ -3006,6 +3007,504 @@
         "owner": "com.apple.android.music.player.fragment.c",
         "name": "M",
         "type": "android.util.Size"
+      }
+    }
+  },
+  "standalonePlayer": {
+    "dolbyAudio": true,
+    "resources": {
+      "root": "content_container",
+      "coordinator": "player_coordinator",
+      "mini": "mini_player"
+    },
+    "methods": {
+      "getCurrentItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "getCurrentItem",
+        "parameters": [],
+        "returns": "com.apple.android.music.playback.model.PlayerQueueItem",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getQueueItems": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "getQueueItems",
+        "parameters": [],
+        "returns": "java.util.List",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getPlaybackQueueIndex": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "getPlaybackQueueIndex",
+        "parameters": [],
+        "returns": "int",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getPlaybackQueueItemCount": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "getPlaybackQueueItemCount",
+        "parameters": [],
+        "returns": "int",
+        "static": false,
+        "invocationOnly": true
+      },
+      "canSkipToQueueItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "canSkipToQueueItem",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "skipToQueueItemWithId": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "skipToQueueItemWithId",
+        "parameters": [
+          "long"
+        ],
+        "returns": "void",
+        "static": false,
+        "invocationOnly": true
+      },
+      "canSkipToNextItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "canSkipToNextItem",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "canSkipToPreviousItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "canSkipToPreviousItem",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "skipToNextItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "skipToNextItem",
+        "parameters": [],
+        "returns": "void",
+        "static": false,
+        "invocationOnly": true
+      },
+      "skipToPreviousItem": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "skipToPreviousItem",
+        "parameters": [],
+        "returns": "void",
+        "static": false,
+        "invocationOnly": true
+      },
+      "play": {
+        "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+        "name": "play",
+        "parameters": [],
+        "returns": "void",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getItem": {
+        "owner": "com.apple.android.music.playback.model.PlayerQueueItem",
+        "name": "getItem",
+        "parameters": [],
+        "returns": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getPlaybackQueueId": {
+        "owner": "com.apple.android.music.playback.model.PlayerQueueItem",
+        "name": "getPlaybackQueueId",
+        "parameters": [],
+        "returns": "long",
+        "static": false,
+        "invocationOnly": true
+      },
+      "isInQueueSection": {
+        "owner": "com.apple.android.music.playback.model.PlayerQueueItem",
+        "name": "isInQueueSection",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getTitle": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getTitle",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getAlbumTitle": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getAlbumTitle",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getArtistName": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getArtistName",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getArtworkUrl": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getArtworkUrl",
+        "parameters": [
+          "int",
+          "int"
+        ],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getArtworkBackgroundColor": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getArtworkBackgroundColor",
+        "parameters": [],
+        "returns": "int",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getReportingAdamId": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getReportingAdamId",
+        "parameters": [],
+        "returns": "long",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getSubscriptionStoreId": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getSubscriptionStoreId",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getPersistentId": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getPersistentId",
+        "parameters": [],
+        "returns": "long",
+        "static": false,
+        "invocationOnly": true
+      },
+      "isFromContinuousPlayback": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "isFromContinuousPlayback",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "getDuration": {
+        "owner": "d1d",
+        "name": "getDuration",
+        "parameters": [],
+        "returns": "long",
+        "static": false
+      },
+      "getCurrentPosition": {
+        "owner": "d1d",
+        "name": "getCurrentPosition",
+        "parameters": [],
+        "returns": "long",
+        "static": false
+      },
+      "isPlaying": {
+        "owner": "d1d",
+        "name": "isPlaying",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
+      "getPlaybackState": {
+        "owner": "d1d",
+        "name": "getPlaybackState",
+        "parameters": [],
+        "returns": "int",
+        "static": false
+      },
+      "seekTo": {
+        "owner": "d1d",
+        "name": "seekTo",
+        "parameters": [
+          "long"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "pause": {
+        "owner": "d1d",
+        "name": "pause",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "resume": {
+        "owner": "d1d",
+        "name": "play",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "extras": {
+        "owner": "d1d",
+        "name": "j0",
+        "parameters": [],
+        "returns": "android.os.Bundle",
+        "static": false
+      },
+      "metadata": {
+        "owner": "d1d",
+        "name": "a0",
+        "parameters": [],
+        "returns": "sad",
+        "static": false
+      },
+      "readPlaybackFormat": {
+        "owner": "com.apple.android.music.playback.PlaybackExtras",
+        "name": "readPlaybackFormat",
+        "parameters": [
+          "android.os.Bundle"
+        ],
+        "returns": "com.apple.android.music.playback.player.PlaybackFormat",
+        "static": true
+      },
+      "getBitDepth": {
+        "owner": "com.apple.android.music.playback.player.PlaybackFormat",
+        "name": "getBitDepth",
+        "parameters": [],
+        "returns": "int",
+        "static": false
+      },
+      "getSampleRate": {
+        "owner": "com.apple.android.music.playback.player.PlaybackFormat",
+        "name": "getSampleRate",
+        "parameters": [],
+        "returns": "int",
+        "static": false
+      },
+      "getCodecMimeType": {
+        "owner": "com.apple.android.music.playback.player.PlaybackFormat",
+        "name": "getCodecMimeType",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false
+      },
+      "capability": {
+        "owner": "com.apple.android.music.model.AudioCapability",
+        "name": "getValue",
+        "parameters": [],
+        "returns": "int",
+        "static": false
+      },
+      "event": {
+        "owner": "rdd",
+        "name": "a",
+        "parameters": [
+          "a5j",
+          "android.os.Bundle"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "onCreate": {
+        "owner": "com.apple.android.music.player.MediaPlaybackService",
+        "name": "onCreate",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "onDestroy": {
+        "owner": "com.apple.android.music.player.MediaPlaybackService",
+        "name": "onDestroy",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "favorite": {
+        "owner": "hyf",
+        "name": "z0",
+        "parameters": [
+          "android.content.Context",
+          "com.apple.android.music.model.CollectionItemView"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "more": {
+        "owner": "hyf",
+        "name": "A0",
+        "parameters": [
+          "android.content.Context",
+          "com.apple.android.music.model.CollectionItemView",
+          "com.apple.android.music.model.CollectionItemView"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "getLikeState": {
+        "owner": "com.apple.android.music.model.CollectionItemView",
+        "name": "getLikeState",
+        "parameters": [],
+        "returns": "int",
+        "static": false,
+        "invocationOnly": true
+      },
+      "title": {
+        "owner": "com.apple.android.music.model.CollectionItemView",
+        "name": "getTitle",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "artist": {
+        "owner": "com.apple.android.music.model.PlaybackItem",
+        "name": "getArtistName",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "album": {
+        "owner": "com.apple.android.music.model.PlaybackItem",
+        "name": "getCollectionName",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "storeId": {
+        "owner": "com.apple.android.music.model.PlaybackItem",
+        "name": "getSubscriptionStoreId",
+        "parameters": [],
+        "returns": "java.lang.String",
+        "static": false,
+        "invocationOnly": true
+      },
+      "persistentId": {
+        "owner": "com.apple.android.music.model.PlaybackItem",
+        "name": "getPersistentId",
+        "parameters": [],
+        "returns": "long",
+        "static": false,
+        "invocationOnly": true
+      },
+      "submitBitmap": {
+        "owner": "com.apple.android.music.player.viewmodel.PlayerCoverArtViewModel",
+        "name": "submitBitmap",
+        "parameters": [
+          "android.graphics.Bitmap",
+          "yyc"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "load": {
+        "owner": "da2",
+        "name": "a",
+        "parameters": [
+          "android.net.Uri"
+        ],
+        "returns": "qyb",
+        "static": false,
+        "invocationOnly": true
+      },
+      "listen": {
+        "owner": "qyb",
+        "name": "g0",
+        "parameters": [
+          "java.lang.Runnable",
+          "java.util.concurrent.Executor"
+        ],
+        "returns": "void",
+        "static": false,
+        "invocationOnly": true
+      },
+      "back": {
+        "owner": "com.apple.android.music.common.fragment.MusicContentFragment$d",
+        "name": "b",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "target": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "M",
+        "parameters": [
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      }
+    },
+    "fields": {
+      "metadataExtras": {
+        "owner": "sad",
+        "name": "K",
+        "type": "android.os.Bundle"
+      },
+      "eventName": {
+        "owner": "a5j",
+        "name": "b",
+        "type": "java.lang.String"
+      },
+      "manager": {
+        "owner": "com.apple.android.music.player.MediaPlaybackService",
+        "name": "M",
+        "type": "ghd"
+      },
+      "handler": {
+        "owner": "com.apple.android.music.player.MediaPlaybackService",
+        "name": "x",
+        "type": "android.os.Handler"
+      },
+      "controller": {
+        "owner": "ghd",
+        "name": "h",
+        "type": "com.apple.android.music.playback.controller.MediaPlayerController"
+      },
+      "song": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
+        "name": "L",
+        "type": "com.apple.android.music.model.PlaybackItem"
+      },
+      "container": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
+        "name": "K",
+        "type": "com.apple.android.music.model.BaseContentItem"
+      },
+      "actions": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
+        "name": "y",
+        "type": "hyf"
+      },
+      "coverModel": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
+        "name": "P",
+        "type": "com.apple.android.music.player.viewmodel.PlayerCoverArtViewModel"
+      },
+      "imageLoader": {
+        "owner": "u5d",
+        "name": "f",
+        "type": "da2"
+      },
+      "backOwner": {
+        "owner": "com.apple.android.music.common.fragment.MusicContentFragment$d",
+        "name": "d",
+        "type": "com.apple.android.music.common.fragment.MusicContentFragment"
       }
     }
   },
