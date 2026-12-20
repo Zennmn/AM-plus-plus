@@ -38,14 +38,17 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 
 internal fun PlaybackQueue.playerQueue(
-    generation: Long, load: suspend (String) -> android.graphics.Bitmap? = { null },
+    generation: Long,
+    cached: (String) -> android.graphics.Bitmap? = { null },
+    load: suspend (String) -> android.graphics.Bitmap? = { null },
 ): PlayerQueueSnapshot {
     val queued = mutableListOf<PlayerQueueItem>()
     val upNext = mutableListOf<PlayerQueueItem>()
     val autoplay = mutableListOf<PlayerQueueItem>()
     fun item(track: PlaybackTrack): PlayerQueueItem {
         val artwork = track.artworkUri?.let { uri ->
-            PlayerArtworkState(track.queueId, track.mediaId, uri, generation, load = { load(uri) })
+            PlayerArtworkState(track.queueId, track.mediaId, uri, generation,
+                load = { load(uri) }, peek = { cached(uri) })
         }
         return PlayerQueueItem(track.queueId, track.mediaId, track.title, track.artist, artwork)
     }
@@ -464,7 +467,8 @@ internal class StandalonePlayerSession(
         lastPublishedSettings = settings
         this.settings = settings
         dualPane = settings.dualPaneEnabled
-        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(state.queue.generation + 1, playback::queueArtwork)
+        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
+            state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         last = next
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless

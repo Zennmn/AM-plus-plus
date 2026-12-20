@@ -70,6 +70,28 @@ internal class QueueArtworkCache<T : Any>(
     private val permits = Semaphore(3)
     private var used = 0
     private var closed = false
+    private var preloading: Job? = null
+
+    fun peek(uri: String, pixels: Int): T? = cache[Key(uri, pixels)]
+
+    fun cancelPreload() {
+        preloading?.cancel()
+        preloading = null
+    }
+
+    fun preload(uris: Collection<String>, pixels: Int, fetch: suspend (String) -> T?) {
+        cancelPreload()
+        if (closed || uris.isEmpty()) return
+        val now = clock()
+        val pending = uris.asSequence().distinct().filter { uri ->
+            val key = Key(uri, pixels)
+            !cache.containsKey(key) && (failures[key] ?: 0L) <= now
+        }.toList()
+        if (pending.isEmpty()) return
+        preloading = scope.launch {
+            for (uri in pending) launch { load(uri, pixels) { fetch(uri) } }
+        }
+    }
 
     suspend fun load(uri: String, pixels: Int, fetch: suspend () -> T?): T? {
         if (closed) return null
@@ -107,6 +129,7 @@ internal class QueueArtworkCache<T : Any>(
 
     fun close() {
         closed = true
+        cancelPreload()
         requests.values.toList().forEach { it.result.cancel() }
         requests.clear()
         cache.clear()

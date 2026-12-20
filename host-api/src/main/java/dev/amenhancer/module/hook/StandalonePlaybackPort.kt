@@ -23,6 +23,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     val canSetAutoMix: Boolean
     fun showQueue(visible: Boolean)
     fun setAutoMix(enabled: Boolean): Boolean
+    fun cachedQueueArtwork(uri: String): Bitmap? = null
     suspend fun queueArtwork(uri: String): Bitmap?
     val miniArtworkRadius: Float
     fun miniArtwork(content: View): View?

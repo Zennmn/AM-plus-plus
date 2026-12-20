@@ -81,6 +81,7 @@ data class PlayerArtworkState(
     val backgroundColor: Int? = null,
     val load: (suspend (sizePx: Int) -> Bitmap?)? = null,
     val pending: Boolean = false,
+    val peek: (() -> Bitmap?)? = null,
 ) {
     /** Drop stale local deliveries without cancelling shared host work. */
     fun matches(other: PlayerArtworkState) =

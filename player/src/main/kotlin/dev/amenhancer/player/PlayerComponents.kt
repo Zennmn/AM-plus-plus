@@ -36,8 +36,9 @@ internal val LocalPlayerForeground = compositionLocalOf { Color.White }
 @Composable
 internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, requestSize: Dp, elevation: Dp = 0.dp) {
     val pixels = with(LocalDensity.current) { requestSize.roundToPx() }
+    val initial = art?.bitmap?.takeUnless { it.isRecycled } ?: art?.peek?.invoke()?.takeUnless { it.isRecycled }
     val bitmap = key(art, pixels) {
-        produceState(art?.bitmap?.takeUnless { it.isRecycled }) {
+        produceState(initial) {
             if (value == null && pixels > 0) value = art?.readBitmap(pixels)
         }.value
     }

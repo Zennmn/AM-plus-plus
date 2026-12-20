@@ -78,8 +78,7 @@ private fun PlayerUi.DetailPages(
                 compositingStrategy = CompositingStrategy.ModulateAlpha
             }
             if (type == PlayerDetail.Lyrics) {
-                LyricsPage(layer.padding(top = inset, start = if (tablet) 0.dp else 12.dp,
-                    end = if (tablet) 0.dp else 12.dp), layout, coverCenter) { h ->
+                LyricsPage(layer.padding(top = inset), layout, coverCenter) { h ->
                     with(density) { controlsFadeRange(h, shift, travel.toPx(), (controlsTop - inset).toPx()) }
                 }
             } else {

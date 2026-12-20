@@ -531,6 +531,7 @@ internal class StandalonePlayback(
             generation++
             artwork.detach()
             artwork = ArtworkRequest { it.edge() }
+            thumbnails.cancelPreload()
             receiver.reset()
             state = null
             update(PlaybackSnapshot(
@@ -556,6 +557,7 @@ internal class StandalonePlayback(
             metadataLag = false
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
+            val previousQueue = state?.queue
             if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url) {
                 generation++
@@ -563,6 +565,7 @@ internal class StandalonePlayback(
                 artwork = ArtworkRequest { it.edge() }
             }
             state = next
+            if (previousQueue != next.queue) preloadQueue(next.queue)
             publish(next, browser, metadata)
         }
 
@@ -601,14 +604,35 @@ internal class StandalonePlayback(
             direct ?: read(uri)
         }
 
-        override suspend fun queueArtwork(uri: String): Bitmap? = thumbnails.load(uri, QueueArtworkPixels) {
-            try { decode(uri, QueueArtworkPixels, queueDecoder) }
-            catch (cancelled: CancellationException) { throw cancelled }
-            catch (error: Exception) {
-                ModernXposedRuntime.log("Standalone queue artwork unavailable", error)
-                null
-            }
+        override fun cachedQueueArtwork(uri: String): Bitmap? =
+            thumbnails.peek(uri, QueueArtworkPixels)?.takeUnless { it.isRecycled }
+
+        private suspend fun decodeQueueArtwork(uri: String): Bitmap? = try {
+            decode(uri, QueueArtworkPixels, queueDecoder)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ModernXposedRuntime.log("Standalone queue artwork unavailable", error)
+            null
         }
+
+        private fun preloadQueue(queue: PlaybackQueue) {
+            val uris = buildList {
+                queue.tracks.asSequence()
+                    .filter { it.queueId != queue.currentId }
+                    .mapNotNull { it.artworkUri }
+                    .take(16)
+                    .forEach(::add)
+                queue.history.asSequence()
+                    .mapNotNull { it.artworkUri }
+                    .take(8)
+                    .forEach(::add)
+            }
+            thumbnails.preload(uris, QueueArtworkPixels, ::decodeQueueArtwork)
+        }
+
+        override suspend fun queueArtwork(uri: String): Bitmap? =
+            thumbnails.load(uri, QueueArtworkPixels) { decodeQueueArtwork(uri) }
 
         private fun artwork(now: QueueState): Bitmap? {
             val url = now.url ?: return artwork.cover
