@@ -3,6 +3,7 @@ package dev.amenhancer.player
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
+import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.*
@@ -111,6 +112,50 @@ class PlayerSheetTest {
         awaitSettled(sheet)
         assertTrue(sheet.needsGlass)
         assertFalse(sheet.pauseContentMotion(tablet = true))
+    }
+
+    @Test fun tabletLyricsPrepareBeforeOpeningAndKeepTheirLayerUntilTheSheetSettles() = runBlocking(TestFrameClock()) {
+        val sheet = PlayerSheetState(this, StandalonePlayerChromeGeometry(
+            hostBounds = Rect(0f, 0f, 2560f, 1600f),
+            collapsedMiniBounds = Rect(680f, 1436f, 1880f, 1564f),
+            collapsedSheetTop = 1440f,
+            expandedSheetTop = 0f,
+        ))
+        fun stage() = checkNotNull(tabletLyricsStage(PlayerLayout.Tablet, sheet.status))
+        assertTrue(keepTabletLyricsPrepared(PlayerLayout.Tablet, PlayerDetail.Lyrics))
+        assertFalse(keepTabletLyricsPrepared(PlayerLayout.Tablet, PlayerDetail.Queue))
+        assertFalse(keepTabletLyricsPrepared(PlayerLayout.Tablet, null))
+        assertEquals(TabletLyricsStage.Prepare, stage())
+        assertTrue(stage().canInstall && stage().retained)
+        assertFalse(playerFullContentActive(sheet.morphProgress))
+
+        sheet.expand()
+        assertEquals(0f, sheet.morphProgress, 0f)
+        assertEquals(TabletLyricsStage.Transition, stage())
+        assertFalse(stage().canInstall)
+        repeat(8) { yield() }
+        assertTrue(playerFullContentActive(sheet.morphProgress))
+        val content = playerFullContentRect(sheet.frame.bounds, sheet.geometry.hostBounds)
+        assertEquals(sheet.geometry.hostBounds.size, content.size)
+        assertTrue(stage().retained)
+        awaitSettled(sheet)
+        assertEquals(TabletLyricsStage.Live, stage())
+        assertTrue(stage().canInstall && !stage().retained)
+
+        sheet.startPredictiveBack()
+        sheet.updatePredictiveBack(.3f)
+        assertEquals(TabletLyricsStage.Transition, stage())
+        sheet.cancelPredictiveBack()
+        awaitSettled(sheet)
+        assertEquals(TabletLyricsStage.Live, stage())
+        sheet.collapse()
+        awaitSettled(sheet)
+        assertEquals(TabletLyricsStage.Prepare, stage())
+
+        for (layout in listOf(PlayerLayout.Portrait, PlayerLayout.Narrow)) {
+            assertFalse(keepTabletLyricsPrepared(layout, PlayerDetail.Lyrics))
+            for (status in PlayerSheetStatus.entries) assertNull(tabletLyricsStage(layout, status))
+        }
     }
 
     @Test fun handoffStartsAtPressedPixelsAndReturnsToTheUnpressedSlot() = runBlocking(TestFrameClock()) {

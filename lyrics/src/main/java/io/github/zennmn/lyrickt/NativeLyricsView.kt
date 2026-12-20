@@ -257,6 +257,9 @@ open class NativeLyricsView @JvmOverloads constructor(
     private val verticalFade = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val horizontalFade = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private var blurRenderCache: BlurRenderCache? = null
+    private var motionPaused = false
+    private val animationsEnabled get() =
+        !motionPaused && !lightweightMode && ValueAnimator.areAnimatorsEnabled()
     private val animateFrame = Runnable { framePosted = false; updateFrame() }
     private val expireClickPreview = Runnable {
         if (clickPreviewDeadline != 0L) {
@@ -460,7 +463,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
         if (value != null && positionMs != null) {
             syncPlayback(positionMs, playing, allowBackwardCorrection = allowBackwardCorrection)
-            updateFrame()
+            if (!motionPaused) updateFrame()
         }
     }
 
@@ -518,6 +521,19 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (lightweightMode == enabled) return
         lightweightMode = enabled
         if (document != null) updateFrame(keepBrowse = true)
+    }
+
+    /** Holds the current presentation without polling. Explicit samples and layouts can still update it. */
+    fun setMotionPaused(paused: Boolean) {
+        if (motionPaused == paused) return
+        motionPaused = paused
+        if (paused) {
+            removeCallbacks(animateFrame)
+            framePosted = false
+            stopScroll()
+            gapDismissal = null
+            updateFrame(keepBrowse = true)
+        } else scheduleFrame()
     }
 
     /** Protect exact phrases that fit on one row. An empty collection clears this view's list. */
@@ -702,7 +718,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             browsing = false
             stopScroll()
         }
-        scheduleFrame()
+        if (motionPaused) updateFrame() else scheduleFrame()
     }
 
     // Direct UI-thread setSong callers get an immediate ICU layout. Do not retain a
@@ -805,7 +821,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun scheduleFrame() {
-        if (!isAttachedToWindow || framePosted) return
+        if (motionPaused || !isAttachedToWindow || framePosted) return
         framePosted = true
         postOnAnimation(animateFrame)
     }
@@ -823,7 +839,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             return
         }
         frameWork?.let { it.frames++ }
-        val enabled = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
+        val enabled = animationsEnabled
         if (enabled != animate) {
             animate = enabled
             snapInk = true
@@ -837,10 +853,10 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val floor = seekConfirmationFloor
                 val rebase = resetTime || forceClockRebase
                 val reader = playbackPositionReader
-                val sample = if (reader == null) {
+                val sample = if (reader == null && !motionPaused) {
                     clock.position(now, if (rebase || floor != null) Long.MIN_VALUE else position)
                 } else {
-                    val read = if (playing && !rebase) reader() ?: position else playbackSampleMs
+                    val read = if (!motionPaused && playing && !rebase) reader?.invoke() ?: position else playbackSampleMs
                     if (rebase || floor != null) read.coerceAtLeast(0L) else maxOf(read, position)
                 }
                 if (floor == null) sample else {
@@ -1207,6 +1223,11 @@ open class NativeLyricsView @JvmOverloads constructor(
                 if (delta.roundToInt() != 0) scrollBy(0, delta.roundToInt())
             }
         }
+        if (motionPaused) {
+            // Newly attached rows need their final blur and ink before an offscreen capture.
+            updateFrame()
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val pending = move
         if (pending == null) {
@@ -1407,7 +1428,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         prepareMissingBreaks()
-        animate = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
+        animate = animationsEnabled
         if (clickPreviewDeadline != 0L) {
             postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
         }

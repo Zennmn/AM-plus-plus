@@ -82,9 +82,9 @@ fun Modifier.regularGlass(
     maxLensDisplacementPx: Float = 0f,
     /** Read in the draw phase, outside effect and atlas recording observation. */
     darkFraction: (() -> Float)? = null,
-    /** Freeze the optical profile during a sheet morph. */
+    /** Freeze the optical profile and sample at half resolution during a sheet morph. */
     materialReferenceSize: Size? = null,
-    /** Reuse backing sizes and limit large-sheet fill while morphing. */
+    /** Reuse bounded backing sizes while a large sheet morphs. */
     reuseTransitionLayers: Boolean = false,
     materialEnabled: (() -> Boolean)? = null,
 ): Modifier {
@@ -96,7 +96,6 @@ fun Modifier.regularGlass(
         }
     } else onDrawSurface
     val samplingScale = when {
-        materialReferenceSize != null && reuseTransitionLayers -> LargeTransitionCaptureScale
         materialReferenceSize != null -> SheetCaptureScale
         lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0 ->
             { _: Size, density: Density, outline: Shape -> RegularCaptureScale(minLayerSize.toSize(), density, outline) }
@@ -121,9 +120,6 @@ fun Modifier.regularGlass(
 }
 
 private val SheetCaptureScale: (Size, Density, Shape) -> Float = { _, _, _ -> TransitionCaptureScale }
-private val LargeTransitionCaptureScale: (Size, Density, Shape) -> Float = { size, _, _ ->
-    TransitionCaptureScale * navigationGlassTransitionFinishScale(size)
-}
 
 private val RegularCaptureScale: (Size, Density, Shape) -> Float = { size, density, shape ->
     if (isRuntimeShaderSupported() && shape.supportsRegularField()) {

@@ -45,7 +45,6 @@ internal class PlayerUi(
     val detail: PlayerDetail?,
     val artwork: SheetArtwork,
     val foreground: Boolean,
-    val pauseContentMotion: Boolean,
     val onLyricTouch: (Boolean) -> Unit,
 ) {
     val caps get() = state.capabilities
@@ -116,7 +115,6 @@ fun StandalonePlayerRoot(
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
-        pauseContentMotion,
         { lyricTouchActive = it })
     val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {

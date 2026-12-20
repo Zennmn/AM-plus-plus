@@ -48,17 +48,23 @@ private fun detailAlpha(progress: Float) = ((progress - .08f) / .82f).coerceIn(0
 
 private fun controlsSpring(shown: Boolean) = spring<Float>(1f, if (shown) 405f else 105f)
 
+internal fun keepTabletLyricsPrepared(layout: PlayerLayout, detail: PlayerDetail?) =
+    layout == PlayerLayout.Tablet && detail == PlayerDetail.Lyrics
+
 @Composable
 private fun PlayerUi.DetailPages(
     modifier: Modifier, entry: Float, layout: PlayerLayout, header: Dp = 0.dp,
     controlsTop: Dp = 0.dp, shift: Float = 0f, travel: Dp = 0.dp,
     coverCenter: Float? = null, queuePosition: QueuePosition? = null, controlsHeight: Dp = 0.dp,
 ) {
-    if (!artwork.fullActive) return
+    val fullActive = artwork.fullActive
+    val prepareLyrics = keepTabletLyricsPrepared(layout, detail)
+    if (!fullActive && !prepareLyrics) return
     var last by remember { mutableStateOf(detail) }
     if (detail != null) SideEffect { last = detail }
     val page = detail ?: last ?: return
-    if (entry <= .08f) return
+    val showPages = fullActive && entry > .08f
+    if (!showPages && !prepareLyrics) return
     val density = LocalDensity.current
     val tablet = layout == PlayerLayout.Tablet
     val inset = when (layout) {
@@ -70,6 +76,7 @@ private fun PlayerUi.DetailPages(
     BoxWithConstraints(modifier.clipToBounds()) {
         val height = maxHeight
         for (type in PlayerDetail.entries) {
+            if (!showPages && type != PlayerDetail.Lyrics) continue
             val opacity by transition.animateFloat(transitionSpec = {
                 if (targetState == type) tween(250, delayMillis = 50) else tween(250)
             }) { if (it == type) 1f else 0f }
@@ -80,8 +87,10 @@ private fun PlayerUi.DetailPages(
                 compositingStrategy = CompositingStrategy.ModulateAlpha
             }
             if (type == PlayerDetail.Lyrics) {
-                LyricsPage(layer.padding(top = inset), layout, coverCenter, with(density) { controlsHeight.toPx() }) { h ->
-                    with(density) { controlsFadeRange(h, shift, travel.toPx(), (controlsTop - inset).toPx()) }
+                key(lyrics.theme) {
+                    LyricsPage(layer.padding(top = inset), layout, coverCenter, with(density) { controlsHeight.toPx() }) { h ->
+                        with(density) { controlsFadeRange(h, shift, travel.toPx(), (controlsTop - inset).toPx()) }
+                    }
                 }
             } else {
                 PlayerQueuePage(layer, layout, header, queuePosition,

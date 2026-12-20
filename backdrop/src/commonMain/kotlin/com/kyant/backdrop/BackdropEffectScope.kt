@@ -56,7 +56,6 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
     var updateCompletion: (() -> RenderEffect?)? = null
     var materialOutputSize: IntSize? = null
     var materialOutputOrigin: Offset = Offset.Zero
-    var materialOutputScale: Float = 1f
     var nativeMaterialCompleted: Boolean = false
 
     open val graphicsContext: GraphicsContext get() = error("This effect scope does not own graphics layers")
@@ -106,7 +105,6 @@ internal abstract class BackdropEffectScopeImpl : BackdropEffectScope, RuntimeSh
         updateCompletion = null
         materialOutputSize = null
         materialOutputOrigin = Offset.Zero
-        materialOutputScale = 1f
         nativeMaterialCompleted = false
     }
 
