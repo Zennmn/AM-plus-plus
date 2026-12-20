@@ -3,7 +3,6 @@ package dev.amenhancer.player
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.background.PlayerFluidBackground
@@ -44,7 +43,6 @@ fun StandalonePlayerRoot(
     dualPane: Boolean = true,
     lyricsEnabled: Boolean = true,
     queueEnabled: Boolean = true,
-    screenCornerRadiusPx: Float = 0f,
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
 ) {
     val chrome = sheet.geometry
@@ -71,13 +69,11 @@ fun StandalonePlayerRoot(
     PlayerSheetContainer(
         state = sheet,
         modifier = modifier,
-        materialColor = Color(0xFF242426),
-        screenCornerRadiusPx = screenCornerRadiusPx,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density >= 600f) ui.LandscapeMiniPlayer()
-            else ui.PortraitMiniPlayer()
+            else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
         },
         background = { PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics) },
         full = {

@@ -26,6 +26,14 @@ data class StandalonePlayerChromeGeometry(
     val miniVisible: Boolean = true,
     val backdrop: Backdrop? = null,
     val glassEnabled: Boolean = false,
+    val screenCornerRadiusPx: Float = 0f,
+    val collapseHorizontal: Float = 0f,
+    val collapseVertical: Float = 0f,
+    val collapseContent: Float = 0f,
+    val isDark: Boolean = false,
+    val diffusion: Float = dev.amenhancer.glass.GlassPolicy.DIFFUSION,
+    val regular: Boolean = true,
+    val adaptiveForeground: Boolean = true,
 )
 
 enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }
@@ -52,7 +60,37 @@ class PlayerBackHandler(
     private val closeOverlay: () -> Unit,
     private val selectDetail: (PlayerDetail?) -> Unit,
 ) {
+    private var predicting = false
+
+    fun startPredictiveBack(): Boolean {
+        val current = page()
+        if (current.overlay != null || current.detailVisible ||
+            (motion.status != PlayerSheetStatus.EXPANDED && motion.status != PlayerSheetStatus.SETTLING)) return false
+        predicting = true
+        motion.startPredictiveBack()
+        return true
+    }
+
+    fun updatePredictiveBack(progress: Float) {
+        if (predicting) motion.updatePredictiveBack(progress)
+    }
+
+    fun cancelPredictiveBack() {
+        if (predicting) {
+            predicting = false
+            motion.cancelPredictiveBack()
+        }
+    }
+
+    fun commitPredictiveBack(): Boolean {
+        if (!predicting) return false
+        predicting = false
+        motion.commitPredictiveBack()
+        return true
+    }
+
     fun handleBack(): Boolean {
+        if (commitPredictiveBack()) return true
         if (motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN) return false
         val current = page()
         when {

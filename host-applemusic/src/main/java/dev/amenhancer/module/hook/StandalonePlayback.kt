@@ -8,8 +8,10 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.widget.OverScroller
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.hook.ModernMethodHook.MethodHookParam
 import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
 import java.lang.ref.WeakReference
@@ -94,6 +96,9 @@ internal class StandalonePlayback(
     }
     private val main = Handler(Looper.getMainLooper())
     private val sessions = mutableSetOf<Session>()
+    private fun motionSession(behavior: Any): Session? = sessions.firstOrNull { it.managesMotion(behavior) }
+    fun ownsMotion(behavior: Any): Boolean = motionSession(behavior) != null
+    fun ownsPlayerMotion(player: Any): Boolean = sessions.any { it.managesMotionPlayer(player) }
     // submitBitmap can precede the first queue snapshot or even the content view.
     private data class NativeCover(val id: Long, val queueId: Long, val image: WeakReference<Bitmap>)
     private val nativeCovers = WeakHashMap<Any, NativeCover>()
@@ -119,6 +124,21 @@ internal class StandalonePlayback(
                         .onFailure { ModernXposedRuntime.log("Standalone callback $role", it) }
                 }
             }, scope))
+        }
+        fun before(role: String, action: (MethodHookParam) -> Unit) {
+            check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    runCatching { action(param) }
+                        .onFailure { ModernXposedRuntime.log("Standalone hook $role", it) }
+                }
+            }, scope))
+        }
+        val backOwnerField = members.field("backOwner")
+        fun callbackSession(param: MethodHookParam): Session? {
+            val callback = param.thisObject ?: return null
+            if (!backOwnerField.declaringClass.isInstance(callback)) return null
+            val owner = backOwnerField.get(callback)
+            return sessions.firstOrNull { it.owner === owner }
         }
         try {
             after("onCreate") { owner, _ -> service = owner }
@@ -159,12 +179,40 @@ internal class StandalonePlayback(
                     }
                 }, scope))
             }
-            check(ModernXposedRuntime.hookMethod(members.method("back"), object : ModernMethodHook() {
-                override fun beforeHookedMethod(param: MethodHookParam) {
-                    val owner = field("backOwner", checkNotNull(param.thisObject))
-                    if (sessions.firstOrNull { it.owner === owner }?.back() == true) param.result = null
-                }
-            }, scope))
+            before("back") { param ->
+                val session = callbackSession(param) ?: return@before
+                if (session.commitPredictiveBack() || session.back()) param.result = null
+            }
+            before("backStart") { param -> callbackSession(param)?.beginPredictiveBack() }
+            before("backProgress") { param ->
+                val session = callbackSession(param) ?: return@before
+                val progress = field("backProgressValue", checkNotNull(param.args[0])) as Float
+                session.progressPredictiveBack(progress)
+            }
+            before("backCancel") { param -> callbackSession(param)?.cancelPredictiveBack() }
+            before("requestState") { param ->
+                val behavior = param.thisObject ?: return@before
+                val session = motionSession(behavior) ?: return@before
+                param.result = null
+                session.requestMotionTarget(param.args[0] as Int)
+            }
+            before("settleSheet") { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = null
+            }
+            before("motionSyncState") { param ->
+                val behavior = param.thisObject ?: return@before
+                val session = motionSession(behavior) ?: return@before
+                if (!session.motionWriteback) param.result = null
+            }
+            for (role in listOf("touchIntercept", "touchEvent", "nestedStart")) before(role) { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = false
+            }
+            for (role in listOf("nestedPreScroll", "nestedStop")) before(role) { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = null
+            }
             scope.activate()
         } catch (error: Throwable) {
             scope.close()
@@ -211,13 +259,84 @@ internal class StandalonePlayback(
 
     inner class Session(
         val owner: Any, private val activity: Activity, override val coordinator: View,
-        private val chrome: FragmentContentContract, private val handleBack: () -> Boolean,
+        private val sheet: View, private val chrome: FragmentContentContract,
+        private val handleBack: () -> Boolean,
+        private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
     ) : StandalonePlaybackPort {
         private val player get() = chrome.playerOf.invoke(owner)
         private val behavior get() = player?.let(chrome.playerBehavior::get)
         override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
-        override fun target(expanded: Boolean) {
-            call("target", checkNotNull(behavior), if (expanded) 3 else 4)
+        private var motionBehavior: Any? = null
+        private var motionPlayer: Any? = null
+        private var motionTarget: ((Boolean) -> Unit)? = null
+        private fun topFor(state: Int): Int {
+            val current = motionBehavior ?: behavior ?: return 0
+            return call("motionStateToTop", current, state) as Int
+        }
+        private val motionSync = PlayerMotionSync(
+            readTop = ::topFor,
+            readSheetTop = { sheet.top },
+            offsetSheet = sheet::offsetTopAndBottom,
+            notifyProgress = { top -> call("motionSyncProgress", motionBehavior, top) },
+            notifyState = { state -> call("motionSyncState", motionBehavior, state) },
+        )
+        private val predictive = PlayerPredictiveBackControl({ predictiveBack() }, { failure(it) })
+        override val collapsedTop get() = motionSync.collapsedTop
+        override val expandedTop get() = motionSync.expandedTop
+        val motionWriteback get() = motionSync.writeback
+        fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
+        fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
+
+        override fun ownMotion(onTarget: (Boolean) -> Unit) {
+            val nativePlayer = checkNotNull(player)
+            val current = checkNotNull(chrome.playerBehavior.get(nativePlayer)) { "Player behavior unavailable" }
+            motionBehavior = current
+            motionPlayer = nativePlayer
+            motionTarget = onTarget
+            motionSync.reset()
+            cancelNativeSettle(current)
+        }
+
+        override fun syncMotion(progress: Float, state: Int) {
+            if (motionBehavior == null) return
+            motionSync.sync(progress, state)
+        }
+
+        override fun releaseMotion() {
+            val nativePlayer = motionPlayer ?: return
+            val endpoint: Float
+            try {
+                if (!sheet.isAttachedToWindow || nativePlayer !== player) return
+                val expanded = sheet.top - expandedTop < collapsedTop - sheet.top
+                endpoint = if (expanded) 1f else 0f
+                motionSync.sync(endpoint, if (expanded) 3 else 4)
+            } finally {
+                predictive.reset()
+                motionBehavior = null
+                motionPlayer = null
+                motionTarget = null
+                motionSync.reset()
+            }
+            // d(float) was suppressed during ownership. Repaint even when N kept the same state.
+            chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
+        }
+
+        fun requestMotionTarget(state: Int) {
+            val target = motionTarget ?: return
+            runCatching { motionSync.request(state, target) }.onFailure(failure)
+        }
+
+        private fun cancelNativeSettle(current: Any) {
+            val dragHelper = members.field("dragHelper").get(current)
+            if (dragHelper != null) {
+                (members.field("dragScroller").get(dragHelper) as OverScroller).abortAnimation()
+                members.method("dragState").invoke(dragHelper, 0)
+            }
+            val settleHelper = members.field("settleHelper").get(current)
+            if (settleHelper != null) {
+                members.field("settleRunning").setBoolean(settleHelper, false)
+                sheet.removeCallbacks(members.field("settleRunnable").get(settleHelper) as Runnable)
+            }
         }
 
         private val modes = TabletPlaybackModes(loader, profile) { player }
@@ -257,6 +376,7 @@ internal class StandalonePlayback(
 
         override fun close() {
             foreground(false)
+            releaseMotion()
             sessions -= this
             identity?.close()
             fallback[activity] = true
@@ -264,6 +384,10 @@ internal class StandalonePlayback(
         }
 
         fun back() = active && runCatching(handleBack).onFailure(failure).getOrDefault(false)
+        fun beginPredictiveBack() = active && predictive.start()
+        fun progressPredictiveBack(progress: Float) { if (active) predictive.update(progress) }
+        fun cancelPredictiveBack() { if (active) predictive.cancel() }
+        fun commitPredictiveBack() = active && predictive.commit()
 
         private fun clock(role: String): Long? {
             if (!active) return null
@@ -470,11 +594,15 @@ internal class StandalonePlayback(
                 "getDuration", "getCurrentPosition", "isPlaying", "getPlaybackState", "seekTo", "pause", "resume",
                 "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
                 "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
-                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "listen", "back", "target",
-                "itemQueueId", "library", "libraryReady", "initialize", "selectPane",
+                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "listen", "back",
+                "backStart", "backProgress", "backCancel", "itemQueueId", "library", "libraryReady", "initialize",
+                "selectPane", "requestState", "motionStateToTop", "motionSyncProgress", "motionSyncState",
+                "settleSheet", "touchIntercept", "touchEvent", "nestedStart", "nestedPreScroll", "nestedStop",
+                "dragState",
             ),
             fields = setOf("metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
-                "actions", "coverModel", "imageLoader", "backOwner", "pane"),
+                "actions", "coverModel", "imageLoader", "backOwner", "backProgressValue", "pane", "dragHelper",
+                "dragScroller", "settleHelper", "settleRunning", "settleRunnable"),
         )
     }
 }

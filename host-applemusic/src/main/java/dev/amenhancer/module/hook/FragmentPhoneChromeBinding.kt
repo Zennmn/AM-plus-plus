@@ -125,6 +125,7 @@ internal class FragmentPhoneChromeBinding(
     override fun sheetSnapshot(owner: Any) = NativeSheetSnapshot(contract.behaviorState.getInt(owner), collapsed.getInt(owner), (expanded.invoke(owner) as Number).toInt())
     override fun nativePeekBaseline(owner: Any): Int = if (autoPeek.getBoolean(owner)) -1 else peek.getInt(owner)
     override fun writePeek(owner: Any, height: Int) {
+        if (FragmentChromeFactory.playback?.ownsMotion(owner) == true) return
         if (offsetCollapsedPeek(owner, height)) return
         peekWrites++
         try { writePeek.invoke(owner, height, false) } finally { peekWrites-- }
@@ -163,7 +164,10 @@ internal class FragmentPhoneChromeBinding(
     }
     private fun clearCollapseTarget() { collapseOwner = null; collapseSheet = null }
     override fun reconcileCollapsedSheet(owner: Any): Boolean {
-        if (closed || callbacks?.replacing != true) { clearCollapseTarget(); return false }
+        if (closed || callbacks?.replacing != true || FragmentChromeFactory.playback?.ownsMotion(owner) == true) {
+            clearCollapseTarget()
+            return false
+        }
         val state = contract.behaviorState.getInt(owner)
         if (state != 2) clearCollapseTarget()
         if (state != 2 && state != 4) return false

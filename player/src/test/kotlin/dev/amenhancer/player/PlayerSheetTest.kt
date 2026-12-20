@@ -35,6 +35,39 @@ internal suspend fun awaitSettled(state: PlayerSheetState) {
 }
 
 class PlayerSheetTest {
+    @Test fun motionPublishesDragSettleAndOnlyOneRestingFrameAfterRelease() = runBlocking(TestFrameClock()) {
+        val frames = mutableListOf<Pair<Float, PlayerSheetStatus>>()
+        val state = PlayerSheetState(this, geometry, initiallyExpanded = true,
+            onFrame = { p, status -> frames += p to status })
+        state.beginDrag()
+        state.dragBy(320f)
+        state.endDrag(1200f)
+        assertEquals(1f to PlayerSheetStatus.DRAGGING, frames.first())
+        assertEquals(.5f to PlayerSheetStatus.DRAGGING, frames[1])
+        assertEquals(.5f to PlayerSheetStatus.SETTLING, frames[2])
+        awaitSettled(state)
+        assertTrue(frames.any { it.first > 0 && it.first < .5f && it.second == PlayerSheetStatus.SETTLING })
+        assertEquals(0f to PlayerSheetStatus.COLLAPSED, frames.last())
+        assertEquals(1, frames.count { it.second == PlayerSheetStatus.COLLAPSED })
+        state.expand()
+        repeat(5) { yield() }
+        state.collapse()
+        awaitSettled(state)
+        assertFalse(frames.any { it.second == PlayerSheetStatus.EXPANDED })
+        assertEquals(0f to PlayerSheetStatus.COLLAPSED, frames.last())
+    }
+
+    @Test fun expandedGeometryTracksTheLatestSlotAndSheetTravelIndependently() = runBlocking(TestFrameClock()) {
+        val state = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        val slot = Rect(89f, 740f, 380f, 796f)
+        state.updateGeometry(StandalonePlayerChromeGeometry(geometry.hostBounds, slot, 732f, 24f))
+        assertEquals(24f, state.sheetTopPx, 0f)
+        state.collapse()
+        awaitSettled(state)
+        assertEquals(732f, state.sheetTopPx, 0f)
+        assertEquals(slot, state.frame.bounds)
+    }
+
     @Test fun closingDragKeepsFullSizeAndReleasesAtFinger() = runBlocking(TestFrameClock()) {
         val state = PlayerSheetState(this, geometry, initiallyExpanded = true)
         state.beginDrag()

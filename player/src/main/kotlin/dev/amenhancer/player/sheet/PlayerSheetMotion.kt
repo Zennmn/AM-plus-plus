@@ -28,6 +28,9 @@ internal fun playerMiniContentAlpha(progress: Float) = 1f - easeOutCubic(progres
 internal fun playerContentAlpha(progress: Float) = easeInCubic(
     (progress - PlayerContentAppearStart) / (PlayerContentAppearEnd - PlayerContentAppearStart),
 )
+internal fun playerBackgroundActive(progress: Float) = playerBackgroundAlpha(progress) > 0f
+internal fun playerMiniContentActive(progress: Float) = playerMiniContentAlpha(progress) > 0f
+internal fun playerFullContentActive(progress: Float) = playerContentAlpha(progress) > 0f
 
 /** Keep the page rigid until the user releases the drag. */
 internal fun playerClosingDragFrame(host: Rect, progress: Float, travel: Float) = PlayerSheetMotionFrame(
@@ -108,9 +111,6 @@ internal fun playerFullContentRect(container: Rect, host: Rect): Rect {
 
 internal data class PlayerSheetMotionFrame(val bounds: Rect, val morphProgress: Float)
 
-internal fun playerClosingCornerRadius(source: Float, screen: Float, progress: Float): Float =
-    mix(source, screen, progress.coerceIn(0f, 1f))
-
 /** Preserve the measured leading and top insets as the container moves. */
 internal fun playerMiniContentOrigin(
     content: Rect,
@@ -122,7 +122,7 @@ internal fun playerMiniContentOrigin(
 )
 
 internal fun playerContainerCornerRadius(source: Float, target: Float, progress: Float): Float =
-    if (progress >= 1f) 0f else mix(source, target, progress.coerceAtLeast(0f))
+    mix(source, target, if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f)
 
 internal fun playerDragOpens(velocityY: Float, lastDeltaY: Float, originOpen: Boolean): Boolean = when {
     velocityY < 0f -> true

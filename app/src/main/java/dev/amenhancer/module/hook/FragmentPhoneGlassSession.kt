@@ -31,9 +31,9 @@ internal class FragmentPhoneGlassSession(
         override fun alpha(view: View, value: Float) = redirectedLayerAlpha(view, value)
         override fun padding(view: View) = redirectedPadding(view)
         override fun desiredPeek(owner: Any): Int? =
-            if (owner === playerBehavior && activated && !closed) peekHeight() else null
+            if (!standalone && owner === playerBehavior && activated && !closed) peekHeight() else null
         override fun peek(owner: Any, value: Int): Int? {
-            if (owner !== playerBehavior || closed) return null
+            if (standalone || owner !== playerBehavior || closed) return null
             observeNativePeek(value)
             return desiredPeek(owner)
         }
@@ -55,11 +55,13 @@ internal class FragmentPhoneGlassSession(
     override fun initialSlide(sheet: View, behavior: Any): Float = super.initialSlide(sheet, behavior).also { progress = it }
     override fun nativePeekBaseline(): Int = findPlayerBehavior()?.let(native::nativePeekBaseline) ?: super.nativePeekBaseline()
     override fun reconcileCollapsedPlayer(): Boolean =
-        playerBehavior?.let(native::reconcileCollapsedSheet) == true
+        !standalone && playerBehavior?.let(native::reconcileCollapsedSheet) == true
     override val miniVisible: Boolean get() {
+        if (standalone) return standaloneMiniShown
         if (progress <= .001f) visibleMini = miniRoot?.isShown == true
         return visibleMini
     }
+    fun playerMiniSlot(): PlayerMiniSlot? = phonePlayerMiniSlot(root)
     private fun navigationFrame(): FrameLayout = frame ?: FragmentPhoneMaterialIsland(activity).apply {
         clipChildren = false; clipToPadding = false
         z = checkNotNull(native.find(ChromeResource.BOTTOM_NAVIGATION)).z

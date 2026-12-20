@@ -82,6 +82,7 @@ internal class FragmentSurfaceBinding(
             else phone ?: FragmentPhoneChromeBinding(owner, activity, root, chrome).also { phone = it }
 
     private var back: (() -> Boolean)? = null
+    private var predictiveBack: FragmentPlayerPredictiveBack? = null
     private var coordinator: View? = null
     private var nativeMini: View? = null
     private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
@@ -95,12 +96,18 @@ internal class FragmentSurfaceBinding(
         coordinator = anchor
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
-        return playback.Session(owner, activity, anchor, contract) { back?.invoke() == true }
+        return playback.Session(owner, activity, anchor, sheet, contract,
+            { back?.invoke() == true }, { predictiveBack })
     }
 
     override fun ownPlayer(back: (() -> Boolean)?) {
         this.back = back
+        if (back == null) predictiveBack = null
         applyOwnership()
+    }
+
+    override fun ownPredictiveBack(callbacks: FragmentPlayerPredictiveBack?) {
+        predictiveBack = callbacks
     }
 
     fun blocksPlayerTouch(view: View) = back != null && view === coordinator
@@ -180,8 +187,16 @@ internal class FragmentSurfaceBinding(
         // Like the reference branch: drive material opacity on every native callback, not
         // only a later layout/poll which may skip the entire 35–60% fade interval.
         val state = snapshot()
-        observers.toList().forEach { it(state) }
+        publish(state)
         root.invalidate()
+    }
+    private fun deliver(observer: (FragmentPlayerSurfaceSnapshot) -> Unit, state: FragmentPlayerSurfaceSnapshot) {
+        runCatching { observer(state) }.onFailure {
+            ModernXposedRuntime.log("Fragment player surface observer failed", it)
+        }
+    }
+    private fun publish(state: FragmentPlayerSurfaceSnapshot) {
+        observers.toList().forEach { deliver(it, state) }
     }
     fun isMiniTouchPanel(view: View): Boolean = miniTouch === view
     private val isolatesNavigationTouch: Boolean
@@ -274,14 +289,14 @@ internal class FragmentSurfaceBinding(
             chromeNavigation?.refresh()
             applyOwnership()
             val state = snapshot()
-            observers.toList().forEach { it(state) }
+            publish(state)
         } catch (error: Throwable) { root.post { fail(error) } }
         return true
     }
     override fun observe(observer: (FragmentPlayerSurfaceSnapshot) -> Unit): HostSubscription {
         if (closed) return HostSubscription {}
         observers += observer
-        observer(snapshot())
+        deliver(observer, snapshot())
         return HostSubscription { observers -= observer }
     }
     override fun close() {
@@ -294,6 +309,7 @@ internal class FragmentSurfaceBinding(
         tabletChrome?.close()
         phone?.close()
         back = null
+        predictiveBack = null
         writing = true
         try {
             updatePlayerOwnership()

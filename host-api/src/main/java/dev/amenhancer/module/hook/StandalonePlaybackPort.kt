@@ -9,7 +9,11 @@ import io.github.zennmn.lyrickt.LyricTypography
 interface StandalonePlaybackPort : AutoCloseable {
     val coordinator: View
     val expanded: Boolean
-    fun target(expanded: Boolean)
+    val collapsedTop: Int
+    val expandedTop: Int
+    fun ownMotion(onTarget: (Boolean) -> Unit)
+    fun syncMotion(progress: Float, state: Int)
+    fun releaseMotion()
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
     fun refresh()

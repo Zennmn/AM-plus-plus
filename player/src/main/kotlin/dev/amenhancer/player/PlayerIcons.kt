@@ -32,7 +32,12 @@ internal enum class Glyph(data: String, val stroke: Float = 0f) {
 private val outputTriangle = PathParser().parsePathString("M12 14 L20 23 H4 Z").toPath()
 
 @Composable
-internal fun Icon(glyph: Glyph, modifier: Modifier, filled: Boolean = false, color: Color = Color.White) {
+internal fun Icon(
+    glyph: Glyph,
+    modifier: Modifier,
+    filled: Boolean = false,
+    color: Color = LocalPlayerForeground.current,
+) {
     Canvas(modifier) {
         scale(size.minDimension / 24f, pivot = Offset.Zero) {
             drawPath(glyph.path, color, style = if (glyph.stroke == 0f || filled) Fill

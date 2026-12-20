@@ -1,7 +1,6 @@
 package dev.amenhancer.player.sheet
 
 import android.os.Build
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -13,18 +12,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -34,14 +36,17 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.ViewConfiguration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.lens
+import com.kyant.backdrop.regular.regularGlass
+import dev.amenhancer.glass.rememberGlassTextContrast
+import dev.amenhancer.player.LocalPlayerForeground
 import dev.amenhancer.player.contract.PlayerSheetStatus
+import dev.amenhancer.player.playerFallbackMaterialColor
+import dev.amenhancer.player.playerMiniForeground
 import kotlin.math.roundToInt
 
 /** Mount at the fixed layer origin. Slots are measured at their settled sizes. */
@@ -49,23 +54,18 @@ import kotlin.math.roundToInt
 fun PlayerSheetContainer(
     state: PlayerSheetState,
     modifier: Modifier = Modifier,
-    materialColor: Color = Color(0xFF242426),
-    screenCornerRadiusPx: Float = 0f,
     onExpandRequest: () -> Unit = state::expand,
     mini: @Composable () -> Unit,
     background: @Composable () -> Unit,
     full: @Composable () -> Unit,
 ) {
-    PlayerSheetContainer(state, modifier, materialColor, screenCornerRadiusPx, onExpandRequest,
-        { true }, mini, background, full, overlay = null)
+    PlayerSheetContainer(state, modifier, onExpandRequest, { true }, mini, background, full, overlay = null)
 }
 
 @Composable
 internal fun PlayerSheetContainer(
     state: PlayerSheetState,
     modifier: Modifier,
-    materialColor: Color,
-    screenCornerRadiusPx: Float,
     onExpandRequest: () -> Unit,
     verticalDragEnabled: () -> Boolean,
     mini: @Composable () -> Unit,
@@ -80,40 +80,48 @@ internal fun PlayerSheetContainer(
     val source = chrome.miniMaterialBounds
     val collapsed = status == PlayerSheetStatus.COLLAPSED
     val expanded = status == PlayerSheetStatus.EXPANDED
-    val touch = if (collapsed) chrome.miniTouchBounds.intersect(host) else host
     val scope = rememberCoroutineScope()
     val light = remember(state) { PlayerPressLight(scope) }
-    val shape = {
-        val radius = if (state.closing && state.transitioning) {
-            playerClosingCornerRadius(source.height / 2f, screenCornerRadiusPx, state.morphProgress)
-        } else playerContainerCornerRadius(source.height / 2f, screenCornerRadiusPx, state.morphProgress)
-        RoundedCornerShape(radius)
-    }
+    val shape = remember(state) { { RoundedCornerShape(state.shellCornerRadiusPx()) } }
     val backdrop = chrome.backdrop
-    val material = if (chrome.glassEnabled && backdrop != null && !expanded) {
-        Modifier.drawBackdrop(
+    val glass = !expanded && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
+    val contrast = rememberGlassTextContrast(
+        backdrop = backdrop,
+        isDark = chrome.isDark,
+        enabled = chrome.adaptiveForeground,
+    )
+    val foreground = playerMiniForeground(if (glass) contrast?.foreground else null, chrome.isDark)
+    val collapsible = chrome.collapseHorizontal != 0f || chrome.collapseVertical != 0f || chrome.collapseContent != 0f
+    val minLayerSize = if (!expanded && collapsible) {
+        IntSize(
+            maxOf(source.width, host.width).roundToInt().coerceAtLeast(0),
+            maxOf(source.height, chrome.collapsedMiniBounds.height).roundToInt().coerceAtLeast(0),
+        )
+    } else IntSize.Zero
+    val material = if (glass && backdrop != null) {
+        Modifier.regularGlass(
             backdrop = backdrop,
             shape = shape,
-            effects = {
-                blur(12.dp.toPx())
-                lens(8.dp.toPx(), 16.dp.toPx())
-            },
-            shadow = null,
-            onDrawSurface = { drawRect(materialColor.copy(alpha = 0.34f)) },
+            isDark = chrome.isDark,
+            diffusion = chrome.diffusion,
+            clear = !chrome.regular,
+            darkFraction = contrast?.darkFraction,
+            exteriorShadow = true,
+            minLayerSize = minLayerSize,
+            clipContent = false,
+            onSampleMaterial = contrast?.sampleMaterial,
         )
-    } else Modifier.background(materialColor)
+    } else fallbackMaterial(state, chrome.isDark)
+    val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
+    val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
+    val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
     Box(modifier.fillMaxSize().clipToBounds()) {
-        // No pointer modifier on the full-size root or the visual material.
-        Box(Modifier.inBounds { state.frame.bounds }
-            .graphicsLayer { this.shape = shape(); clip = true }
-            .then(material)
-            .drawWithContent {
-                drawContent()
-                light.draw(this, source, state.morphProgress)
-            })
+        // No pointer modifier on the full-size root or the visual material. The material stays
+        // outside the clipped content layer so regularGlass can paint its exterior shadow.
+        Box(Modifier.inBounds { state.frame.bounds }.then(material))
 
-        // Prevent Compose's automatic minimum target expansion outside the mini.
+        // Prevent Compose's automatic minimum target expansion outside the shell.
         val config = LocalViewConfiguration.current
         val exact = remember(config) {
             object : ViewConfiguration by config {
@@ -122,17 +130,35 @@ internal fun PlayerSheetContainer(
         }
         CompositionLocalProvider(LocalViewConfiguration provides exact) {
             val miniClickInteraction = remember { MutableInteractionSource() }
-            Box(Modifier.inBounds { touch }.clipToBounds()
-                .sheetGestures(state, light, touch.topLeft - source.topLeft, verticalDragEnabled)
-                .clickable(
-                    interactionSource = miniClickInteraction,
-                    indication = null,
-                    enabled = collapsed,
-                    onClick = onExpandRequest,
+            // Keep the gesture surface fixed to the host while the visual shell moves, so drag
+            // positions and velocity sampling stay in one coordinate space.
+            Box(Modifier.inBounds { host }
+                .clipToBounds()
+                .playerInputFilter(state) { host.topLeft }
+                .sheetGestures(
+                    state, light,
+                    { host.topLeft - source.topLeft },
+                    { host.topLeft },
+                    verticalDragEnabled,
                 )) {
-                Box(Modifier.inBounds { state.frame.bounds.translate(-touch.topLeft) }
-                    .graphicsLayer { this.shape = shape(); clip = true }) {
-                    if (!collapsed) {
+                Box(Modifier.inBounds { state.frame.bounds.translate(-host.topLeft.x, -host.topLeft.y) }
+                    .graphicsLayer { this.shape = shape(); clip = true }
+                    .drawBehind { light.draw(this, source, state.morphProgress) }
+                    .then(if (collapsed) Modifier.clickable(
+                        interactionSource = miniClickInteraction,
+                        indication = null,
+                        onClick = onExpandRequest,
+                    ) else Modifier)) {
+                    if (!expanded && miniActive) {
+                        val content = chrome.miniContentBounds
+                        CompositionLocalProvider(LocalPlayerForeground provides foreground) {
+                            Box(Modifier.inBounds {
+                                Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
+                            }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
+                                .then(captureMini(state.transitioning))) { mini() }
+                        }
+                    }
+                    if (!collapsed && (backgroundActive || fullActive)) {
                         Box(Modifier.inBounds { Rect(Offset.Zero, host.size) }
                             .graphicsLayer {
                                 val scale = playerFullContentRect(state.frame.bounds, host).width / host.width
@@ -143,33 +169,35 @@ internal fun PlayerSheetContainer(
                             val recordOverlayBackdrop = overlay != null && chrome.glassEnabled && Build.VERSION.SDK_INT >= 33
                             val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
-                                Box(Modifier.fillMaxSize().graphicsLayer {
-                                    alpha = playerBackgroundAlpha(state.morphProgress)
-                                }) { background() }
-                                Box(Modifier.fillMaxSize().graphicsLayer {
-                                    alpha = playerContentAlpha(state.morphProgress)
-                                }) {
-                                    CompositionLocalProvider(LocalViewConfiguration provides config) { full() }
+                                if (backgroundActive) {
+                                    Box(Modifier.fillMaxSize().graphicsLayer {
+                                        alpha = playerBackgroundAlpha(state.morphProgress)
+                                    }) { background() }
+                                }
+                                if (fullActive) {
+                                    Box(Modifier.fillMaxSize().graphicsLayer {
+                                        alpha = playerContentAlpha(state.morphProgress)
+                                    }) {
+                                        CompositionLocalProvider(LocalViewConfiguration provides config) { full() }
+                                    }
                                 }
                             }
-                            if (overlay != null) {
+                            if (overlay != null && fullActive) {
                                 CompositionLocalProvider(LocalViewConfiguration provides config) {
                                     overlay(overlayBackdrop)
                                 }
                             }
                         }
                     }
-                    if (!expanded) {
-                        val content = chrome.miniContentBounds
-                        Box(Modifier.inBounds {
-                            Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
-                        }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
-                            .then(captureMini(state.transitioning))) { mini() }
-                    }
                 }
             }
         }
     }
+}
+
+private fun fallbackMaterial(state: PlayerSheetState, isDark: Boolean): Modifier = Modifier.drawBehind {
+    val radius = minOf(state.shellCornerRadiusPx(), size.minDimension / 2f)
+    drawRoundRect(playerFallbackMaterialColor(isDark), cornerRadius = CornerRadius(radius))
 }
 
 /** Place in absolute pixels without converting back through dp or mirroring for RTL. */
@@ -184,16 +212,39 @@ private fun Modifier.inBounds(rect: () -> Rect) = layout { measurable, constrain
 }
 
 @Composable
+private fun Modifier.playerInputFilter(state: PlayerSheetState, touchTopLeft: () -> Offset): Modifier {
+    val currentTouchTopLeft by rememberUpdatedState(touchTopLeft)
+    return pointerInput(state) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                if (event.type != PointerEventType.Press) continue
+                val origin = currentTouchTopLeft()
+                event.changes.forEach { change ->
+                    if (!state.containsPoint(origin + change.position)) change.consume()
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun Modifier.sheetGestures(
-    state: PlayerSheetState, light: PlayerPressLight, origin: Offset, verticalDragEnabled: () -> Boolean,
+    state: PlayerSheetState,
+    light: PlayerPressLight,
+    origin: () -> Offset,
+    touchTopLeft: () -> Offset,
+    verticalDragEnabled: () -> Boolean,
 ): Modifier {
     val canDrag by rememberUpdatedState(verticalDragEnabled)
     val localOrigin by rememberUpdatedState(origin)
+    val currentTouchTopLeft by rememberUpdatedState(touchTopLeft)
     return pointerInput(state) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             if (!canDrag()) return@awaitEachGesture
-            if (state.status == PlayerSheetStatus.COLLAPSED) light.capture(down.position + localOrigin)
+            if (!state.containsPoint(currentTouchTopLeft() + down.position)) return@awaitEachGesture
+            if (state.status == PlayerSheetStatus.COLLAPSED) light.capture(down.position + localOrigin())
             val tracker = VelocityTracker()
             tracker.addPointerInputChange(down)
             var active = false
@@ -208,7 +259,7 @@ private fun Modifier.sheetGestures(
                 tracker.addPointerInputChange(start)
                 val released = verticalDrag(start.id) { change ->
                     tracker.addPointerInputChange(change)
-                    light.move(change.position + localOrigin)
+                    light.move(change.position + localOrigin())
                     state.dragBy(change.positionChange().y)
                     change.consume()
                 }

@@ -20,13 +20,17 @@ private val StandalonePlayerChromeGeometry.travel get() = collapsedSheetTop - ex
 internal fun StandalonePlayerChromeGeometry.isUsable() =
     travel.isFinite() && travel > 0f && hostBounds.isUsable() && collapsedMiniBounds.isUsable() &&
         miniMaterialBounds.isUsable() && miniContentBounds.isUsable() && miniTouchBounds.isUsable() &&
-        miniTouchBounds.overlaps(hostBounds)
+        hostBounds.intersect(collapsedMiniBounds) == collapsedMiniBounds &&
+        hostBounds.intersect(miniContentBounds) == miniContentBounds &&
+        hostBounds.intersect(miniMaterialBounds) == miniMaterialBounds &&
+        hostBounds.intersect(miniTouchBounds) == miniTouchBounds
 
 /** Supply a UI scope with a frame clock whose lifetime matches the fixed player layer. */
 class PlayerSheetState(
     private val scope: CoroutineScope,
     initialGeometry: StandalonePlayerChromeGeometry,
     initiallyExpanded: Boolean = false,
+    private val onFrame: (Float, PlayerSheetStatus) -> Unit = { _, _ -> },
     private val onTargetChanged: (Boolean) -> Unit = {},
 ) : PlayerMotionBridge {
     var geometry by mutableStateOf(initialGeometry)
@@ -44,8 +48,6 @@ class PlayerSheetState(
     private var predictiveStart: Float? = null
     private var rigidStart by mutableStateOf<PlayerSheetMotionFrame?>(null)
     private var startP = p
-    internal var closing by mutableStateOf(initiallyExpanded)
-        private set
 
     private val isTransitioning get() = dragging || settling
     internal val transitioning get() = isTransitioning || release?.isRunning == true
@@ -77,18 +79,25 @@ class PlayerSheetState(
     override fun updateGeometry(geometry: StandalonePlayerChromeGeometry) {
         val previous = this.geometry
         this.geometry = geometry
-        if (!geometry.isUsable()) {
-            motion?.cancel()
-            dragging = false
-            settling = false
-            release = null
-            rigidStart = null
-            predictiveStart = null
-            p = if (targetOpen) 1f else 0f
+        if (!geometry.isUsable() || !geometry.miniVisible) {
+            reset(targetOpen && geometry.miniVisible)
         } else if (release != null && (previous.hostBounds != geometry.hostBounds ||
                 previous.miniMaterialBounds != geometry.miniMaterialBounds)) {
             settle(targetOpen, retarget = true)
         }
+    }
+
+    /** Adopt a native endpoint before acquiring ownership, without starting a spring. */
+    fun reset(expanded: Boolean) {
+        motion?.cancel()
+        motion = null
+        dragging = false
+        settling = false
+        release = null
+        rigidStart = null
+        predictiveStart = null
+        targetOpen = expanded
+        p = if (expanded) 1f else 0f
     }
 
     override fun expand() = settle(true)
@@ -104,12 +113,14 @@ class PlayerSheetState(
         settling = false
         dragging = true
         lastDeltaY = 0f
+        onFrame(p, status)
     }
 
     internal fun dragBy(deltaY: Float) {
         if (!dragging || predictiveStart != null) return
         if (deltaY != 0f) lastDeltaY = deltaY
         p = (p - deltaY / geometry.travel).coerceIn(0f, 1f)
+        onFrame(p, status)
     }
 
     internal fun endDrag(velocityY: Float, cancelled: Boolean = false) {
@@ -126,7 +137,9 @@ class PlayerSheetState(
 
     override fun updatePredictiveBack(progress: Float) {
         val start = predictiveStart ?: return
-        if (progress.isFinite()) p = start * (1f - progress.coerceIn(0f, 1f))
+        if (!progress.isFinite()) return
+        p = start * (1f - progress.coerceIn(0f, 1f))
+        onFrame(p, status)
     }
 
     override fun cancelPredictiveBack() {
@@ -153,6 +166,7 @@ class PlayerSheetState(
         settling = true
         val visual = start?.let { PlayerSheetRelease() }
         release = visual
+        onFrame(p, status)
         motion = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // The visual top follows screen Y. The host's expansion axis points up.
             val shell = if (visual != null) launch(start = CoroutineStart.UNDISPATCHED) {
@@ -162,12 +176,15 @@ class PlayerSheetState(
                 initialValue = p, targetValue = end,
                 initialVelocity = playerFlingVelocity(velocityY, travel),
                 animationSpec = spring(stiffness = PlayerSheetStiffness, visibilityThreshold = 0.1f / travel),
-            ) { value, _ -> p = value.coerceIn(0f, 1f) }
+            ) { value, _ ->
+                p = value.coerceIn(0f, 1f)
+                onFrame(p, status)
+            }
             p = end
-            settling = false
             shell?.join()
             release = null
-            closing = open
+            settling = false
+            onFrame(p, status)
         }
     }
 }

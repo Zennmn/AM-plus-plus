@@ -17,6 +17,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerContractTest {
+    @Test fun predictiveBackRespectsPagesCancelsAndCommitsOnce() = runBlocking(TestFrameClock()) {
+        val targets = mutableListOf<Boolean>()
+        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true) { targets += it }
+        var page = PlayerPageState(detailVisible = true, overlay = PlayerOverlay.QualityDetails)
+        val handler = PlayerBackHandler({ page }, motion, { page = page.copy(overlay = null) }) {
+            page = page.selectDetail(it, keepControls = false)
+        }
+        assertFalse(handler.startPredictiveBack())
+        assertTrue(handler.handleBack())
+        assertFalse(handler.startPredictiveBack())
+        assertTrue(handler.handleBack())
+        assertTrue(handler.startPredictiveBack())
+        handler.updatePredictiveBack(.4f)
+        assertEquals(.6f, motion.p, .0001f)
+        handler.cancelPredictiveBack()
+        awaitSettled(motion)
+        assertEquals(PlayerSheetStatus.EXPANDED, motion.status)
+        assertTrue(handler.startPredictiveBack())
+        handler.updatePredictiveBack(.5f)
+        assertTrue(handler.commitPredictiveBack())
+        assertFalse(handler.commitPredictiveBack())
+        handler.cancelPredictiveBack()
+        awaitSettled(motion)
+        assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
+        assertFalse(handler.handleBack())
+        assertEquals(listOf(false), targets)
+    }
+
     @Test fun detailAndControlsCanShareAPaneOrReplaceEachOther() {
         val song = PlayerPageState(lyrics = LyricsAvailability.Missing)
         val queue = song.selectDetail(PlayerDetail.Queue, keepControls = false)

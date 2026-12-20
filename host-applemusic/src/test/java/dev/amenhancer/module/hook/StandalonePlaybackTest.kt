@@ -21,6 +21,21 @@ class StandalonePlaybackTest {
             assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
             assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
             val newer = build.versionCode == 1635L
+            val behavior = "com.google.android.material.bottomsheet.BottomSheetBehavior"
+            for ((role, name) in mapOf("motionStateToTop" to "G", "requestState" to "M",
+                "motionSyncProgress" to "B", "motionSyncState" to "N", "settleSheet" to "P",
+                "touchIntercept" to "l", "touchEvent" to "w", "nestedStart" to "u",
+                "nestedPreScroll" to "p", "nestedStop" to "v")) {
+                assertEquals(behavior, methods.getJSONObject(role).getString("owner"))
+                assertEquals(name, methods.getJSONObject(role).getString("name"))
+            }
+            assertEquals("[I", methods.getJSONObject("nestedPreScroll").getJSONArray("parameters").getString(5))
+            assertEquals(if (newer) "i0" else "o0", fields.getJSONObject("dragHelper").getString("name"))
+            assertEquals(if (newer) "W" else "c0", fields.getJSONObject("settleHelper").getString("name"))
+            val chrome = profile.document.getJSONObject("fragmentChrome").getJSONObject("members")
+            val visual = chrome.getJSONObject("methods").getJSONObject("progress")
+            assertEquals("d", visual.getString("name"))
+            assertEquals(if (newer) "k" else "i", visual.getString("owner").substringAfterLast('$'))
             val lyrics = player.getJSONObject("lyrics")
             val model = lyrics.getJSONObject("methods").getJSONObject("model")
             assertEquals(if (newer) "mom" else "u3.d", model.getString("owner"))
@@ -36,6 +51,70 @@ class StandalonePlaybackTest {
             assertEquals(fields.getJSONObject("backOwner").getString("owner"), methods.getJSONObject("back").getString("owner"))
             assertEquals("long", methods.getJSONObject("skipToQueueItemWithId").getJSONArray("parameters").getString(0))
         }
+    }
+
+    @Test fun motionMovesBeforeProgressAndStateAndDoesNotEchoTargets() {
+        val events = mutableListOf<String>()
+        val requests = mutableListOf<Boolean>()
+        var top = 820
+        var collapsed = 820
+        lateinit var sync: PlayerMotionSync
+        sync = PlayerMotionSync({ if (it == 4) collapsed else 20 }, { top },
+            { top += it; events += "move $top" },
+            { actual ->
+                assertEquals(top, actual)
+                events += "B $actual"
+                sync.request(4, requests::add)
+            }, { events += "N $it"; sync.request(3, requests::add) })
+        sync.sync(0f, 1)
+        sync.sync(.5f, 1)
+        sync.sync(.5f, 2)
+        sync.sync(1f, 3)
+        sync.sync(1f, 3)
+        assertEquals(listOf("B 820", "N 1", "move 420", "B 420", "N 2", "move 20", "B 20", "N 3"), events)
+        assertTrue(requests.isEmpty())
+        for (code in 1..5) sync.request(code, requests::add)
+        assertEquals(listOf(true, false), requests)
+        events.clear()
+        collapsed = 760
+        sync.sync(.5f, 2)
+        sync.sync(0f, 4)
+        top = 770 // Coordinator layout pass moved the managed sheet.
+        sync.sync(0f, 4)
+        assertEquals(listOf("move 390", "B 390", "N 2", "move 760", "B 760", "N 4", "move 760", "B 760"), events)
+        assertFalse(sync.writeback)
+    }
+
+    @Test fun motionFailureRestoresWritebackAndAllowsNewOwnership() {
+        val events = mutableListOf<Int>()
+        val sync = PlayerMotionSync({ if (it == 4) 80 else 0 }, { 80 }, {},
+            { if (events.isEmpty()) error("reader disconnected") }, events::add)
+        assertThrows(IllegalStateException::class.java) { sync.sync(0f, 4) }
+        assertFalse(sync.writeback)
+        sync.reset()
+        events += 1
+        assertTrue(sync.sync(0f, 4))
+        assertEquals(listOf(1, 4), events)
+    }
+
+    @Test fun predictiveCallbacksAreScopedAndCommitOnce() {
+        val events = mutableListOf<String>()
+        val controller = PlayerPredictiveBackControl({ object : FragmentPlayerPredictiveBack {
+            override fun start(): Boolean { events += "start"; return true }
+            override fun update(progress: Float) { events += "progress $progress" }
+            override fun cancel() { events += "cancel" }
+            override fun commit() { events += "commit" }
+        } }, { throw it })
+        assertFalse(controller.commit())
+        controller.start()
+        controller.update(.25f)
+        controller.cancel()
+        assertFalse(controller.commit())
+        controller.start()
+        controller.update(.5f)
+        assertTrue(controller.commit())
+        assertFalse(controller.commit())
+        assertEquals(listOf("start", "progress 0.25", "cancel", "start", "progress 0.5", "commit"), events)
     }
 
     @Test fun onlyLargerCoversWinAndLeavingDoesNotCancelTheSharedFuture() {

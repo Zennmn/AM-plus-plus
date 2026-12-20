@@ -60,6 +60,51 @@ import java.util.IdentityHashMap
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Complete resting mini capsule snapshot in contentRoot-local pixels. [bounds] is the capsule
+ * slot shared with the standalone player, [bottomInset] is the navigation-bar safe area, and the
+ * progress channels are the raw horizontal/vertical collapse springs plus the clamped
+ * content-adaptation progress.
+ */
+internal data class PlayerMiniSlot(
+    val bounds: PlayerMiniSlotFrame,
+    val bottomInset: Int,
+    val horizontal: Float,
+    val vertical: Float,
+    val content: Float,
+)
+
+internal data class PlayerMiniSlotFrame(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+)
+
+internal fun phonePlayerMiniSlotBounds(
+    rootWidth: Int,
+    rootHeight: Int,
+    density: Float,
+    bottomInset: Int,
+    bottomGapDp: Int,
+    geometry: GlassGeometry,
+    collapse: Float,
+    dropPx: Float,
+    startMargin: Int,
+    endMargin: Int,
+): PlayerMiniSlotFrame? {
+    if (rootWidth <= 0 || rootHeight <= 0 || !density.isFinite() || density <= 0f) return null
+    val height = (geometry.miniHeightDp * density).roundToInt()
+    val occupied = GlassPolicy.occupiedHeight(density, bottomInset, miniVisible = true,
+        bottomGapDp = bottomGapDp, geometry = geometry, collapse = collapse)
+    val top = rootHeight - occupied + if (dropPx.isFinite()) dropPx.roundToInt() else 0
+    val bottom = top + height
+    val left = startMargin
+    val right = rootWidth - endMargin
+    if (left < 0 || top < 0 || right <= left || bottom <= top || right > rootWidth || bottom > rootHeight) return null
+    return PlayerMiniSlotFrame(left, top, right, bottom)
+}
+
 @RequiresApi(33)
 internal open class PhoneGlassSession(
     val activity: Activity,
@@ -79,9 +124,8 @@ internal open class PhoneGlassSession(
     private var navigation: View? = null
     private var source: ViewGroup? = null
     protected open val standalone = false
-    internal val playerBackdrop get() = backdrop?.takeIf { activated && !closed }
-    internal fun playerMiniSlot(): Triple<Int, Int, Float>? =
-        if (activated && standalone) Triple(miniMarginPx[0], miniMarginPx[1], miniDropPx()) else null
+    internal var standaloneMiniHit: ((MotionEvent) -> Boolean)? = null
+    internal val playerBackdrop get() = backdrop?.takeIf { !closed && (activated || (standalone && it.ready)) }
 
     private var backdrop: ViewBackdrop? = null
     private val backdropStrip = GlassBackdropStrip()
@@ -174,6 +218,16 @@ internal open class PhoneGlassSession(
     private fun dp(value: Int) = (value * density).roundToInt()
     protected val bottomInset get() = activity.window.decorView.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
     protected open val miniVisible get() = miniRoot?.isShown == true
+    protected var standaloneMiniShown = false
+        private set
+    private var standaloneSampling = false
+    /** Called by the standalone player with whether a song exists, independent of sheet expansion. */
+    fun setStandaloneMiniVisible(visible: Boolean, sampling: Boolean) {
+        if (standaloneMiniShown == visible && standaloneSampling == sampling) return
+        standaloneMiniShown = visible
+        standaloneSampling = sampling
+        activity.window.decorView.invalidate()
+    }
     // AM++: user-adjustable glass lift/material, captured with the session so every
     // height consumer (frame, content padding, peek) agrees within a frame.
     protected var bottomGapDp = GlassPolicy.BOTTOM_DP
@@ -351,13 +405,19 @@ internal open class PhoneGlassSession(
             // Bottom fade: blurred, washed-out strip under the tabs, matching the
             // reference apps' gradient bar. Added first so the tabs stay on top.
             if (navigationScrimEnabled) {
-                val scrim = GlassHostView(moduleContext(), bleedDp = 0).also { navScrim = it }
+                val scrim = GlassHostView(moduleContext(), bleedDp = 0).also {
+                    navScrim = it
+                    it.onRenderFailure = ::scheduleFailure
+                }
                 scrim.alpha = 0f
                 scrim.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
                 scrim.content { HostConfiguration { BottomScrim(bg) } }
                 attachNavigationScrim(frame, scrim)
             }
-            val glass = GlassHostView(moduleContext(), traceName = "AM++/nav").also { navGlass = it }
+            val glass = GlassHostView(moduleContext(), traceName = "AM++/nav").also {
+                navGlass = it
+                it.onRenderFailure = ::scheduleFailure
+            }
             glass.alpha = 0f
             glass.content {
                 HostConfiguration {
@@ -406,7 +466,10 @@ internal open class PhoneGlassSession(
             if (standalone) return
             miniForeground = GlassMiniForeground(content)
             val bg = backdrop ?: return
-            val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also { miniGlass = it }
+            val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also {
+                miniGlass = it
+                it.onRenderFailure = ::scheduleFailure
+            }
             glass.contentAlpha = 0f
             glass.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             glass.content {
@@ -615,7 +678,7 @@ internal open class PhoneGlassSession(
                 // the menu has not produced a visible glass surface yet.
                 backdrop?.setCaptureEnabled(
                     backdropConsumerVisible(navGlass) || backdropConsumerVisible(navScrim) ||
-                        backdropConsumerVisible(miniGlass),
+                        backdropConsumerVisible(miniGlass) || (standalone && foregroundActive && standaloneSampling),
                 )
             }
         } catch (error: Throwable) { scheduleFailure(error) }
@@ -693,6 +756,20 @@ internal open class PhoneGlassSession(
 
     protected fun miniDropPx(): Float = barCollapse.miniDropPx(dp(geometry.miniHeightDp).toFloat())
 
+    protected fun phonePlayerMiniSlot(root: View): PlayerMiniSlot? {
+        if (closed || !root.isLaidOut || root.width <= 0 || root.height <= 0 || navFrame == null) return null
+        val width = root.width
+        val expandedSlot = capsuleMarginsPx(width, mini = true)
+        val slot = barCollapse.miniMargins(expandedSlot, hasDetachedSearch,
+            hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+        val horizontal = barCollapse.miniHorizontalProgress
+        val vertical = barCollapse.verticalProgress
+        val inset = bottomInset
+        val frame = phonePlayerMiniSlotBounds(width, root.height, density, inset, bottomGapDp, geometry,
+            vertical, miniDropPx(), slot[0], slot[1]) ?: return null
+        return PlayerMiniSlot(frame, inset, horizontal, vertical, barCollapse.contentProgress)
+    }
+
     private fun updateGeometry() {
         val height = dp(GlassPolicy.NAV_HEIGHT_DP + bottomGapDp) + bottomInset
         navFrame?.let { frame ->
@@ -746,10 +823,12 @@ internal open class PhoneGlassSession(
                 slottedMiniContent = miniContent
             }
         }
-        val peek = peekHeight()
-        if (lastPeek != peek) {
-            lastPeek = peek
-            writePeek(peek)
+        if (!standalone) {
+            val peek = peekHeight()
+            if (lastPeek != peek) {
+                lastPeek = peek
+                writePeek(peek)
+            }
         }
     }
 
@@ -894,7 +973,8 @@ internal open class PhoneGlassSession(
         val materialProgress = blend(0f, MiniMaterialEnd)
         glassExpansion = materialProgress
         if (standalone) {
-            glassConsumersVisible = foregroundActive && (progress < MiniHiddenSlide || backdropConsumerVisible(navGlass))
+            glassConsumersVisible = foregroundActive &&
+                (standaloneSampling || progress < MiniHiddenSlide || backdropConsumerVisible(navGlass))
             return backdrop?.setCaptureEnabled(glassConsumersVisible) == true && glassConsumersVisible
         }
         val miniAlpha = if (!miniVisible && progress == 0f) 0f else 1f - blend(MiniMaterialEnd, MiniHiddenSlide)
@@ -1155,7 +1235,9 @@ internal open class PhoneGlassSession(
     /** Observes one root event; the host still owns dispatch and every native mini control. */
     open fun observeContentTouch(event: MotionEvent): Boolean? {
         barCollapse.observeTouch(event) {
-            GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass) ||
+            val miniHit = standaloneMiniHit?.invoke(event) ?:
+                GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass)
+            miniHit ||
                 GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
                     hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL, tabs.size,
                     hasDetachedSearch, barCollapse.appearance)
@@ -1178,6 +1260,7 @@ internal open class PhoneGlassSession(
     }
 
     final override fun updateGlassMaterial(settings: ModuleSettings) {
+        bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(settings.phoneLiquidGlassBottomGapDp)
         glassDiffusion = settings.glassDiffusion
         clearGlass = settings.clearGlass
         adaptiveForeground = settings.glassAdaptiveForegroundEnabled
@@ -1246,7 +1329,7 @@ internal open class PhoneGlassSession(
         transformOwners.clear()
         layerAlphas.forEach { (view, state) -> view.alpha = state.native }
         layerAlphas.clear()
-        nativePeek.latest?.let { runCatching { writePeek(it) } }
+        if (!standalone) nativePeek.latest?.let { runCatching { writePeek(it) } }
         releaseGlassOwnership(hostRoot)
         hostBinding.close()
         activity.window.decorView.requestLayout()

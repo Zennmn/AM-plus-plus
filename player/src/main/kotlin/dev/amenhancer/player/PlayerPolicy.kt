@@ -1,6 +1,7 @@
 package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
@@ -48,6 +49,15 @@ internal fun remainingText(position: Long, duration: Long?, locale: Locale): Str
     else "-" + elapsedText(duration - position.coerceIn(0, duration), locale)
 
 internal fun unitFraction(value: Float) = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+
+internal fun playerFallbackForeground(isDark: Boolean): Color =
+    if (isDark) Color.White else Color.Black
+
+internal fun playerFallbackMaterialColor(isDark: Boolean): Color =
+    if (isDark) Color(0xFF1C1C1E) else Color(0xFFF7F7FA)
+
+internal fun playerMiniForeground(sampled: Color?, isDark: Boolean): Color =
+    sampled ?: playerFallbackForeground(isDark)
 
 // Same discrete STREAM_MUSIC mapping as AM++ PlayerVolumeGeometry.
 internal fun volumeLevel(fraction: Float, min: Int, max: Int): Int =

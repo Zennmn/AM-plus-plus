@@ -38,10 +38,25 @@ internal object FragmentGlassRuntime {
 internal object FragmentContentRuntime {
     private val sessions = IdentityHashMap<Any, FragmentGlassSessionLifecycle>()
     private val firstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
-    fun updateGlassMaterial(settings: ModuleSettings) {
-        sessions.values.forEach { it.updateGlassMaterial(settings) }
-    }
     private val players = IdentityHashMap<Any, StandalonePlayerSession>()
+
+    private fun releaseGlass(identity: Any) {
+        players[identity]?.dropGlass()
+        firstDraws.remove(identity)?.close()
+        sessions.remove(identity)?.close()
+    }
+
+    fun updateGlassMaterial(settings: ModuleSettings) {
+        players.values.forEach { it.updateMaterial(settings) }
+        sessions.keys.toList().forEach { identity ->
+            try {
+                sessions[identity]?.updateGlassMaterial(settings)
+            } catch (error: Throwable) {
+                releaseGlass(identity)
+                ModernXposedRuntime.log("Fragment glass material update failed", error)
+            }
+        }
+    }
     private var installation: HostSubscription? = null
     private var playerOnly: HostSubscription? = null
     private var failedInstall = false
@@ -113,16 +128,17 @@ internal object FragmentContentRuntime {
                             config.reportHealth(FeatureHealth(ModuleConstants.FEATURE_PHONE_LIQUID_GLASS,
                                 FeatureState.ACTIVE, "Fragment 玻璃已渲染：原生布局、导航透镜及完整迷你播放器", build.displayName))
                         }
-                        val failure: (Throwable) -> Unit = { error -> onFailure(identity, error) }
+                        val failure: (Throwable) -> Unit = { error -> glassFailed(identity, error) }
                         sessions[identity] = if (surface.tabletChrome != null)
                             FragmentTabletGlassSession(surface, config, ready, failure, standalone)
-                        else FragmentPhoneGlassSession(surface, config, ready, failure, standalone)
-                    } catch (error: Throwable) { onFailure(identity, error) }
+                        else FragmentPhoneGlassSession(surface, config, ready, failure, standalone).also { phone ->
+                            phone.standaloneMiniHit = players[identity]?.let { it::containsRootTouch }
+                        }
+                    } catch (error: Throwable) { glassFailed(identity, error) }
                 }
                 override fun onDestroyed(identity: Any) {
                     players.remove(identity)?.close()
-                    firstDraws.remove(identity)?.close()
-                    sessions.remove(identity)?.close()
+                    releaseGlass(identity)
                 }
                 override fun onMiniTouch(identity: Any, event: MotionEvent): Boolean? =
                     sessions[identity]?.observeMiniTouch(event)
@@ -134,10 +150,11 @@ internal object FragmentContentRuntime {
                         players.clear()
                     } else players.remove(identity)?.close()
                     if (player) report(FeatureState.FAILED, error)
-                    if (!glass) return
+                    if (glass) glassFailed(identity, error)
+                }
+                private fun glassFailed(identity: Any?, error: Throwable) {
                     if (identity != null) {
-                        firstDraws.remove(identity)?.close()
-                        sessions.remove(identity)?.close()
+                        releaseGlass(identity)
                     } else {
                         firstDraws.values.forEach { it.close() }; firstDraws.clear()
                         sessions.values.forEach { it.close() }; sessions.clear()

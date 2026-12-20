@@ -3,8 +3,11 @@ package dev.amenhancer.module.hook
 import android.content.res.Configuration
 import android.os.Build
 import android.view.MotionEvent
+import android.view.RoundedCorner
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,11 +23,14 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.glass.GlassHostView
+import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.playerMiniBounds
 import dev.amenhancer.player.sheet.PlayerSheetState
+import dev.amenhancer.player.sheet.containsPoint
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -53,14 +59,16 @@ internal class PlayerOwnership(private val release: () -> Unit) {
         private set
     private var generation = 0L
 
-    fun drawn(post: (() -> Unit) -> Unit, takeOver: () -> Unit) {
-        if (firstDraw) return
+    fun drawn(post: (() -> Unit) -> Unit, valid: () -> Boolean, takeOver: () -> Unit) {
+        if (firstDraw || !valid()) return
         firstDraw = true
         val stamp = generation
         post {
             if (stamp == generation) {
-                takeOver()
-                owned = true
+                if (valid()) {
+                    owned = true
+                    takeOver()
+                } else firstDraw = false
             }
         }
     }
@@ -75,6 +83,29 @@ internal class PlayerOwnership(private val release: () -> Unit) {
     }
 }
 
+internal fun playerCornerRadius(sdk: Int, multiWindow: Boolean, pip: Boolean, radius: (Int) -> Int): Float =
+    if (sdk < 31 || multiWindow || pip) 0f
+    else (RoundedCorner.POSITION_TOP_LEFT..RoundedCorner.POSITION_BOTTOM_LEFT).maxOf(radius).toFloat()
+
+/** Both anchors are at rest, independent of the current sheet and navigation translations. */
+internal fun nativePlayerMini(
+    host: Rect, density: Float, contentBottom: Float, navigationTop: Float?, safe: PlayerInsets,
+): Rect {
+    val available = Rect(host.left + safe.left, host.top + safe.top, host.right - safe.right, host.bottom - safe.bottom)
+    val limit = if (navigationTop != null) minOf(available.bottom, navigationTop) else available.bottom
+    val bottom = minOf(contentBottom, limit - GlassPolicy.GAP_DP * density)
+    return playerMiniBounds(available, bottom, density)
+}
+
+internal fun playerLayerZ(status: PlayerSheetStatus, navigationZ: Float, blurZ: Float) = when (status) {
+    PlayerSheetStatus.COLLAPSED, PlayerSheetStatus.HIDDEN -> minOf(navigationZ, blurZ)
+    else -> maxOf(navigationZ, blurZ) + 1f
+}
+
+internal fun PlayerSheetState.dropGlass() {
+    updateGeometry(geometry.copy(backdrop = null, glassEnabled = false))
+}
+
 internal class StandalonePlayerSession(
     private val surface: FragmentPlayerSurfacePort,
     private val config: TargetConfigClient,
@@ -84,44 +115,79 @@ internal class StandalonePlayerSession(
 ) : AutoCloseable, StandalonePlayerActions, StandalonePlayerClock {
     val activity = surface.activity
     private val root = surface.snapshot().contentRoot
+    private val topNavigation = surface.regions().navigationPlacement == NavigationPlacement.TOP
     private val playback = surface.standalonePlayback()
-    private val layer = GlassHostView(moduleContext(activity), bleedDp = 0)
+    private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
     private val scope = CoroutineScope(AndroidUiDispatcher.CurrentThread + SupervisorJob())
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
-        playback.expanded) { open -> runCatching { playback.target(open) }.onFailure(::fail) }
+        playback.expanded, onFrame = ::syncMotion)
     private var state by mutableStateOf(StandalonePlayerState())
     private var lyrics by mutableStateOf(PlayerLyricsState())
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
     private var back: PlayerBackHandler? = null
-    private var subscription: HostSubscription? = null
-    private val ownership = PlayerOwnership { surface.ownPlayer(null) }
-    private var dualPane by mutableStateOf(config.settings().dualPaneEnabled)
-    private var lastSettings: dev.amenhancer.module.model.ModuleSettings? = null
+    private val predictiveBack = object : FragmentPlayerPredictiveBack {
+        override fun start() = active && back?.startPredictiveBack() == true
+        override fun update(progress: Float) { back?.updatePredictiveBack(progress) }
+        override fun cancel() { back?.cancelPredictiveBack() }
+        override fun commit() { back?.commitPredictiveBack() }
+    }
+    private val ownership = PlayerOwnership {
+        surface.ownPredictiveBack(null)
+        runCatching { playback.releaseMotion() }.onFailure {
+            ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
+        }
+        surface.ownPlayer(null)
+    }
+    private var settings = config.settings()
+    private var lastPublishedSettings: ModuleSettings? = null
+    private var dualPane by mutableStateOf(settings.dualPaneEnabled)
     private var closed = false
     private var active = true
     private var failing = false
     private var last: PlaybackSnapshot? = null
-    private var lastMini: Rect? = null
+    private var plainMaterial = false
     private val origin = IntArray(2)
     private val point = IntArray(2)
-    private val layoutListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-        if (!closed && active && layer.isLaidOut) updateGeometry(surface.snapshot())
+    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        if (!closed && active && layer.isLaidOut) runCatching {
+            val visible = state.currentQueueId != null
+            val sampling = visible && !plainMaterial && sheet.status != PlayerSheetStatus.EXPANDED
+            if (Build.VERSION.SDK_INT >= 33) when (val chrome = glass()) {
+                is FragmentPhoneGlassSession -> chrome.setStandaloneMiniVisible(visible, sampling)
+                is FragmentTabletGlassSession -> chrome.setStandaloneMiniVisible(sampling)
+            }
+            if (visible) {
+                if (!ownership.owned) sheet.reset(playback.expanded)
+                updateGeometry(surface.snapshot())
+                syncMotion(sheet.p, sheet.status)
+            }
+        }.onFailure(::fail)
+        true
     }
 
     fun start() {
-        layer.onRenderFailure = ::fail
+        mountLayer()
+        root.viewTreeObserver.addOnPreDrawListener(preDraw)
+        playback.start(::publish, ::fail)
+    }
+
+    /** The collapse observer receives contentRoot-local events before child dispatch. */
+    fun containsRootTouch(event: MotionEvent) = ownership.owned && active &&
+        sheet.containsPoint(Offset(event.x - layer.left, event.y - layer.top))
+
+    private fun mountLayer() {
+        layer.onRenderFailure = ::renderFailed
         // Consume unhandled DOWN inside our hit area, even between controls during motion.
         layer.isClickable = true
+        layer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         layer.routeTouch = { event ->
             if (event.actionMasked != MotionEvent.ACTION_DOWN) null
-            else if (!ownership.owned || !active || sheet.status == PlayerSheetStatus.HIDDEN ||
-                (sheet.status == PlayerSheetStatus.COLLAPSED &&
-                    !sheet.geometry.miniTouchBounds.contains(Offset(event.x, event.y)))) false
+            else if (!ownership.owned || !active || !sheet.containsPoint(Offset(event.x, event.y))) false
             else null
         }
         layer.content {
             val geometry = sheet.geometry
-            if (state.currentQueueId != null && !geometry.hostBounds.isEmpty) {
+            if (state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN) {
                 CompositionLocalProvider(
                     LocalConfiguration provides configuration,
                     LocalDensity provides Density(geometry.density, geometry.fontScale),
@@ -131,35 +197,55 @@ internal class StandalonePlayerSession(
                         modifier = Modifier.drawWithContent {
                             drawContent()
                             if (state.currentQueueId != null && !closed && !ownership.firstDraw) {
-                                ownership.drawn({ layer.post(it) }, ::takeOver)
+                                ownership.drawn({ layer.post(it) }, {
+                                    !closed && !failing && active && layer.isAttachedToWindow && back != null &&
+                                        sheet.status != PlayerSheetStatus.HIDDEN &&
+                                        geometry == sheet.geometry && geometry.hostBounds.width == layer.width.toFloat() &&
+                                        geometry.hostBounds.height == layer.height.toFloat()
+                                }, ::takeOver)
                             }
                         }, dualPane = dualPane, lyrics = lyrics, onBackHandlerChanged = { back = it })
                 }
             }
         }
-        val index = root.indexOfChild(playback.coordinator)
-        check(index >= 0)
-        layer.addOnLayoutChangeListener(layoutListener)
-        root.addView(layer, index + 1, ViewGroup.LayoutParams(
+        // Tablet tabs precede the coordinator. Keep equal-Z navigation above a resting mini.
+        val snapshot = surface.snapshot()
+        val index = if (topNavigation) root.indexOfChild(snapshot.navigationBlur ?: snapshot.navigation)
+            else root.indexOfChild(playback.coordinator) + 1
+        check(index > 0)
+        root.addView(layer, index, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        subscription = surface.observe { snapshot ->
-            if (!closed && active && layer.isLaidOut) updateGeometry(snapshot)
-        }
-        playback.start(::publish, ::fail)
     }
 
     private fun takeOver() {
         if (closed) return
         runCatching {
-            check(back != null && layer.isAttachedToWindow)
+            playback.ownMotion { open -> if (open) sheet.expand() else sheet.collapse() }
+            playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
             surface.ownPlayer { back?.handleBack() == true }
+            surface.ownPredictiveBack(predictiveBack)
             ready()
         }.onFailure(::fail)
     }
 
+    private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
+        if (!ownership.owned || failing) return
+        val code = when (status) {
+            PlayerSheetStatus.DRAGGING -> 1
+            PlayerSheetStatus.SETTLING -> 2
+            PlayerSheetStatus.EXPANDED -> 3
+            PlayerSheetStatus.COLLAPSED -> 4
+            PlayerSheetStatus.HIDDEN -> return
+        }
+        runCatching { playback.syncMotion(progress, code) }.onFailure(::fail)
+    }
+
     @Suppress("DEPRECATION")
     private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot) {
-        if (layer.width <= 0 || layer.height <= 0) return
+        if (layer.width <= 0 || layer.height <= 0) {
+            ownership.clear()
+            return
+        }
         val resources = root.resources
         if (configuration != resources.configuration) configuration = Configuration(resources.configuration)
         val density = resources.displayMetrics.density
@@ -177,41 +263,65 @@ internal class StandalonePlayerSession(
             (window.left + l).toInt().coerceAtLeast(0), (window.top + t).toInt().coerceAtLeast(0),
             (host.right - window.right + r).toInt().coerceAtLeast(0),
             (host.bottom - window.bottom + b).toInt().coerceAtLeast(0))
-        val bars = insets?.let { insets(it.systemWindowInsetLeft, it.systemWindowInsetTop,
-            it.systemWindowInsetRight, it.systemWindowInsetBottom) } ?: PlayerInsets()
+        val bars = if (Build.VERSION.SDK_INT >= 30 && insets != null) {
+            val system = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
+            insets(system.left, system.top, system.right, system.bottom)
+        } else insets?.let { insets(it.stableInsetLeft, it.stableInsetTop,
+            it.stableInsetRight, it.stableInsetBottom) } ?: PlayerInsets()
         val cutout = if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout?.let {
             insets(it.safeInsetLeft, it.safeInsetTop, it.safeInsetRight, it.safeInsetBottom)
         } else null
-        val nav = bounds(snapshot.navigation)
-        val top = nav.center.y < host.center.y
-        val chrome = if (Build.VERSION.SDK_INT >= 33) glass() else null
+        val screenRadius = playerCornerRadius(Build.VERSION.SDK_INT, activity.isInMultiWindowMode,
+            activity.isInPictureInPictureMode) { position ->
+            if (Build.VERSION.SDK_INT >= 31) insets?.getRoundedCorner(position)?.radius ?: 0 else 0
+        }
+        val navigation = snapshot.navigation
+        val nav = Rect((navigation.left - layer.left).toFloat(), (navigation.top - layer.top).toFloat(),
+            (navigation.right - layer.left).toFloat(), (navigation.bottom - layer.top).toFloat())
+        val chrome = if (Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) glass() else null
         val phone = chrome as? FragmentPhoneGlassSession
-        val backdrop = phone?.playerBackdrop ?: (chrome as? FragmentTabletGlassSession)?.playerBackdrop
-        val slot = phone?.playerMiniSlot()
-        val anchor = snapshot.miniTouchPanel ?: snapshot.miniContent
-        val measured = anchor?.let(::bounds)?.takeUnless { it.isEmpty }
-        val resting = snapshot.expansion <= .001f && sheet.p == 0f
-        val bottom = if (resting && measured != null && measured.overlaps(host))
-            measured.bottom + (slot?.third ?: 0f)
-        else if (top) host.bottom - bars.bottom - 12f * density else nav.top - 8f * density
-        val default = playerMiniBounds(host, bottom.coerceAtMost(host.bottom - bars.bottom), density)
-        val mini = if (slot != null && host.width < 600 * density && host.height >= host.width)
-            default.copy(left = slot.first.toFloat(), right = host.right - slot.second) else default
-        if (resting || host != sheet.geometry.hostBounds || lastMini == null) lastMini = mini
-        val collapsed = checkNotNull(lastMini)
-        sheet.updateGeometry(StandalonePlayerChromeGeometry(host, collapsed, collapsed.top, 0f,
-            topBarBounds = nav.takeIf { top }, bottomBarBounds = nav.takeUnless { top },
-            systemBars = bars, cutout = cutout ?: PlayerInsets(), density = density, fontScale = configuration.fontScale,
+        val tablet = chrome as? FragmentTabletGlassSession
+        val slot = phone?.playerMiniSlot() ?: tablet?.playerMiniSlot(maxOf(bars.bottom, cutout?.bottom ?: 0))
+        val backdrop = if (plainMaterial || slot == null) null else phone?.playerBackdrop ?: tablet?.playerBackdrop
+        val safe = PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
+            maxOf(bars.right, cutout?.right ?: 0), maxOf(bars.bottom, cutout?.bottom ?: 0, slot?.bottomInset ?: 0))
+        val coordinatorTop = (playback.coordinator.top - layer.top).toFloat()
+        val collapsedTop = coordinatorTop + playback.collapsedTop
+        val expandedTop = coordinatorTop + playback.expandedTop
+        val mini = slot?.bounds?.let {
+            Rect(it.left.toFloat() - layer.left, it.top.toFloat() - layer.top,
+                it.right.toFloat() - layer.left, it.bottom.toFloat() - layer.top)
+        } ?: snapshot.miniContent?.takeIf { it.width > 0 && it.height > 0 }?.let { content ->
+            // Use layout offsets only. A host translation during exit cannot move the resting anchor.
+            var child = content
+            var bottom = collapsedTop + content.height
+            while (child !== snapshot.playerSheet) {
+                bottom += child.top
+                child = child.parent as? View ?: return@let Rect.Zero
+            }
+            nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
+        } ?: Rect.Zero
+        sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
+            topBarBounds = nav.takeIf { topNavigation }, bottomBarBounds = nav.takeUnless { topNavigation },
+            systemBars = safe, cutout = cutout ?: PlayerInsets(), density = density, fontScale = configuration.fontScale,
             layoutDirection = if (layer.layoutDirection == View.LAYOUT_DIRECTION_RTL) LayoutDirection.Rtl else LayoutDirection.Ltr,
-            miniVisible = state.currentQueueId != null, backdrop = backdrop, glassEnabled = backdrop != null))
+            miniVisible = state.currentQueueId != null, backdrop = backdrop, glassEnabled = backdrop != null,
+            screenCornerRadiusPx = screenRadius, collapseHorizontal = slot?.horizontal ?: 0f,
+            collapseVertical = slot?.vertical ?: 0f, collapseContent = slot?.content ?: 0f,
+            isDark = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+            regular = !settings.clearGlass, diffusion = settings.glassDiffusion,
+            adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
+        layer.z = playerLayerZ(sheet.status, navigation.z, snapshot.navigationBlur?.z ?: navigation.z)
+        if (sheet.status == PlayerSheetStatus.HIDDEN && ownership.firstDraw) ownership.clear()
     }
 
     private fun publish(next: PlaybackSnapshot) {
         if (closed) return
         val settings = config.settings()
         if (!settings.standalonePlayerEnabled) return disable()
-        if (next == last && settings == lastSettings) return
-        lastSettings = settings
+        if (next == last && settings == lastPublishedSettings) return
+        lastPublishedSettings = settings
+        this.settings = settings
         dualPane = settings.dualPaneEnabled
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(state.queue.generation + 1)
         last = next
@@ -244,9 +354,10 @@ internal class StandalonePlayerSession(
         if (hadTrack != (queue.currentQueueId != null)) {
             if (queue.currentQueueId == null) {
                 ownership.clear()
-                sheet.collapse()
+                sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
+            } else {
+                layer.invalidate()
             }
-            if (layer.isLaidOut) updateGeometry(surface.snapshot())
         }
     }
 
@@ -274,8 +385,35 @@ internal class StandalonePlayerSession(
 
     fun refreshSettings() = playback.refresh()
 
+    fun updateMaterial(settings: ModuleSettings) {
+        this.settings = settings
+        layer.invalidate()
+    }
+
+    fun dropGlass() {
+        sheet.dropGlass()
+        layer.invalidate()
+    }
+
+    private fun renderFailed(error: Throwable) {
+        if (!sheet.geometry.glassEnabled || plainMaterial) return fail(error)
+        // A failed GlassHostView stops drawing. Replace its composition once with plain material.
+        plainMaterial = true
+        ModernXposedRuntime.log("Standalone mini switched to plain material", error)
+        root.post {
+            if (!closed) runCatching {
+                dropGlass()
+                detachLayer()
+                layer = GlassHostView(moduleContext(activity), bleedDp = 0)
+                mountLayer()
+                layer.foreground(active)
+            }.onFailure(::fail)
+        }
+    }
+
     fun foreground(active: Boolean) {
         this.active = active
+        if (!active) predictiveBack.cancel() else layer.invalidate()
         layer.foreground(active)
         playback.foreground(active)
     }
@@ -287,15 +425,19 @@ internal class StandalonePlayerSession(
         root.post { if (!closed) fallback(error) }
     }
 
+    private fun detachLayer() {
+        layer.routeTouch = null
+        layer.onRenderFailure = null
+        root.removeView(layer)
+    }
+
     override fun close() {
         if (closed) return
         closed = true
-        subscription?.close()
-        playback.close()
+        root.viewTreeObserver.takeIf { it.isAlive }?.removeOnPreDrawListener(preDraw)
         scope.cancel()
-        layer.removeOnLayoutChangeListener(layoutListener)
-        layer.routeTouch = null
-        layer.onRenderFailure = null
-        try { ownership.clear() } finally { root.removeView(layer) }
+        try { ownership.clear() } finally {
+            try { playback.close() } finally { detachLayer() }
+        }
     }
 }

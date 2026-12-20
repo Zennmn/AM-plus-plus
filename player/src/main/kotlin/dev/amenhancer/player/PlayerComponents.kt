@@ -24,6 +24,8 @@ import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.background.readBitmap
 
+internal val LocalPlayerForeground = compositionLocalOf { Color.White }
+
 @Composable
 internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, requestSize: Dp, elevation: Dp = 0.dp) {
     val pixels = with(LocalDensity.current) { requestSize.roundToPx() }
@@ -32,8 +34,10 @@ internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, r
             if (value == null && pixels > 0) value = art?.readBitmap(pixels)
         }.value
     }
+    val foreground = LocalPlayerForeground.current
+    val placeholder = if (foreground.luminance() > .5f) Color(0xFF48484D) else Color(0xFFD8D8DE)
     val shape = RoundedRectangle(radius)
-    Box(modifier.shadow(elevation, shape, clip = false).clip(shape).background(Color(0xFF48484D)),
+    Box(modifier.shadow(elevation, shape, clip = false).clip(shape).background(placeholder),
         contentAlignment = Alignment.Center) {
         if (bitmap == null || bitmap.isRecycled) {
             Icon(Glyph.Note, Modifier.fillMaxSize(.52f).alpha(.55f))
@@ -45,17 +49,18 @@ internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, r
 
 @Composable
 internal fun Metadata(title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1) {
+    val foreground = LocalPlayerForeground.current
     Column(modifier, verticalArrangement = Arrangement.Center) {
         var overflow by remember(title) { mutableStateOf(false) }
         BasicText(title, Modifier.fillMaxWidth().graphicsLayer {
             compositingStrategy = if (overflow) CompositingStrategy.Offscreen else CompositingStrategy.Auto
         }.drawWithContent {
             drawContent()
-            if (overflow) drawRect(Brush.horizontalGradient(listOf(Color.White, Color.Transparent),
+            if (overflow) drawRect(Brush.horizontalGradient(listOf(foreground, Color.Transparent),
                 startX = (size.width - 18.dp.toPx()).coerceAtLeast(0f)), blendMode = BlendMode.DstIn)
-        }, style = TextStyle(Color.White, font.sp, FontWeight.SemiBold),
+        }, style = TextStyle(foreground, font.sp, FontWeight.SemiBold),
             maxLines = 1, softWrap = false, onTextLayout = { overflow = it.didOverflowWidth })
-        BasicText(artist, style = TextStyle(Color.White.copy(alpha = .74f), secondary.sp),
+        BasicText(artist, style = TextStyle(foreground.copy(alpha = .74f), secondary.sp),
             maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -70,6 +75,7 @@ internal fun PlayerUi.Button(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    val foreground = LocalPlayerForeground.current
     Box(Modifier.size(target).semantics {
         contentDescription = text(label)
         if (selected != null) this.selected = selected
@@ -77,7 +83,7 @@ internal fun PlayerUi.Button(
         .alpha(if (enabled) 1f else .28f), contentAlignment = Alignment.Center) {
         val highlight = selected == true && glyph != Glyph.Star
         if (pressed || highlight) {
-            Box(Modifier.size(target * .88f).background(Color.White.copy(alpha = if (pressed) .28f else .19f), CircleShape))
+            Box(Modifier.size(target * .88f).background(foreground.copy(alpha = if (pressed) .28f else .19f), CircleShape))
         }
         Icon(glyph, Modifier.size(icon).graphicsLayer { if (mirror) scaleX = -1f },
             filled = glyph == Glyph.Star && selected == true)

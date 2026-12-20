@@ -3484,7 +3484,32 @@
         "returns": "void",
         "static": false
       },
-      "target": {
+      "backStart": {
+        "owner": "e.s",
+        "name": "d",
+        "parameters": [
+          "e.b"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "backProgress": {
+        "owner": "e.s",
+        "name": "c",
+        "parameters": [
+          "e.b"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "backCancel": {
+        "owner": "e.s",
+        "name": "a",
+        "parameters": [],
+        "returns": "void",
+        "static": false
+      },
+      "requestState": {
         "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
         "name": "M",
         "parameters": [
@@ -3530,6 +3555,116 @@
         "parameters": [
           "com.apple.android.music.player.fragment.PlayerMainFragment$l",
           "android.os.Bundle"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "motionStateToTop": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "G",
+        "parameters": [
+          "int"
+        ],
+        "returns": "int",
+        "static": false
+      },
+      "motionSyncProgress": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "B",
+        "parameters": [
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "motionSyncState": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "N",
+        "parameters": [
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "settleSheet": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "P",
+        "parameters": [
+          "android.view.View",
+          "int",
+          "boolean"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "touchIntercept": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "l",
+        "parameters": [
+          "androidx.coordinatorlayout.widget.CoordinatorLayout",
+          "android.view.View",
+          "android.view.MotionEvent"
+        ],
+        "returns": "boolean",
+        "static": false
+      },
+      "touchEvent": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "w",
+        "parameters": [
+          "androidx.coordinatorlayout.widget.CoordinatorLayout",
+          "android.view.View",
+          "android.view.MotionEvent"
+        ],
+        "returns": "boolean",
+        "static": false
+      },
+      "nestedStart": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "u",
+        "parameters": [
+          "androidx.coordinatorlayout.widget.CoordinatorLayout",
+          "android.view.View",
+          "android.view.View",
+          "android.view.View",
+          "int",
+          "int"
+        ],
+        "returns": "boolean",
+        "static": false
+      },
+      "nestedPreScroll": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "p",
+        "parameters": [
+          "androidx.coordinatorlayout.widget.CoordinatorLayout",
+          "android.view.View",
+          "android.view.View",
+          "int",
+          "int",
+          "[I",
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "nestedStop": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "v",
+        "parameters": [
+          "androidx.coordinatorlayout.widget.CoordinatorLayout",
+          "android.view.View",
+          "android.view.View",
+          "int"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "dragState": {
+        "owner": "H2.d",
+        "name": "o",
+        "parameters": [
+          "int"
         ],
         "returns": "void",
         "static": false
@@ -3595,6 +3730,36 @@
         "owner": "com.apple.android.music.player.fragment.PlayerMainFragment",
         "name": "a",
         "type": "com.apple.android.music.player.fragment.PlayerMainFragment$l"
+      },
+      "backProgressValue": {
+        "owner": "e.b",
+        "name": "c",
+        "type": "float"
+      },
+      "dragHelper": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "o0",
+        "type": "H2.d"
+      },
+      "dragScroller": {
+        "owner": "H2.d",
+        "name": "r",
+        "type": "android.widget.OverScroller"
+      },
+      "settleHelper": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior",
+        "name": "c0",
+        "type": "com.google.android.material.bottomsheet.BottomSheetBehavior$e"
+      },
+      "settleRunning": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior$e",
+        "name": "b",
+        "type": "boolean"
+      },
+      "settleRunnable": {
+        "owner": "com.google.android.material.bottomsheet.BottomSheetBehavior$e",
+        "name": "c",
+        "type": "com.google.android.material.bottomsheet.BottomSheetBehavior$e$a"
       }
     },
     "lyrics": {

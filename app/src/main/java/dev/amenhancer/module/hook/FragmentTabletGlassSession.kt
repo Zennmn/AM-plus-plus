@@ -46,6 +46,26 @@ import dev.amenhancer.glass.GlassTab
 import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
+internal fun tabletNeedsCapture(active: Boolean, navOpacity: Float, miniOpacity: Float, standaloneMini: Boolean) =
+    active && (navOpacity > .001f || miniOpacity > .001f || standaloneMini)
+
+internal fun tabletPlayerMiniSlotBounds(
+    rootWidth: Int,
+    rootHeight: Int,
+    anchorLeft: Int,
+    anchorWidth: Int,
+    anchorHeight: Int,
+    bottomInset: Int,
+    bottomGapPx: Int,
+): PlayerMiniSlotFrame? {
+    if (rootWidth <= 0 || rootHeight <= 0 || anchorWidth <= 0 || anchorHeight <= 0) return null
+    val bottom = rootHeight - bottomInset - bottomGapPx
+    val top = bottom - anchorHeight
+    val right = anchorLeft + anchorWidth
+    if (anchorLeft < 0 || right <= anchorLeft || right > rootWidth || top < 0 || bottom <= top || bottom > rootHeight) return null
+    return PlayerMiniSlotFrame(anchorLeft, top, right, bottom)
+}
+
 /** One native MusicContentFragment view lifetime, with separate top and bottom materials. */
 @RequiresApi(33)
 internal class FragmentTabletGlassSession(
@@ -62,7 +82,9 @@ internal class FragmentTabletGlassSession(
     private val native = checkNotNull(surface.tabletChrome)
     private var observer: ViewTreeObserver? = null
     private var overlay: FrameLayout? = null
-    val playerBackdrop get() = backdrop?.takeIf { replacing }
+    val playerBackdrop get() = backdrop?.takeIf {
+        !closed && (replacing || (standalone && standaloneMiniShown)) && it.ready
+    }
     private var backdrop: ViewBackdrop? = null
     private var backdropSource: View? = null
     private val backdropStrip = GlassBackdropStrip()
@@ -75,6 +97,7 @@ internal class FragmentTabletGlassSession(
     private var playerRoot: ViewGroup? = null
     private var collapsedMini: FragmentTabletGlassPolicy.Bounds? = null
     private var miniWasVisible = false
+    private var standaloneMiniShown = false
     private var tabs by mutableStateOf(emptyList<GlassTab>())
     private var selectedId by mutableIntStateOf(View.NO_ID)
     private var panelHeight by mutableStateOf(56.dp)
@@ -98,7 +121,8 @@ internal class FragmentTabletGlassSession(
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
     private var glassDiffusion by mutableFloatStateOf(settings.glassDiffusion)
     private var clearGlass by mutableStateOf(settings.clearGlass)
-    private var bottomGapDp = dev.amenhancer.module.model.EnhancementDefaults.GLASS_BOTTOM_DP
+    private var bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
+        settings.phoneLiquidGlassBottomGapDp)
     private var closed = false
     private var failed = false
     private var failurePending = false
@@ -200,7 +224,7 @@ internal class FragmentTabletGlassSession(
             // on readiness after those writes, including frames that only move the anchor.
             val navigationStable = navigationReady() && navigationLaidOut()
             val navOpacity = if (navigationStable) native.navigationOpacity() * transition.alpha else 0f
-            val visible = active && (navOpacity > 0.001f || miniOpacity > 0.001f)
+            val visible = tabletNeedsCapture(active, navOpacity, miniOpacity, standalone && standaloneMiniShown)
             val captureChanged = backdrop?.setCaptureEnabled(visible) == true
             if (!standalone && slide == 0f && visible) {
                 val background = backdrop
@@ -257,7 +281,6 @@ internal class FragmentTabletGlassSession(
         miniContent = content
         if (!standalone) miniForeground = GlassMiniForeground(content)
         // Native transform ownership is maintained by the host port.
-        val sheet = find(TabletChromeRegion.SHEET) ?: error("Native sheet missing")
         slide = surfaceSnapshot.expansion
         sheetMoving = slide > 0f && slide < 1f
         refreshNavigation()
@@ -293,6 +316,7 @@ internal class FragmentTabletGlassSession(
             // padded Compose layer, not the smaller capsule/hit rectangle: fractional
             // View alpha on that rectangle clips the shadow before the tabs fade.
             val glass = GlassHostView(context, bleedDp = if (navigation) 64 else GlassPolicy.MINI_GLASS_BLEED_DP).apply {
+                onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }
                 contentAlpha = 0f
                 importantForAccessibility = if (navigation) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
                     else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -468,6 +492,23 @@ internal class FragmentTabletGlassSession(
     }
 
     fun ownsSheet(sheet: View): Boolean = find(TabletChromeRegion.SHEET) === sheet
+
+    /** A hidden tab strip must not suspend an independent mini's backdrop. */
+    fun setStandaloneMiniVisible(visible: Boolean) {
+        if (standaloneMiniShown == visible) return
+        standaloneMiniShown = visible
+        root.invalidate()
+    }
+
+    fun playerMiniSlot(inset: Int): PlayerMiniSlot? {
+        if (closed || !root.isLaidOut || root.width <= 0 || root.height <= 0) return null
+        val anchor = find(TabletChromeRegion.MINI_MATERIAL) ?: return null
+        if (anchor.parent !== root || !anchor.isAttachedToWindow) return null
+        val gap = (bottomGapDp * root.resources.displayMetrics.density).roundToInt()
+        val frame = tabletPlayerMiniSlotBounds(root.width, root.height, anchor.left, anchor.width, anchor.height,
+            inset, gap) ?: return null
+        return PlayerMiniSlot(frame, inset, 0f, 0f, 0f)
+    }
 
     fun onSlide(progress: Float) {
         val next = progress.coerceIn(0f, 1f)
