@@ -379,4 +379,70 @@ class StandalonePlaybackTest {
         assertTrue(truncatedQueue(42, 144, 100))
         assertTrue(truncatedQueue(-1, -1, 100))
     }
+
+    @Test fun fullArtworkPrefetchReusesCanonicalUrlInFlightAndLru() = runBlocking {
+        var now = 0L
+        val prefetch = FullArtworkPrefetch<Int>(this, { it }, maxEntries = 3, clock = { now })
+        val queueUrl = "https://is1-ssl.mzstatic.com/image/thumb/a/144x144bb.jpg"
+        val fullUrl = "https://is1-ssl.mzstatic.com/image/thumb/a/1080x1080bb.jpg"
+        val gate = CompletableDeferred<Int>()
+        var calls = 0
+
+        prefetch.prefetch(queueUrl, 1080, { calls++; gate.await() }) { fail("unexpected failure") }
+        yield()
+        val inFlight = prefetch.takeInFlight(fullUrl, 1080)
+        assertNotNull(inFlight)
+        assertNull(prefetch.takeInFlight(fullUrl, 1080))
+        gate.complete(1080)
+        assertEquals(1080, inFlight!!.await())
+        assertEquals(1080, prefetch.peek(fullUrl, 1080))
+        assertEquals(1, calls)
+
+        // Already cached canonical URL must not re-fetch.
+        prefetch.prefetch(queueUrl, 1080, { calls++; 1080 }) { fail("unexpected failure") }
+        yield()
+        assertEquals(1, calls)
+
+        // Bounded 3-entry LRU retains prev/current/next and evicts oldest.
+        prefetch.remember("https://example.com/b/144x144bb.jpg", 1080, 1080)
+        prefetch.remember("https://example.com/c/144x144bb.jpg", 1080, 1080)
+        prefetch.remember("https://example.com/d/144x144bb.jpg", 1080, 1080)
+        assertNull(prefetch.peek(fullUrl, 1080))
+        assertEquals(1080, prefetch.peek("https://example.com/d/1080x1080bb.jpg", 1080))
+
+        // Failure backoff suppresses immediate retries until 5s elapse.
+        var failCalls = 0
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; null }) {}
+        yield()
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; 1080 }) {}
+        yield()
+        assertEquals(1, failCalls)
+        now = 5_000L
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; 1080 }) {}
+        yield()
+        assertEquals(2, failCalls)
+        assertEquals(1080, prefetch.peek("https://example.com/bad/1080x1080bb.jpg", 1080))
+
+        prefetch.close()
+        assertNull(prefetch.peek("https://example.com/bad/1080x1080bb.jpg", 1080))
+    }
+
+    @Test fun offerCachedSkipsRedundantFetchAndClearsLoadingBeforeChanged() = runBlocking {
+        var now = 0L
+        val cached = ArtworkRequest<Int> { it }
+        cached.offerCached(600, 1024) { now }
+        assertEquals(600, cached.cover)
+        assertFalse(cached.pending)
+        var calls = 0
+        cached.load(this, 1024, { calls++; 1024 }, {}, {}, { now })
+        yield()
+        assertEquals(0, calls)
+
+        val fresh = ArtworkRequest<Int> { it }
+        var loadingDuringCallback: Boolean? = null
+        fresh.load(this, 1024, { 1024 }, { loadingDuringCallback = fresh.loading }, {}, { now })
+        yield()
+        assertEquals(false, loadingDuringCallback)
+        assertEquals(1024, fresh.cover)
+    }
 }

@@ -30,10 +30,17 @@ internal class ArtworkRequest<T : Any>(private val edge: (T) -> Int) {
     private var retryAt = 0L
     private var best: T? = null
     val pending get() = job?.isActive == true && cover == null
+    val loading get() = job?.isActive == true
     val cover get() = best?.takeIf { edge(it) > 2 }
 
     fun offer(image: T) {
         if (edge(image) > (cover?.let(edge) ?: 2)) best = image
+    }
+
+    fun offerCached(image: T, pixels: Int, clock: () -> Long = SystemClock::uptimeMillis) {
+        offer(image)
+        if (pixels > target) target = pixels
+        retryAt = clock() + 60_000L
     }
 
     fun detach() { job?.cancel(); job = null }
@@ -44,14 +51,107 @@ internal class ArtworkRequest<T : Any>(private val edge: (T) -> Int) {
         if (target >= pixels && (job?.isActive == true || clock() < retryAt)) return
         detach()
         target = pixels
-        job = scope.launch {
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
             val image = runCatching { fetch() }.onFailure { ensureActive(); failed(it) }.getOrNull()
             ensureActive()
             if (image != null) offer(image)
             // A successful request may have hit the source's native resolution.
             retryAt = clock() + if (image != null && edge(image) > 2) 60_000L else 5_000L
+            if (job === coroutineContext[Job]) job = null
             changed()
         }
+        job = launched
+        launched.start()
+    }
+}
+
+/** Bounded HD cache for adjacent tracks (previous / current / next). Never recycles borrowed pixels. */
+internal class FullArtworkPrefetch<T : Any>(
+    private val scope: CoroutineScope,
+    private val edge: (T) -> Int,
+    private val maxEntries: Int = 3,
+    private val clock: () -> Long = SystemClock::uptimeMillis,
+) {
+    private data class Key(val uri: String, val pixels: Int)
+    private val cache = LinkedHashMap<Key, T>(maxEntries + 1, .75f, true)
+    private val failures = LinkedHashMap<Key, Long>()
+    private var inFlightKey: Key? = null
+    private var inFlight: Deferred<T?>? = null
+    private var closed = false
+
+    private fun key(url: String, pixels: Int) = Key(sizedArtwork(url, pixels), pixels)
+
+    fun peek(url: String, pixels: Int): T? = cache[key(url, pixels)]
+
+    fun remember(url: String, pixels: Int, image: T) {
+        if (closed || edge(image) <= 2) return
+        val k = key(url, pixels)
+        val existing = cache[k]
+        if (existing != null && edge(existing) >= edge(image)) return
+        failures.remove(k)
+        cache[k] = image
+        while (cache.size > maxEntries) cache.remove(cache.keys.first())
+    }
+
+    fun takeInFlight(url: String, pixels: Int): Deferred<T?>? {
+        val k = key(url, pixels)
+        if (inFlightKey != k) return null
+        val job = inFlight?.takeIf { it.isActive } ?: return null
+        inFlightKey = null
+        inFlight = null
+        return job
+    }
+
+    fun cancelPrefetch() {
+        inFlight?.cancel()
+        inFlight = null
+        inFlightKey = null
+    }
+
+    fun prefetch(url: String, pixels: Int, fetch: suspend () -> T?, failed: (Throwable) -> Unit) {
+        if (closed) return
+        val k = key(url, pixels)
+        if (cache.containsKey(k)) {
+            if (inFlightKey != k) cancelPrefetch()
+            return
+        }
+        if (inFlightKey == k && inFlight?.isActive == true) return
+        if ((failures[k] ?: 0L) > clock()) {
+            cancelPrefetch()
+            return
+        }
+        cancelPrefetch()
+        inFlightKey = k
+        val deferred = scope.async(start = CoroutineStart.LAZY) {
+            val image = runCatching { fetch() }.onFailure { ensureActive(); failed(it) }.getOrNull()
+            ensureActive()
+            if (image != null && edge(image) > 2) {
+                remember(url, pixels, image)
+            } else {
+                failures[k] = clock() + 5_000L
+                if (failures.size > 32) failures.remove(failures.keys.first())
+            }
+            image
+        }
+        inFlight = deferred
+        deferred.invokeOnCompletion {
+            if (inFlight === deferred) {
+                inFlight = null
+                inFlightKey = null
+            }
+        }
+        deferred.start()
+    }
+
+    fun clear() {
+        cancelPrefetch()
+        cache.clear()
+        failures.clear()
+    }
+
+    fun close() {
+        closed = true
+        clear()
     }
 }
 
