@@ -63,6 +63,14 @@ internal enum class TabletLyricsStage {
 
     val retained get() = this != Live
     val canInstall get() = this != Transition
+
+    inline fun enter(apply: () -> Unit, syncPosition: () -> Unit) {
+        // Sync a live endpoint while the clock is still suspended so the ink is ready
+        // on its first frame. Prepare syncs after freezing. A morph does neither.
+        if (this == Live) syncPosition()
+        apply()
+        if (this == Prepare) syncPosition()
+    }
 }
 
 internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus): TabletLyricsStage? =
@@ -81,6 +89,7 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
     var installed: PreparedSong? = null
     var tabletStage: TabletLyricsStage? = null
         private set
+    var typefaceRefreshPending = false
     private var touching = false
     private var origin = 0f
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
@@ -186,14 +195,19 @@ private class TabletLyricViewport(val host: LyricHost) : FrameLayout(host.contex
         false
     }
 
-    fun prepare(width: Int, height: Int) {
-        if (width <= 0 || height <= 0 || (!isLayoutRequested && this.width == width && this.height == height)) return
-        // The collapsed sheet measures the page but leaves it unplaced. RecyclerView binds its rows during layout.
-        measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
-        layout(0, 0, width, height)
-        stopPreparing()
-        if (host.installed != null) Looper.myQueue().addIdleHandler(warmLayer)
+    fun prepare(width: Int, height: Int, refreshLayer: Boolean = false) {
+        if (width <= 0 || height <= 0) return
+        val needsLayout = isLayoutRequested || this.width != width || this.height != height
+        if (needsLayout) {
+            // The collapsed sheet leaves the page unplaced. Bind its rows during layout.
+            measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            layout(0, 0, width, height)
+        }
+        if (host.installed != null && (refreshLayer || needsLayout || host.isDirty)) {
+            stopPreparing()
+            Looper.myQueue().addIdleHandler(warmLayer)
+        }
     }
 
     fun stopPreparing() { Looper.myQueue().removeIdleHandler(warmLayer) }
@@ -281,7 +295,7 @@ internal fun PlayerUi.LyricsPage(
     val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
     BoxWithConstraints(modifier.then(controls), contentAlignment = Alignment.Center) {
         var host by remember { mutableStateOf<LyricHost?>(null) }
-        val waitingForInstall = stage == TabletLyricsStage.Transition && host?.installed !== prepared
+        val waitingForInstall = stage?.canInstall == false && host?.installed !== prepared
         if (prepared == null || song == null || waitingForInstall) {
             BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
                 PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))
@@ -305,7 +319,8 @@ internal fun PlayerUi.LyricsPage(
         val fadeModifier = if (stage?.retained == true) Modifier else
             Modifier.viewportFade(if (layout == PlayerLayout.Narrow) 20.dp else 60.dp, tablet, fade)
         AndroidView(
-            modifier = Modifier.fillMaxSize().then(fadeModifier),
+            modifier = Modifier.fillMaxSize().then(fadeModifier)
+                .then(if (waitingForInstall) Modifier.graphicsLayer { alpha = 0f } else Modifier),
             factory = {
                 val view = LyricHost(it, lyrics.theme)
                 host = view
@@ -319,7 +334,21 @@ internal fun PlayerUi.LyricsPage(
             update = { container ->
                 val view = container.lyricHost
                 val stageChanged = stage != view.tabletStage
-                if (stageChanged && stage != null) view.applyTabletStage(stage)
+                if (stageChanged && stage != null) {
+                    if (stage != TabletLyricsStage.Prepare && container is TabletLyricViewport) {
+                        container.stopPreparing()
+                    }
+                    stage.enter(
+                        apply = { view.applyTabletStage(stage) },
+                        syncPosition = {
+                            if (prepared != null && view.installed === prepared) {
+                                seek.clear()
+                                view.confirmSeek(clock.positionMs(), playing)
+                            }
+                        },
+                    )
+                }
+                if (stage?.canInstall == false) return@AndroidView
                 view.touch = onLyricTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
@@ -333,35 +362,33 @@ internal fun PlayerUi.LyricsPage(
                 view.setLightweightMode(lyrics.lightweight)
                 view.setDistanceBlur(lyrics.distanceBlur, lyrics.blurOffsetPx)
                 view.showAnnotations(lyrics.translation, lyrics.pronunciation)
-                // A cold open or a song change can miss preparation. Install it at the endpoint.
-                val next = prepared.takeIf { stage?.canInstall != false || it === view.installed }
-                if (view.installed !== next) {
-                    view.installed = next
-                    if (next == null) view.setSong(null)
-                    else view.setPreparedSong(next, clock.positionMs(), playing)
-                } else if (next != null && stageChanged) {
-                    when (stage) {
-                        TabletLyricsStage.Prepare -> {
-                            seek.clear()
-                            view.confirmSeek(clock.positionMs(), playing)
-                        }
-                        TabletLyricsStage.Transition -> view.syncPlayback(clock.positionMs(), playing)
-                        else -> Unit
-                    }
+                if (view.typefaceRefreshPending) {
+                    view.typefaceRefreshPending = false
+                    view.refreshTypeface()
                 }
-                if (container is TabletLyricViewport) {
-                    if (stage == TabletLyricsStage.Prepare) container.prepare(constraints.maxWidth, constraints.maxHeight)
-                    else if (stageChanged) container.stopPreparing()
+                // A cold open or a song change can miss preparation. Install it at the endpoint.
+                val installChanged = view.installed !== prepared
+                if (installChanged) {
+                    view.installed = prepared
+                    if (prepared == null) view.setSong(null)
+                    else view.setPreparedSong(prepared, clock.positionMs(), playing)
+                }
+                if (container is TabletLyricViewport && stage == TabletLyricsStage.Prepare) {
+                    container.prepare(constraints.maxWidth, constraints.maxHeight, refreshLayer = stageChanged || installChanged)
                 }
             },
         )
         DisposableEffect(host, lyrics.observeTypeface) {
             val observation = host?.let { view ->
                 lyrics.observeTypeface?.invoke {
-                    view.refreshTypeface()
-                    if (view.tabletStage == TabletLyricsStage.Prepare) {
-                        (view.parent as? TabletLyricViewport)?.let { viewport ->
-                            viewport.prepare(viewport.width, viewport.height)
+                    if (view.tabletStage == TabletLyricsStage.Transition) {
+                        view.typefaceRefreshPending = true
+                    } else {
+                        view.refreshTypeface()
+                        if (view.tabletStage == TabletLyricsStage.Prepare) {
+                            (view.parent as? TabletLyricViewport)?.let { viewport ->
+                                viewport.prepare(viewport.width, viewport.height)
+                            }
                         }
                     }
                 }

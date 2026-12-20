@@ -83,6 +83,33 @@ class NativeLyricsViewTest {
     }
 
     @Test
+    fun suspendedViewportStopsPendingSeekAndRowFramesUntilItsLivePositionIsApplied() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get(), applyViewportFade = false)
+            host.get().setContentView(view)
+            view.setSong(song("first"), 1_600L)
+            view.layoutForTest()
+            view.onSeek = {}
+            assertTrue(view.row().performClick())
+            view.layoutForTest()
+            assertEquals(1_000L, view.row().position)
+
+            view.setMotionPaused(true)
+            view.resetFrameWorkCountersForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
+            assertEquals(0L, view.frameWorkCountersForTest().frames)
+            assertTrue(view.row().reduceMotion)
+            assertEquals(1_000L, view.row().position)
+
+            view.confirmSeek(1_900L, playing = false)
+            assertEquals(1_900L, view.row().position)
+            view.setMotionPaused(false)
+            view.runSingleFrameForTest()
+            assertFalse(view.row().reduceMotion)
+        }
+    }
+
+    @Test
     fun pausedOffsetRefreshesInkAndTapAndLongPressUseMediaTime() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())

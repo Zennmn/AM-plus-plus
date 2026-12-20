@@ -84,8 +84,6 @@ fun Modifier.regularGlass(
     darkFraction: (() -> Float)? = null,
     /** Freeze the optical profile and sample at half resolution during a sheet morph. */
     materialReferenceSize: Size? = null,
-    /** Reuse bounded backing sizes while a large sheet morphs. */
-    reuseTransitionLayers: Boolean = false,
     materialEnabled: (() -> Boolean)? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported()
@@ -105,8 +103,7 @@ fun Modifier.regularGlass(
         backdrop = backdrop,
         shape = shape,
         effects = RegularGlassEffects(diffusion.coerceIn(0f, 1f), clear, isDark, tint, exteriorShadow, pressGlow,
-            minLayerSize, lobeUnion, maxLensDisplacementPx, darkFraction, materialReferenceSize,
-            reuseTransitionLayers && materialReferenceSize != null),
+            minLayerSize, lobeUnion, maxLensDisplacementPx, darkFraction, materialReferenceSize),
         samplingScale = samplingScale,
         minLayerSize = minLayerSize,
         layerBlock = layerBlock,
@@ -139,13 +136,12 @@ private data class RegularGlassEffects(
     val maxLensDisplacementPx: Float,
     val darkFraction: (() -> Float)?,
     val materialReferenceSize: Size?,
-    val reuseTransitionLayers: Boolean,
 ) : (BackdropEffectScope) -> Unit {
     override fun invoke(scope: BackdropEffectScope) = with(scope) {
         if (isRuntimeShaderSupported() && shape.supportsRegularField()) {
             (this as BackdropEffectScopeImpl).navigationGlassFilter(
                 diffusion, clear, isDark, tint, exteriorShadow, pressGlow, minLayerSize, lobeUnion,
-                maxLensDisplacementPx, darkFraction, materialReferenceSize, reuseTransitionLayers,
+                maxLensDisplacementPx, darkFraction, materialReferenceSize,
             )
         } else {
             blur(navigationGlassFallbackBlur(diffusion, clear).toPx())

@@ -13,15 +13,19 @@ import androidx.annotation.RequiresApi
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import com.kyant.backdrop.BackdropEffectScopeImpl
 import com.kyant.backdrop.asAndroidRuntimeShader
+import dev.amenhancer.backdrop.traceBackdrop
 import kotlin.math.ceil
 
 @RequiresApi(33)
@@ -87,6 +91,62 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     }
 }
 
+/** Fixed viewport textures used by the tablet sheet for the lifetime of one transition. */
+@RequiresApi(33)
+internal class NativeGlassTransitionPyramid(
+    private val context: GraphicsContext,
+    val atlas: NativeGlassMipAtlas,
+) {
+    private fun texture() = context.createGraphicsLayer().apply {
+        clip = true
+        compositingStrategy = CompositingStrategy.Offscreen
+    }
+
+    private val original = texture()
+    private val filters = List(atlas.rectCount - 1) { texture() }
+    private val levels = listOf(original) + List(filters.size) { texture() }
+    val packed = if (filters.isEmpty()) original else texture()
+    private var recorded = false
+
+    fun record(scope: DrawScope, source: DrawScope.() -> Unit) {
+        traceBackdrop("AM++/glass/recordTransitionSource") {
+            original.record(scope, scope.layoutDirection, atlas.base, source)
+        }
+        // A source update damages the offscreen mip textures through their child
+        // RenderNode references. Their display lists and immutable filters still apply.
+        if (recorded) return
+        if (filters.isNotEmpty()) traceBackdrop("AM++/glass/recordTransitionMip") {
+            val downsample = RuntimeShader(NativeMipTextureStage)
+            filters.forEachIndexed { index, filter ->
+                val input = levels[index]
+                val src = atlas.rects[index].size
+                val dst = atlas.rects[index + 1].size
+                downsample.setFloatUniform("mipSizes", src.width.toFloat(), src.height.toFloat(),
+                    dst.width.toFloat(), dst.height.toFloat())
+                filter.renderEffect = RenderEffect.createRuntimeShaderEffect(downsample, "content").asComposeRenderEffect()
+                // HWUI needs the preceding level's full input support. Only the smaller
+                // output rectangle is drawn into the next retained, unfiltered texture.
+                filter.record(scope, scope.layoutDirection, src) { drawLayer(input) }
+                levels[index + 1].record(scope, scope.layoutDirection, dst) {
+                    clipRect(0f, 0f, dst.width.toFloat(), dst.height.toFloat()) { drawLayer(filter) }
+                }
+            }
+            packed.record(scope, scope.layoutDirection, atlas.size) {
+                atlas.rects.forEachIndexed { index, tile ->
+                    translate(tile.left.toFloat(), tile.top.toFloat()) { drawLayer(levels[index]) }
+                }
+            }
+        }
+        recorded = true
+    }
+
+    fun release() {
+        if (packed !== original) context.releaseGraphicsLayer(packed)
+        levels.asReversed().forEach(context::releaseGraphicsLayer)
+        filters.asReversed().forEach(context::releaseGraphicsLayer)
+    }
+}
+
 internal fun nativeGlassMipRectCount(base: IntSize, maximumLod: Float): Int {
     val levelsUntilSinglePixel = Int.SIZE_BITS - maxOf(base.width, base.height).countLeadingZeroBits()
     return minOf(ceil(maximumLod).toInt() + 1, levelsUntilSinglePixel)
@@ -97,7 +157,7 @@ private fun IntSize.halfMipSize(): IntSize =
 
 @RequiresApi(33)
 internal class NativeGlassMipAtlas(val base: IntSize, val rectCount: Int, val reserved: Boolean) {
-    private val rects = run {
+    val rects = run {
         val row = base.width <= base.height
         var levelSize = base
         var offset = 0
@@ -184,6 +244,27 @@ private const val NativeMipHalfKernelFlush = """
         abs(float(value.b)) < .00010001659393310547 ? 0.0 : float(value.b));
 """
 
+private const val NativeMipBilinear = """
+float4 nativeMipBilinear(float4 srcRect, float2 coordinate) {
+    return float4(content.eval(clamp(srcRect.xy + coordinate, srcRect.xy + .5, srcRect.xy + srcRect.zw - .5)));
+}
+"""
+
+private const val NativeMipTextureStage = """
+uniform shader content;
+uniform float4 mipSizes;
+""" + NativeMipBilinear + """
+half4 main(float2 p) {
+    if (p.x >= mipSizes.z || p.y >= mipSizes.w) return half4(0.0);
+    float4 srcRect = float4(0.0, 0.0, mipSizes.xy);
+    float2 inner = mipSizes.xy / mipSizes.zw;
+    float2 outer = 2.0 * inner;
+    float2 center = (floor(p) + .5) * inner;
+""" + NativeMipHalfKernelBody + NativeMipHalfKernelFlush + """
+    return value;
+}
+"""
+
 private const val NativeMipSourceSize = """
 uniform float mipSourceRow;
 float2 nativeMipSourceSize() {
@@ -203,9 +284,7 @@ bool nativeMipContains(float2 p, float4 rect) {
     float2 local = p - rect.xy;
     return local.x >= 0.0 && local.y >= 0.0 && local.x < rect.z && local.y < rect.w;
 }
-float4 nativeMipBilinear(float4 srcRect, float2 coordinate) {
-    return float4(content.eval(clamp(srcRect.xy + coordinate, srcRect.xy + .5, srcRect.xy + srcRect.zw - .5)));
-}
+${NativeMipBilinear}
 half4 main(float2 p) {
     if (nativeMipContains(p, mipRects[0])) return content.eval(p);
     ${if (reserved) "if (p.y >= mipSourceRow) return content.eval(p);" else ""}
@@ -245,7 +324,10 @@ private const val NativeAtlasHardwareLinearLodFunctions = """float4 nativeAtlasS
     float bounded = clamp(lod, 0.0, nativeAtlasLastLevel);
     int lower = int(floor(bounded));
     int upper = int(min(float(lower + 1), nativeAtlasLastLevel));
-    return mix(nativeAtlasBilinear(coordinate, lower), nativeAtlasBilinear(coordinate, upper), fract(bounded));
+    float weight = fract(bounded);
+    float4 sampled = nativeAtlasBilinear(coordinate, lower);
+    if (lower == upper || weight == 0.0) return sampled;
+    return mix(sampled, nativeAtlasBilinear(coordinate, upper), weight);
 }
 """
 

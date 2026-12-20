@@ -158,6 +158,49 @@ class PlayerSheetTest {
         }
     }
 
+    @Test fun tabletLyricsHandoffReusesThePreparedLayerAndSyncsBeforeResumingLiveInk() {
+        val calls = mutableListOf<String>()
+        var retained = false
+        var mediaPosition = 4_000L
+        var inkPosition = 0L
+        fun enter(stage: TabletLyricsStage) {
+            stage.enter(
+                apply = {
+                    if (retained != stage.retained) {
+                        calls += if (stage.retained) "freeze" else "resume"
+                        retained = stage.retained
+                    }
+                },
+                syncPosition = {
+                    assertTrue(retained)
+                    calls += "sync"
+                    inkPosition = mediaPosition
+                },
+            )
+        }
+        enter(TabletLyricsStage.Prepare)
+        assertEquals(listOf("freeze", "sync"), calls)
+        assertEquals(4_000L, inkPosition)
+
+        mediaPosition = 4_300L
+        calls.clear()
+        enter(TabletLyricsStage.Transition)
+        assertTrue(calls.isEmpty())
+        assertTrue(retained)
+        assertEquals(4_000L, inkPosition)
+
+        enter(TabletLyricsStage.Live)
+        assertEquals(listOf("sync", "resume"), calls)
+        assertEquals(4_300L, inkPosition)
+        assertFalse(retained)
+
+        calls.clear()
+        enter(TabletLyricsStage.Transition)
+        assertEquals(listOf("freeze"), calls)
+        enter(TabletLyricsStage.Prepare)
+        assertEquals(listOf("freeze", "sync"), calls)
+    }
+
     @Test fun handoffStartsAtPressedPixelsAndReturnsToTheUnpressedSlot() = runBlocking(TestFrameClock()) {
         val rest = geometry.copy(nativeArtwork = ArtworkFrame(Rect(40f, 700f, 72f, 732f), 6f))
         val pressed = rest.copy(miniMaterialBounds = Rect(13f, 686f, 407f, 742f),

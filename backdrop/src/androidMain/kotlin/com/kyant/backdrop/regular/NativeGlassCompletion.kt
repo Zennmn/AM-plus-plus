@@ -35,14 +35,30 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
     materialOutputSize = outputSize
     nativeMaterialCompleted = true
 
-    shader.setFloatUniform("nativeOutputOrigin", guard, guard)
-    shader.setFloatUniform("nativeOutputSize", fullSize.width, fullSize.height)
-    shader.setFloatUniform("nativeOutputScale", samplingScale)
-    shader.setFloatUniform("nativeOutputDensity", outputDensity)
-    shader.setFloatUniform("nativeTextureOrigin", padding, padding)
-    shader.setFloatUniform("nativeClear", if (clear) 1f else 0f)
-    configureNativeVibrantColorMatrix(clear) { name, row -> shader.setFloatUniform(name, row) }
+    shader.configureNativeGlassOutput(fullSize, guard, samplingScale, outputDensity, Offset(padding, padding))
+    shader.configureNativeGlassStyle(clear)
     if (shadow != null) shader.setFloatUniform("nativeShadow", shadow.radius * outputDensity, shadow.opacity)
+}
+
+@RequiresApi(33)
+internal fun RuntimeShader.configureNativeGlassOutput(
+    size: Size,
+    guard: Float,
+    scale: Float,
+    density: Float,
+    textureOrigin: Offset,
+) {
+    setFloatUniform("nativeOutputOrigin", guard, guard)
+    setFloatUniform("nativeOutputSize", size.width, size.height)
+    setFloatUniform("nativeOutputScale", scale)
+    setFloatUniform("nativeOutputDensity", density)
+    setFloatUniform("nativeTextureOrigin", textureOrigin.x, textureOrigin.y)
+}
+
+@RequiresApi(33)
+internal fun RuntimeShader.configureNativeGlassStyle(clear: Boolean) {
+    setFloatUniform("nativeClear", if (clear) 1f else 0f)
+    configureNativeVibrantColorMatrix(clear) { name, row -> setFloatUniform(name, row) }
 }
 
 @RequiresApi(33)

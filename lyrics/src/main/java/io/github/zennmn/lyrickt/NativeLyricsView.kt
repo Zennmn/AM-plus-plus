@@ -261,8 +261,9 @@ open class NativeLyricsView @JvmOverloads constructor(
     private val animationsEnabled get() =
         !motionPaused && !lightweightMode && ValueAnimator.areAnimatorsEnabled()
     private val animateFrame = Runnable { framePosted = false; updateFrame() }
+    private val invalidateGapFrame = Runnable { if (!motionPaused && gapDismissal != null) invalidate() }
     private val expireClickPreview = Runnable {
-        if (clickPreviewDeadline != 0L) {
+        if (!motionPaused && clickPreviewDeadline != 0L) {
             val current = if (playbackPositionReader != null) playbackSampleMs
                 else clock.position(SystemClock.uptimeMillis(), Long.MIN_VALUE)
             confirmSeek(current, playing)
@@ -529,11 +530,16 @@ open class NativeLyricsView @JvmOverloads constructor(
         motionPaused = paused
         if (paused) {
             removeCallbacks(animateFrame)
+            removeCallbacks(invalidateGapFrame)
+            removeCallbacks(expireClickPreview)
             framePosted = false
             stopScroll()
             gapDismissal = null
             updateFrame(keepBrowse = true)
-        } else scheduleFrame()
+        } else {
+            scheduleClickPreviewExpiry()
+            scheduleFrame()
+        }
     }
 
     /** Protect exact phrases that fit on one row. An empty collection clears this view's list. */
@@ -702,6 +708,12 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun clearClickPreviewTimer() {
         clickPreviewDeadline = 0L
         removeCallbacks(expireClickPreview)
+    }
+
+    private fun scheduleClickPreviewExpiry() {
+        if (!motionPaused && clickPreviewDeadline != 0L) {
+            postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        }
     }
 
     private fun receivePosition(positionMs: Long, playing: Boolean, discontinuity: Boolean) {
@@ -1406,7 +1418,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun refreshScrollBar() {
         if (scrollState == SCROLL_STATE_IDLE) {
-            val enabled = browsing && document?.timing != "None" && !visible(focusAdapterPosition())
+            val enabled = !motionPaused && browsing && document?.timing != "None" && !visible(focusAdapterPosition())
             if (enabled != isVerticalScrollBarEnabled) isVerticalScrollBarEnabled = enabled
         }
     }
@@ -1429,14 +1441,13 @@ open class NativeLyricsView @JvmOverloads constructor(
         super.onAttachedToWindow()
         prepareMissingBreaks()
         animate = animationsEnabled
-        if (clickPreviewDeadline != 0L) {
-            postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-        }
+        scheduleClickPreviewExpiry()
         scheduleFrame()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(animateFrame)
+        removeCallbacks(invalidateGapFrame)
         removeCallbacks(expireClickPreview)
         framePosted = false
         touched = false
@@ -1528,7 +1539,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             return
         }
         dismissal.dots.draw(canvas, dismissal.top, opacity)
-        postInvalidateOnAnimation()
+        postOnAnimation(invalidateGapFrame)
     }
 
     private fun fadeOverlapsVisibleContent(): Boolean {
@@ -1936,7 +1947,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                                 previewSeek(target)
                                 clickPreviewDeadline = SystemClock.uptimeMillis() + CLICK_CONFIRM_TIMEOUT_MS
                                 removeCallbacks(expireClickPreview)
-                                postDelayed(expireClickPreview, CLICK_CONFIRM_TIMEOUT_MS)
+                                scheduleClickPreviewExpiry()
                                 callback(target)
                             }
                         }

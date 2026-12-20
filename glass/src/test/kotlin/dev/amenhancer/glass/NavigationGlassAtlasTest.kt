@@ -2,25 +2,35 @@
 
 package dev.amenhancer.glass
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import com.kyant.backdrop.regular.navigationMaterialExtent
-import com.kyant.backdrop.regular.TransitionCaptureScale
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
+import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.regular.NativeGlassMipAtlas
+import com.kyant.backdrop.regular.TransitionCaptureScale
+import com.kyant.backdrop.regular.TransitionGlassCapture
+import com.kyant.backdrop.regular.TransitionGlassMaterial
+import com.kyant.backdrop.regular.TransitionGlassRecording
 import com.kyant.backdrop.regular.nativeGlassMipRectCount
 import com.kyant.backdrop.regular.navigationGlassAtlasBaseSize
 import com.kyant.backdrop.regular.navigationGlassCaptureScale
 import com.kyant.backdrop.regular.navigationGlassGeometry
-import com.kyant.backdrop.regular.navigationGlassLayerBackingSize
 import com.kyant.backdrop.regular.navigationGlassOutputSize
+import com.kyant.backdrop.regular.navigationMaterialExtent
 import com.kyant.backdrop.regular.navigationNativeShadowProfile
+import com.kyant.backdrop.regular.paddedCaptureSize
 import com.kyant.backdrop.regular.regularCapturePadding
 import com.kyant.backdrop.regular.regularOutputGuard
+import com.kyant.backdrop.regular.transitionGlassBounds
+import com.kyant.backdrop.regular.transitionGlassShadowBounds
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -103,51 +113,75 @@ class NavigationGlassAtlasTest {
         }
     }
 
-    @Test fun tabletMorphReusesTheAtlasAndOutputBackingAcrossNearbyFrames() {
-        val density = 2f
-        val mini = Size(1200f, 128f)
-        val lod = 3.5f
-        val extent = navigationMaterialExtent(mini, density, mini)
-        val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
-        val firstViewport = IntSize(2048, 960)
-        val viewports = listOf(firstViewport, IntSize(2050, 962), IntSize(2048, 960), IntSize(2304, 1152))
-        fun liveBase(viewport: IntSize) = rawBase(viewport, density, TransitionCaptureScale, extent, lod, clear = false)
-        fun liveOutput(viewport: IntSize) = navigationGlassOutputSize(
-            viewport.toSize(), IntSize.Zero, extent, density, guard, clear = false, exteriorShadow = true,
-        )
-
-        val firstBase = navigationGlassLayerBackingSize(liveBase(firstViewport), reuseTransitionLayers = true)
-        val firstAtlas = NativeGlassMipAtlas(firstBase, nativeGlassMipRectCount(firstBase, lod), reserved = true)
-        val firstOutput = navigationGlassLayerBackingSize(liveOutput(firstViewport), reuseTransitionLayers = true)
-        assertTrue(firstAtlas.recordsSourceSize)
-        assertTrue(liveBase(viewports[1]) != liveBase(firstViewport))
-        for ((index, viewport) in viewports.withIndex()) {
-            val raw = liveBase(viewport)
-            val output = liveOutput(viewport)
-            val base = navigationGlassLayerBackingSize(raw, reuseTransitionLayers = true)
-            val backing = navigationGlassLayerBackingSize(output, reuseTransitionLayers = true)
-            assertTrue(base.width - raw.width in 0..63 && base.height - raw.height in 0..63)
-            assertTrue(backing.width - output.width in 0..63 && backing.height - output.height in 0..63)
-            assertEquals(raw, navigationGlassLayerBackingSize(raw, reuseTransitionLayers = false))
-            assertEquals(index < viewports.lastIndex, firstAtlas.matches(base, nativeGlassMipRectCount(base, lod), reserved = true))
-            assertEquals(index < viewports.lastIndex, firstOutput == backing)
+    @Test fun tabletMorphRecordsOnceAcrossThirtyShellSizesAndRefreshesTheSourceAndViewport() {
+        val recording = TransitionGlassRecording()
+        val capture = TransitionGlassCapture(emptyBackdrop(), 3L, Size(2560f, 1600f), 2f, LayoutDirection.Ltr,
+            60f, Offset.Zero, Offset(1f, 0f), Offset(0f, 1f))
+        var recordings = 0
+        val frames = (0 until 30).map { frame ->
+            transitionGlassBounds(.5f) {
+                Rect(680f - 20f * frame, 1436f - 40f * frame, 1880f + 20f * frame, 1564f)
+            }.also { recording.recordIfNeeded(capture) { recordings++ } }
         }
+        assertEquals(30, frames.distinct().size)
+        assertEquals(1, recordings)
+
+        val changed = capture.copy(revision = 4L)
+        repeat(30) { recording.recordIfNeeded(changed) { recordings++ } }
+        assertEquals(2, recordings)
+
+        val resized = changed.copy(viewport = Size(1600f, 2560f))
+        repeat(30) { recording.recordIfNeeded(resized) { recordings++ } }
+        assertEquals(3, recordings)
+        recording.invalidate()
+        recording.recordIfNeeded(resized) { recordings++ }
+        assertEquals(4, recordings)
     }
 
-    @Test fun largeMorphUsesHalfResolutionCaptureAndKeepsTheFullSizeFinish() {
-        val compact = IntSize(1200, 128)
-        val large = IntSize(2560, 1600)
-        val density = 2f
-        val extent = navigationMaterialExtent(large.toSize(), density, compact.toSize())
-        val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
-        assertEquals(.5f, TransitionCaptureScale, 0f)
-        for (viewport in listOf(compact, large)) {
-            val output = navigationGlassOutputSize(viewport.toSize(), IntSize.Zero, extent, density, guard,
-                clear = false, exteriorShadow = true)
-            assertEquals(IntSize(ceil(viewport.width + 2f * guard).toInt(), ceil(viewport.height + 2f * guard).toInt()), output)
-            val backing = navigationGlassLayerBackingSize(output, reuseTransitionLayers = true)
-            assertTrue(backing.width - output.width in 0..63 && backing.height - output.height in 0..63)
-        }
+    @Test fun tabletMipTexturesShrinkPerAxisFromAHalfResolutionViewport() {
+        val base = paddedCaptureSize(Size(2561f, 1601f) * TransitionCaptureScale, padding = 0f)
+        val atlas = NativeGlassMipAtlas(base, nativeGlassMipRectCount(base, 3.5f), reserved = false)
+        assertEquals(listOf(IntSize(1281, 801), IntSize(640, 400), IntSize(320, 200), IntSize(160, 100),
+            IntSize(80, 50)), atlas.rects.map { it.size })
+        assertFalse(atlas.recordsSourceSize)
+
+        val thin = IntSize(5, 1)
+        val thinAtlas = NativeGlassMipAtlas(thin, nativeGlassMipRectCount(thin, 9f), reserved = false)
+        assertEquals(listOf(thin, IntSize(2, 1), IntSize(1, 1)), thinAtlas.rects.map { it.size })
+    }
+
+    @Test fun regularAndClearUseTheirOwnOpticsAndFinishGuard() {
+        val mini = Size(1200f, 256f)
+        val regular = TransitionGlassMaterial(mini, .5f, clear = false, density = 2f)
+        val clear = TransitionGlassMaterial(mini, .5f, clear = true, density = 2f)
+        val clearWithoutFrost = TransitionGlassMaterial(mini, 0f, clear = true, density = 2f)
+        val clearWithFill = TransitionGlassMaterial(mini, .6f, clear = true, density = 2f)
+        assertEquals(5f, regular.optics.radius, 0f)
+        assertEquals(8f, regular.optics.fillRadius, 0f)
+        assertEquals(.6f, regular.optics.outerOpacity, 0f)
+        assertEquals(.75f, clear.optics.radius, 0f)
+        assertEquals(0f, clear.optics.fillRadius, 0f)
+        assertEquals(0f, clear.optics.outerOpacity, 0f)
+        assertEquals(0f, clearWithoutFrost.optics.maximumLod, 0f)
+        assertEquals(regular.optics.maximumLod, clearWithFill.optics.maximumLod, 0f)
+        assertNull(clear.shadow)
+        assertTrue(regularOutputGuard(2f, checkNotNull(regular.shadow)) > regular.edgeGuard)
+        assertEquals(clear.edgeGuard, regular.edgeGuard, 0f)
+    }
+
+    @Test fun opaqueHandoffSkipsBothPassesAndTheVisibleShadowFitsInAHalfSizeMask() {
+        assertNull(transitionGlassBounds(1f) { error("the opaque handoff should not read shell bounds") })
+        val shell = checkNotNull(transitionGlassBounds(.98f) { Rect(15.6f, 30.4f, 1215.9f, 286.6f) })
+        assertEquals(Rect(16f, 30f, 1216f, 286f), shell)
+        val profile = navigationNativeShadowProfile(128f)
+        val mask = transitionGlassShadowBounds(shell, Size(2560f, 1600f), 2f, profile)
+        assertEquals(0f, mask.left, 0f)
+        assertEquals(0f, mask.top, 0f)
+        assertEquals(shell.right + regularOutputGuard(2f, profile), mask.right, 0f)
+        assertEquals(shell.bottom + regularOutputGuard(2f, profile), mask.bottom, 0f)
+        val raster = paddedCaptureSize(mask.size * TransitionCaptureScale, padding = 0f)
+        assertEquals(ceil(mask.width * .5f).toInt(), raster.width)
+        assertEquals(ceil(mask.height * .5f).toInt(), raster.height)
     }
 
     private fun assertStableAtlas(viewports: List<IntSize>, floor: IntSize, density: Float) {

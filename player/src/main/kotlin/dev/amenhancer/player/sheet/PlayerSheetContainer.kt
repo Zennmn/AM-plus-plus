@@ -44,6 +44,7 @@ import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.regular.regularGlass
+import com.kyant.backdrop.regular.transitionGlass
 import dev.amenhancer.glass.rememberGlassTextContrast
 import dev.amenhancer.player.LocalPlayerForeground
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -109,7 +110,8 @@ internal fun PlayerSheetContainer(
     val sampling by remember(state) { derivedStateOf { state.needsGlass } }
     val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val backgroundOpacity = remember(state) { { playerBackgroundAlpha(state.morphProgress) } }
-    val glass = sampling && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
+    val glassAvailable = chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
+    val glass = sampling && glassAvailable
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
         isDark = chrome.isDark,
@@ -117,33 +119,48 @@ internal fun PlayerSheetContainer(
         paused = { state.pauseContentMotion(reuseTransitionLayers) },
     )
     val foreground = playerMiniForeground(if (glass) contrast?.foreground else null, chrome.isDark)
-    val material = if (glass) {
-        Modifier.regularGlass(
-            backdrop = backdrop,
-            shape = shape,
-            isDark = chrome.isDark,
-            diffusion = chrome.diffusion,
-            clear = !chrome.regular,
-            darkFraction = chrome.miniDarkFraction?.let { native ->
-                { mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress)) }
-            } ?: contrast?.darkFraction,
-            exteriorShadow = true,
-            minLayerSize = state.materialMinLayerSize(reuseTransitionLayers),
-            materialReferenceSize = state.materialReferenceSize,
-            reuseTransitionLayers = reuseTransitionLayers,
-            clipContent = false,
-            onSampleMaterial = contrast?.sampleMaterial,
-            materialEnabled = { state.needsGlass },
-        )
-    } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
+    val darkFraction = chrome.miniDarkFraction?.let { native ->
+        {
+            mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress))
+        }
+    } ?: contrast?.darkFraction
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
     val measuringArtwork = artwork != null && state.transitioning
     Box(modifier.fillMaxSize().clipToBounds()) {
-        // No pointer modifier on the full-size root or the visual material. The material stays
-        // outside the clipped content layer so regularGlass can paint its exterior shadow.
-        Box(Modifier.inBounds { state.frame.bounds }.then(material))
+        // The tablet morph paints in viewport coordinates, outside the clipped content layer.
+        if (reuseTransitionLayers && state.transitioning && glassAvailable) {
+            Box(Modifier.fillMaxSize().transitionGlass(
+                backdrop = backdrop,
+                materialReferenceSize = source.size,
+                diffusion = chrome.diffusion,
+                clear = !chrome.regular,
+                isDark = chrome.isDark,
+                darkFraction = darkFraction,
+                backgroundAlpha = backgroundOpacity,
+                bounds = { state.frame.bounds },
+                cornerRadius = state::shellCornerRadiusPx,
+            ))
+        } else {
+            val material = if (glass) {
+                Modifier.regularGlass(
+                    backdrop = backdrop,
+                    shape = shape,
+                    isDark = chrome.isDark,
+                    diffusion = chrome.diffusion,
+                    clear = !chrome.regular,
+                    darkFraction = darkFraction,
+                    exteriorShadow = true,
+                    minLayerSize = state.materialMinLayerSize(reuseTransitionLayers),
+                    materialReferenceSize = state.materialReferenceSize,
+                    clipContent = false,
+                    onSampleMaterial = contrast?.sampleMaterial,
+                    materialEnabled = { state.needsGlass },
+                )
+            } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
+            Box(Modifier.inBounds { state.frame.bounds }.then(material))
+        }
 
         // Prevent Compose's automatic minimum target expansion outside the shell.
         val config = LocalViewConfiguration.current

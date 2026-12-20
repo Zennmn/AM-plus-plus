@@ -309,6 +309,7 @@ internal class LyricInkView(
     private var backingAlphaTarget = 0f
     private var backingAlphaAt = 0L
     private var backingAlphaDuration = 0L
+    private val invalidateInkFrame = Runnable { if (!reduceMotion) invalidate() }
     private val finishBackingExit = object : Runnable {
         override fun run() {
             updateBackingMotion(SystemClock.uptimeMillis())
@@ -378,6 +379,7 @@ internal class LyricInkView(
         set(value) {
             if (field == value) return
             field = value
+            if (value) removeCallbacks(invalidateInkFrame)
             invalidate()
         }
 
@@ -728,7 +730,7 @@ internal class LyricInkView(
         }
         if (!show) scheduleBackingExit()
         invalidate()
-        postInvalidateOnAnimation()
+        postOnAnimation(invalidateInkFrame)
     }
 
     private fun currentBackingAlpha(now: Long): Float {
@@ -793,6 +795,7 @@ internal class LyricInkView(
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(invalidateInkFrame)
         removeCallbacks(finishBackingExit)
         keepGlyphTextures = false
         releaseGlyphTextures()
@@ -2113,7 +2116,7 @@ internal class LyricInkView(
         if (!reduceMotion && (hasRetiringMotion || expandingBacking ||
                 lineScale.moving() || (backgroundVisible && backingLineScale.moving()) ||
                 mainInk.moving(now) || backingInk.moving(now) ||
-                backingMotionActive)) postInvalidateOnAnimation()
+                backingMotionActive)) postOnAnimation(invalidateInkFrame)
     }
 
     private fun paintBand(
