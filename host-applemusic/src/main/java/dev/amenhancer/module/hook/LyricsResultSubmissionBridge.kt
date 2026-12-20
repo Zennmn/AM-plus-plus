@@ -223,12 +223,17 @@ internal class LyricsResultSubmissionBridge private constructor(
         publishStandalone(next)
     }
 
-    private fun receiveStandalone(target: Any, value: Any?): Boolean {
+    private fun receiveStandalone(param: ModernMethodHook.MethodHookParam): Boolean {
         val current = request ?: return false
-        if (target !== current.result) return true
+        if (param.thisObject !== current.result) return true
         // A share/static panel can use the same Activity VM. Let its native write through
         // without adopting either its load or its result as the main player's request.
-        if (loading.get() !== current.token) return true
+        val token = loading.get() ?: return true
+        // A restored lyrics Fragment may already observe this Activity VM. Keep tagged
+        // writes out of both setValue and postValue's shared pending slot.
+        param.result = null
+        if (token !== current.token) return true
+        val value = param.args.firstOrNull()
         mainHandler.post {
             if (request !== current || verifiedCurrentId() != current.id) return@post
             runCatching {
@@ -273,7 +278,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val setValueHook = object : ModernMethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val receiver = param.thisObject ?: return
-            if (receiveStandalone(receiver, param.args.firstOrNull())) return
+            if (receiveStandalone(param)) return
             if (!isResultContainer(receiver)) return
             if (publishing.get() == true) return
             if (closed || Looper.myLooper() != Looper.getMainLooper()) return
@@ -454,7 +459,7 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val postValueHook = object : ModernMethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val target = param.thisObject ?: return
-            if (receiveStandalone(target, param.args.firstOrNull())) return
+            if (receiveStandalone(param)) return
             if (closed || !isResultContainer(target)) return
             val value = param.args.firstOrNull() ?: return
             // Observe only: LiveData owns its pending slot, coalescing and main

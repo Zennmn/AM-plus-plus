@@ -310,6 +310,7 @@ internal class StandalonePlayback(
         private val sheet: View, private val chrome: FragmentContentContract,
         private val handleBack: () -> Boolean,
         private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
+        private val restoreMini: (Float, Int?) -> Unit,
     ) : StandalonePlaybackPort {
         private val player get() = chrome.playerOf.invoke(owner)
         private val behavior get() = player?.let(chrome.playerBehavior::get)
@@ -376,6 +377,8 @@ internal class StandalonePlayback(
             val endpoint: Float
             try {
                 if (!sheet.isAttachedToWindow || nativePlayer !== player) return
+                // Syncing the nearest endpoint would overwrite STATE_HIDDEN with COLLAPSED.
+                if (behavior?.let(chrome.behaviorState::getInt) == 5) return
                 val expanded = sheet.top - expandedTop < collapsedTop - sheet.top
                 endpoint = if (expanded) 1f else 0f
                 motionSync.sync(endpoint, if (expanded) 3 else 4)
@@ -388,6 +391,12 @@ internal class StandalonePlayback(
             }
             // d(float) was suppressed during ownership. Repaint even when N kept the same state.
             chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
+            reconcileMini(endpoint)
+        }
+
+        private fun reconcileMini(endpoint: Float) {
+            if (motionPlayer != null || state?.isVideo != false) return
+            restoreMini(endpoint, behavior?.let(chrome.behaviorState::getInt))
         }
 
         fun requestMotionTarget(state: Int) {
@@ -687,6 +696,8 @@ internal class StandalonePlayback(
         }
 
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
+            // A restored sheet may already be collapsed without ever passing through releaseMotion.
+            reconcileMini(0f)
             val cached = cache.current()?.takeIf {
                 call("itemQueueId", it.item) == now.track.queueId &&
                     (it.details.appleMusicId.toString() == now.track.mediaId ||

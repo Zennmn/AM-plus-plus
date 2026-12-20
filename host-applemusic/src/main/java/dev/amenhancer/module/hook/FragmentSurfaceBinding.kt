@@ -11,6 +11,13 @@ import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.host.OwnedHostProperty
 import java.util.IdentityHashMap
 
+internal fun restoreCollapsedMini(endpoint: Float, behaviorState: Int?, miniRoot: View?, miniContent: View?) {
+    if (endpoint != 0f || behaviorState != 4 || miniRoot?.visibility != View.VISIBLE) return
+    // d(0f) skips the intermediate slide that reveals content and can exit before restoring alpha.
+    if (miniContent?.visibility == View.INVISIBLE) miniContent.visibility = View.VISIBLE
+    if (miniRoot.alpha < 1f) miniRoot.alpha = 1f
+}
+
 internal class FragmentSurfaceBinding(
     private val owner: Any,
     override val activity: Activity,
@@ -97,7 +104,9 @@ internal class FragmentSurfaceBinding(
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
         return playback.Session(owner, activity, anchor, sheet, contract,
-            { back?.invoke() == true }, { predictiveBack })
+            { back?.invoke() == true }, { predictiveBack }) { endpoint, state ->
+            restoreCollapsedMini(endpoint, state, nativeMini ?: miniTouch, mini)
+        }
     }
 
     override fun ownPlayer(back: (() -> Boolean)?) {

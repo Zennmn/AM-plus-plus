@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.RectF
 import android.os.Build
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.ViewConfiguration
@@ -29,6 +30,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
@@ -92,13 +94,20 @@ internal class MiniSnapshot<T : Any>(private val dispose: (T) -> Unit) {
 
 /** A queue snapshot alone never takes ownership of the native player. */
 internal class PlayerOwnership(private val release: () -> Unit) {
-    var owned = false
+    var handoff by mutableStateOf<GlassFirstFrame?>(null)
         private set
+    val owned get() = handoff != null
+
+    fun onComposed(frame: GlassFirstFrame, show: () -> Unit) {
+        if (frame !== handoff || !frame.pending) return
+        show()
+        frame.ready()
+    }
 
     fun acquire(status: PlayerSheetStatus, takeOver: () -> Unit): Boolean {
         if (status == PlayerSheetStatus.HIDDEN) return false
         if (!owned) {
-            owned = true
+            handoff = GlassFirstFrame()
             takeOver()
         }
         return true
@@ -122,7 +131,7 @@ internal class PlayerOwnership(private val release: () -> Unit) {
     fun clear() {
         consumeRequest()
         if (!owned) return
-        owned = false
+        handoff = null
         release()
     }
 
@@ -202,10 +211,8 @@ internal class StandalonePlayerSession(
         override fun commit() { back?.commitPredictiveBack() }
     }
     private val miniSnapshot = MiniSnapshot(Bitmap::recycle)
-    private var awaitingMiniComposition = false
     private val ownership = PlayerOwnership {
         layer.visibility = View.INVISIBLE
-        awaitingMiniComposition = false
         sheet.updateGeometry(sheet.geometry.copy(miniSnapshot = null, miniDarkFraction = null))
         miniSnapshot.clear()
         surface.ownPredictiveBack(null)
@@ -248,10 +255,14 @@ internal class StandalonePlayerSession(
                 syncMotion(sheet.p, sheet.status)
             }
         }.onFailure(::fail)
-        // An expand request can arrive in pre-draw, after the collapsed Compose mini was composed.
-        val defer = awaitingMiniComposition && miniSnapshot.value != null
-        awaitingMiniComposition = false
-        !defer
+        // An expand request can arrive in pre-draw, after the resting mini was composed.
+        val frame = ownership.handoff
+        if (active && !failing && frame?.pending == true) {
+            if (frame.allowDraw(SystemClock.uptimeMillis(), enabled = true)) {
+                fail(IllegalStateException("Standalone player composition timed out"))
+            } else root.postInvalidateOnAnimation()
+            false
+        } else true
     }
 
     fun start() {
@@ -372,7 +383,10 @@ internal class StandalonePlayerSession(
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
                         onBackHandlerChanged = { back = it })
-                    if (geometry.miniSnapshot != null) SideEffect { awaitingMiniComposition = false }
+                    // The Compose mini fallback needs the same handoff as nativeMini(snapshot).
+                    ownership.handoff?.takeIf { it.pending }?.let { frame ->
+                        SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
+                    }
                 }
             }
         }
@@ -413,10 +427,7 @@ internal class StandalonePlayerSession(
     private fun takeOver() {
         if (closed) return
         runCatching {
-            if (sheet.p == 0f) {
-                captureMini()
-                awaitingMiniComposition = miniSnapshot.value != null
-            }
+            if (sheet.p == 0f) captureMini()
             val pressed = sheet.geometry
             syncGlass(true)
             if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
@@ -426,11 +437,14 @@ internal class StandalonePlayerSession(
             }
             playback.ownMotion { open -> if (open) sheet.expand() else sheet.collapse() }
             playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
-            surface.ownPlayer { back?.handleBack() == true }
-            surface.ownPredictiveBack(predictiveBack)
-            layer.visibility = View.VISIBLE
-            if (!reported) { reported = true; ready() }
         }.onFailure(::fail)
+    }
+
+    private fun showPlayer() {
+        surface.ownPlayer { back?.handleBack() == true }
+        surface.ownPredictiveBack(predictiveBack)
+        layer.visibility = View.VISIBLE
+        if (!reported) { reported = true; ready() }
     }
 
     private fun syncMotion(progress: Float, status: PlayerSheetStatus) {

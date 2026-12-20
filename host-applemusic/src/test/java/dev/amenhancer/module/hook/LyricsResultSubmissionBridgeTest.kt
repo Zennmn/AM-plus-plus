@@ -182,6 +182,26 @@ class LyricsResultSubmissionBridgeTest {
         }
     }
 
+    @Test fun restoredFragmentDoesNotInstallStandaloneWritesToItsSharedModel() {
+        LookupFixture(allowNativeSubmission = false) { _, native -> LyricsDocumentSelection(native, false) }.use { fixture ->
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            val song = TargetCurrentSong(Any(), CurrentSongDetails(SONG_ID))
+            fixture.cache.publish(song.item, song.details)
+            val model = fixture.fragment.model
+            val native = Pointer(SONG_ID)
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, TtmlTimingObservationRegistry(), { false }, {}).use { receiver ->
+                model.write = { fixture.submit(null) }
+                fixture.bridge.load(receiver, model, song, SONG_ID, 1, "en")
+                shadowOf(Looper.getMainLooper()).idle()
+                assertSame(PlaybackLyrics.Missing, receiver.state(SONG_ID, null))
+                assertTrue(fixture.fragment.installs.isEmpty())
+                fixture.submit(native)
+                assertSame(native, fixture.fragment.installs.single())
+                assertSame(PlaybackLyrics.Missing, receiver.state(SONG_ID, null))
+            }
+        }
+    }
+
     private fun assertOfficialReplay(removeProviders: Boolean) {
         for (allowNativeSubmission in listOf(false, true)) {
             val original = Pointer(SONG_ID)
@@ -320,7 +340,8 @@ class LyricsResultSubmissionBridgeTest {
             val param = construct<ModernMethodHook.MethodHookParam>(resultSetMethod, result, arrayOf<Any?>(pointer to null))
             resultHook.beforeHookedMethod(param)
             try {
-                resultSetMethod.invoke(result, param.args.single())
+                val early = param.javaClass.getDeclaredField("returnEarly").apply { isAccessible = true }
+                if (!early.getBoolean(param)) resultSetMethod.invoke(result, param.args.single())
             } finally {
                 resultHook.afterHookedMethod(param)
             }

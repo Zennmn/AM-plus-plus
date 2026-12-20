@@ -16,6 +16,7 @@ internal fun standaloneNavigationExit(progress: Float, extent: Int) = progress *
 internal class FragmentPhoneGlassSession(
     private val surface: FragmentPlayerSurfacePort,
     config: TargetConfigClient,
+    private val standalonePlayer: Boolean,
     private val ready: () -> Unit,
     private val failure: (Throwable) -> Unit,
 ) : PhoneGlassSession(surface.activity, config, checkNotNull(surface.phoneChrome), failure), FragmentGlassSessionLifecycle {
@@ -59,7 +60,8 @@ internal class FragmentPhoneGlassSession(
         !standalone && playerBehavior?.let(native::reconcileCollapsedSheet) == true
     override val miniVisible: Boolean get() {
         if (standalone) return true
-        if (progress <= .001f) visibleMini = miniRoot?.isShown == true
+        if (progress <= .001f) visibleMini = miniRoot?.isShown == true &&
+            (!standalonePlayer || miniContent?.isShown == true)
         return visibleMini
     }
     fun playerMiniSlot(): PlayerMiniSlot? = phonePlayerMiniSlot(root)

@@ -11,6 +11,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun handoffWaitsForThisCompositionWithOrWithoutCapturedPixels() {
+        val snapshot = MiniSnapshot<Int> {}
+        val ownership = PlayerOwnership(snapshot::clear)
+        val shown = mutableListOf<Int?>()
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) {}
+        val first = checkNotNull(ownership.handoff)
+        assertFalse(first.allowDraw(0, true))
+        ownership.onComposed(first) { shown += snapshot.value }
+        assertTrue(first.allowDraw(16, true))
+        ownership.clear()
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) { snapshot.capture({ 42 }) {} }
+        ownership.onComposed(first) { fail("stale handoff") }
+        val second = checkNotNull(ownership.handoff)
+        assertFalse(second.allowDraw(32, true))
+        ownership.onComposed(second) { shown += snapshot.value }
+        ownership.onComposed(second) { fail("duplicate handoff") }
+        assertTrue(second.allowDraw(48, true))
+        assertEquals(listOf(null, 42), shown)
+        ownership.clear()
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        val cancelled = checkNotNull(ownership.handoff)
+        ownership.clear()
+        ownership.onComposed(cancelled) { fail("released handoff") }
+        assertNull(ownership.handoff)
+    }
+
+    @Test fun stalledCompositionReleasesDrawGateWithoutHidingNativePlayer() {
+        val ownership = PlayerOwnership {}
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        val frame = checkNotNull(ownership.handoff)
+        assertFalse(frame.allowDraw(0, true))
+        assertTrue(frame.allowDraw(750, true))
+        ownership.onComposed(frame) { fail("timed out handoff") }
+    }
+
     @Test fun standaloneNavigationTracksSheetProgressInBothDirections() = runBlocking {
         val geometry = StandalonePlayerChromeGeometry(Rect(0f, 0f, 400f, 900f),
             Rect(16f, 740f, 384f, 792f), 800f, 0f)

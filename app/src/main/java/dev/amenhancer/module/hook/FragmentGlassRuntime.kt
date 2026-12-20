@@ -18,6 +18,11 @@ import dev.amenhancer.module.model.FeatureState
 import dev.amenhancer.module.model.ModuleSettings
 import java.util.IdentityHashMap
 
+internal class PhoneGlassStartupTimeout(message: String) : IllegalStateException(message)
+
+internal fun retryPhoneGlass(error: Throwable, attached: Boolean, standalonePlayer: Boolean, retried: Boolean) =
+    error is PhoneGlassStartupTimeout && attached && standalonePlayer && !retried
+
 @RequiresApi(33)
 internal object FragmentGlassRuntime {
     private val translationSurfaces = HashSet<TabletTranslationGlassSession>()
@@ -117,7 +122,7 @@ internal object FragmentContentRuntime {
                     if (glass) mountGlass(surface)
                 }
                 @RequiresApi(33)
-                private fun mountGlass(surface: FragmentPlayerSurfacePort) {
+                private fun mountGlass(surface: FragmentPlayerSurfacePort, retried: Boolean = false) {
                     val identity = surface.viewSessionIdentity
                     sessions.remove(identity)?.let { it.close(); surface.resetPhoneChrome() }
                     if (!config.settings().phoneLiquidGlassEnabled) return
@@ -128,10 +133,18 @@ internal object FragmentContentRuntime {
                             config.reportHealth(FeatureHealth(ModuleConstants.FEATURE_PHONE_LIQUID_GLASS,
                                 FeatureState.ACTIVE, "Fragment 玻璃已渲染：原生布局、导航透镜及完整迷你播放器", build.displayName))
                         }
-                        val failure: (Throwable) -> Unit = { error -> glassFailed(identity, error) }
+                        val standalonePlayer = players.containsKey(identity)
+                        val failure: (Throwable) -> Unit = { error ->
+                            val attached = identity is View && identity.isAttachedToWindow
+                            if (retryPhoneGlass(error, attached, standalonePlayer, retried)) {
+                                ModernXposedRuntime.log("Retrying Fragment glass startup", error)
+                                players[identity]?.dropGlass()
+                                mountGlass(surface, retried = true)
+                            } else glassFailed(identity, error)
+                        }
                         sessions[identity] = if (surface.tabletChrome != null)
                             FragmentTabletGlassSession(surface, config, ready, failure)
-                        else FragmentPhoneGlassSession(surface, config, ready, failure)
+                        else FragmentPhoneGlassSession(surface, config, standalonePlayer, ready, failure)
                     } catch (error: Throwable) { glassFailed(identity, error) }
                 }
                 override fun onDestroyed(identity: Any) {

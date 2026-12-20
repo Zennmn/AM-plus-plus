@@ -138,7 +138,8 @@ internal open class PhoneGlassSession(
     protected var miniGlass: GlassHostView? = null
     final override var miniRoot: FrameLayout? = null
         private set
-    private var miniContent: View? = null
+    protected var miniContent: View? = null
+        private set
     private var miniForeground: GlassMiniForeground? = null
     final override var playerBehavior: Any? = null
         private set
@@ -187,6 +188,7 @@ internal open class PhoneGlassSession(
         )
     }
     private val captureWait = dev.amenhancer.module.host.GlassCaptureWait()
+    private var firstFrame = true
     private val attachHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var behaviorRetries = 0
     private var retryPending = false
@@ -393,7 +395,7 @@ internal open class PhoneGlassSession(
             playerBehavior = findPlayerBehavior()
             if (playerBehavior == null) {
                 if (!retryPending) {
-                    check(behaviorRetries < 20) { "Native player behavior not ready after retries" }
+                    if (behaviorRetries >= 20) throw PhoneGlassStartupTimeout("Native player behavior not ready after retries")
                     behaviorRetries++
                     retryPending = true
                     attachHandler.postDelayed(retryAttach, 50L)
@@ -666,7 +668,8 @@ internal open class PhoneGlassSession(
                 updateCaptureStrip()
                 val waitingForCapture = glassConsumersVisible && backdrop?.ready == false && canRefreshBackdrop()
                 if (captureWait.timedOut(now, waitingForCapture)) {
-                    scheduleFailure(IllegalStateException("Glass backdrop resume timed out; restoring native drawing"))
+                    val message = "Glass backdrop resume timed out; restoring native drawing"
+                    scheduleFailure(if (firstFrame) PhoneGlassStartupTimeout(message) else IllegalStateException(message))
                     return true
                 }
                 // Insets can be reapplied when the native player finishes collapsing.
@@ -685,6 +688,7 @@ internal open class PhoneGlassSession(
                     )
                     navBackdropWasSliding = sliding
                 }
+                firstFrame = false
             } else if (backdrop?.ready == true) {
                 // Keep the initial capture for activation, but stop recording while
                 // the menu has not produced a visible glass surface yet.
@@ -1313,7 +1317,7 @@ internal open class PhoneGlassSession(
         if (failureScheduled || closed) return
         failureScheduled = true
         releaseGlassOwnership(hostRoot)
-        activity.window.decorView.post { failure(error) }
+        activity.window.decorView.post { if (!closed) failure(error) }
     }
 
     override fun close() {
