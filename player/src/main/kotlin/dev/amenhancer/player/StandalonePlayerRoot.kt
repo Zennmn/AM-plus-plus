@@ -113,9 +113,9 @@ fun StandalonePlayerRoot(
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { lyricTouchActive = it })
-    val page by rememberUpdatedState(state.page.copy(detailVisible = detail != null))
+    val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {
-        PlayerBackHandler({ page }, sheet, actions::closeOverlay, actions::selectDetail)
+        PlayerBackHandler({ page }, sheet, actions::closeOverlay)
     }
     DisposableEffect(back, onBackHandlerChanged) {
         onBackHandlerChanged?.invoke(back)
@@ -140,6 +140,7 @@ fun StandalonePlayerRoot(
         state = sheet,
         artwork = artwork,
         keepPrepared = prepared && foreground,
+        reuseTransitionLayers = layout == PlayerLayout.Tablet,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },

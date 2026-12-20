@@ -12,6 +12,7 @@ import com.kyant.backdrop.regular.nativeGlassMipRectCount
 import com.kyant.backdrop.regular.navigationGlassAtlasBaseSize
 import com.kyant.backdrop.regular.navigationGlassCaptureScale
 import com.kyant.backdrop.regular.navigationGlassGeometry
+import com.kyant.backdrop.regular.navigationGlassLayerBackingSize
 import com.kyant.backdrop.regular.navigationGlassOutputSize
 import com.kyant.backdrop.regular.navigationNativeShadowProfile
 import com.kyant.backdrop.regular.regularCapturePadding
@@ -99,6 +100,37 @@ class NavigationGlassAtlasTest {
             val packedSize = if (base.width <= base.height) IntSize(base.width, base.height + base.height / 2)
                 else IntSize(base.width + base.width / 2, base.height)
             assertEquals(packedSize, atlas.size)
+        }
+    }
+
+    @Test fun tabletMorphReusesTheAtlasAndOutputBackingAcrossNearbyFrames() {
+        val density = 2f
+        val mini = Size(1200f, 128f)
+        val lod = 3.5f
+        val extent = navigationMaterialExtent(mini, density, mini)
+        val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
+        val firstViewport = IntSize(2048, 960)
+        val viewports = listOf(firstViewport, IntSize(2050, 962), IntSize(2048, 960), IntSize(2304, 1152))
+        fun liveBase(viewport: IntSize) = rawBase(viewport, density, TransitionCaptureScale, extent, lod, clear = false)
+        fun liveOutput(viewport: IntSize) = navigationGlassOutputSize(
+            viewport.toSize(), IntSize.Zero, extent, density, guard, clear = false, exteriorShadow = true,
+        )
+
+        val firstBase = navigationGlassLayerBackingSize(liveBase(firstViewport), reuseTransitionLayers = true)
+        val firstAtlas = NativeGlassMipAtlas(firstBase, nativeGlassMipRectCount(firstBase, lod), reserved = true)
+        val firstOutput = navigationGlassLayerBackingSize(liveOutput(firstViewport), reuseTransitionLayers = true)
+        assertTrue(firstAtlas.recordsSourceSize)
+        assertTrue(liveBase(viewports[1]) != liveBase(firstViewport))
+        for ((index, viewport) in viewports.withIndex()) {
+            val raw = liveBase(viewport)
+            val output = liveOutput(viewport)
+            val base = navigationGlassLayerBackingSize(raw, reuseTransitionLayers = true)
+            val backing = navigationGlassLayerBackingSize(output, reuseTransitionLayers = true)
+            assertTrue(base.width - raw.width in 0..63 && base.height - raw.height in 0..63)
+            assertTrue(backing.width - output.width in 0..63 && backing.height - output.height in 0..63)
+            assertEquals(raw, navigationGlassLayerBackingSize(raw, reuseTransitionLayers = false))
+            assertEquals(index < viewports.lastIndex, firstAtlas.matches(base, nativeGlassMipRectCount(base, lod), reserved = true))
+            assertEquals(index < viewports.lastIndex, firstOutput == backing)
         }
     }
 

@@ -93,31 +93,34 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
     }
 }
 
-private val tabletFade = Brush.verticalGradient(
-    0f to Color.Transparent, .0375f to Color.Transparent, .15f to Color.White,
+internal val tabletLyricsFadeStops = listOf(
+    0f to Color.Transparent, .15f to Color.White,
     .85f to Color.White, 1f to Color.Transparent,
 )
+private val tabletFade = Brush.verticalGradient(*tabletLyricsFadeStops.toTypedArray())
 
 internal fun Modifier.viewportFade(
     top: Dp, tablet: Boolean = false,
     range: (Float) -> ClosedFloatingPointRange<Float>,
 ) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-    val h = size.height.coerceAtLeast(1f)
-    val fade = range(h)
-    val start = (fade.start / h).coerceIn(0f, 1f)
-    val end = (fade.endInclusive / h).coerceIn(start, 1f)
-    val tail = when {
-        fade.start >= h -> 1f
-        fade.endInclusive <= h -> 0f
-        else -> (fade.endInclusive - h) / (fade.endInclusive - fade.start)
+    val mask = if (tablet) tabletFade else {
+        val h = size.height.coerceAtLeast(1f)
+        val fade = range(h)
+        val start = (fade.start / h).coerceIn(0f, 1f)
+        val end = (fade.endInclusive / h).coerceIn(start, 1f)
+        val tail = when {
+            fade.start >= h -> 1f
+            fade.endInclusive <= h -> 0f
+            else -> (fade.endInclusive - h) / (fade.endInclusive - fade.start)
+        }
+        Brush.verticalGradient(
+            0f to if (top > 0.dp) Color.Transparent else Color.Black,
+            (top.toPx() / h).coerceIn(0f, start) to Color.Black,
+            start to Color.Black,
+            end to Color.Black.copy(alpha = tail),
+            endY = h,
+        )
     }
-    val mask = if (tablet) tabletFade else Brush.verticalGradient(
-        0f to if (top > 0.dp) Color.Transparent else Color.Black,
-        (top.toPx() / h).coerceIn(0f, start) to Color.Black,
-        start to Color.Black,
-        end to Color.Black.copy(alpha = tail),
-        endY = h,
-    )
     onDrawWithContent {
         drawContent()
         drawRect(mask, blendMode = BlendMode.DstIn)

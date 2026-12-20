@@ -64,13 +64,11 @@ class PlayerBackHandler(
     private val page: () -> PlayerPageState,
     private val motion: PlayerMotionBridge,
     private val closeOverlay: () -> Unit,
-    private val selectDetail: (PlayerDetail?) -> Unit,
 ) {
     private var predicting = false
 
     fun startPredictiveBack(): Boolean {
-        val current = page()
-        if (current.overlay != null || current.detailVisible ||
+        if (page().overlay != null ||
             (motion.status != PlayerSheetStatus.EXPANDED && motion.status != PlayerSheetStatus.SETTLING)) return false
         predicting = true
         motion.startPredictiveBack()
@@ -90,20 +88,20 @@ class PlayerBackHandler(
 
     fun commitPredictiveBack(): Boolean {
         if (!predicting) return false
-        predicting = false
-        motion.commitPredictiveBack()
+        if (page().overlay != null) {
+            cancelPredictiveBack()
+            closeOverlay()
+        } else {
+            predicting = false
+            motion.commitPredictiveBack()
+        }
         return true
     }
 
     fun handleBack(): Boolean {
         if (commitPredictiveBack()) return true
         if (motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN) return false
-        val current = page()
-        when {
-            current.overlay != null -> closeOverlay()
-            current.detailVisible -> selectDetail(null)
-            else -> motion.interruptForBack()
-        }
+        if (page().overlay != null) closeOverlay() else motion.interruptForBack()
         return true
     }
 }

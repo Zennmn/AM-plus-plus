@@ -13,6 +13,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerDetailTest {
+    @Test fun tabletLyricsFadeUsesMirroredLinearStopsAtBothEdges() {
+        assertEquals(listOf(0f, .15f, .85f, 1f), tabletLyricsFadeStops.map { it.first })
+        assertEquals(listOf(0f, 1f, 1f, 0f), tabletLyricsFadeStops.map { it.second.alpha })
+    }
+
     @Test fun lyricsTapToleratesConsumedMovesButRejectsDragsLongPressAndOtherFingers() {
         fun change(time: Long, x: Float, id: Long = 1L) = PointerInputChange(
             id = PointerId(id), uptimeMillis = time, position = Offset(x, 500f), pressed = true,

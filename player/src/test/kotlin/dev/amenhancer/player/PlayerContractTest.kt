@@ -17,32 +17,48 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerContractTest {
-    @Test fun predictiveBackRespectsPagesCancelsAndCommitsOnce() = runBlocking(TestFrameClock()) {
-        val targets = mutableListOf<Boolean>()
-        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true) { targets += it }
-        var page = PlayerPageState(detailVisible = true, overlay = PlayerOverlay.QualityDetails)
-        val handler = PlayerBackHandler({ page }, motion, { page = page.copy(overlay = null) }) {
-            page = page.selectDetail(it, keepControls = false)
+    @Test fun predictiveBackFromCoverLyricsOrQueueCanCancelAndCommitsOnce() = runBlocking(TestFrameClock()) {
+        for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
+            val targets = mutableListOf<Boolean>()
+            val motion = PlayerSheetState(this, geometry, initiallyExpanded = true) { targets += it }
+            val selectedPage = PlayerPageState().selectDetail(detail, keepControls = true)
+            var page = selectedPage
+            val handler = PlayerBackHandler({ page }, motion) { page = page.copy(overlay = null) }
+
+            assertTrue(handler.startPredictiveBack())
+            handler.updatePredictiveBack(.4f)
+            assertEquals(.6f, motion.p, .0001f)
+            handler.cancelPredictiveBack()
+            awaitSettled(motion)
+            assertEquals(PlayerSheetStatus.EXPANDED, motion.status)
+            assertEquals(selectedPage, page)
+
+            assertTrue(handler.startPredictiveBack())
+            handler.updatePredictiveBack(.5f)
+            assertTrue(handler.commitPredictiveBack())
+            assertFalse(handler.commitPredictiveBack())
+            handler.cancelPredictiveBack()
+            awaitSettled(motion)
+            assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
+            assertFalse(handler.startPredictiveBack())
+            assertFalse(handler.handleBack())
+            assertEquals(selectedPage, page)
+            assertEquals(listOf(false), targets)
         }
-        assertFalse(handler.startPredictiveBack())
-        assertTrue(handler.handleBack())
-        assertFalse(handler.startPredictiveBack())
-        assertTrue(handler.handleBack())
+    }
+
+    @Test fun predictiveBackClosesAnOverlayOpenedDuringTheGesture() = runBlocking(TestFrameClock()) {
+        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        val queue = PlayerPageState(PlayerDetail.Queue, detailVisible = true)
+        var page = queue
+        val handler = PlayerBackHandler({ page }, motion) { page = page.copy(overlay = null) }
         assertTrue(handler.startPredictiveBack())
         handler.updatePredictiveBack(.4f)
-        assertEquals(.6f, motion.p, .0001f)
-        handler.cancelPredictiveBack()
+        page = queue.copy(overlay = PlayerOverlay.QualityDetails)
+        assertTrue(handler.commitPredictiveBack())
         awaitSettled(motion)
         assertEquals(PlayerSheetStatus.EXPANDED, motion.status)
-        assertTrue(handler.startPredictiveBack())
-        handler.updatePredictiveBack(.5f)
-        assertTrue(handler.commitPredictiveBack())
-        assertFalse(handler.commitPredictiveBack())
-        handler.cancelPredictiveBack()
-        awaitSettled(motion)
-        assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
-        assertFalse(handler.handleBack())
-        assertEquals(listOf(false), targets)
+        assertEquals(queue, page)
     }
 
     @Test fun detailAndControlsCanShareAPaneOrReplaceEachOther() {
@@ -56,22 +72,21 @@ class PlayerContractTest {
         assertEquals(song, split.selectDetail(null, keepControls = false))
     }
 
-    @Test fun backClosesOverlayThenDetailThenSheetAndFinallyDefersToHost() = runBlocking(TestFrameClock()) {
+    @Test fun backClosesOverlayThenSheetAndFinallyDefersToHost() = runBlocking(TestFrameClock()) {
         val targets = mutableListOf<Boolean>()
         val motion = PlayerSheetState(this, geometry, initiallyExpanded = true) { targets += it }
         var page = PlayerPageState(PlayerDetail.Queue, detailVisible = true, overlay = PlayerOverlay.QualityDetails)
-        val handler = PlayerBackHandler({ page }, motion, { page = page.copy(overlay = null) }) {
-            page = page.selectDetail(it, keepControls = true)
-        }
+        val handler = PlayerBackHandler({ page }, motion) { page = page.copy(overlay = null) }
+        assertFalse(handler.startPredictiveBack())
         assertTrue(handler.handleBack())
         assertNull(page.overlay)
-        assertTrue(page.detailVisible)
-        assertTrue(handler.handleBack())
-        assertFalse(page.detailVisible)
         assertEquals(PlayerSheetStatus.EXPANDED, motion.status)
+
+        val queue = page
         assertTrue(handler.handleBack())
         awaitSettled(motion)
         assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
+        assertEquals(queue, page)
         page = PlayerPageState(PlayerDetail.Lyrics, detailVisible = true, overlay = PlayerOverlay.QualityDetails)
         assertFalse(handler.handleBack())
         motion.updateGeometry(geometry.copy(miniVisible = false))
@@ -83,6 +98,10 @@ class PlayerContractTest {
         assertEquals(listOf(false), targets)
         motion.expand()
         motion.expand()
+        page = page.copy(overlay = null)
+        assertEquals(PlayerSheetStatus.SETTLING, motion.status)
+        assertTrue(handler.startPredictiveBack())
+        handler.cancelPredictiveBack()
         awaitSettled(motion)
         assertEquals(listOf(false, true), targets)
     }

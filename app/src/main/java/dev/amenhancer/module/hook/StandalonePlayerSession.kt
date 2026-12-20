@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
@@ -192,6 +193,10 @@ internal fun playerLayerZ(status: PlayerSheetStatus, navigationZ: Float, blurZ: 
     else -> maxOf(navigationZ, blurZ) + 1f
 }
 
+internal fun tabletMotionNeedsResync(
+    syncedTop: Int?, actualTop: Int, previousEndpoints: IntOffset, endpoints: IntOffset,
+) = syncedTop != actualTop || previousEndpoints != endpoints
+
 internal fun PlayerSheetState.dropGlass() {
     updateGeometry(geometry.copy(backdrop = null, glassEnabled = false))
 }
@@ -204,7 +209,13 @@ internal class StandalonePlayerSession(
     private val fallback: (Throwable?) -> Unit,
 ) : AutoCloseable, StandalonePlayerActions, StandalonePlayerClock {
     val activity = surface.activity
-    private val root = surface.snapshot().contentRoot
+    private val root: ViewGroup
+    private val nativeSheet: View
+    init {
+        val snapshot = surface.snapshot()
+        root = snapshot.contentRoot
+        nativeSheet = snapshot.playerSheet
+    }
     private val topNavigation = surface.regions().navigationPlacement == NavigationPlacement.TOP
     private val playback = surface.standalonePlayback()
     private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
@@ -222,7 +233,11 @@ internal class StandalonePlayerSession(
         override fun commit() { back?.commitPredictiveBack() }
     }
     private val miniSnapshot = MiniSnapshot(Bitmap::recycle)
+    private var syncedTabletTop: Int? = null
+    private var tabletMotionEndpoints = IntOffset.Zero
     private val ownership = PlayerOwnership {
+        syncedTabletTop = null
+        tabletMotionEndpoints = IntOffset.Zero
         state = state.copy(autoMix = null)
         layer.visibility = View.INVISIBLE
         sheet.updateGeometry(sheet.geometry.copy(miniSnapshot = null, miniDarkFraction = null))
@@ -263,8 +278,8 @@ internal class StandalonePlayerSession(
                     updateGeometry(surface.snapshot())
                 }
             } else {
-                updateGeometry(surface.snapshot())
-                syncMotion(sheet.p, sheet.status)
+                val endpoints = updateGeometry(surface.snapshot())
+                syncMotion(sheet.p, sheet.status, reconcileEndpoints = endpoints)
             }
         }.onFailure(::fail)
         // An expand request can arrive in pre-draw, after the resting mini was composed.
@@ -459,7 +474,7 @@ internal class StandalonePlayerSession(
         if (!reported) { reported = true; ready() }
     }
 
-    private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
+    private fun syncMotion(progress: Float, status: PlayerSheetStatus, reconcileEndpoints: IntOffset? = null) {
         if (!ownership.owned || failing) return
         val code = when (status) {
             PlayerSheetStatus.DRAGGING -> 1
@@ -469,7 +484,17 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.HIDDEN -> return
         }
         runCatching {
+            // The frame callback already moved the sheet. Reconcile any subsequent native layout.
+            if (topNavigation && reconcileEndpoints != null && status != PlayerSheetStatus.COLLAPSED) {
+                if (!tabletMotionNeedsResync(syncedTabletTop, nativeSheet.top, tabletMotionEndpoints, reconcileEndpoints)) {
+                    // The visual release can keep moving after the host position reaches its endpoint.
+                    syncGlass(true)
+                    return@runCatching
+                }
+                tabletMotionEndpoints = reconcileEndpoints
+            }
             playback.syncMotion(progress, code)
+            if (topNavigation) syncedTabletTop = nativeSheet.top
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
                 ownership.clear()
@@ -492,10 +517,10 @@ internal class StandalonePlayerSession(
     }
 
     @Suppress("DEPRECATION")
-    private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false) {
+    private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false): IntOffset {
         if (layer.width <= 0 || layer.height <= 0) {
             if (ownership.owned) ownership.clear()
-            return
+            return IntOffset.Zero
         }
         val resources = root.resources
         if (configuration != resources.configuration) configuration = Configuration(resources.configuration)
@@ -537,12 +562,13 @@ internal class StandalonePlayerSession(
         val safe = PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
             maxOf(bars.right, cutout?.right ?: 0), maxOf(bars.bottom, cutout?.bottom ?: 0, slot?.bottomInset ?: 0))
         val coordinatorTop = (playback.coordinator.top - layer.top).toFloat()
-        val collapsedTop = coordinatorTop + playback.collapsedTop
-        val expandedTop = coordinatorTop + playback.expandedTop
+        val endpoints = IntOffset(playback.collapsedTop, playback.expandedTop)
+        val collapsedTop = coordinatorTop + endpoints.x
+        val expandedTop = coordinatorTop + endpoints.y
         val frozen = sheet.geometry.takeIf { ownership.owned && !returning && it.hostBounds == host &&
             sheet.status != PlayerSheetStatus.EXPANDED }
         val resting = (!ownership.owned || returning) && sheet.p == 0f
-        val offset = if (resting) 0f else (playback.collapsedTop - snapshot.playerSheet.top).toFloat()
+        val offset = if (resting) 0f else (endpoints.x - snapshot.playerSheet.top).toFloat()
         val content = snapshot.miniContent
         val contentBounds = frozen?.miniContentBounds ?: content?.let { localBounds(it).translate(0f, offset) }
             ?.takeIf { !it.isEmpty && host.intersect(it) == it }
@@ -585,6 +611,7 @@ internal class StandalonePlayerSession(
             adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
         layer.z = playerLayerZ(sheet.status, navigation.z, snapshot.navigationBlur?.z ?: navigation.z)
         if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN) ownership.clear()
+        return endpoints
     }
 
     private fun onMix(sample: AutoMixVisualSample) {

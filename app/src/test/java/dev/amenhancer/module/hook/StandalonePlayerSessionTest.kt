@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntOffset
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.player.contract.PlayerInsets
@@ -13,6 +14,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun tabletPreDrawResyncsOnlyWhenNativeLayoutMovesTheSheetOrItsEndpoints() {
+        val endpoints = IntOffset(1460, 32)
+        val syncedTop = 1150
+        assertFalse(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, endpoints))
+        assertTrue(tabletMotionNeedsResync(null, syncedTop, endpoints, endpoints))
+        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop + 20, endpoints, endpoints))
+        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, IntOffset(1450, 32)))
+        assertTrue(tabletMotionNeedsResync(syncedTop, syncedTop, endpoints, IntOffset(1460, 40)))
+    }
+
     @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {
         val lead = PlaybackTrack(11, "same", "A", "one", false, false, "coverA")
         val follow = PlaybackTrack(33, "same", "B", "two", false, true, "coverB")

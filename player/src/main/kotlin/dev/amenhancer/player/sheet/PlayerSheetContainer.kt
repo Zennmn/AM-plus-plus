@@ -77,6 +77,7 @@ internal fun PlayerSheetContainer(
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
     artwork: SheetArtwork? = null,
     keepPrepared: Boolean = false,
+    reuseTransitionLayers: Boolean = false,
 ) {
     val status = state.status
     if (status == PlayerSheetStatus.HIDDEN) return
@@ -119,6 +120,7 @@ internal fun PlayerSheetContainer(
             exteriorShadow = true,
             minLayerSize = minLayerSize,
             materialReferenceSize = state.materialReferenceSize,
+            reuseTransitionLayers = reuseTransitionLayers,
             clipContent = false,
             onSampleMaterial = contrast?.sampleMaterial,
         )

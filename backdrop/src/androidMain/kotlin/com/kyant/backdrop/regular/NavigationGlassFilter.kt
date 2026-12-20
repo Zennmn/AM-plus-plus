@@ -36,6 +36,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     maxLensDisplacementPx: Float = 0f,
     darkFraction: (() -> Float)? = null,
     materialReferenceSize: Size? = null,
+    reuseTransitionLayers: Boolean = false,
 ) {
     if (fullSize.isEmpty()) return
     val extent = navigationMaterialExtent(fullSize, sourceDensity.density, materialReferenceSize)
@@ -58,13 +59,14 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard,
         maxLensDisplacementPx / sourceDensity.density)
     val rawBase = paddedCaptureSize(size, padding)
-    val reserved = minLayerSize.width > 0 && minLayerSize.height > 0
-    val atlasBase = navigationGlassAtlasBaseSize(
+    // The reserved atlas carries the live input size and keeps its mip chain across nearby frames.
+    val reserved = reuseTransitionLayers || (minLayerSize.width > 0 && minLayerSize.height > 0)
+    val atlasBase = navigationGlassLayerBackingSize(navigationGlassAtlasBaseSize(
         rawBase, minLayerSize, extent, sourceDensity.density, samplingScale, maximumLod, clear, exteriorShadow,
-    )
-    val outputSize = navigationGlassOutputSize(
+    ), reuseTransitionLayers)
+    val outputSize = navigationGlassLayerBackingSize(navigationGlassOutputSize(
         fullSize, minLayerSize, extent, sourceDensity.density, guard, clear, exteriorShadow,
-    )
+    ), reuseTransitionLayers)
     val pyramid = cachedResource("Glasmio.Regular.Mip", NativeGlassMipPyramid::release) {
         NativeGlassMipPyramid(this)
     }
@@ -171,6 +173,13 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         if (press == null && union == null && !mixing) idle = effect
         effect
     }
+}
+
+internal fun navigationGlassLayerBackingSize(size: IntSize, reuseTransitionLayers: Boolean): IntSize {
+    if (!reuseTransitionLayers) return size
+    val step = 64
+    fun roundUp(pixels: Int) = ((pixels + step - 1) / step) * step
+    return IntSize(roundUp(size.width), roundUp(size.height))
 }
 
 private fun RuntimeShader.configureUnion(union: GlassLobeUnion, scale: Float, guard: Float) {
