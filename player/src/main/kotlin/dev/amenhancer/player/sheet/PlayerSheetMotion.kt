@@ -135,3 +135,10 @@ internal fun playerDragOpens(velocityY: Float, lastDeltaY: Float, originOpen: Bo
 internal fun Rect.isUsable() = isFinite && width > 0f && height > 0f
 
 internal fun mix(start: Float, end: Float, progress: Float) = start + (end - start) * progress
+
+/** Both endpoints are in the fixed host layer. Include rigid drag and release displacement. */
+internal fun playerArtworkRect(source: Rect, target: Rect, mini: Rect, host: Rect, frame: PlayerSheetMotionFrame): Rect {
+    val p = frame.morphProgress.coerceIn(0f, 1f)
+    val offset = frame.bounds.topLeft - playerContainerRect(mini, host, p).topLeft
+    return playerContainerRect(source, target, p).translate(offset)
+}

@@ -4,11 +4,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.background.PlayerFluidBackground
+import dev.amenhancer.player.background.readBitmap
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.sheet.PlayerSheetContainer
 import dev.amenhancer.player.sheet.PlayerSheetState
+import dev.amenhancer.player.sheet.SheetArtwork
 import java.util.Locale
 
 internal class PlayerUi(
@@ -20,6 +23,7 @@ internal class PlayerUi(
     val lyricsEnabled: Boolean,
     val queueEnabled: Boolean,
     val detail: PlayerDetail?,
+    val artwork: SheetArtwork,
     val onLyricTouch: (Boolean) -> Unit,
 ) {
     val caps get() = state.capabilities
@@ -51,8 +55,20 @@ fun StandalonePlayerRoot(
     val layout = playerLayout(host.width / density, host.height / density, dualPane) ?: return
     val detail = state.page.visibleDetail(layout == PlayerLayout.Tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
+    val artwork = remember(sheet) { SheetArtwork(sheet) }
+    val art = state.artwork
+    val pixels = minOf(host.width, host.height).toInt()
+    val track = state.currentQueueId to state.mediaId
+    LaunchedEffect(art, pixels, artwork, track) {
+        val image = art.readBitmap(pixels)
+        // Keep the previous image while the host resolves the next track. Animate only on delivery.
+        if (image != null || !art.pending) {
+            artwork.bitmap = image
+            artwork.track = track
+        }
+    }
     val ui = PlayerUi(state, actions, clock, locale, lyrics,
-        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail,
+        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork,
         { lyricTouchActive = it })
     val page by rememberUpdatedState(state.page.copy(detailVisible = detail != null))
     val back = remember(sheet, actions) {
@@ -68,6 +84,7 @@ fun StandalonePlayerRoot(
     }
     PlayerSheetContainer(
         state = sheet,
+        artwork = artwork,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
@@ -80,11 +97,13 @@ fun StandalonePlayerRoot(
             val bars = chrome.systemBars
             val cutout = chrome.cutout
             val safe = with(LocalDensity.current) {
+                val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
+                val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp
                 Modifier.fillMaxSize().absolutePadding(
-                    left = maxOf(bars.left, cutout.left, 0).toDp(),
-                    top = maxOf(bars.top, cutout.top, 0).toDp(),
-                    right = maxOf(bars.right, cutout.right, 0).toDp(),
-                    bottom = maxOf(bars.bottom, cutout.bottom, 0).toDp(),
+                    left = maxOf(maxOf(bars.left, cutout.left, 0).toDp(), horizontal),
+                    top = maxOf(maxOf(bars.top, cutout.top, 0).toDp(), vertical),
+                    right = maxOf(maxOf(bars.right, cutout.right, 0).toDp(), horizontal),
+                    bottom = maxOf(maxOf(bars.bottom, cutout.bottom, 0).toDp(), vertical),
                 )
             }
             Box(safe) {

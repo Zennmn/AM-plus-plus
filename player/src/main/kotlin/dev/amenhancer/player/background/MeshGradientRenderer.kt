@@ -4,12 +4,21 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.cos
 import kotlin.math.sin
+
+internal fun meshWorkingSize(size: IntSize): IntSize {
+    val short = minOf(size.width, size.height)
+    val long = maxOf(size.width, size.height)
+    if (short <= 0 || (short <= 720 && long <= 1440)) return size
+    val scale = minOf(720.0 / short, 1440.0 / long)
+    return IntSize((size.width * scale).toInt().coerceAtLeast(1), (size.height * scale).toInt().coerceAtLeast(1))
+}
 
 /** Compiled and bound on the artwork worker, then owned by the drawing thread. */
 @RequiresApi(33)
@@ -32,7 +41,34 @@ internal class MeshGradientRenderer(
     private var resting: RestingMeshQuad? = null
     private var viewport: PlayerMeshViewport? = null
 
+    private val layer by lazy {
+        RenderNode("Player mesh").apply {
+            pivotX = 0f
+            pivotY = 0f
+            setUseCompositingLayer(true, null)
+        }
+    }
+
     override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
+        val work = meshWorkingSize(size)
+        if (work == size || !canvas.isHardwareAccelerated) {
+            render(canvas, size, nanos, pinch, opacity)
+            return
+        }
+        // Force rasterization before scaling. A canvas transform alone still shades every display pixel.
+        layer.setPosition(0, 0, work.width, work.height)
+        layer.scaleX = size.width.toFloat() / work.width
+        layer.scaleY = size.height.toFloat() / work.height
+        val recording = layer.beginRecording()
+        try {
+            render(recording, work, nanos, pinch, opacity)
+        } finally {
+            layer.endRecording()
+        }
+        canvas.drawRenderNode(layer)
+    }
+
+    private fun render(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
         // Composite the incoming mesh over the still-animating outgoing album.
         paint.alpha = (255 * opacity).toInt()
         shader.setFloatUniform("textureMix", pinch)

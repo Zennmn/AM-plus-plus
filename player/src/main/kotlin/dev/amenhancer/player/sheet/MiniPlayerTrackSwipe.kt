@@ -4,6 +4,9 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -19,38 +22,61 @@ internal fun miniPlayerSwipeDirection(offset: Float, width: Int, velocity: Float
 }
 
 /** Attach to the metadata viewport. A null callback disables that direction. */
-fun Modifier.miniPlayerTrackSwipe(
+@Composable
+internal fun Modifier.miniPlayerTrackSwipe(
     previous: (() -> Unit)?,
     next: (() -> Unit)?,
-    onOffset: (Float) -> Unit = {},
-): Modifier = pointerInput(previous, next, onOffset) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val tracker = VelocityTracker()
-        tracker.addPointerInputChange(down)
-        val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
-            change.consume()
-        } ?: return@awaitEachGesture
-        // Slop selects the gesture axis. The half-width threshold uses the entire drag.
-        var offset = start.position.x - down.position.x
-        tracker.addPointerInputChange(start)
-        try {
-            onOffset(offset)
-            val released = horizontalDrag(start.id) { change ->
-                tracker.addPointerInputChange(change)
-                offset += change.positionChange().x
+    onOffset: (Float) -> Unit,
+    onRelease: () -> Unit,
+    onThreshold: () -> Unit,
+): Modifier {
+    val update by rememberUpdatedState(onOffset)
+    val release by rememberUpdatedState(onRelease)
+    val feedback by rememberUpdatedState(onThreshold)
+    val back by rememberUpdatedState(previous)
+    val forward by rememberUpdatedState(next)
+    return pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val tracker = VelocityTracker()
+            tracker.addPointerInputChange(down)
+            val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
                 change.consume()
-                onOffset(offset)
-            }
-            if (released) {
-                tracker.addPointerInputChange(currentEvent.changes.first())
-                when (miniPlayerSwipeDirection(offset, size.width, tracker.calculateVelocity().x)) {
-                    1 -> next?.invoke()
-                    -1 -> previous?.invoke()
+            } ?: return@awaitEachGesture
+            // Slop selects the gesture axis. The half-width threshold uses the entire drag.
+            var offset = start.position.x - down.position.x
+            tracker.addPointerInputChange(start)
+            var notified = false
+            fun moved() {
+                update(offset)
+                if (!notified && abs(offset) >= size.width / 2f && (if (offset < 0f) forward else back) != null) {
+                    feedback()
+                    notified = true
                 }
             }
-        } finally {
-            onOffset(0f)
+            try {
+                moved()
+                val released = horizontalDrag(start.id) { change ->
+                    tracker.addPointerInputChange(change)
+                    offset += change.positionChange().x
+                    change.consume()
+                    moved()
+                }
+                if (released) {
+                    tracker.addPointerInputChange(currentEvent.changes.first())
+                    val action = when (miniPlayerSwipeDirection(offset, size.width, tracker.calculateVelocity().x)) {
+                        1 -> forward
+                        -1 -> back
+                        else -> null
+                    }
+                    if (action != null) {
+                        if (!notified) feedback()
+                        action()
+                    }
+                }
+            } finally {
+                release()
+            }
         }
     }
 }

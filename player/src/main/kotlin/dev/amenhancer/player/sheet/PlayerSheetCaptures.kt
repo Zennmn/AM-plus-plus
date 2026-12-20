@@ -13,20 +13,25 @@ import androidx.compose.ui.unit.toIntSize
 internal class PlayerSheetCaptures {
     private var recorded: IntSize? = null
 
-    fun shouldCapture(size: IntSize) = recorded != size
-    fun markCaptured(size: IntSize) { recorded = size }
+    private var shared = false
+    fun shouldCapture(size: IntSize, sharing: Boolean = false) = recorded != size || shared != sharing
+    fun markCaptured(size: IntSize, sharing: Boolean = false) {
+        recorded = size
+        shared = sharing
+    }
 }
 
 @Composable
-internal fun captureMini(transitioning: Boolean): Modifier {
+internal fun captureMini(transitioning: Boolean, artwork: SheetArtwork?): Modifier {
     if (!transitioning) return Modifier
     val layer = rememberGraphicsLayer()
     val captures = remember(layer) { PlayerSheetCaptures() }
     return Modifier.drawWithContent {
         val dimensions = size.toIntSize()
-        if (captures.shouldCapture(dimensions)) {
+        val sharing = artwork?.sharing == true
+        if (captures.shouldCapture(dimensions, sharing)) {
             layer.record { this@drawWithContent.drawContent() }
-            captures.markCaptured(dimensions)
+            captures.markCaptured(dimensions, sharing)
         }
         drawLayer(layer)
     }

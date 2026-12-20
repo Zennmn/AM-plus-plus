@@ -15,9 +15,12 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_VOLUME
 import kotlin.math.tanh
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // Adapted from AM++ IosVolumeSliderView and IosVolumeIcons (Kifranei/AM-plus-plus-media-plugin, GPL-3.0).
 private class MusicVolume(context: Context) {
@@ -121,17 +124,22 @@ internal fun PlayerUi.PlayerVolumeSlider(modifier: Modifier, tablet: Boolean = f
     val bounce by animateFloatAsState(tanh(overflow * 2f) * 12f, spring(.35f, 300f))
     val thickness by animateFloatAsState(
         if (raw != null) (if (tablet) 20f else 12f) else if (tablet) 8f else 7f,
-        if (raw == null) spring(.43f, 200f) else tween(140),
+        if (raw == null) spring(.43f, 200f) else tween(280),
     )
-    val pulse = remember { Animatable(1f) }
+    val pulses = remember { List(4) { Animatable(1f) } }
     LaunchedEffect(volume.level) {
-        pulse.snapTo(1f)
+        pulses.forEach { it.snapTo(1f) }
         if (volume.enabled && (volume.level == volume.min || volume.level == volume.max)) {
-            pulse.animateTo(1f, keyframes {
-                durationMillis = 600
-                1.2f at 200
-                .85f at 400
-            })
+            pulses.forEachIndexed { index, pulse ->
+                if (index == 0 || volume.level == volume.max) launch {
+                    delay(index * 50L)
+                    pulse.animateTo(1f, keyframes {
+                        durationMillis = 600
+                        1.2f at 200
+                        .85f at 400
+                    })
+                }
+            }
         }
     }
     Canvas(modifier.onSizeChanged { compact = tablet && it.height < 32f * scale }
@@ -141,16 +149,20 @@ internal fun PlayerUi.PlayerVolumeSlider(modifier: Modifier, tablet: Boolean = f
                 if (it != null) volume.set(it)
             }, commit = volume::set)) {
         val opacity = if (volume.enabled) 1f else .32f
-        translate(left = bounce * scale) {
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        withTransform({
+            scale(if (rtl) -1f else 1f, 1f, center)
+            translate(left = bounce * scale)
+        }) {
             capsuleRail(left, size.width - end, thickness * scale, fraction, opacity * if (tablet) .55f else .9f)
             fun speaker(high: Boolean, x: Float, width: Float) {
                 val viewport = if (high) 43f else 32f
                 val fit = if (compact) .60f * scale else if (tablet) scale else .82f * scale
-                val amount = if (high == (volume.level == volume.max)) pulse.value else 1f
                 translate(x + (width - viewport * fit) / 2f, center.y - 20f * fit) {
                     scale(fit, pivot = Offset.Zero) {
-                        scale(amount, pivot = Offset(viewport / 2, 20f)) {
-                            for (i in if (high) 1..4 else 0..0) {
+                        for (i in if (high) 1..4 else 0..0) {
+                            val amount = if (high == (volume.level == volume.max)) pulses[(i - 1).coerceAtLeast(0)].value else 1f
+                            scale(amount, pivot = Offset(viewport / 2, 20f)) {
                                 drawPath(speakerPaths[i], Color.White.copy(alpha = opacity * .76f))
                             }
                         }

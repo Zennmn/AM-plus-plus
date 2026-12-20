@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -12,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -21,8 +23,11 @@ import androidx.compose.ui.unit.*
 import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.i18n.ModuleText.*
-import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.background.readBitmap
+import dev.amenhancer.player.contract.PlayerArtworkState
+import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.contract.RepeatMode
+import kotlinx.coroutines.delay
 
 internal val LocalPlayerForeground = compositionLocalOf { Color.White }
 
@@ -34,10 +39,15 @@ internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, r
             if (value == null && pixels > 0) value = art?.readBitmap(pixels)
         }.value
     }
+    val shape = RoundedRectangle(radius)
+    ArtworkImage(bitmap, modifier.shadow(elevation, shape, clip = false).clip(shape))
+}
+
+@Composable
+internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier) {
     val foreground = LocalPlayerForeground.current
     val placeholder = if (foreground.luminance() > .5f) Color(0xFF48484D) else Color(0xFFD8D8DE)
-    val shape = RoundedRectangle(radius)
-    Box(modifier.shadow(elevation, shape, clip = false).clip(shape).background(placeholder),
+    Box(modifier.background(placeholder),
         contentAlignment = Alignment.Center) {
         if (bitmap == null || bitmap.isRecycled) {
             Icon(Glyph.Note, Modifier.fillMaxSize(.52f).alpha(.55f))
@@ -48,20 +58,49 @@ internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, r
 }
 
 @Composable
-internal fun Metadata(title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1) {
+private fun MarqueeLine(value: String, style: TextStyle, marquee: Boolean) {
+    if (!marquee) {
+        BasicText(value, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    var viewport by remember { mutableIntStateOf(0) }
+    var width by remember(value) { mutableIntStateOf(0) }
+    val edge = 8.dp
+    BasicText(value, Modifier.fillMaxWidth().onSizeChanged { viewport = it.width }
+        .graphicsLayer {
+            compositingStrategy = if (width > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            clip = true
+        }.drawWithCache {
+            val f = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
+            val mask = Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black,
+                1f - f to Color.Black, 1f to Color.Transparent)
+            onDrawWithContent {
+                drawContent()
+                if (width > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
+            }
+        }.basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 3000, initialDelayMillis = 3000,
+            spacing = MarqueeSpacing(30.dp - edge),
+            velocity = with(LocalDensity.current) { (viewport.toDp() / 13.5f).coerceAtLeast(1.dp) })
+        .then(if (width > viewport) Modifier.padding(start = edge) else Modifier),
+        style = style, maxLines = 1, softWrap = false, onTextLayout = { width = it.size.width })
+}
+
+@Composable
+internal fun Metadata(
+    title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1,
+    marquee: Boolean = false, mini: Boolean = false,
+) {
     val foreground = LocalPlayerForeground.current
+    val weight = when {
+        !mini && marquee -> FontWeight.Bold
+        font == 15 -> FontWeight.Medium
+        else -> FontWeight.SemiBold
+    }
+    val height = if (mini) font + 2 else if (font == 16) 20 else maxOf(21, font + 3)
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        var overflow by remember(title) { mutableStateOf(false) }
-        BasicText(title, Modifier.fillMaxWidth().graphicsLayer {
-            compositingStrategy = if (overflow) CompositingStrategy.Offscreen else CompositingStrategy.Auto
-        }.drawWithContent {
-            drawContent()
-            if (overflow) drawRect(Brush.horizontalGradient(listOf(foreground, Color.Transparent),
-                startX = (size.width - 18.dp.toPx()).coerceAtLeast(0f)), blendMode = BlendMode.DstIn)
-        }, style = TextStyle(foreground, font.sp, FontWeight.SemiBold),
-            maxLines = 1, softWrap = false, onTextLayout = { overflow = it.didOverflowWidth })
-        BasicText(artist, style = TextStyle(foreground.copy(alpha = .74f), secondary.sp),
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        MarqueeLine(title, TextStyle(foreground, font.sp, weight, lineHeight = height.sp), marquee)
+        MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini || !marquee) .74f else .4f),
+            secondary.sp, FontWeight.Normal, lineHeight = (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), marquee)
     }
 }
 
@@ -70,87 +109,154 @@ internal fun Modifier.playerClick(enabled: Boolean = true, onClick: () -> Unit) 
 
 @Composable
 internal fun PlayerUi.Button(
-    glyph: Glyph, label: ModuleText, enabled: Boolean, target: Dp, icon: Dp,
-    selected: Boolean? = null, mirror: Boolean = false, onClick: () -> Unit,
+    label: ModuleText, enabled: Boolean, target: Dp, onClick: () -> Unit, selected: Boolean? = null,
+    content: @Composable (Int) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
+    var clicks by remember { mutableIntStateOf(0) }
+    var flash by remember { mutableStateOf(false) }
+    LaunchedEffect(clicks) {
+        if (clicks > 0) {
+            flash = true
+            delay(40)
+            flash = false
+        }
+    }
+    val active = pressed || flash
+    val wash by animateFloatAsState(if (active) .1f else 0f, tween(if (active) 40 else 300, easing = EaseOutQuad))
     val foreground = LocalPlayerForeground.current
     Box(Modifier.size(target).semantics {
         contentDescription = text(label)
         if (selected != null) this.selected = selected
-    }.clickable(interaction, null, enabled, role = Role.Button, onClick = onClick)
-        .alpha(if (enabled) 1f else .28f), contentAlignment = Alignment.Center) {
-        val highlight = selected == true && glyph != Glyph.Star
-        if (pressed || highlight) {
-            Box(Modifier.size(target * .88f).background(foreground.copy(alpha = if (pressed) .28f else .19f), CircleShape))
+    }.clickable(interaction, null, enabled, role = Role.Button) {
+        clicks++
+        onClick()
+    }.alpha(if (enabled) 1f else .28f).drawBehind { drawCircle(foreground.copy(alpha = wash)) },
+        contentAlignment = Alignment.Center) { content(clicks) }
+}
+
+@Composable
+internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = true)
+        val foreground = LocalPlayerForeground.current
+        Button(PLAYER_FAVORITE, caps.canFavorite, target, actions::toggleFavorite, state.isFavorite) {
+            val scale = remember { Animatable(1f) }
+            var previous by remember { mutableStateOf(state.isFavorite) }
+            LaunchedEffect(state.isFavorite) {
+                if (state.isFavorite != previous) {
+                    previous = state.isFavorite
+                    scale.animateTo(if (previous) 1.28f else .78f, tween(100))
+                    scale.animateTo(1f, spring(.48f, 450f))
+                }
+            }
+            Box(Modifier.size(target * (24f / 34f)).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
+                if (state.isFavorite) Icon(Glyph.StarFill,
+                    Modifier.fillMaxSize().blur(2.dp, BlurredEdgeTreatment.Unbounded), foreground.copy(alpha = .28f))
+                Icon(if (state.isFavorite) Glyph.StarFill else Glyph.Star,
+                    Modifier.fillMaxSize(), foreground.copy(alpha = .8f))
+            }
         }
-        Icon(glyph, Modifier.size(icon).graphicsLayer { if (mirror) scaleX = -1f },
-            filled = glyph == Glyph.Star && selected == true)
+        Spacer(Modifier.width(actionGap))
+        Button(PLAYER_MORE, caps.canShowMore, target, actions::showMore) {
+            Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
+        }
     }
 }
 
 @Composable
-internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp) {
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Metadata(state.title, state.artist, Modifier.weight(1f), font)
-        Button(Glyph.Star, PLAYER_FAVORITE, caps.canFavorite, target, target * .58f,
-            state.isFavorite, onClick = actions::toggleFavorite)
-        Button(Glyph.More, PLAYER_MORE, caps.canShowMore, target, target * .52f, onClick = actions::showMore)
+private fun SymbolBadge(glyph: Glyph, icon: Dp, selected: Boolean, badge: Dp = 36.dp, mode: Boolean = false) {
+    if (!selected) {
+        Icon(glyph, Modifier.size(icon), Color.White.copy(alpha = if (mode) .88f else .5f))
+        return
+    }
+    Box(Modifier.size(badge).graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .background(Color.White, if (mode) RoundedRectangle(badge * .24f) else CircleShape),
+        contentAlignment = Alignment.Center) {
+        Icon(glyph, Modifier.size(icon), Color.White, BlendMode.DstOut)
     }
 }
 
 @Composable
 internal fun PlayerUi.Transport(
-    modifier: Modifier, target: Dp, play: Dp, skip: Dp, modes: Boolean, mini: Boolean = false, previous: Boolean = true,
+    modifier: Modifier, target: Dp, play: Dp, skip: Dp, modes: Boolean, mini: Boolean = false,
+    previous: Boolean = true, modeSize: Dp = 32.dp, nextVisibility: Float = 1f,
 ) {
-    Row(modifier, horizontalArrangement = if (mini) Arrangement.Center else Arrangement.SpaceEvenly,
+    val portrait = !mini && !modes
+    Row(modifier, horizontalArrangement = if (mini) Arrangement.Center else Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
+        @Composable fun Slot(content: @Composable () -> Unit) {
+            Box(if (portrait) Modifier.weight(1f) else Modifier, contentAlignment = Alignment.Center) { content() }
+        }
+        @Composable fun Mode(glyph: Glyph, selected: Boolean) {
+            if (mini) Icon(glyph, Modifier.size(20.dp).alpha(if (selected) 1f else .6f))
+            else SymbolBadge(glyph, modeSize * .62f, selected, modeSize * .90f, mode = true)
+        }
+        if (portrait) Spacer(Modifier.weight(.4f))
         if (modes && (!mini || caps.canShuffle)) {
-            Button(Glyph.Shuffle, PLAYER_SHUFFLE, caps.canShuffle, target, minOf(24.dp, target * .46f),
-                state.shuffleEnabled, onClick = actions::toggleShuffle)
+            Button(PLAYER_SHUFFLE, caps.canShuffle, target, actions::toggleShuffle, state.shuffleEnabled) {
+                Mode(if (mini) Glyph.ShuffleSemi else Glyph.Shuffle, state.shuffleEnabled)
+            }
         }
-        if (previous) {
-            Button(Glyph.Next, PLAYER_PREVIOUS, caps.canPrevious, target, skip, mirror = true, onClick = actions::previous)
+        if (previous) Slot {
+            Button(PLAYER_PREVIOUS, caps.canPrevious, target, actions::previous) { SkipIcon(false, it, skip, mini) }
         }
-        Button(if (state.isPlaying) Glyph.Pause else Glyph.Play, if (state.isPlaying) PLAYER_PAUSE else PLAYER_PLAY,
-            caps.canPlayPause, target, play, onClick = actions::togglePlayPause)
-        Button(Glyph.Next, PLAYER_NEXT, caps.canNext, target, skip, onClick = actions::next)
+        Slot {
+            Button(if (state.isPlaying) PLAYER_PAUSE else PLAYER_PLAY, caps.canPlayPause, target, actions::togglePlayPause) {
+                PlayPauseIcon(play, mini)
+            }
+        }
+        if (nextVisibility > 0f) Slot {
+            Box(if (nextVisibility == 1f) Modifier else Modifier.width(target * nextVisibility).clipToBounds()
+                .graphicsLayer { alpha = nextVisibility; scaleX = .82f + .18f * nextVisibility; scaleY = scaleX }
+                .wrapContentWidth(Alignment.Start, unbounded = true)) {
+                Button(PLAYER_NEXT, caps.canNext, target, actions::next) { SkipIcon(true, it, skip, mini) }
+            }
+        }
         if (modes && (!mini || caps.canRepeat)) {
             val one = state.repeatMode == RepeatMode.One
-            Button(if (one) Glyph.One else Glyph.Repeat, if (one) PLAYER_REPEAT_ONE else PLAYER_REPEAT,
-                caps.canRepeat, target, minOf(24.dp, target * .46f), state.repeatMode != RepeatMode.Off,
-                onClick = actions::cycleRepeat)
+            val enabled = state.repeatMode != RepeatMode.Off
+            Button(if (one) PLAYER_REPEAT_ONE else PLAYER_REPEAT, caps.canRepeat, target, actions::cycleRepeat, enabled) {
+                Mode(if (mini) (if (one) Glyph.OneSemi else Glyph.RepeatSemi) else (if (one) Glyph.One else Glyph.Repeat), enabled)
+            }
         }
+        if (portrait) Spacer(Modifier.weight(.4f))
     }
 }
 
 @Composable
-internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = false) {
-    fun select(value: PlayerDetail) {
-        actions.selectDetail(if (!mini && detail == value) null else value)
-        if (mini) actions.requestExpand()
+internal fun PlayerUi.OutputButton(target: Dp, tablet: Boolean, modeSize: Dp = target) {
+    Button(PLAYER_OUTPUT, caps.canSelectOutput, target, actions::selectOutput) {
+        Icon(Glyph.Output, Modifier.size(if (tablet) modeSize * .68f else 22.dp),
+            Color.White.copy(alpha = if (tablet) .45f else .5f))
     }
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        val icon = minOf(24.dp, target * .58f)
-        @Composable fun Cell(content: @Composable () -> Unit) {
-            Box(if (mini) Modifier else Modifier.weight(1f), contentAlignment = Alignment.Center) { content() }
-        }
-        if (mini && caps.canShowMore) {
-            Button(Glyph.More, PLAYER_MORE, true, target, icon, onClick = actions::showMore)
-        }
-        if (!mini || lyricsEnabled) Cell {
-            Button(Glyph.Lyrics, COMPACT_LYRICS, lyricsEnabled, target, icon, detail == PlayerDetail.Lyrics) {
-                select(PlayerDetail.Lyrics)
+}
+
+@Composable
+internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = false, tablet: Boolean = false) {
+    val distributed = !mini && !tablet
+    Row(modifier, verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (tablet) 8.dp else 0.dp)) {
+        @Composable fun DetailButton(value: PlayerDetail, label: ModuleText, enabled: Boolean, glyph: Glyph) {
+            val active = detail == value
+            Box(if (distributed) Modifier.weight(1f) else Modifier, contentAlignment = Alignment.Center) {
+                Button(label, enabled, target, {
+                    actions.selectDetail(if (!mini && active) null else value)
+                    if (mini) actions.requestExpand()
+                }, active) {
+                    if (mini) Icon(glyph, Modifier.size(24.dp))
+                    else SymbolBadge(glyph, if (tablet) 22.dp else 24.dp, active)
+                }
             }
         }
-        if (!mini) Cell {
-            Button(Glyph.Output, PLAYER_OUTPUT, caps.canSelectOutput, target, icon, onClick = actions::selectOutput)
+        if (mini && caps.canShowMore) Button(PLAYER_MORE, true, target, actions::showMore) {
+            Icon(Glyph.MoreSemi, Modifier.size(24.dp))
         }
-        if (!mini || queueEnabled) Cell {
-            Button(Glyph.Queue, PLAYER_QUEUE, queueEnabled, target, icon, detail == PlayerDetail.Queue) {
-                select(PlayerDetail.Queue)
-            }
-        }
+        if (!mini || lyricsEnabled) DetailButton(PlayerDetail.Lyrics, COMPACT_LYRICS, lyricsEnabled,
+            if (mini) Glyph.LyricsSemi else if (detail == PlayerDetail.Lyrics) Glyph.LyricsFill else Glyph.Lyrics)
+        if (distributed) Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { OutputButton(target, false) }
+        if (!mini || queueEnabled) DetailButton(PlayerDetail.Queue, PLAYER_QUEUE, queueEnabled,
+            if (mini) Glyph.QueueSemi else Glyph.Queue)
     }
 }

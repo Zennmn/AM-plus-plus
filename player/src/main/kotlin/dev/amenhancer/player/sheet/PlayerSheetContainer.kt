@@ -2,11 +2,11 @@ package dev.amenhancer.player.sheet
 
 import android.os.Build
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.verticalDrag
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -72,6 +72,7 @@ internal fun PlayerSheetContainer(
     background: @Composable () -> Unit,
     full: @Composable () -> Unit,
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
+    artwork: SheetArtwork? = null,
 ) {
     val status = state.status
     if (status == PlayerSheetStatus.HIDDEN) return
@@ -98,7 +99,7 @@ internal fun PlayerSheetContainer(
             maxOf(source.height, chrome.collapsedMiniBounds.height).roundToInt().coerceAtLeast(0),
         )
     } else IntSize.Zero
-    val material = if (glass && backdrop != null) {
+    val material = if (glass) {
         Modifier.regularGlass(
             backdrop = backdrop,
             shape = shape,
@@ -116,6 +117,7 @@ internal fun PlayerSheetContainer(
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
+    val measuringArtwork = artwork != null && state.transitioning
     Box(modifier.fillMaxSize().clipToBounds()) {
         // No pointer modifier on the full-size root or the visual material. The material stays
         // outside the clipped content layer so regularGlass can paint its exterior shadow.
@@ -149,16 +151,17 @@ internal fun PlayerSheetContainer(
                         indication = null,
                         onClick = onExpandRequest,
                     ) else Modifier)) {
-                    if (!expanded && miniActive) {
+                    if (!expanded && (miniActive || measuringArtwork)) {
                         val content = chrome.miniContentBounds
                         CompositionLocalProvider(LocalPlayerForeground provides foreground) {
                             Box(Modifier.inBounds {
                                 Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
                             }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
-                                .then(captureMini(state.transitioning))) { mini() }
+                                .then(captureMini(state.transitioning, artwork))
+                                .then(artwork?.mini?.slotModifier() ?: Modifier)) { mini() }
                         }
                     }
-                    if (!collapsed && (backgroundActive || fullActive)) {
+                    if (!collapsed && (backgroundActive || fullActive || measuringArtwork)) {
                         Box(Modifier.inBounds { Rect(Offset.Zero, host.size) }
                             .graphicsLayer {
                                 val scale = playerFullContentRect(state.frame.bounds, host).width / host.width
@@ -174,10 +177,10 @@ internal fun PlayerSheetContainer(
                                         alpha = playerBackgroundAlpha(state.morphProgress)
                                     }) { background() }
                                 }
-                                if (fullActive) {
+                                if (fullActive || measuringArtwork) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerContentAlpha(state.morphProgress)
-                                    }) {
+                                    }.then(artwork?.full?.slotModifier() ?: Modifier)) {
                                         CompositionLocalProvider(LocalViewConfiguration provides config) { full() }
                                     }
                                 }
@@ -192,6 +195,7 @@ internal fun PlayerSheetContainer(
                 }
             }
         }
+        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork)
     }
 }
 
