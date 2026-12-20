@@ -2,6 +2,8 @@ package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
@@ -102,6 +104,9 @@ internal fun canHideLyricsControls(
 
 internal fun lyricSwipe(delta: Float, slop: Int): Boolean? =
     if (kotlin.math.abs(delta) > slop) delta > 0f else null
+
+internal fun Density.inLyricsControlsArea(y: Float, height: Int, controlsHeightPx: Float) =
+    y >= height - controlsHeightPx - 60.dp.toPx()
 
 internal fun controlsFadeRange(
     height: Float, shift: Float, translationY: Float, controlsTop: Float,

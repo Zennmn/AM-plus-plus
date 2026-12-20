@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -16,6 +17,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.Shape
@@ -34,6 +36,24 @@ import androidx.compose.ui.unit.dp
 class NativeButtonInput {
     internal var receiver: ((Int, Float, Float) -> Unit)? = null
     fun event(action: Int, x: Float, y: Float) { receiver?.invoke(action, x, y) }
+
+    internal var contrast: GlassTextContrast? = null
+    val darkFraction get() = contrast?.darkFraction?.invoke()
+    internal var scaleX = 1f
+    internal var scaleY = 1f
+    internal var translation = Offset.Zero
+
+    fun materialBounds(host: GlassHostView, hintScale: Float) = materialBounds(host.drawingBounds, host.bleed, hintScale)
+
+    internal fun materialBounds(drawingBounds: Rect, bleedPx: Int, hintScale: Float): Rect {
+        val body = drawingBounds.deflate(bleedPx.toFloat())
+        // The press is centered inside the phone's bottom-anchored hint layer.
+        val x = body.center.x + translation.x * hintScale
+        val y = body.bottom + (translation.y - body.height / 2f) * hintScale
+        val halfWidth = body.width * scaleX * hintScale / 2f
+        val halfHeight = body.height * scaleY * hintScale / 2f
+        return Rect(x - halfWidth, y - halfHeight, x + halfWidth, y + halfHeight)
+    }
 }
 
 /** Bottom-tabs panel material with LiquidButton motion; native content and touch ownership. */
@@ -70,6 +90,7 @@ fun NativeLiquidButton(
     }
     val sampling = onForegroundColor != null && collapsed
     val contrast = rememberGlassTextContrast(backdrop, isDark, enabled = sampling) { highlight.isInteracting }
+    SideEffect { input.contrast = contrast }
     val latestForegroundSink = rememberUpdatedState(onForegroundColor)
     val latestTransform = rememberUpdatedState(transformContent)
     val sampledForeground = contrast?.nativeForeground
@@ -82,7 +103,7 @@ fun NativeLiquidButton(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> highlight.releasePress()
             }
         }
-        onDispose { input.receiver = null; latestTransform.value(1f, 1f, 0f, 0f) }
+        onDispose { input.receiver = null; input.contrast = null; latestTransform.value(1f, 1f, 0f, 0f) }
     }
     val shape: () -> Shape = remember(capsuleShape, miniHeightDp) {
         {
@@ -91,9 +112,12 @@ fun NativeLiquidButton(
             else RoundedCornerShape(lerp(miniHeightDp / 2f, 24f, progress).dp)
         }
     }
-    val layerBlock: GraphicsLayerScope.() -> Unit = remember(highlight) {
+    val layerBlock: GraphicsLayerScope.() -> Unit = remember(highlight, input) {
         {
             applyDragScale(highlight.pressProgress, highlight.offset)
+            input.scaleX = scaleX
+            input.scaleY = scaleY
+            input.translation = Offset(translationX, translationY)
             latestTransform.value(scaleX, scaleY, translationX, translationY)
         }
     }

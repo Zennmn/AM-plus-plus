@@ -10,6 +10,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerUiTest {
+    @Test fun portraitInsetsMoveOnlyTheFooterAndHiddenFadeReachesPhysicalBottom() {
+        for (height in listOf(540.dp, 840.dp)) {
+            val base = PortraitGeometry(390.dp, height)
+            val inset = PortraitGeometry(390.dp, height, 32.dp)
+            assertEquals(base.bottom + 32.dp, inset.bottom)
+            assertEquals(base.footer.value + 32f, inset.footer.value, .001f)
+            assertEquals(base.progressTop.value - 32f, inset.progressTop.value, .001f)
+            val viewport = (height - inset.detailY).value
+            val top = (inset.progressTop - inset.detailY).value
+            assertEquals(viewport - inset.footer.value, controlsFadeRange(viewport, 0f, 0f, top).endInclusive, .001f)
+            assertEquals(viewport, controlsFadeRange(viewport, .6f, 0f, top).start, .001f)
+        }
+    }
+
     @Test fun routesByOrientationAndShortSideIncludingBoundaries() {
         assertEquals(PlayerLayout.Portrait, playerLayout(412f, 844f, true))
         assertEquals(PlayerLayout.Portrait, playerLayout(700f, 700f, true))

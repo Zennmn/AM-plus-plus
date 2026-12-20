@@ -1,5 +1,9 @@
 package dev.amenhancer.player
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.unit.Density
 import dev.amenhancer.module.hook.*
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
@@ -9,6 +13,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerDetailTest {
+    @Test fun lyricsTapToleratesConsumedMovesButRejectsDragsLongPressAndOtherFingers() {
+        fun change(time: Long, x: Float, id: Long = 1L) = PointerInputChange(
+            id = PointerId(id), uptimeMillis = time, position = Offset(x, 500f), pressed = true,
+            previousUptimeMillis = 0L, previousPosition = Offset(0f, 500f), previousPressed = time > 0L,
+            isInitiallyConsumed = false,
+        )
+        val down = change(0L, 0f)
+        val move = change(499L, 8f).also { it.consume() }
+        assertTrue(move.isLyricsTapCandidate(down, 8f, 500L))
+        assertFalse(change(500L, 0f).isLyricsTapCandidate(down, 8f, 500L))
+        assertFalse(change(40L, 8.1f).isLyricsTapCandidate(down, 8f, 500L))
+        assertFalse(change(40L, 0f, 2L).isLyricsTapCandidate(down, 8f, 500L))
+    }
+
+    @Test fun lyricsTapStartsSixtyDpAboveTheEntireFooterInBothHandsetLayouts() {
+        with(Density(2f)) {
+            for (footer in listOf(560f, (48f + 40f) * density)) {
+                val edge = 1200f - footer - 120f
+                assertFalse(inLyricsControlsArea(edge - .01f, 1200, footer))
+                assertTrue(inLyricsControlsArea(edge, 1200, footer))
+                assertTrue(inLyricsControlsArea(1200f - footer, 1200, footer))
+                assertTrue(inLyricsControlsArea(1199f, 1200, footer))
+            }
+        }
+    }
+
     @Test fun sharedViewportUsesFullPlayerForSixSizesAndStaticKeepsOnlyInsets() {
         val metrics = TabletTypographyMetrics(4000, 1600, 1800, 0, 2f, 1f)
         val style = tabletTypography(metrics) { it / 2f }

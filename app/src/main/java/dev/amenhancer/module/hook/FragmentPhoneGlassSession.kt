@@ -60,7 +60,6 @@ internal class FragmentPhoneGlassSession(
         if (progress <= .001f) visibleMini = miniRoot?.isShown == true
         return visibleMini
     }
-    val miniMaterialView: View? get() = miniGlass
     fun playerMiniSlot(): PlayerMiniSlot? = phonePlayerMiniSlot(root)
     private fun navigationFrame(): FrameLayout = frame ?: FragmentPhoneMaterialIsland(activity).apply {
         clipChildren = false; clipToPadding = false

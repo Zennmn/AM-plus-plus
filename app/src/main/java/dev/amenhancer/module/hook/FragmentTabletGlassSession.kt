@@ -96,7 +96,7 @@ internal class FragmentTabletGlassSession(
     private var playerRoot: ViewGroup? = null
     private var collapsedMini: FragmentTabletGlassPolicy.Bounds? = null
     private var miniWasVisible = false
-    private var standalone = false
+    private var standalone by mutableStateOf(false)
     private var standaloneSampling = false
     private var tabs by mutableStateOf(emptyList<GlassTab>())
     private var selectedId by mutableIntStateOf(View.NO_ID)
@@ -211,7 +211,9 @@ internal class FragmentTabletGlassSession(
             val transition = FragmentPlayerSurfaceMotion.tabletFrame(slide)
             val miniOpacity = if (!standalone && miniWasVisible) transition.alpha else 0f
             val miniVisible = miniOpacity > .001f
-            updateMiniForeground(adaptiveForeground && active && replacing && slide <= .001f && miniVisible && backdrop?.ready == true)
+            if (!standalone) {
+                updateMiniForeground(adaptiveForeground && active && replacing && slide <= .001f && miniVisible && backdrop?.ready == true)
+            }
             if (min.glass.visibility != if (miniVisible) View.VISIBLE else View.GONE) {
                 min.glass.visibility = if (miniVisible) View.VISIBLE else View.GONE
             }
@@ -343,7 +345,7 @@ internal class FragmentTabletGlassSession(
                             { color -> if (miniForegroundEnabled && mini?.glass === glass) miniForeground?.apply(color) }
                         } else null
                         NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
-                            readExpansion = { glassExpansion },
+                            readExpansion = { if (standalone) 0f else glassExpansion },
                             miniHeightDp = miniHeightDp,
                             onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
                             transformMini(sx, sy, x, y)
@@ -494,7 +496,6 @@ internal class FragmentTabletGlassSession(
         root.invalidate()
     }
 
-    val miniMaterialView: View? get() = mini?.glass
     fun playerMiniSlot(inset: Int): PlayerMiniSlot? {
         if (closed || !root.isLaidOut || root.width <= 0 || root.height <= 0) return null
         val anchor = find(TabletChromeRegion.MINI_MATERIAL) ?: return null
@@ -502,7 +503,7 @@ internal class FragmentTabletGlassSession(
         val gap = (bottomGapDp * root.resources.displayMetrics.density).roundToInt()
         val frame = tabletPlayerMiniSlotBounds(root.width, root.height, anchor.left, anchor.width, anchor.height,
             inset, gap) ?: return null
-        return PlayerMiniSlot(frame, inset, 0f, 0f, 0f)
+        return PlayerMiniSlot(frame, inset, 0f, 0f, 0f, mini?.glass, mini?.input)
     }
 
     fun onSlide(progress: Float) {

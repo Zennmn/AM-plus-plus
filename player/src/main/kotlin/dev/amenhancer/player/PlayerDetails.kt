@@ -124,19 +124,23 @@ internal fun Modifier.viewportFade(
     }
 }
 
-private fun Modifier.revealControls(actions: StandalonePlayerActions) =
-    semantics { onClick { actions.setControlsVisible(true); true } }.pointerInput(actions) {
+internal fun PointerInputChange.isLyricsTapCandidate(down: PointerInputChange, slop: Float, timeout: Long) =
+    id == down.id && uptimeMillis - down.uptimeMillis < timeout && (position - down.position).getDistance() <= slop
+
+private fun Modifier.lyricsControls(actions: StandalonePlayerActions, visible: Boolean, controlsHeightPx: Float) =
+    semantics { onClick { actions.setControlsVisible(true); true } }.pointerInput(actions, visible, controlsHeightPx) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-            if (down.position.y < size.height - 60.dp.toPx()) return@awaitEachGesture
+            if (!inLyricsControlsArea(down.position.y, size.height, controlsHeightPx)) return@awaitEachGesture
             while (true) {
                 val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                if (change.id != down.id || change.isConsumed ||
-                    change.uptimeMillis - down.uptimeMillis >= viewConfiguration.longPressTimeoutMillis ||
-                    (change.position - down.position).getDistance() > viewConfiguration.touchSlop) break
+                if (!change.isLyricsTapCandidate(down, viewConfiguration.touchSlop, viewConfiguration.longPressTimeoutMillis)) break
                 if (change.changedToUpIgnoreConsumed()) {
-                    change.consume()
-                    actions.setControlsVisible(true)
+                    // Claim the release before NativeLyricsView can seek.
+                    if (!change.isConsumed) {
+                        change.consume()
+                        actions.setControlsVisible(!visible)
+                    }
                     break
                 }
             }
@@ -145,7 +149,7 @@ private fun Modifier.revealControls(actions: StandalonePlayerActions) =
 
 @Composable
 internal fun PlayerUi.LyricsPage(
-    modifier: Modifier, layout: PlayerLayout, coverCenter: Float?,
+    modifier: Modifier, layout: PlayerLayout, coverCenter: Float?, controlsHeightPx: Float,
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
@@ -156,8 +160,8 @@ internal fun PlayerUi.LyricsPage(
         }.value
     }
     val gestures = !tablet && detail == PlayerDetail.Lyrics
-    val reveal = if (gestures && !state.page.controlsVisible) Modifier.revealControls(actions) else Modifier
-    BoxWithConstraints(modifier.then(reveal), contentAlignment = Alignment.Center) {
+    val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
+    BoxWithConstraints(modifier.then(controls), contentAlignment = Alignment.Center) {
         if (prepared == null || song == null) {
             BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
                 PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))

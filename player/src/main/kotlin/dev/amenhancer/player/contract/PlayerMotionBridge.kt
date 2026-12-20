@@ -1,5 +1,6 @@
 package dev.amenhancer.player.contract
 
+import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
@@ -36,6 +37,9 @@ data class StandalonePlayerChromeGeometry(
     val regular: Boolean = true,
     val adaptiveForeground: Boolean = true,
     val nativeArtwork: ArtworkFrame? = null,
+    /** Artwork-free pixels owned by the native session, borrowed only for the handoff. */
+    val miniSnapshot: Bitmap? = null,
+    val miniDarkFraction: Float? = null,
 )
 
 enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }

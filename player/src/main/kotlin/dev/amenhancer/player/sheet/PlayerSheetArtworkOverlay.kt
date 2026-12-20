@@ -75,9 +75,10 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
         ArtworkLayer(artwork.bitmap, Modifier.size(side)) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
-            // The full slot reports its coordinates after the first transition layout.
-            val end = artwork.full.frame ?: return@ArtworkLayer start.copy(opacity = playerMiniContentAlpha(sheet.morphProgress))
             val frame = sheet.frame
+            // Keep the native cover opaque and attached to the shell until the full slot is placed.
+            val end = artwork.full.frame ?: return@ArtworkLayer start.copy(bounds = start.bounds.translate(
+                frame.bounds.topLeft - chrome.miniMaterialBounds.topLeft))
             val p = frame.morphProgress.coerceIn(0f, 1f)
             val rect = playerArtworkRect(start.bounds,
                 end.bounds.translate(host.topLeft), chrome.miniMaterialBounds, host, frame)

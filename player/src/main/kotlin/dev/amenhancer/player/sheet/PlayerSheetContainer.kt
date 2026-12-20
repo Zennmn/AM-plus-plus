@@ -88,6 +88,7 @@ internal fun PlayerSheetContainer(
     val shape = remember(state, density) { { RoundedRectangle(with(density) { state.shellCornerRadiusPx().toDp() }) } }
     val backdrop = chrome.backdrop
     val sampling by remember(state) { derivedStateOf { state.needsGlass } }
+    val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val glass = sampling && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
@@ -109,15 +110,16 @@ internal fun PlayerSheetContainer(
             isDark = chrome.isDark,
             diffusion = chrome.diffusion,
             clear = !chrome.regular,
-            darkFraction = contrast?.darkFraction,
+            darkFraction = chrome.miniDarkFraction?.let { native ->
+                { mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress)) }
+            } ?: contrast?.darkFraction,
             exteriorShadow = true,
             minLayerSize = minLayerSize,
-            materialReferenceSize = source.size.takeIf { state.transitioning },
+            materialReferenceSize = source.size.takeIf { state.transitioning && backgroundActive },
             clipContent = false,
             onSampleMaterial = contrast?.sampleMaterial,
         )
     } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
-    val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
@@ -157,12 +159,17 @@ internal fun PlayerSheetContainer(
                     ) else Modifier)) {
                     if (!expanded && (miniActive || measuringArtwork)) {
                         val content = chrome.miniContentBounds
-                        CompositionLocalProvider(LocalPlayerForeground provides foreground) {
-                            Box(Modifier.inBounds {
-                                Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
-                            }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
-                                .then(captureMini(state.transitioning, artwork))
-                                .then(artwork?.mini?.slotModifier() ?: Modifier)) { mini() }
+                        val placement = Modifier.inBounds {
+                            Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
+                        }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
+                        val snapshot = chrome.miniSnapshot
+                        if (snapshot != null && measuringArtwork) {
+                            Box(placement.nativeMini(snapshot))
+                        } else {
+                            CompositionLocalProvider(LocalPlayerForeground provides foreground) {
+                                Box(placement.then(captureMini(state.transitioning, artwork))
+                                    .then(artwork?.mini?.slotModifier() ?: Modifier)) { mini() }
+                            }
                         }
                     }
                     if (!collapsed && (backgroundActive || fullActive || measuringArtwork)) {

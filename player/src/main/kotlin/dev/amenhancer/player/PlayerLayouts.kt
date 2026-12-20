@@ -51,7 +51,7 @@ private fun controlsSpring(shown: Boolean) = spring<Float>(1f, if (shown) 405f e
 private fun PlayerUi.DetailPages(
     modifier: Modifier, entry: Float, layout: PlayerLayout, header: Dp = 0.dp,
     controlsTop: Dp = 0.dp, shift: Float = 0f, travel: Dp = 0.dp,
-    coverCenter: Float? = null, queuePosition: QueuePosition? = null,
+    coverCenter: Float? = null, queuePosition: QueuePosition? = null, controlsHeight: Dp = 0.dp,
 ) {
     var last by remember { mutableStateOf(detail) }
     if (detail != null) SideEffect { last = detail }
@@ -78,12 +78,11 @@ private fun PlayerUi.DetailPages(
                 compositingStrategy = CompositingStrategy.ModulateAlpha
             }
             if (type == PlayerDetail.Lyrics) {
-                LyricsPage(layer.padding(top = inset), layout, coverCenter) { h ->
+                LyricsPage(layer.padding(top = inset), layout, coverCenter, with(density) { controlsHeight.toPx() }) { h ->
                     with(density) { controlsFadeRange(h, shift, travel.toPx(), (controlsTop - inset).toPx()) }
                 }
             } else {
-                val bottom = if (tablet) 0.dp else (height - controlsTop).coerceAtLeast(0.dp)
-                PlayerQueuePage(Modifier.padding(bottom = bottom).clipToBounds().then(layer), layout, header, queuePosition,
+                PlayerQueuePage(layer, layout, header, queuePosition,
                     entry == 1f && detail == PlayerDetail.Queue && queuePosition?.settled == true,
                     if (tablet) null else with(density) {
                         controlsFadeRange(height.toPx(), shift, travel.toPx(), controlsTop.toPx())
@@ -126,7 +125,7 @@ private fun PlayerUi.Cover(
 }
 
 /** Reserve the controls first. Only the square and the space below it may shrink. */
-internal class PortraitGeometry(screenWidth: Dp, height: Dp) {
+internal class PortraitGeometry(screenWidth: Dp, height: Dp, bottomInset: Dp = 0.dp) {
     val width = minOf(screenWidth, 540.dp)
     val compact = height < 600.dp
     val handle = if (compact) 28.dp else 38.dp
@@ -137,9 +136,10 @@ internal class PortraitGeometry(screenWidth: Dp, height: Dp) {
     val transport = (height * .12f).coerceIn(64.dp, 100.dp)
     val volume = (height * .086f).coerceIn(38.dp, 70.dp)
     val toolbar = if (compact) 44.dp else 54.dp
-    val bottom = if (compact) 0.dp else 12.dp
+    val bottom = bottomInset + (if (compact) 0.dp else 12.dp)
     val footer = progress + transport + volume + toolbar + bottom
-    val titleTop = height - footer - title - if (compact) 4.dp else 16.dp
+    val progressTop = height - footer
+    val titleTop = progressTop - title - if (compact) 4.dp else 16.dp
     val size = minOf(width * .878f, (titleTop - handle - if (compact) 8.dp else 20.dp).coerceAtLeast(0.dp))
     val artworkY = handle + (titleTop - handle - size - 46.dp).coerceAtLeast(0.dp) * .5f
     val header = minOf(68.dp, (titleTop - handle).coerceAtLeast(0.dp))
@@ -148,10 +148,10 @@ internal class PortraitGeometry(screenWidth: Dp, height: Dp) {
 }
 
 @Composable
-internal fun PlayerUi.PortraitPlayer() {
+internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
     BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         val height = maxHeight
-        with(PortraitGeometry(maxWidth, height)) {
+        with(PortraitGeometry(maxWidth, height, bottomInset)) {
             val motion = detailProgress()
             val entry = motion.value
             val queue = rememberQueuePosition(entry)
@@ -162,7 +162,7 @@ internal fun PlayerUi.PortraitPlayer() {
             val shift by animateFloatAsState(if (shown) 0f else .6f, controlsSpring(shown))
             var rootTop by remember { mutableFloatStateOf(0f) }
             var trackTop by remember { mutableStateOf<Float?>(null) }
-            val progressY = with(LocalDensity.current) { trackTop?.let { (it - rootTop).toDp() } ?: (height - footer) }
+            val progressY = with(LocalDensity.current) { trackTop?.let { (it - rootTop).toDp() } ?: progressTop }
             Box(Modifier.width(width).fillMaxHeight().onGloballyPositioned { rootTop = it.positionInRoot().y }) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
@@ -171,7 +171,7 @@ internal fun PlayerUi.PortraitPlayer() {
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), entry, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
-                    queuePosition = queue)
+                    queuePosition = queue, controlsHeight = footer)
                 if (entry < 1f || detail != PlayerDetail.Queue || !queue.settled) {
                     TitleRow(Modifier.absoluteOffset(titleX, titleY).width((width - lerp(inset, headerX, entry) - titleX).coerceAtLeast(0.dp))
                         .height(title).graphicsLayer {
@@ -236,7 +236,8 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 val child = measurable.measure(constraints.offset(horizontal = inset * 2))
                 layout(constraints.maxWidth, child.height) { child.placeRelative(-inset, 0) }
             }, entry, PlayerLayout.Narrow, titleHeight,
-                available - top - target, .6f * (1f - visibility), bodyHeight * (1f - entry), queuePosition = queue)
+                available - top - target, .6f * (1f - visibility), bodyHeight * (1f - entry),
+                queuePosition = queue, controlsHeight = target + bottom)
             if (queue.opacity > 0f || entry < 1f) {
                 TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth().graphicsLayer {
                     translationY = queue.offset * entry

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import kotlin.math.roundToInt
 import androidx.compose.runtime.Recomposer
@@ -38,7 +39,7 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
     private val drawTrace = traceName?.let { "$it/recordView" }
     // Keep layout/hit bounds unchanged while giving Compose's RenderNode room for
     // the reference lens expansion and its shadow on every side.
-    private val bleed = (bleedDp * resources.displayMetrics.density).roundToInt()
+    internal val bleed = (bleedDp * resources.displayMetrics.density).roundToInt()
     private var owner = Owner()
     private var compositionScope: CoroutineScope? = null
     private var recomposer: Recomposer? = null
@@ -48,6 +49,10 @@ class GlassHostView(context: Context, bleedDp: Int = GlassPolicy.DEFAULT_GLASS_B
         id = View.generateViewId()
         setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindowOrReleasedFromPool)
     }
+
+    /** Compose draws beyond this host. Undo its padding in host pixels before applying lens motion. */
+    internal val drawingBounds get() = Rect(compose.left.toFloat(), compose.top.toFloat(),
+        compose.right.toFloat(), compose.bottom.toFloat())
 
     /** Fade the expanded drawing bounds, including shadows, without clipping to the hit bounds. */
     var contentAlpha: Float

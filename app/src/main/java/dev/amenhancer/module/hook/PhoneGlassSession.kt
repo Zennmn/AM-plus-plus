@@ -72,6 +72,9 @@ internal data class PlayerMiniSlot(
     val horizontal: Float,
     val vertical: Float,
     val content: Float,
+    val material: GlassHostView?,
+    val input: NativeButtonInput?,
+    val hintScale: Float = 1f,
 )
 
 internal data class PlayerMiniSlotFrame(
@@ -124,7 +127,7 @@ internal open class PhoneGlassSession(
     private var navigation: View? = null
     private var source: ViewGroup? = null
     // Temporary ownership only. Keep the original mini mounted through the handoff.
-    protected var standalone = false
+    protected var standalone by mutableStateOf(false)
         private set
     internal val playerBackdrop get() = backdrop?.takeIf { !closed && (activated || (standalone && it.ready)) }
 
@@ -166,6 +169,7 @@ internal open class PhoneGlassSession(
     protected val glassMenuReady: Boolean get() = tabs.size > 1 && tabs.any { it.id == selectedId }
     private var glassExpansion by androidx.compose.runtime.mutableFloatStateOf(0f)
     private var miniHintProgress by androidx.compose.runtime.mutableFloatStateOf(0f)
+    private val miniHintScale get() = 1f - 0.05f * miniHintProgress
     private var miniOffsetInSheet = 0f
     private var sampledMiniDropPx = 0f
     private var openingMiniOffsetInSheet = 0f
@@ -477,13 +481,13 @@ internal open class PhoneGlassSession(
                     } else null
                     val reserveBackdrop by remember { derivedStateOf { barCollapse.hasPresentation && glassExpansion == 0f } }
                     Box(Modifier.fillMaxSize().graphicsLayer {
-                        val scale = 1f - 0.05f * miniHintProgress
+                        val scale = miniHintScale
                         scaleX = scale
                         scaleY = scale
                         transformOrigin = TransformOrigin(0.5f, 1f)
                     }) {
                         NativeLiquidButton(bg, input, diffusion = glassDiffusion, clear = clearGlass,
-                            readExpansion = { glassExpansion },
+                            readExpansion = { if (standalone) 0f else glassExpansion },
                             miniHeightDp = geometry.miniHeightDp,
                             minLayerSize = if (reserveBackdrop) miniBackdropSize else IntSize.Zero,
                             capsuleShape = GlassCollapseShapes.capsule(barCollapse.hasPresentation),
@@ -765,7 +769,7 @@ internal open class PhoneGlassSession(
         val inset = bottomInset
         val frame = phonePlayerMiniSlotBounds(width, root.height, density, inset, bottomGapDp, geometry,
             vertical, miniDropPx(), slot[0], slot[1]) ?: return null
-        return PlayerMiniSlot(frame, inset, horizontal, vertical, barCollapse.contentProgress)
+        return PlayerMiniSlot(frame, inset, horizontal, vertical, barCollapse.contentProgress, miniGlass, input, miniHintScale)
     }
 
     private fun updateGeometry() {
@@ -1107,7 +1111,7 @@ internal open class PhoneGlassSession(
                 } else root.resetPivot()
             }
         }
-        val scale = 1f - 0.05f * progress
+        val scale = miniHintScale
         root.pivotX = root.width * 0.5f
         root.pivotY = glass.height.toFloat().takeIf { it > 0f } ?: root.height.toFloat()
         root.scaleX = scale; root.scaleY = scale

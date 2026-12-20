@@ -188,7 +188,9 @@ internal fun PlayerUi.PlayerQueuePage(
     val destination by rememberUpdatedState(upcoming.getOrNull(to)?.queueId)
     val tabletPadding = if (tablet) Modifier.fillMaxSize().padding(top = 32.dp, bottom = 72.dp) else Modifier
     BoxWithConstraints(modifier.then(tabletPadding)) {
-        val height = constraints.maxHeight.toFloat()
+        val viewportHeight = constraints.maxHeight.toFloat()
+        val height = fade?.endInclusive?.coerceIn(0f, viewportHeight) ?: viewportHeight
+        val bottom = with(density) { (viewportHeight - height).toDp() }
         val horizontal = if (tablet) maxOf(24.dp, maxWidth * .08f) else inset
         val historyHeight = if (history.isEmpty()) 0f else
             historyHeading + history.size * row + with(density) { gap.toPx() }
@@ -211,7 +213,9 @@ internal fun PlayerUi.PlayerQueuePage(
                 history.isNotEmpty(), content + tail >= height + slotPx - .5f, historyHeight,
                 ((coverPx - with(density) { 40.dp.toPx() }) / 2f).coerceAtLeast(0f))
         }
-        Box(Modifier.fillMaxSize().clipToBounds().nestedScroll(pull).onGloballyPositioned { viewport = it }) {
+        // Keep transparent rows out of hit testing under the controls. The page itself stays full height.
+        Box(Modifier.fillMaxSize().padding(bottom = bottom).clipToBounds().nestedScroll(pull)
+            .onGloballyPositioned { viewport = it }) {
             if (history.isEmpty()) {
                 BasicText(text(PLAYER_HISTORY), Modifier.offset { IntOffset(0, pull.offset.roundToInt() - historyHeading) }
                     .onSizeChanged { historyHeading = it.height }.padding(horizontal = horizontal)

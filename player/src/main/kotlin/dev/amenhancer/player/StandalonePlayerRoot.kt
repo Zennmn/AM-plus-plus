@@ -117,12 +117,12 @@ fun StandalonePlayerRoot(
                     left = maxOf(maxOf(bars.left, cutout.left, 0).toDp(), horizontal),
                     top = maxOf(maxOf(bars.top, cutout.top, 0).toDp(), vertical),
                     right = maxOf(maxOf(bars.right, cutout.right, 0).toDp(), horizontal),
-                    bottom = if (layout == PlayerLayout.Narrow) 0.dp else bottom,
+                    bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
                 )
             }
             Box(safe) {
                 when (layout) {
-                    PlayerLayout.Portrait -> ui.PortraitPlayer()
+                    PlayerLayout.Portrait -> ui.PortraitPlayer(bottom)
                     PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, bottom))
                     PlayerLayout.Tablet -> ui.TabletPlayerLayout()
                 }

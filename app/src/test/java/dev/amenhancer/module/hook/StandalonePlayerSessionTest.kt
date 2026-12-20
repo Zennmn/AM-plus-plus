@@ -11,6 +11,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun snapshotOnlyReleasesItsOwnAllocationsOnReplacementFailureAndTeardown() {
+        val released = mutableListOf<Int>()
+        val snapshot = MiniSnapshot<Int> { released += it }
+        val ownership = PlayerOwnership(snapshot::clear)
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) { snapshot.capture({ 1 }) {} }
+        assertEquals(1, snapshot.value)
+        snapshot.capture({ 2 }) {}
+        assertEquals(listOf(1), released)
+        assertThrows(IllegalStateException::class.java) { snapshot.capture({ 3 }) { error("draw") } }
+        assertNull(snapshot.value)
+        snapshot.capture({ 4 }) {}
+        ownership.clear()
+        ownership.clear()
+        assertNull(snapshot.value)
+        assertEquals(listOf(1, 2, 3, 4), released)
+    }
+
     @Test fun nativeMiniRemainsOwnerUntilRequestedAndResumesAfterRelease() {
         val events = mutableListOf<String>()
         val ownership = PlayerOwnership { events += "release" }
