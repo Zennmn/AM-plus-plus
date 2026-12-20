@@ -2,12 +2,15 @@
 
 package dev.amenhancer.glass
 
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
+import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.regular.NativeGlassMipAtlas
 import com.kyant.backdrop.regular.TransitionCaptureScale
@@ -24,7 +27,10 @@ import com.kyant.backdrop.regular.navigationNativeShadowProfile
 import com.kyant.backdrop.regular.paddedCaptureSize
 import com.kyant.backdrop.regular.regularCapturePadding
 import com.kyant.backdrop.regular.regularOutputGuard
+import com.kyant.backdrop.regular.transitionGlassBlurProgram
 import com.kyant.backdrop.regular.transitionGlassBounds
+import com.kyant.backdrop.regular.transitionGlassProgram
+import com.kyant.backdrop.regular.transitionGlassRegion
 import com.kyant.backdrop.regular.transitionGlassShadowBounds
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -113,29 +119,120 @@ class NavigationGlassAtlasTest {
         }
     }
 
-    @Test fun tabletMorphRecordsOnceAcrossThirtyShellSizesAndRefreshesTheSourceAndViewport() {
-        val recording = TransitionGlassRecording()
-        val capture = TransitionGlassCapture(emptyBackdrop(), 3L, Size(2560f, 1600f), 2f, LayoutDirection.Ltr,
+    @Test fun tabletMorphCapturesAndBakesOnceAcrossThirtyBackdropGenerations() {
+        val recording = TransitionGlassRecording<Int> {}
+        val capture = TransitionGlassCapture(emptyBackdrop(), Size(2560f, 1600f), 2f, LayoutDirection.Ltr,
             60f, Offset.Zero, Offset(1f, 0f), Offset(0f, 1f))
-        var recordings = 0
+        val generation = mutableLongStateOf(0L)
+        val capturedGenerations = mutableListOf<Long>()
+        var bakes = 0
+        var observed = 0
         val frames = (0 until 30).map { frame ->
+            generation.longValue++
             transitionGlassBounds(.5f) {
                 Rect(680f - 20f * frame, 1436f - 40f * frame, 1880f + 20f * frame, 1564f)
-            }.also { recording.recordIfNeeded(capture) { recordings++ } }
+            }.also {
+                Snapshot.observe(readObserver = { if (it === generation) observed++ }) {
+                    assertEquals(1, recording.recordIfNeeded(capture.copy()) {
+                        capturedGenerations += generation.longValue
+                        ++bakes
+                    })
+                }
+            }
         }
         assertEquals(30, frames.distinct().size)
-        assertEquals(1, recordings)
+        assertEquals(30L, generation.longValue)
+        assertEquals(listOf(1L), capturedGenerations)
+        assertEquals(1, bakes)
+        assertEquals(0, observed)
+    }
 
-        val changed = capture.copy(revision = 4L)
-        repeat(30) { recording.recordIfNeeded(changed) { recordings++ } }
-        assertEquals(2, recordings)
+    @Test fun tabletCaptureReplacesAndReleasesOnlyWhenItsSourceOrViewportChanges() {
+        val released = mutableListOf<Int>()
+        val recording = TransitionGlassRecording<Int> { released.add(it) }
+        val source = EqualBackdrop()
+        val capture = TransitionGlassCapture(source, Size(2560f, 1600f), 2f, LayoutDirection.Ltr,
+            60f, Offset.Zero, Offset(1f, 0f), Offset(0f, 1f))
+        val replacement = EqualBackdrop()
+        assertEquals(source, replacement)
+        val changes = listOf<(TransitionGlassCapture) -> TransitionGlassCapture>(
+            { it.copy(source = replacement) },
+            { it.copy(viewport = Size(1600f, 2560f)) },
+            { it.copy(density = 3f) },
+            { it.copy(direction = LayoutDirection.Rtl) },
+            { it.copy(padding = 70f) },
+            { it.copy(origin = Offset(20f, 33f)) },
+            { it.copy(x = Offset(2f, 0f)) },
+            { it.copy(y = Offset(0f, 2f)) },
+        )
+        var key = capture
+        var bakes = 0
+        assertEquals(1, recording.recordIfNeeded(key) { ++bakes })
+        changes.forEachIndexed { index, change ->
+            key = change(key)
+            repeat(3) { assertEquals(index + 2, recording.recordIfNeeded(key) { ++bakes }) }
+        }
+        val captures = changes.size + 1
+        assertEquals((1 until captures).toList(), released)
+        recording.release()
+        recording.release()
+        assertEquals((1..captures).toList(), released)
+        assertEquals(captures + 1, recording.recordIfNeeded(key) { ++bakes })
+        recording.release()
+        assertEquals((1..(captures + 1)).toList(), released)
+    }
 
-        val resized = changed.copy(viewport = Size(1600f, 2560f))
-        repeat(30) { recording.recordIfNeeded(resized) { recordings++ } }
-        assertEquals(3, recordings)
-        recording.invalidate()
-        recording.recordIfNeeded(resized) { recordings++ }
-        assertEquals(4, recordings)
+    @Test fun tabletConsumerStaysWithinTheShellAndKeepsTheHalfPixelPhaseWhenReversing() {
+        val viewport = Size(2560f, 1600f)
+        val padding = 97f
+        val texture = paddedCaptureSize(viewport * TransitionCaptureScale, padding)
+        val visible = Rect(Offset.Zero, viewport)
+        val small = Rect(679f, 1435f, 1881f, 1565f)
+        val large = Rect(256f, -37f, 2304f, 1599f)
+        val sliver = Rect(2555f, 1587f, 2568f, 1602f)
+        for (bounds in listOf(small, large, sliver, large, small)) {
+            val finish = bounds.inflate(3f).intersect(visible)
+            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f)
+            assertTrue(region.storage.width < viewport.width)
+            assertTrue(region.storage.height <= viewport.height)
+            assertTrue(region.origin.x + region.storage.width <= viewport.width)
+            assertTrue(region.origin.y + region.storage.height <= viewport.height)
+            if (bounds == small) assertEquals(IntSize(1208, 136), region.storage)
+            if (bounds == large) assertEquals(IntSize(2054, 1600), region.storage)
+            val pixel = finish.topLeft + Offset(.5f, .5f)
+            val cropped = region.sampleOrigin + (pixel - region.origin) * TransitionCaptureScale
+            assertEquals(pixel * TransitionCaptureScale + Offset(padding, padding),
+                cropped + Offset(region.samples.left.toFloat(), region.samples.top.toFloat()))
+            assertTrue(cropped.x >= 32.5f && cropped.y >= 32.5f)
+            assertTrue(cropped.x + 32.5f <= region.samples.width && cropped.y + 32.5f <= region.samples.height)
+        }
+    }
+
+    @Test fun tabletInteriorReadsOneBakedTexelAndRefractionIsConfinedToTheEdge() {
+        for (mixing in listOf(false, true)) {
+            val program = transitionGlassProgram(mixing)
+            val interior = program.substringAfter("half4 transitionInterior").substringBefore("half4 transitionEdge")
+            assertEquals(1, Regex("readBlurred\\(").findAll(interior).count())
+            assertEquals(1, Regex("blurred\\.eval\\(").findAll(program).count())
+            assertFalse(program.contains("nativeAtlas"))
+            assertFalse(interior.contains("nativeGlassDisplacement"))
+            val edge = program.substringAfter("half4 transitionEdge").substringBefore("half4 main")
+            assertTrue(edge.contains("readBlurred(address + field.yz * inner)"))
+            assertTrue(edge.contains("if (exterior > 0.0)"))
+            assertTrue(edge.contains("nativeGlassShapeCoverage(field, 1.0)"))
+            assertTrue(edge.contains("nativeCasdfHighlightCoverage"))
+            assertTrue(program.contains("if (field.x <= -edgeDepth) return transitionInterior(address);"))
+            assertEquals(mixing, program.contains("uniform float materialAppearanceMix;"))
+        }
+        val bake = transitionGlassBlurProgram(NativeGlassMipAtlas(IntSize(1280, 800), 5, false).samplingShader())
+        assertTrue(bake.contains("nativeAtlasFiltered(p, float3(interiorDistance, 0.0, 0.0))"))
+        assertTrue(bake.contains("nativeGlassLod(nativeAtlasRadii.y)"))
+        assertTrue(bake.contains("nativeAtlasFillWeights"))
+    }
+
+    private class EqualBackdrop : Backdrop by emptyBackdrop() {
+        override fun equals(other: Any?) = other is EqualBackdrop
+        override fun hashCode() = 0
     }
 
     @Test fun tabletMipTexturesShrinkPerAxisFromAHalfResolutionViewport() {

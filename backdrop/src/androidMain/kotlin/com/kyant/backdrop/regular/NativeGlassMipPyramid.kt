@@ -91,12 +91,15 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     }
 }
 
-/** Fixed viewport textures used by the tablet sheet for the lifetime of one transition. */
+/** Same-window mip production and the retained, half-resolution frost for a tablet transition. */
 @RequiresApi(33)
 internal class NativeGlassTransitionPyramid(
     private val context: GraphicsContext,
-    val atlas: NativeGlassMipAtlas,
+    base: IntSize,
+    maximumLod: Float,
 ) {
+    private val atlas = NativeGlassMipAtlas(base, nativeGlassMipRectCount(base, maximumLod), reserved = false)
+
     private fun texture() = context.createGraphicsLayer().apply {
         clip = true
         compositingStrategy = CompositingStrategy.Offscreen
@@ -105,16 +108,13 @@ internal class NativeGlassTransitionPyramid(
     private val original = texture()
     private val filters = List(atlas.rectCount - 1) { texture() }
     private val levels = listOf(original) + List(filters.size) { texture() }
-    val packed = if (filters.isEmpty()) original else texture()
-    private var recorded = false
+    private val packed = if (filters.isEmpty()) original else context.createGraphicsLayer().apply { clip = true }
+    val blurred = texture()
 
-    fun record(scope: DrawScope, source: DrawScope.() -> Unit) {
+    fun record(scope: DrawScope, material: TransitionGlassMaterial, darkFraction: Float, source: DrawScope.() -> Unit) {
         traceBackdrop("AM++/glass/recordTransitionSource") {
             original.record(scope, scope.layoutDirection, atlas.base, source)
         }
-        // A source update damages the offscreen mip textures through their child
-        // RenderNode references. Their display lists and immutable filters still apply.
-        if (recorded) return
         if (filters.isNotEmpty()) traceBackdrop("AM++/glass/recordTransitionMip") {
             val downsample = RuntimeShader(NativeMipTextureStage)
             filters.forEachIndexed { index, filter ->
@@ -137,13 +137,30 @@ internal class NativeGlassTransitionPyramid(
                 }
             }
         }
-        recorded = true
+        traceBackdrop("AM++/glass/recordTransitionBlur") {
+            val blur = RuntimeShader(transitionGlassBlurProgram(atlas.samplingShader()))
+            atlas.configure(blur, atlas.base)
+            val optics = material.optics
+            optics.configure(blur)
+            blur.setFloatUniform("interiorDistance", material.interiorDistance)
+            blur.setFloatUniform("nativeAtlasFillWeights", optics.minMax * darkFraction, optics.minMax * (1f - darkFraction),
+                optics.normal)
+            packed.renderEffect = RenderEffect.createRuntimeShaderEffect(blur, "content").asComposeRenderEffect()
+            // Retain the filtered pixels as a layer in this window. Cropping the moving consumer
+            // cannot change the blur filter's clip or make it run again.
+            blurred.record(scope, scope.layoutDirection, atlas.base) { drawLayer(packed) }
+        }
     }
 
     fun release() {
+        context.releaseGraphicsLayer(blurred)
+        packed.renderEffect = null
         if (packed !== original) context.releaseGraphicsLayer(packed)
         levels.asReversed().forEach(context::releaseGraphicsLayer)
-        filters.asReversed().forEach(context::releaseGraphicsLayer)
+        filters.asReversed().forEach {
+            it.renderEffect = null
+            context.releaseGraphicsLayer(it)
+        }
     }
 }
 

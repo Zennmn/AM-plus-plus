@@ -63,12 +63,16 @@ internal fun RuntimeShader.configureNativeGlassStyle(clear: Boolean) {
 
 @RequiresApi(33)
 internal fun RuntimeShader.configureGlassAppearance(darkFraction: Float, clear: Boolean, minMax: Float, normal: Float) {
+    setFloatUniform("nativeKeyThreshold", nativeGlassKeyThreshold(darkFraction, clear))
+    setFloatUniform("nativeAtlasFillWeights", minMax * darkFraction, minMax * (1f - darkFraction), normal)
+    if (darkFraction > 0f && darkFraction < 1f) setFloatUniform("materialAppearanceMix", darkFraction)
+}
+
+internal fun nativeGlassKeyThreshold(darkFraction: Float, clear: Boolean): Float {
     val lightAngle = 1.8500490071139892f
     val darkAngle = 1.3089969389957472f
     val angle = if (clear || darkFraction == 1f) darkAngle else lightAngle + (darkAngle - lightAngle) * darkFraction
-    setFloatUniform("nativeKeyThreshold", cos(angle))
-    setFloatUniform("nativeAtlasFillWeights", minMax * darkFraction, minMax * (1f - darkFraction), normal)
-    if (darkFraction > 0f && darkFraction < 1f) setFloatUniform("materialAppearanceMix", darkFraction)
+    return cos(angle)
 }
 
 internal fun nativeGlassCompletionProgram(atlasSampler: String, shadow: Boolean, pressed: Boolean,

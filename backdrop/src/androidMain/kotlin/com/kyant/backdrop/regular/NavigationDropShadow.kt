@@ -90,6 +90,7 @@ internal class TransitionGlassShadow {
     fun release() {
         node.discardDisplayList()
         node.setUseCompositingLayer(false, null)
+        paint.shader = null
     }
 
     private data class MaskGeometry(
