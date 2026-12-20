@@ -7,6 +7,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
@@ -14,6 +15,8 @@ import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.emptyBackdrop
 import com.kyant.backdrop.regular.NativeGlassMipAtlas
+import com.kyant.backdrop.regular.NavigationGlassMaterial
+import com.kyant.backdrop.regular.NavigationGlassOptics
 import com.kyant.backdrop.regular.TransitionCaptureScale
 import com.kyant.backdrop.regular.TransitionGlassCapture
 import com.kyant.backdrop.regular.TransitionGlassMaterial
@@ -328,6 +331,27 @@ class NavigationGlassAtlasTest {
         val raster = paddedCaptureSize(mask.size * TransitionCaptureScale, padding = 0f)
         assertEquals(ceil(mask.width * .5f).toInt(), raster.width)
         assertEquals(ceil(mask.height * .5f).toInt(), raster.height)
+    }
+
+    @Test fun phoneMiniTransitionUsesTheRestingCapsuleOpticsAtBothFoldWidths() {
+        val density = 3f
+        val heightDp = GlassPolicy.MINI_HEIGHT_DP.toFloat()
+        val nativeDensity = density * navigationGlassCaptureScale(heightDp, density)
+        val transitionDensity = density * TransitionCaptureScale
+        for (width in listOf(984f, 672f)) {
+            for (clear in listOf(false, true)) {
+                val material = TransitionGlassMaterial(Size(width, heightDp * density), .6f, clear, density)
+                val profile = navigationGlassGeometry(heightDp, clear)
+                val native = NavigationGlassOptics(profile, nativeDensity, .6f, clear)
+                assertEquals(native.radius / nativeDensity, material.optics.radius / transitionDensity, .00001f)
+                assertEquals(native.fillRadius / nativeDensity, material.optics.fillRadius / transitionDensity, .00001f)
+                assertEquals(native.outerOpacity, material.optics.outerOpacity, 0f)
+                assertEquals(NavigationGlassMaterial.resolve(heightDp, false, Color.Transparent, .6f, clear), material.light)
+                assertEquals(NavigationGlassMaterial.resolve(heightDp, true, Color.Transparent, .6f, clear), material.dark)
+                if (clear) assertNull(material.shadow)
+                else assertEquals(navigationNativeShadowProfile(heightDp), material.shadow)
+            }
+        }
     }
 
     private fun assertStableAtlas(viewports: List<IntSize>, floor: IntSize, density: Float) {

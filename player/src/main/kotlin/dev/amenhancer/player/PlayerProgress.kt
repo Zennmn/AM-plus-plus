@@ -9,8 +9,8 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.LayerOutsets
@@ -116,7 +116,7 @@ internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, 
 }
 
 @Composable
-internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)? = null) {
+internal fun PlayerUi.Progress(modifier: Modifier, onTrackPositioned: ((LayoutCoordinates, Float) -> Unit)? = null) {
     val active = controlsActive
     val mix = state.autoMix.takeIf { active }
     val glow = if (active) animateFloatAsState(if (mix != null) 1f else 0f,
@@ -168,10 +168,11 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)
     val opacity by animateFloatAsState(if (pressed) .62f else .45f, spring(.6f, 200f))
     val trackOpacity by animateFloatAsState(if (pressed) .8f else .6f, spring(.6f, 200f))
     val thickness by animateDpAsState(if (pressed) 12.dp else 7.dp, spring(.6f, 200f))
+    val trackPosition = if (onTrackPositioned == null) Modifier else Modifier.onGloballyPositioned {
+        onTrackPositioned(it, (it.size.height - railHeight) / 2f)
+    }
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        Canvas(Modifier.fillMaxWidth().height(23.dp).onGloballyPositioned {
-            onTrackTop?.invoke(it.positionInRoot().y + (it.size.height - railHeight) / 2f)
-        }.graphicsLayer {
+        Canvas(Modifier.fillMaxWidth().height(23.dp).then(trackPosition).graphicsLayer {
             scaleX = scale
             scaleY = scale
             alpha = trackOpacity

@@ -110,13 +110,13 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
 }
 
 @Composable
-internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, nativeClip: Boolean) {
+internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
     val side = with(LocalDensity.current) { minOf(host.width, host.height).toDp() }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
-        ArtworkLayer(artwork, Modifier.size(side), nativeClip) {
+        ArtworkLayer(artwork, Modifier.size(side), nativeClip = true) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
             val frame = sheet.frame

@@ -159,7 +159,8 @@ internal open class PhoneGlassSession(
     private var menuIcons = emptyList<Drawable?>()
     private var menuTheme: Resources.Theme? = null
     private val input = NativeButtonInput()
-    private var slide = 0f
+    protected var slide = 0f
+        private set
     private var navBackdropWasSliding = false
     private var sheetMoving by mutableStateOf(false)
     private var returningToMini = false
@@ -215,7 +216,11 @@ internal open class PhoneGlassSession(
     private val barCollapse = GlassBarCollapseController(activity, hostBinding,
         inputActive = { activated && !closed && slide == 0f }, failure = ::scheduleFailure)
     private val collapseSupported: Boolean get() = !geometry.sideBySide && hostBinding.supportsScrollCollapse
+    private var standaloneGeometryDirty = true
+    internal var miniSlotRevision = 0
+        private set
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener {
+        standaloneGeometryDirty = true
         hostBinding.invalidateViews(keepAttached = true)
         if (!glassViewsAttached()) hierarchyDirty = true
         if (!scanNeeded) source?.let { scanNeeded = underlapInputsChanged(it) }
@@ -227,15 +232,21 @@ internal open class PhoneGlassSession(
     protected open val miniVisible get() = miniRoot?.isShown == true
     private var standaloneSampling = false
     fun setStandaloneMotion(owned: Boolean, sampling: Boolean, progress: Float) {
-        if (owned && !standalone) {
+        val ownershipChanged = standalone != owned
+        val progressChanged = (owned || standalone) && slide != progress
+        if (owned && ownershipChanged) {
             resetMiniPress()
             updateMiniHint(0f)
+            openingMiniMarginPx = null
+            returningToMini = false
+            backdrop?.setCaptureStrip(null)
         }
-        if ((owned || standalone) && slide != progress) onSlide(progress)
-        if (standalone == owned && standaloneSampling == sampling) return
         standalone = owned
+        if (ownershipChanged) standaloneGeometryDirty = true
+        if (progressChanged) onSlide(progress)
+        if (owned && (progressChanged || ownershipChanged)) driveNavFrameExit(slide)
+        if (!ownershipChanged && standaloneSampling == sampling) return
         standaloneSampling = sampling
-        if (owned) backdrop?.setCaptureStrip(null)
         activity.window.decorView.invalidate()
     }
 
@@ -630,12 +641,14 @@ internal open class PhoneGlassSession(
 
     override fun onPreDraw(): Boolean {
         if (closed || failureScheduled) return true
-        states.forEach { (view,state) -> state.observeNative(view) }
+        var updateChrome = false
         try {
             val now = android.os.SystemClock.uptimeMillis()
             if (now >= nextSettingsCheck) {
                 nextSettingsCheck = now + 500
-                glassSettings = config.settings()
+                val settings = config.settings()
+                if (glassSettings != settings) standaloneGeometryDirty = true
+                glassSettings = settings
                 updateGlassMaterial(glassSettings)
                 if (!sessionEligible()) {
                     activity.window.decorView.post { close() }
@@ -643,28 +656,35 @@ internal open class PhoneGlassSession(
                 }
                 barCollapse.configure(glassSettings, collapseSupported)
             }
+            updateChrome = !standalone || !activated || hierarchyDirty || standaloneGeometryDirty || barCollapse.isRunning ||
+                hostConfiguration != activity.resources.configuration || navFrame?.layoutParams?.height != navigationFrameHeight()
+            if (updateChrome) states.forEach { (view, state) -> state.observeNative(view) }
             if (hierarchyDirty) attachAvailableViews()
-            refreshMenu()
+            if (updateChrome) refreshMenu()
             if (!activated && backdrop?.ready == true && navGlass?.isLaidOut == true && glassMenuReady) {
                 activate()
                 return false // Layout the new occupied area before exposing either surface.
             }
             if (activated) {
-                val menuReady = glassMenuReady
-                val navAlpha = if (menuReady) 1f else 0f
-                navGlass?.alpha = navAlpha
-                navScrim?.alpha = navAlpha
-                val navGlassRevealed = menuReady && navGlass?.visibility != View.VISIBLE
-                navGlass?.let { glass ->
-                    val visibility = if (menuReady) View.VISIBLE else View.GONE
-                    if (glass.visibility != visibility) glass.visibility = visibility
+                var navGlassRevealed = false
+                if (updateChrome) {
+                    val menuReady = glassMenuReady
+                    val navAlpha = if (menuReady) 1f else 0f
+                    navGlass?.alpha = navAlpha
+                    navScrim?.alpha = navAlpha
+                    navGlassRevealed = menuReady && navGlass?.visibility != View.VISIBLE
+                    navGlass?.let { glass ->
+                        val visibility = if (menuReady) View.VISIBLE else View.GONE
+                        if (glass.visibility != visibility) glass.visibility = visibility
+                    }
+                    navigation?.alpha = if (menuReady) 0f else 1f
+                    updateGeometry()
+                    // Flush the last collapse slot even when the spring settled between pre-draws.
+                    standaloneGeometryDirty = barCollapse.isRunning
+                    if (!barCollapse.isRunning && reconcileCollapsedPlayer()) return false
                 }
-                navigation?.alpha = if (menuReady) 0f else 1f
-                updateGeometry()
-                // Peek is moving while the bar animates; reconcile the native sheet once it settles.
-                if (!barCollapse.isRunning && reconcileCollapsedPlayer()) return false
-                val sourceNeedsLayout = updateUnderlap()
-                val transitionNeedsLayout = updateTransition()
+                val sourceNeedsLayout = updateChrome && updateUnderlap()
+                val transitionNeedsLayout = updateTransition(updateChrome)
                 updateCaptureStrip()
                 val waitingForCapture = glassConsumersVisible && backdrop?.ready == false && canRefreshBackdrop()
                 if (captureWait.timedOut(now, waitingForCapture)) {
@@ -698,7 +718,7 @@ internal open class PhoneGlassSession(
                 )
             }
         } catch (error: Throwable) { scheduleFailure(error) }
-        finally { states.forEach { (view,state) -> state.captureOwned(view) } }
+        finally { if (updateChrome) states.forEach { (view, state) -> state.captureOwned(view) } }
         return true
     }
 
@@ -711,7 +731,7 @@ internal open class PhoneGlassSession(
         if (!sheet.isLaidOut) return
         playerSheet = sheet
         val behavior = checkNotNull(playerBehavior)
-        slide = initialSlide(sheet, behavior)
+        if (!standalone) slide = initialSlide(sheet, behavior)
         sheetMoving = slide > 0f && slide < 1f
         save(nav)
         save(frame)
@@ -738,7 +758,6 @@ internal open class PhoneGlassSession(
     }
 
     private fun prepareMini() {
-        if (standalone) return
         miniRoot?.let(::allowGlassOverflow)
         miniRoot?.let { save(it); it.background = null; it.clipChildren = false; it.clipToPadding = false }
         miniRoot?.let { root ->
@@ -786,8 +805,10 @@ internal open class PhoneGlassSession(
         return PlayerMiniSlot(frame, inset, horizontal, vertical, barCollapse.contentProgress, miniGlass, input, miniHintScale)
     }
 
+    private fun navigationFrameHeight() = dp(GlassPolicy.NAV_HEIGHT_DP + bottomGapDp) + bottomInset
+
     private fun updateGeometry() {
-        val height = dp(GlassPolicy.NAV_HEIGHT_DP + bottomGapDp) + bottomInset
+        val height = navigationFrameHeight()
         navFrame?.let { frame ->
             // A generic copy constructor drops the host ConstraintLayout's bottom anchor.
             if (frame.layoutParams.height != height) frame.layoutParams = frame.layoutParams.apply { this.height = height }
@@ -809,7 +830,7 @@ internal open class PhoneGlassSession(
                 if (params.leftMargin != slot[0] || params.rightMargin != slot[1]) {
                     params.leftMargin = slot[0]; params.rightMargin = slot[1]
                     val nativeRoot = miniRoot
-                    if (surface === miniContent && barCollapse.hasPresentation && isCollapsed &&
+                    if (surface === miniContent && barCollapse.hasPresentation && (isCollapsed || standalone) &&
                         nativeRoot != null && surface.parent === nativeRoot && nativeRoot.isLaidOut &&
                         nativeRoot.isAttachedToWindow && nativeRoot.isShown &&
                         nativeRoot.width > 0 && nativeRoot.height > 0) {
@@ -834,11 +855,12 @@ internal open class PhoneGlassSession(
             // A new mini_player can arrive without a frame-width change. Its native
             // content must still occupy the cached slot, without resetting the
             // animated miniGlass margins on every transition frame.
-            if (!standalone && (slotsChanged || slottedMiniContent !== miniContent)) {
+            if (slotsChanged || slottedMiniContent !== miniContent) {
                 applySlot(miniContent, miniSlot)
                 slottedMiniContent = miniContent
             }
         }
+        if (standalone && !barCollapse.isRunning) miniSlotRevision++
         if (!standalone) {
             val peek = peekHeight()
             if (lastPeek != peek) {
@@ -973,15 +995,16 @@ internal open class PhoneGlassSession(
         return sourceNeedsLayout
     }
 
-    private fun updateTransition(): Boolean {
-        suppressNativeChromeSeams()
-        navFrame?.background = null
-        // Keep Z ordering (also used for touch dispatch); remove only the old
-        // rectangular shadow outline, not the navigation view's elevation.
-        navFrame?.let { if (it.outlineProvider != null) it.outlineProvider = null }
-        if (!standalone) miniRoot?.background = null
+    private fun updateTransition(updateChrome: Boolean = true): Boolean {
         val progress = slide.coerceIn(0f, 1f)
-        driveNavFrameExit(progress)
+        if (updateChrome) {
+            suppressNativeChromeSeams()
+            navFrame?.background = null
+            // Keep the elevation used to order drawing and touch dispatch.
+            navFrame?.let { if (it.outlineProvider != null) it.outlineProvider = null }
+            if (!standalone) miniRoot?.background = null
+            driveNavFrameExit(progress)
+        }
         fun blend(start: Float, end: Float): Float {
             val t = ((progress - start) / (end - start)).coerceIn(0f, 1f)
             return t * t * (3f - 2f * t)
@@ -1177,6 +1200,14 @@ internal open class PhoneGlassSession(
         val hasCollapsePresentation = barCollapse.hasPresentation
         val takesOver = (hasCollapsePresentation || openingMiniMarginPx != null) &&
             slide < MiniHiddenSlide && next >= MiniHiddenSlide
+        if (standalone) {
+            if (startsOpening && hasCollapsePresentation) barCollapse.resetInput()
+            if (takesOver) barCollapse.snapToTarget()
+            if (slide == 0f || slide == 1f || next == 0f || next == 1f || takesOver) standaloneGeometryDirty = true
+            slide = next
+            sheetMoving = next > 0f && next < 1f
+            return
+        }
         if (next < slide - 0.001f) {
             if (!returningToMini) miniReturnStartSlide = slide
             returningToMini = true
@@ -1276,7 +1307,9 @@ internal open class PhoneGlassSession(
     }
 
     final override fun updateGlassMaterial(settings: ModuleSettings) {
-        bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(settings.phoneLiquidGlassBottomGapDp)
+        val gap = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(settings.phoneLiquidGlassBottomGapDp)
+        if (gap != bottomGapDp) standaloneGeometryDirty = true
+        bottomGapDp = gap
         glassDiffusion = settings.glassDiffusion
         clearGlass = settings.clearGlass
         adaptiveForeground = settings.glassAdaptiveForegroundEnabled
@@ -1286,6 +1319,7 @@ internal open class PhoneGlassSession(
     override fun foreground(active: Boolean) {
         foregroundActive = active
         if (active) {
+            standaloneGeometryDirty = true
             glassSettings = config.settings()
             updateGlassMaterial(glassSettings)
             nextSettingsCheck = android.os.SystemClock.uptimeMillis() + 500L

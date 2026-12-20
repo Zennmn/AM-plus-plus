@@ -2,14 +2,13 @@ package dev.amenhancer.module.hook
 
 import kotlin.math.roundToInt
 
-/** Converts the independent sheet progress into verified host coordinates and deduplicates callbacks. */
+/** Keep the hidden native sheet at its last anchor until the independent sheet settles. */
 internal class PlayerMotionSync(
     private val readTop: (Int) -> Int,
     private val readSheetTop: () -> Int,
     private val offsetSheet: (Int) -> Unit,
     private val notifyProgress: (Int) -> Unit,
     private val notifyState: (Int) -> Unit,
-    private val moveWhileTransitioning: Boolean = true,
 ) {
     var writeback = false
         private set
@@ -36,15 +35,15 @@ internal class PlayerMotionSync(
     fun sync(progress: Float, state: Int): Boolean {
         if (writeback || !progress.isFinite() || state !in 1..4) return false
         val stateChanged = notifiedState != state
-        val move = moveWhileTransitioning || state >= 3
+        val move = state >= 3
         if (!move && !stateChanged) {
             lastProgress = progress
             return true
         }
         writeback = true
         try {
-            val position = if (moveWhileTransitioning) progress else if (state == 3) 1f else 0f
-            if (move && !syncPosition(position, forceProgress = !moveWhileTransitioning && stateChanged)) return false
+            val position = if (state == 3) 1f else 0f
+            if (move && !syncPosition(position, forceProgress = stateChanged)) return false
             lastProgress = if (move) position else progress
             if (stateChanged) {
                 notifiedState = state
@@ -74,12 +73,12 @@ internal class PlayerMotionSync(
         return true
     }
 
-    /** The hidden tablet sheet stays at its last anchor. Use independent progress on an interrupted handoff. */
+    /** Restore the nearest endpoint using the independent progress if ownership ends mid-motion. */
     fun restoreExpanded(): Boolean {
         val collapsed = collapsedTop
         val expanded = expandedTop
         val progress = lastProgress
-        val top = if (!moveWhileTransitioning && progress != null) topAt(progress, collapsed, expanded) else readSheetTop()
+        val top = if (progress != null) topAt(progress, collapsed, expanded) else readSheetTop()
         return top - expanded < collapsed - top
     }
 

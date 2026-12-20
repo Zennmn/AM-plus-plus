@@ -25,7 +25,6 @@ internal class FragmentPhoneGlassSession(
     private var frame: FragmentPhoneMaterialIsland? = null
     private var material: FragmentPhoneMaterialIsland? = null
     private var closed = false
-    private var progress = 0f
     private var visibleMini = false
     private var reported = false
     private val hooks = native.observeGlass(object : FragmentPhoneGlassCallbacks {
@@ -41,7 +40,7 @@ internal class FragmentPhoneGlassSession(
         }
     })
     private val subscription = surface.observe { snapshot ->
-        if (!closed && !standalone && snapshot.expansion != progress) onSlide(snapshot.expansion)
+        if (!closed && !standalone && snapshot.expansion != slide) onSlide(snapshot.expansion)
     }
 
     init { try { attachAvailableViews() } catch (error: Throwable) { close(); throw error } }
@@ -54,13 +53,12 @@ internal class FragmentPhoneGlassSession(
         ChromeResource.BOTTOM_NAVIGATION_TABS_FRAME -> navigationFrame()
         else -> native.find(role)
     }
-    override fun initialSlide(sheet: View, behavior: Any): Float = super.initialSlide(sheet, behavior).also { progress = it }
     override fun nativePeekBaseline(): Int = findPlayerBehavior()?.let(native::nativePeekBaseline) ?: super.nativePeekBaseline()
     override fun reconcileCollapsedPlayer(): Boolean =
         !standalone && playerBehavior?.let(native::reconcileCollapsedSheet) == true
     override val miniVisible: Boolean get() {
         if (standalone) return true
-        if (progress <= .001f) visibleMini = miniRoot?.isShown == true &&
+        if (slide <= .001f) visibleMini = miniRoot?.isShown == true &&
             (!standalonePlayer || miniContent?.isShown == true)
         return visibleMini
     }
@@ -91,13 +89,11 @@ internal class FragmentPhoneGlassSession(
     }
     override fun onSlide(progress: Float) {
         if (!progress.isFinite()) return
-        this.progress = progress.coerceIn(0f, 1f)
         super.onSlide(progress)
-        root.invalidate()
+        if (!standalone) root.invalidate()
     }
     override fun suppressNativeChromeSeams() {
         super.suppressNativeChromeSeams()
-        if (standalone) return
         clearNativeBackground(native.find(ChromeResource.MINI_PLAYER_CONTENT))
         hideSeam(native.find(ChromeResource.NAVIGATION_TABS_DIVIDER))
         native.syncMiniPresentation(miniRoot, miniDropPx())

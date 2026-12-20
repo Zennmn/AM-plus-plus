@@ -1,5 +1,6 @@
 package dev.amenhancer.module.hook
 
+import androidx.compose.ui.geometry.Rect
 import dev.amenhancer.glass.GlassGeometry
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -68,6 +69,21 @@ class PlayerMiniSlotGeometryTest {
         assertEquals(largerInset.top, largerGap.top)
         assertEquals(base.top + 6, sunk.top)
         assertEquals(base.bottom - base.top, sunk.bottom - sunk.top)
+    }
+
+    @Test
+    fun `return projects the parked native Mini and its artwork into the folded phone slot`() {
+        val folded = checkNotNull(phonePlayerMiniSlotBounds(1080, 2400, 3f, 72, 12, GlassGeometry.Phone,
+            1f, 0f, 280, 128))
+        val slot = Rect(folded.left.toFloat(), folded.top.toFloat(), folded.right.toFloat(), folded.bottom.toFloat())
+        val panel = Rect(0f, 166f, 1080f, 295f)
+        val content = Rect(280f, 168f, 952f, 293f)
+        val artwork = Rect(289f, 177f, 396f, 284f)
+        val offset = nativeMiniReturnOffset(false, 1947, 0, slot, panel)
+        assertEquals(slot.deflate(2f).top, content.translate(0f, offset).top, 0f)
+        assertEquals(artwork.top - panel.top, artwork.translate(0f, offset).top - slot.top, 0f)
+        assertEquals(0f, nativeMiniReturnOffset(true, 1947, 1947, slot, panel), 0f)
+        assertEquals(1947f, nativeMiniReturnOffset(false, 1947, 0, null, null), 0f)
     }
 
     @Test

@@ -57,12 +57,12 @@ import dev.amenhancer.player.playerFallbackMaterialColor
 import dev.amenhancer.player.playerMiniForeground
 import kotlin.math.roundToInt
 
-internal val PlayerSheetState.materialReferenceSize get() = geometry.miniMaterialBounds.size.takeIf { transitioning }
+internal val PlayerSheetState.materialReferenceSize get() = geometry.miniMaterialBounds.size
 
-internal fun PlayerSheetState.materialMinLayerSize(tablet: Boolean): IntSize {
+internal fun PlayerSheetState.materialMinLayerSize(): IntSize {
     val chrome = geometry
     val collapsible = chrome.collapseHorizontal != 0f || chrome.collapseVertical != 0f || chrome.collapseContent != 0f
-    if (!collapsible || status == PlayerSheetStatus.EXPANDED || pauseContentMotion(tablet)) return IntSize.Zero
+    if (!collapsible || status != PlayerSheetStatus.COLLAPSED) return IntSize.Zero
     return IntSize(
         maxOf(chrome.miniMaterialBounds.width, chrome.hostBounds.width).roundToInt(),
         maxOf(chrome.miniMaterialBounds.height, chrome.collapsedMiniBounds.height).roundToInt(),
@@ -98,7 +98,7 @@ internal fun PlayerSheetContainer(
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
     artwork: SheetArtwork? = null,
     keepPrepared: Boolean = false,
-    reuseTransitionLayers: Boolean = false,
+    fullContentCompositing: CompositingStrategy = CompositingStrategy.Auto,
 ) {
     val status = state.status
     if (status == PlayerSheetStatus.HIDDEN) return
@@ -108,8 +108,6 @@ internal fun PlayerSheetContainer(
     val collapsed = status == PlayerSheetStatus.COLLAPSED
     val expanded = status == PlayerSheetStatus.EXPANDED
     val transitioning = state.transitioning
-    val tabletSurface = reuseTransitionLayers || chrome.topBarBounds != null
-    val tabletTransition = tabletSurface && transitioning
     val scope = rememberCoroutineScope()
     val light = remember(state) { PlayerPressLight(scope) }
     val density = LocalDensity.current
@@ -119,15 +117,19 @@ internal fun PlayerSheetContainer(
     val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
     val backgroundOpacity = remember(state) { { playerBackgroundAlpha(state.morphProgress) } }
     val glassAvailable = chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
-    val glass = glassAvailable && (tabletTransition || sampling)
+    val glass = glassAvailable && (transitioning || sampling)
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
         isDark = chrome.isDark,
         enabled = chrome.adaptiveForeground,
-        paused = { state.pauseContentMotion(reuseTransitionLayers) },
+        paused = { state.transitioning },
     )
-    val foreground = playerMiniForeground(if (glass) contrast?.foreground else null, chrome.isDark)
-    val darkFraction = chrome.miniDarkFraction?.let { native ->
+    val nativeDarkFraction = chrome.miniDarkFraction.takeIf { chrome.adaptiveForeground }
+    val foreground = playerMiniForeground(
+        if (glass) contrast?.foreground else null,
+        if (glass && nativeDarkFraction != null) nativeDarkFraction >= .5f else chrome.isDark,
+    )
+    val darkFraction = nativeDarkFraction?.let { native ->
         {
             mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress))
         }
@@ -135,14 +137,14 @@ internal fun PlayerSheetContainer(
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
     val miniActive by remember(state) { derivedStateOf { playerMiniContentActive(state.morphProgress) } }
 
-    val fixedShell = tabletSurface && !collapsed
+    val fixedShell = !collapsed
     val measuringArtwork = artwork != null && transitioning
     Box(modifier.fillMaxSize().clipToBounds()) {
-        // The tablet morph paints in viewport coordinates, outside the clipped content layer.
-        if (tabletTransition && glassAvailable) {
+        // Paint the morph in viewport coordinates, outside the clipped content layer.
+        if (transitioning && glassAvailable) {
             Box(Modifier.fillMaxSize().transitionGlass(
                 backdrop = backdrop,
-                materialReferenceSize = source.size,
+                materialReferenceSize = state.materialReferenceSize,
                 diffusion = chrome.diffusion,
                 clear = !chrome.regular,
                 isDark = chrome.isDark,
@@ -151,7 +153,7 @@ internal fun PlayerSheetContainer(
                 bounds = { state.frame.bounds },
                 cornerRadius = state::shellCornerRadiusPx,
             ))
-        } else if (tabletTransition) {
+        } else if (transitioning) {
             if (sampling) Box(Modifier.fillMaxSize().fallbackMaterial(state, chrome.isDark) { state.frame.bounds.pixelBounds() })
         } else {
             val material = if (glass) {
@@ -163,8 +165,7 @@ internal fun PlayerSheetContainer(
                     clear = !chrome.regular,
                     darkFraction = darkFraction,
                     exteriorShadow = true,
-                    minLayerSize = state.materialMinLayerSize(reuseTransitionLayers),
-                    materialReferenceSize = state.materialReferenceSize,
+                    minLayerSize = state.materialMinLayerSize(),
                     clipContent = false,
                     onSampleMaterial = contrast?.sampleMaterial,
                     materialEnabled = { state.needsGlass },
@@ -223,12 +224,8 @@ internal fun PlayerSheetContainer(
                                 scaleY = target.height / size.height
                             }
                         }
-                        val nativeMini = if (measuringArtwork) {
-                            recording?.let { placement.nativeMini(it) }
-                                ?: chrome.miniSnapshot?.let { placement.nativeMini(it) }
-                        } else null
-                        if (nativeMini != null) {
-                            Box(nativeMini)
+                        if (recording != null) {
+                            Box(placement.nativeMini(recording))
                         } else {
                             CompositionLocalProvider(LocalPlayerForeground provides foreground) {
                                 Box(placement.then(captureMini(transitioning, artwork))
@@ -255,8 +252,7 @@ internal fun PlayerSheetContainer(
                                 if (keepPrepared || measuringArtwork || fullActive) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerContentAlpha(state.morphProgress)
-                                        // The tablet's controls and detail pane fade independently of the cover.
-                                        if (reuseTransitionLayers) compositingStrategy = CompositingStrategy.ModulateAlpha
+                                        compositingStrategy = fullContentCompositing
                                     }.then(artwork?.full?.slotModifier() ?: Modifier)) {
                                         CompositionLocalProvider(LocalViewConfiguration provides config) { full() }
                                     }
@@ -272,7 +268,7 @@ internal fun PlayerSheetContainer(
                 }
             }
         }
-        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork, nativeClip = tabletSurface)
+        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork)
     }
 }
 

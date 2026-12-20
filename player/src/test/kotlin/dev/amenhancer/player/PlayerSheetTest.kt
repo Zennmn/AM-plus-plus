@@ -65,7 +65,7 @@ class PlayerSheetTest {
             }
             observer.observeReads("root", { phaseInvalidations++ }) {
                 assertEquals(PlayerSheetStatus.DRAGGING, sheet.status)
-                assertTrue(sheet.pauseContentMotion(tablet = true))
+                assertTrue(sheet.transitioning)
             }
             val start = sheet.shellDrawBounds(host)
             observer.observeReads("draw", { drawInvalidations++ }) { sheet.shellDrawBounds(host) }
@@ -85,6 +85,102 @@ class PlayerSheetTest {
             observer.stop()
             observer.clear()
         }
+    }
+
+    @Test fun phoneShellKeepsItsLayoutAndUsesPageScaleInBothOrientations() = runBlocking(TestFrameClock()) {
+        for (host in listOf(Rect(0f, 0f, 390f, 844f), Rect(0f, 0f, 844f, 390f))) {
+            val mini = Rect(96f, host.bottom - 76f, host.right - 16f, host.bottom - 33f)
+            val content = mini.deflate(2f)
+            val chrome = StandalonePlayerChromeGeometry(host, mini, host.bottom - 108f, 0f,
+                miniContentBounds = content, screenCornerRadiusPx = 28f,
+                collapseHorizontal = 1f, collapseVertical = 1f, collapseContent = 1f)
+            val sheet = PlayerSheetState(this, chrome)
+            sheet.beginDrag()
+            Snapshot.sendApplyNotifications()
+
+            var layoutInvalidations = 0
+            val observer = SnapshotStateObserver { it() }
+            observer.start()
+            try {
+                observer.observeReads("layout", { layoutInvalidations++ }) {
+                    assertEquals(Rect(Offset.Zero, host.size), sheet.shellLayoutBounds(host, fixed = true))
+                    assertEquals(Rect(Offset.Zero, content.size), sheet.miniLayoutBounds(fixed = true))
+                }
+                for (delta in listOf(-46f, -96f, 20f, -12f)) {
+                    sheet.dragBy(delta)
+                    Snapshot.sendApplyNotifications()
+                    val shell = sheet.frame.bounds
+                    val page = playerFullContentRect(shell, host)
+                    val expectedScale = if (host.height > host.width) shell.width / host.width else 1f
+                    assertEquals(shell.topLeft, page.topLeft)
+                    assertEquals(expectedScale, page.width / host.width, .00001f)
+                    assertEquals(expectedScale, page.height / host.height, .00001f)
+                    val drawBounds = sheet.shellDrawBounds(host)
+                    val outline = PlayerShellOutline(drawBounds, sheet.shellCornerRadiusPx())
+                        .createOutline(host.size, LayoutDirection.Ltr, Density(1f)) as Outline.Rounded
+                    assertEquals(drawBounds, outline.bounds)
+                }
+                assertEquals(0, layoutInvalidations)
+            } finally {
+                observer.stop()
+                observer.clear()
+            }
+        }
+    }
+
+    @Test fun phoneMiniKeepsThePressedFrameAndLandsInTheNewFoldedSlot() = runBlocking(TestFrameClock()) {
+        val host = Rect(0f, 0f, 390f, 844f)
+        val slot = Rect(62f, 735f, 374f, 778f)
+        val artwork = ArtworkFrame(Rect(67f, 741f, 98f, 772f), 5f)
+        val chrome = StandalonePlayerChromeGeometry(host, slot, 718f, 0f,
+            miniContentBounds = slot.deflate(2f), nativeArtwork = artwork,
+            collapseHorizontal = .5f, collapseVertical = .5f, collapseContent = .5f)
+        val sheet = PlayerSheetState(this, chrome)
+        val pressed = chrome.copy(miniMaterialBounds = slot.inflate(2f).translate(2f, -1f),
+            miniContentBounds = slot.translate(2f, -1f),
+            nativeArtwork = artwork.copy(bounds = artwork.bounds.translate(2f, -1f)))
+        sheet.releaseMiniPress(pressed)
+        sheet.beginDrag()
+        assertEquals(pressed.miniMaterialBounds, sheet.frame.bounds)
+        assertEquals(pressed.miniContentBounds, sheet.miniContent)
+        assertEquals(pressed.nativeArtwork, sheet.miniArtwork)
+        assertEquals(43f, sheet.materialReferenceSize.height, 0f)
+        assertEquals(pressed.miniContentBounds.topLeft - pressed.miniMaterialBounds.topLeft,
+            sheet.miniDrawBounds().topLeft)
+
+        sheet.dragBy(-70f)
+        val before = sheet.frame.bounds
+        val folded = Rect(104f, 768f, 374f, 811f)
+        val foldedArtwork = artwork.copy(bounds = artwork.bounds.translate(42f, 33f))
+        val updated = chrome.copy(collapsedMiniBounds = folded, miniMaterialBounds = folded,
+            miniContentBounds = folded.deflate(2f), miniTouchBounds = folded, nativeArtwork = foldedArtwork,
+            collapseHorizontal = 1f, collapseVertical = 1f, collapseContent = 1f)
+        sheet.updateGeometry(updated)
+        assertEquals(before, sheet.frame.bounds)
+        assertEquals(folded.size, sheet.materialReferenceSize)
+
+        sheet.endDrag(900f)
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.COLLAPSED, sheet.status)
+        assertEquals(folded, sheet.frame.bounds)
+        assertEquals(updated.miniContentBounds, sheet.miniContent)
+        assertEquals(foldedArtwork, sheet.miniArtwork)
+
+        sheet.reset(true)
+        sheet.beginDrag()
+        sheet.dragBy(320f)
+        sheet.endDrag(900f)
+        repeat(3) { yield() }
+        val releasing = sheet.frame
+        assertEquals(PlayerSheetStatus.SETTLING, sheet.status)
+        sheet.updateGeometry(chrome)
+        assertEquals(releasing, sheet.frame)
+        assertEquals(updated.miniContentBounds, sheet.miniContent)
+        assertEquals(foldedArtwork, sheet.miniArtwork)
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.COLLAPSED, sheet.status)
+        assertEquals(slot, sheet.frame.bounds)
+        assertEquals(artwork, sheet.miniArtwork)
     }
 
     @Test fun reversedFlingKeepsNavigationProgressContinuousUntilRest() = runBlocking(TestFrameClock()) {
@@ -107,7 +203,7 @@ class PlayerSheetTest {
 
     @Test fun materialReferenceCoversZeroSmallDragReversalAndRelease() = runBlocking(TestFrameClock()) {
         val sheet = PlayerSheetState(this, geometry)
-        assertNull(sheet.materialReferenceSize)
+        assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
         sheet.beginDrag()
         for (delta in listOf(0f, -1f, -62f, -1f, -1f, -300f, 364f, 1f)) {
             sheet.dragBy(delta)
@@ -116,7 +212,7 @@ class PlayerSheetTest {
         sheet.endDrag(0f, cancelled = true)
         assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
         awaitSettled(sheet)
-        assertNull(sheet.materialReferenceSize)
+        assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
     }
 
     @Test fun tabletMorphUsesTheLiveBackingAndHoldsContentMotionUntilSettled() = runBlocking(TestFrameClock()) {
@@ -128,40 +224,38 @@ class PlayerSheetTest {
             collapseHorizontal = .5f,
         )
         val sheet = PlayerSheetState(this, chrome)
-        assertFalse(sheet.pauseContentMotion(tablet = true))
-        assertEquals(IntSize(2560, 128), sheet.materialMinLayerSize(tablet = true))
+        assertFalse(sheet.transitioning)
+        assertEquals(IntSize(2560, 128), sheet.materialMinLayerSize())
 
         sheet.beginDrag()
         sheet.dragBy(-10f)
-        assertTrue(sheet.pauseContentMotion(tablet = true))
-        assertFalse(sheet.pauseContentMotion(tablet = false))
-        assertEquals(IntSize.Zero, sheet.materialMinLayerSize(tablet = true))
-        assertEquals(IntSize(2560, 128), sheet.materialMinLayerSize(tablet = false))
+        assertTrue(sheet.transitioning)
+        assertEquals(IntSize.Zero, sheet.materialMinLayerSize())
         assertTrue(sheet.needsGlass)
         sheet.dragBy(-1420f)
         assertEquals(1f, playerBackgroundAlpha(sheet.morphProgress), 0f)
         assertFalse(sheet.needsGlass)
-        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertTrue(sheet.transitioning)
 
         sheet.endDrag(-200f)
-        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertTrue(sheet.transitioning)
         awaitSettled(sheet)
         assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
-        assertFalse(sheet.pauseContentMotion(tablet = true))
+        assertFalse(sheet.transitioning)
 
         sheet.startPredictiveBack()
         sheet.updatePredictiveBack(.5f)
-        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertTrue(sheet.transitioning)
         assertFalse(sheet.needsGlass) // The rigid page is still opaque under the finger.
         sheet.cancelPredictiveBack()
         awaitSettled(sheet)
-        assertFalse(sheet.pauseContentMotion(tablet = true))
+        assertFalse(sheet.transitioning)
 
         sheet.collapse()
-        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertTrue(sheet.transitioning)
         awaitSettled(sheet)
         assertTrue(sheet.needsGlass)
-        assertFalse(sheet.pauseContentMotion(tablet = true))
+        assertFalse(sheet.transitioning)
     }
 
     @Test fun tabletLyricsPrepareBeforeOpeningAndKeepTheirLayerUntilTheSheetSettles() = runBlocking(TestFrameClock()) {

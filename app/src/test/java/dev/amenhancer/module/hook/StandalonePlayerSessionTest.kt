@@ -14,17 +14,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
-    @Test fun tabletPreDrawOnlyResyncsAnOwnedExpandedEndpointAfterNativeLayout() {
-        val endpoints = IntOffset(1460, 32)
-        val syncedTop = endpoints.y
-        val expanded = PlayerSheetStatus.EXPANDED
-        assertFalse(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints))
-        assertTrue(tabletMotionNeedsResync(expanded, null, syncedTop))
-        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop + 20))
-        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, IntOffset(1450, 32)))
-        assertTrue(tabletMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, IntOffset(1460, 40)))
-        for (status in PlayerSheetStatus.entries - expanded) {
-            assertFalse(tabletMotionNeedsResync(status, syncedTop, 400, endpoints, IntOffset(1840, 20)))
+    @Test fun preDrawOnlyResyncsAnOwnedExpandedEndpointAfterNativeLayout() {
+        for (endpoints in listOf(IntOffset(1460, 32), IntOffset(768, 0), IntOffset(298, 18))) {
+            val syncedTop = endpoints.y
+            val expanded = PlayerSheetStatus.EXPANDED
+            assertFalse(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints))
+            assertTrue(playerMotionNeedsResync(expanded, null, syncedTop))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop + 20))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints.copy(x = endpoints.x - 10)))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints.copy(y = endpoints.y + 8)))
+            for (status in PlayerSheetStatus.entries - expanded) {
+                assertFalse(playerMotionNeedsResync(status, syncedTop, endpoints.x, endpoints, IntOffset(1840, 20)))
+            }
         }
     }
 
@@ -47,21 +48,21 @@ class StandalonePlayerSessionTest {
         assertNull(queue.copy(tracks = listOf(lead)).playerQueue(3).resolveMix(sample, null)?.incoming)
     }
 
-    @Test fun handoffWaitsForThisCompositionWithOrWithoutCapturedPixels() {
-        val snapshot = MiniSnapshot<Int> {}
-        val ownership = PlayerOwnership(snapshot::clear)
+    @Test fun handoffWaitsForThisCompositionWithOrWithoutNativeMiniRecording() {
+        var recording: Int? = null
+        val ownership = PlayerOwnership { recording = null }
         val shown = mutableListOf<Int?>()
         ownership.acquire(PlayerSheetStatus.COLLAPSED) {}
         val first = checkNotNull(ownership.handoff)
         assertFalse(first.allowDraw(0, true))
-        ownership.onComposed(first) { shown += snapshot.value }
+        ownership.onComposed(first) { shown += recording }
         assertTrue(first.allowDraw(16, true))
         ownership.clear()
-        ownership.acquire(PlayerSheetStatus.COLLAPSED) { snapshot.capture({ 42 }) {} }
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) { recording = 42 }
         ownership.onComposed(first) { fail("stale handoff") }
         val second = checkNotNull(ownership.handoff)
         assertFalse(second.allowDraw(32, true))
-        ownership.onComposed(second) { shown += snapshot.value }
+        ownership.onComposed(second) { shown += recording }
         ownership.onComposed(second) { fail("duplicate handoff") }
         assertTrue(second.allowDraw(48, true))
         assertEquals(listOf(null, 42), shown)
@@ -92,23 +93,6 @@ class StandalonePlayerSessionTest {
         sheet.beginDrag()
         listOf(-8f, -32f, -360f, -400f, 400f, 360f, 32f, 8f).forEach(sheet::dragBy)
         assertArrayEquals(floatArrayOf(0f, 1f, 5f, 50f, 100f, 50f, 5f, 1f, 0f), offsets.toFloatArray(), .001f)
-    }
-
-    @Test fun snapshotOnlyReleasesItsOwnAllocationsOnReplacementFailureAndTeardown() {
-        val released = mutableListOf<Int>()
-        val snapshot = MiniSnapshot<Int> { released += it }
-        val ownership = PlayerOwnership(snapshot::clear)
-        ownership.acquire(PlayerSheetStatus.COLLAPSED) { snapshot.capture({ 1 }) {} }
-        assertEquals(1, snapshot.value)
-        snapshot.capture({ 2 }) {}
-        assertEquals(listOf(1), released)
-        assertThrows(IllegalStateException::class.java) { snapshot.capture({ 3 }) { error("draw") } }
-        assertNull(snapshot.value)
-        snapshot.capture({ 4 }) {}
-        ownership.clear()
-        ownership.clear()
-        assertNull(snapshot.value)
-        assertEquals(listOf(1, 2, 3, 4), released)
     }
 
     @Test fun nativeMiniRemainsOwnerUntilRequestedAndResumesAfterRelease() {

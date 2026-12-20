@@ -19,9 +19,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -177,10 +177,10 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
             val titleX = lerp(inset, headerX + header + 12.dp, entry)
             val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
             val shift by animateFloatAsState(if (shown) 0f else .6f, controlsSpring(shown))
-            var rootTop by remember { mutableFloatStateOf(0f) }
+            var portrait by remember { mutableStateOf<LayoutCoordinates?>(null) }
             var trackTop by remember { mutableStateOf<Float?>(null) }
-            val progressY = with(LocalDensity.current) { trackTop?.let { (it - rootTop).toDp() } ?: progressTop }
-            Box(Modifier.width(width).fillMaxHeight().onGloballyPositioned { rootTop = it.positionInRoot().y }) {
+            val progressY = with(LocalDensity.current) { trackTop?.toDp() ?: progressTop }
+            Box(Modifier.width(width).fillMaxHeight().onPlaced { portrait = it }) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
                     header = header, queue = queue)
@@ -206,7 +206,12 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
                         alpha = opacity
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }) {
-                        Progress(Modifier.fillMaxWidth().height(progress)) { trackTop = it }
+                        Progress(Modifier.fillMaxWidth().height(progress)) { track, inset ->
+                            // Express the lyric fade in page coordinates so shell scale cancels.
+                            portrait?.takeIf { it.isAttached }?.let {
+                                trackTop = it.localPositionOf(track, Offset.Zero).y + inset
+                            }
+                        }
                         Transport(Modifier.fillMaxWidth().height(transport), 64.dp, 44.dp, 44.dp, modes = false)
                         PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
                         Toolbar(Modifier.fillMaxWidth().height(toolbar), minOf(48.dp, toolbar))

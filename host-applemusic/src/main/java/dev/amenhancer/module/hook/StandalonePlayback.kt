@@ -308,7 +308,6 @@ internal class StandalonePlayback(
     inner class Session(
         val owner: Any, private val activity: Activity, override val coordinator: View,
         private val sheet: View, private val chrome: FragmentContentContract,
-        tablet: Boolean,
         private val handleBack: () -> Boolean,
         private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
         onMotionState: (Int) -> Unit,
@@ -352,7 +351,6 @@ internal class StandalonePlayback(
                 call("motionSyncState", motionBehavior, state)
                 onMotionState(state)
             },
-            moveWhileTransitioning = !tablet,
         )
         private val predictive = PlayerPredictiveBackControl({ predictiveBack() }, { failure(it) })
         override val collapsedTop get() = motionSync.collapsedTop

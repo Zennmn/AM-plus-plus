@@ -5,7 +5,7 @@ import android.os.MessageQueue
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
@@ -77,7 +77,6 @@ fun StandalonePlayerRoot(
     val density = LocalDensity.current.density
     val layout = playerLayout(host.width / density, host.height / density, dualPane) ?: return
     val tablet = layout == PlayerLayout.Tablet
-    val pauseContentMotion = sheet.pauseContentMotion(tablet)
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
     val artwork = remember(sheet) { SheetArtwork(sheet) }
@@ -143,7 +142,8 @@ fun StandalonePlayerRoot(
         state = sheet,
         artwork = artwork,
         keepPrepared = prepared && foreground,
-        reuseTransitionLayers = tablet,
+        // The phone's detail pages and controls overlap. Fade their composite as a group.
+        fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
@@ -153,9 +153,7 @@ fun StandalonePlayerRoot(
         },
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
-                modifier = if (tablet) Modifier else Modifier.graphicsLayer { alpha = opacity() },
-                active = visible, autoMix = mix, pauseMotion = pauseContentMotion,
-                opacity = opacity.takeIf { tablet })
+                active = visible, autoMix = mix, pauseMotion = sheet.transitioning, opacity = opacity)
         },
         full = {
             val bars = chrome.systemBars

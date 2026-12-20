@@ -183,7 +183,7 @@ class StandalonePlaybackTest {
         sync.sync(.5f, 2)
         sync.sync(1f, 3)
         sync.sync(1f, 3)
-        assertEquals(listOf("B 820", "N 1", "move 420", "B 420", "N 2", "move 20", "B 20", "N 3"), events)
+        assertEquals(listOf("N 1", "N 2", "move 20", "B 20", "N 3"), events)
         assertTrue(requests.isEmpty())
         for (code in 1..5) sync.request(code, requests::add)
         assertEquals(listOf(true, false), requests)
@@ -193,11 +193,11 @@ class StandalonePlaybackTest {
         sync.sync(0f, 4)
         top = 770 // Coordinator layout pass moved the managed sheet.
         sync.sync(0f, 4)
-        assertEquals(listOf("move 390", "B 390", "N 2", "move 760", "B 760", "N 4", "move 760", "B 760"), events)
+        assertEquals(listOf("N 2", "move 760", "B 760", "N 4", "move 760", "B 760"), events)
         assertFalse(sync.writeback)
     }
 
-    @Test fun tabletWritesOnlyStateWhileMovingAndReconcilesBothAnchorsAfterLayout() {
+    @Test fun ownedSheetWritesOnlyStateWhileMovingAndReconcilesBothAnchorsAfterLayout() {
         val events = mutableListOf<String>()
         var collapsed = 1400
         var expanded = 20
@@ -209,7 +209,6 @@ class StandalonePlaybackTest {
             offsetSheet = { top += it; events += "move $top" },
             notifyProgress = { events += "B $it" },
             notifyState = { events += "N $it" },
-            moveWhileTransitioning = false,
         )
 
         sync.sync(0f, 4)
@@ -247,11 +246,10 @@ class StandalonePlaybackTest {
         assertFalse(sync.writeback)
     }
 
-    @Test fun tabletRestoresFromIndependentProgressAndCanReturnExpandedForVideo() {
+    @Test fun interruptedPhoneMotionRestoresFromIndependentProgressAndCanReturnExpandedForVideo() {
         var top = 800
         var hostState = 4
-        val sync = PlayerMotionSync({ if (it == 4) 800 else 0 }, { top }, { top += it }, {}, { hostState = it },
-            moveWhileTransitioning = false)
+        val sync = PlayerMotionSync({ if (it == 4) 800 else 0 }, { top }, { top += it }, {}, { hostState = it })
         sync.sync(.8f, 1)
         assertEquals(800, top)
         assertTrue(sync.restoreExpanded())

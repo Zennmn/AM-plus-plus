@@ -96,7 +96,8 @@ internal class FragmentSurfaceBinding(
     private var predictiveBack: FragmentPlayerPredictiveBack? = null
     private var coordinator: View? = null
     private var nativeMini: View? = null
-    private var tabletTransitioning = false
+    private var playerTransitioning = false
+    private var motionStateChanged = false
     private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
 
     override fun standalonePlayback(): StandalonePlaybackPort {
@@ -108,9 +109,10 @@ internal class FragmentSurfaceBinding(
         coordinator = anchor
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
-        return playback.Session(owner, activity, anchor, sheet, contract, placement == NavigationPlacement.TOP,
+        return playback.Session(owner, activity, anchor, sheet, contract,
             { back?.invoke() == true }, { predictiveBack }, onMotionState = { state ->
-                tabletTransitioning = placement == NavigationPlacement.TOP && state in 1..2
+                playerTransitioning = state in 1..2
+                motionStateChanged = true
             }) { endpoint, state ->
             restoreCollapsedMini(endpoint, state, nativeMini ?: miniTouch, mini)
         }
@@ -120,7 +122,8 @@ internal class FragmentSurfaceBinding(
         this.back = back
         if (back == null) {
             predictiveBack = null
-            tabletTransitioning = false
+            playerTransitioning = false
+            motionStateChanged = false
         }
         applyOwnership()
     }
@@ -181,8 +184,8 @@ internal class FragmentSurfaceBinding(
     override fun regions() = PlayerRegions(nav, placement, mini, sheet, true)
     override fun snapshot(): FragmentPlayerSurfaceSnapshot {
         // Native state changes can update progress directly, without an onSlide callback.
-        // The owned tablet only publishes native slide progress at the anchors.
-        if (placement != NavigationPlacement.TOP || back == null) {
+        // While the independent player owns the sheet, native slide callbacks run at the anchors.
+        if (back == null) {
             playerIdentity?.let { player -> contract.playerSlide.get(player)?.let { callback ->
                 val nativeProgress = contract.slideProgress.getFloat(callback)
                 val expanded = contract.playerBehavior.get(player)?.let { contract.behaviorState.getInt(it) == 3 } == true
@@ -308,17 +311,20 @@ internal class FragmentSurfaceBinding(
 
     override fun onPreDraw(): Boolean {
         if (closed) return true
+        val refreshSurface = back == null || navigationLayoutChanged || motionStateChanged
+        if (!refreshSurface && playerTransitioning) return true
         try {
             alphas.values.forEach { it.observe() }
-            // The independently fading tablet bar already has its menu model. A native layout or
-            // an explicit selection can refresh it while the sheet is moving.
-            if (back == null || !tabletTransitioning || navigationLayoutChanged) {
-                navigationLayoutChanged = false
+            // The fading bar retains its menu during motion. Layout and explicit selection can refresh it.
+            if (back == null || !playerTransitioning || navigationLayoutChanged) {
                 chromeNavigation?.refresh()
             }
             applyOwnership()
-            val state = snapshot()
-            publish(state)
+            if (refreshSurface) {
+                navigationLayoutChanged = false
+                motionStateChanged = false
+                publish(snapshot())
+            }
         } catch (error: Throwable) { root.post { fail(error) } }
         return true
     }

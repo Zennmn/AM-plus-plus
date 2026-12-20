@@ -60,7 +60,6 @@ class PlayerSheetState(
 
     private val isTransitioning get() = dragging || settling
     internal val transitioning get() = isTransitioning || release?.isRunning == true
-    internal fun pauseContentMotion(tablet: Boolean) = tablet && transitioning
     override val status: PlayerSheetStatus
         get() = when {
             !geometryUsable -> PlayerSheetStatus.HIDDEN
@@ -86,6 +85,7 @@ class PlayerSheetState(
 
     fun releaseMiniPress(start: StandalonePlayerChromeGeometry) {
         if (start.miniMaterialBounds == geometry.miniMaterialBounds && start.miniContentBounds == geometry.miniContentBounds) return
+        pressMotion?.cancel()
         pressedMini = start
         press = 1f
         pressMotion = scope.launch {
@@ -113,10 +113,18 @@ class PlayerSheetState(
 
     override fun updateGeometry(geometry: StandalonePlayerChromeGeometry) {
         val previous = this.geometry
+        // A phone bar can finish its own collapse spring after the Mini has taken off.
+        val movingMini = if (isTransitioning && previous.hostBounds == geometry.hostBounds &&
+            (previous.collapseHorizontal != geometry.collapseHorizontal || previous.collapseVertical != geometry.collapseVertical)) {
+            previous.copy(miniMaterialBounds = miniMaterial, miniContentBounds = miniContent, nativeArtwork = miniArtwork)
+        } else null
         this.geometry = geometry
         if (!geometry.isUsable() || !geometry.miniVisible) {
             reset(targetOpen && geometry.miniVisible)
-        } else if (release != null && (previous.hostBounds != geometry.hostBounds ||
+            return
+        }
+        if (movingMini != null) releaseMiniPress(movingMini)
+        if (release != null && (previous.hostBounds != geometry.hostBounds ||
                 previous.miniMaterialBounds != geometry.miniMaterialBounds)) {
             settle(targetOpen, retarget = true)
         } else if (previous.hostBounds != geometry.hostBounds && startP == 1f) {
