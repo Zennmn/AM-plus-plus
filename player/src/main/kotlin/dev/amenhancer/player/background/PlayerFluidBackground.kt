@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -38,14 +39,15 @@ internal fun backgroundTier(sdk: Int) = when {
 }
 
 internal interface BackgroundRenderer {
-    fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float)
+    fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float)
 }
 
 internal suspend fun PlayerArtworkState.readBitmap(size: Int): Bitmap? = try {
     bitmap?.takeUnless { it.isRecycled } ?: load?.invoke(size)?.takeUnless { it.isRecycled }
 } catch (e: CancellationException) {
     throw e
-} catch (_: Exception) {
+} catch (error: Exception) {
+    android.util.Log.w("PlayerBackground", "Artwork read failed", error)
     null
 }
 
@@ -60,15 +62,29 @@ fun PlayerFluidBackground(
     val latest by rememberUpdatedState(artwork)
     // Keep the previous valid texture on screen while the next track prepares to avoid black flashes.
     var renderer by remember { mutableStateOf<BackgroundRenderer?>(null) }
-    LaunchedEffect(artwork.generation, artwork.queueId, artwork.mediaId, artwork.artworkKey, artwork.bitmap, artwork.load) {
-        val source = artwork.readBitmap(256)
-        if (source == null) {
-            if (latest.matches(artwork)) renderer = null
-            return@LaunchedEffect
+    var outgoing by remember { mutableStateOf<BackgroundRenderer?>(null) }
+    val mix = remember { Animatable(1f) }
+    LaunchedEffect(renderer) {
+        if (outgoing != null) {
+            mix.snapTo(0f)
+            mix.animateTo(1f, tween(667))
+            outgoing = null
         }
+    }
+    LaunchedEffect(artwork.generation, artwork.queueId, artwork.mediaId, artwork.artworkKey, artwork.bitmap, artwork.load, artwork.pending) {
+        val source = artwork.readBitmap(256)
+        // Only a settled miss replaces the previous album with a neutral texture.
+        if (source == null && renderer != null && artwork.pending) return@LaunchedEffect
         val prepared = withContext(Dispatchers.Default) {
-            if (source.isRecycled || source.width <= 0 || source.height <= 0) return@withContext null
-            val (regular, lyrics) = AlbumTextureProcessor.processVariants(source) ?: return@withContext null
+            val texture = try {
+                source?.takeUnless { it.isRecycled }?.let(AlbumTextureProcessor::processVariants)
+            } catch (error: RuntimeException) {
+                android.util.Log.w("PlayerBackground", "Artwork processing failed", error)
+                null
+            }
+            val (regular, lyrics) = texture ?: AlbumTextureProcessor.processVariants(
+                Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF808080.toInt()) }
+            ) ?: return@withContext null
             if (tier == BackgroundTier.Mesh && Build.VERSION.SDK_INT >= 33) {
                 val seed = (artwork.artworkKey ?: artwork.mediaId).hashCode() and Int.MAX_VALUE
                 MeshGradientRenderer(regular, lyrics, PlayerMeshGeometry(
@@ -78,7 +94,9 @@ fun PlayerFluidBackground(
                 ))
             } else BitmapBackground(regular, lyrics)
         }
-        if (latest.matches(artwork)) renderer = prepared
+        if (prepared == null || !latest.matches(artwork)) return@LaunchedEffect
+        if (outgoing == null || mix.value >= .5f) outgoing = renderer
+        renderer = prepared
     }
 
     val current = renderer
@@ -92,13 +110,16 @@ fun PlayerFluidBackground(
         }
     }
     val pinch by animateFloatAsState(if (behindLyrics) 1f else 0f, tween(400))
-    val base = artwork.backgroundColor?.let { Color(it) } ?: Color.Black
+    val base = Color(0xFF606060)
     val blur = if (tier == BackgroundTier.Blur && Build.VERSION.SDK_INT >= 31) {
         BlurBackground.effect()
     } else Modifier
     Canvas(modifier.fillMaxSize().clipToBounds().background(base).then(blur)) {
         if (!size.isEmpty()) {
-            current?.draw(drawContext.canvas.nativeCanvas, IntSize(size.width.toInt(), size.height.toInt()), elapsed.longValue, pinch)
+            val canvas = drawContext.canvas.nativeCanvas
+            val viewport = IntSize(size.width.toInt(), size.height.toInt())
+            outgoing?.draw(canvas, viewport, elapsed.longValue, pinch, 1f)
+            current?.draw(canvas, viewport, elapsed.longValue, pinch, mix.value)
         }
     }
 }
@@ -108,11 +129,11 @@ private class BitmapBackground(private val regular: Bitmap, private val lyrics: 
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
 
-    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float) {
+    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
         val angle = meshArtworkOrbitAngle(meshMotionSeconds(nanos, DefaultMeshFlowSpeed), PrimaryArtworkOrbitBaseSeconds)
         val radius = hypot(size.width.toFloat(), size.height.toFloat()) * (0.5f + 0.08f * pinch)
         bounds.set(-radius, -radius, radius, radius)
-        val save = canvas.save()
+        val save = if (opacity < 1f) canvas.saveLayerAlpha(null, (255 * opacity).toInt()) else canvas.save()
         canvas.translate(size.width / 2f, size.height / 2f)
         canvas.rotate(Math.toDegrees(angle.toDouble()).toFloat())
         paint.alpha = 255

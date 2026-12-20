@@ -138,19 +138,6 @@ object AppleMusicHostFactory {
         val lyricsComponent = if (profile.supportsLyricsComponent) {
             AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, autoLyricsRuntime?.playback, ::installLyricsMenu)
         } else null
-        if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
-            runCatching {
-                FragmentChromeFactory.playback = StandalonePlayback(classLoader, profile, currentSong, lyricsComponent)
-                    .also { it.install() }
-            }.onFailure { error ->
-                ModernXposedRuntime.log("Standalone player installation failed", error)
-                config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
-                    dev.amenhancer.module.ModuleConstants.FEATURE_STANDALONE_PLAYER,
-                    dev.amenhancer.module.model.FeatureState.FAILED,
-                    dev.amenhancer.module.i18n.ModuleText.STANDALONE_FAILED.text(
-                        locale = application.resources.configuration.locales[0]), build.displayName))
-            }
-        }
         val componentInstall by lazy { lyricsComponent?.install() }
         val customLyrics = AppleMusicCustomLyricsTarget(
             config = config,
@@ -186,6 +173,20 @@ object AppleMusicHostFactory {
                 }
             },
         )
+        if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
+            runCatching {
+                customLyrics.installStandalone()
+                FragmentChromeFactory.playback = StandalonePlayback(classLoader, profile, currentSong, customLyrics)
+                    .also { it.install() }
+            }.onFailure { error ->
+                ModernXposedRuntime.log("Standalone player installation failed", error)
+                config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
+                    dev.amenhancer.module.ModuleConstants.FEATURE_STANDALONE_PLAYER,
+                    dev.amenhancer.module.model.FeatureState.FAILED,
+                    dev.amenhancer.module.i18n.ModuleText.STANDALONE_FAILED.text(
+                        locale = application.resources.configuration.locales[0]), build.displayName))
+            }
+        }
         val karaokeAnimation = AppleMusicCjkKaraokeAnimationTarget(
             symbols = resolver,
             foregroundTextField = profile.document.optJSONObject("cjk")

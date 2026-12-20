@@ -4,6 +4,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun emptyQueueReleasesAndInvalidatesAnyPostedFirstDraw() {
+        val events = mutableListOf<String>()
+        val ownership = PlayerOwnership { events += "release" }
+        lateinit var draw: () -> Unit
+        fun frame() = ownership.drawn({ draw = it }) { events += "acquire" }
+        frame()
+        ownership.clear()
+        draw()
+        assertFalse(ownership.owned)
+        frame()
+        draw()
+        ownership.clear()
+        assertFalse(ownership.owned)
+        assertFalse(ownership.firstDraw)
+        frame()
+        draw()
+        assertTrue(ownership.owned)
+        assertEquals(listOf("acquire", "release", "acquire"), events)
+    }
+
     @Test fun repeatedSongsKeepDistinctQueueIdsAndServiceOrderWithinSections() {
         val entries = listOf(8L, 3L, 5L, 1L).map { id ->
             PlaybackTrack(id, "same", "Track", "Artist", queued = id == 3L, continuous = id == 1L)

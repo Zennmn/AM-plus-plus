@@ -22,6 +22,7 @@ object FragmentChromeFactory {
     fun disablePlayer() {
         playback?.close()
         playback = null
+        FragmentTabletDualPaneCoordinator.refreshSettings()
     }
 
     fun supportsPlayer(build: TargetBuild): Boolean =

@@ -78,8 +78,9 @@ data class PlayerArtworkState(
     val bitmap: Bitmap? = null,
     val backgroundColor: Int? = null,
     val load: (suspend (sizePx: Int) -> Bitmap?)? = null,
+    val pending: Boolean = false,
 ) {
-    /** Loaders must propagate coroutine cancellation to the underlying request. */
+    /** Drop stale local deliveries without cancelling shared host work. */
     fun matches(other: PlayerArtworkState) =
         generation == other.generation && queueId == other.queueId &&
             mediaId == other.mediaId && artworkKey == other.artworkKey

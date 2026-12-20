@@ -53,11 +53,11 @@ class PlayerBackHandler(
     private val selectDetail: (PlayerDetail?) -> Unit,
 ) {
     fun handleBack(): Boolean {
+        if (motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN) return false
         val current = page()
         when {
             current.overlay != null -> closeOverlay()
             current.detailVisible -> selectDetail(null)
-            motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN -> return false
             else -> motion.interruptForBack()
         }
         return true

@@ -7,6 +7,8 @@ import android.view.ViewGroup
 import dev.amenhancer.module.ModuleConstants
 import java.util.WeakHashMap
 
+internal fun nativeDualPaneEnabled(enabled: Boolean, standalone: Boolean) = enabled && !standalone
+
 /** Uses the current exact Fragment profile; legacy dual-pane installation remains independent. */
 internal object FragmentTabletDualPaneCoordinator {
     private val sessions = WeakHashMap<Any, FragmentTabletDualPaneSession>()
@@ -17,7 +19,8 @@ internal object FragmentTabletDualPaneCoordinator {
     fun progress(owner: Any): Float? = progressValues[owner]
     fun eligible(context: Context): Boolean {
         val c = context.resources.configuration
-        if (!dev.amenhancer.module.config.TargetConfigClient.currentSettings().dualPaneEnabled) return false
+        val settings = dev.amenhancer.module.config.TargetConfigClient.currentSettings()
+        if (!nativeDualPaneEnabled(settings.dualPaneEnabled, FragmentChromeFactory.playback != null)) return false
         val drawer = context.resources.getIdentifier("useNavigationDrawer", "bool", ModuleConstants.TARGET_PACKAGE)
         return c.screenWidthDp >= 600 && c.screenWidthDp > c.screenHeightDp && drawer != 0 && context.resources.getBoolean(drawer)
     }
@@ -77,7 +80,7 @@ internal object FragmentTabletDualPaneCoordinator {
                 val root = param.result as? ViewGroup ?: return
                 roots[owner] = root
                 // Saved right-pane fragments must find the same container before view restoration.
-                if (eligible(root.context) || param.args.getOrNull(2) != null) guarded(owner) {
+                if (eligible(root.context) || param.args.getOrNull(2) != null && FragmentChromeFactory.playback == null) guarded(owner) {
                     sessions.getOrPut(owner) { newSession(owner, root) }.prepare()
                 }
                 root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->

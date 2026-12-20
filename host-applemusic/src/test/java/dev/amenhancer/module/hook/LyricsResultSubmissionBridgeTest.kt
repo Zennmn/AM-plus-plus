@@ -1,6 +1,11 @@
 package dev.amenhancer.module.hook
 
+import android.app.Activity
 import android.os.Handler
+import dev.amenhancer.module.CurrentSongDetails
+import io.github.zennmn.lyrickt.TtmlLyricsParser
+import kotlinx.coroutines.runBlocking
+import org.robolectric.Robolectric
 import android.os.Looper
 import dev.amenhancer.module.model.CustomLyricsSources
 import io.github.zennmn.lyrickt.LyricSong
@@ -122,6 +127,61 @@ class LyricsResultSubmissionBridgeTest {
         }
     }
 
+    @Test fun standaloneSelectsBeforeNativeAndIgnoresUnrelatedAndSupersededWrites() {
+        var manual = true
+        val original = Pointer(SONG_ID)
+        val observations = TtmlTimingObservationRegistry()
+        observations.record(original, TtmlTimingPolicy.metadataOf(WORD_TTML), SONG_ID, WORD_TTML)
+        val main = shadowOf(Looper.getMainLooper())
+        LookupFixture(allowNativeSubmission = false, attach = false) { _, native ->
+            if (manual) LyricsDocumentSelection(replacement, false, CustomLyricsSources.MANUAL)
+            else LyricsDocumentSelection(native, false)
+        }.use { fixture ->
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            assertTrue(fixture.directReplacement.song.lines.isNotEmpty())
+            val song = TargetCurrentSong(Any(), CurrentSongDetails(SONG_ID))
+            fixture.cache.publish(song.item, song.details)
+            val model = fixture.fragment.model
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, observations, { false }, {}).use { receiver ->
+                fun load(queue: Long, write: () -> Unit) {
+                    model.write = write
+                    fixture.bridge.load(receiver, model, song, SONG_ID, queue, "en")
+                }
+                fun state() = receiver.state(SONG_ID, null)
+                fun available(): PlaybackLyrics.Available {
+                    val deadline = System.nanoTime() + 3_000_000_000L
+                    while (!receiver.hasDocument && System.nanoTime() < deadline) {
+                        main.idle()
+                        Thread.sleep(5)
+                    }
+                    return state() as PlaybackLyrics.Available
+                }
+                load(1) {}
+                val selected = available()
+                assertSame(fixture.directReplacement.song, selected.song)
+                assertEquals(null, model.result.getValue())
+                fixture.submit(null) // Unrelated panel using the same shared VM.
+                main.idle()
+                assertSame(selected.song, available().song)
+                load(2) { fixture.submit(null) }
+                main.idle()
+                assertSame(selected.song, available().song)
+                manual = false
+                load(3) { fixture.submit(original) }
+                load(4) {}
+                main.idle()
+                assertSame(PlaybackLyrics.Pending, state())
+                load(5) { fixture.submit(original) }
+                main.idle()
+                assertTrue(available().song.lines.isNotEmpty())
+                load(6) { fixture.submit(null) }
+                main.idle()
+                assertSame(PlaybackLyrics.Missing, state())
+                assertTrue(fixture.fragment.installs.isEmpty())
+            }
+        }
+    }
+
     private fun assertOfficialReplay(removeProviders: Boolean) {
         for (allowNativeSubmission in listOf(false, true)) {
             val original = Pointer(SONG_ID)
@@ -168,11 +228,14 @@ class LyricsResultSubmissionBridgeTest {
     private inner class LookupFixture(
         allowNativeSubmission: Boolean,
         hit: Boolean = false,
+        attach: Boolean = true,
         select: LookupFixture.(Long, Any?) -> LyricsDocumentSelection,
     ) : AutoCloseable {
         val fragment = Fragment()
         val replacement = Pointer(SONG_ID)
-        val directReplacement = OpaqueTtmlParser.Document(WORD_TTML, LyricSong(timing = "Word"))
+        val cache = CurrentSongIdentityCache()
+        val directReplacement = OpaqueTtmlParser.Document(WORD_TTML,
+            if (attach) LyricSong(timing = "Word") else runBlocking { TtmlLyricsParser.parse(WORD_TTML, "en") })
         val direct = mutableListOf<OpaqueTtmlParser.Document>()
         var directSource: String? = null
         val logs = mutableListOf<String>()
@@ -208,7 +271,7 @@ class LyricsResultSubmissionBridgeTest {
         private val fragmentId: (Any?) -> Long? = { if (it === fragment) SONG_ID else null }
         val bridge: LyricsResultSubmissionBridge = construct(
             contract(),
-            CurrentSongIdentityCache(),
+            cache,
             fragmentId,
             fragmentId,
             { _: Any -> SONG_ID },
@@ -237,14 +300,14 @@ class LyricsResultSubmissionBridgeTest {
 
         init {
             session.onSongChanged(SONG_ID)
-            fragment.model.result.observe = { (pointer) ->
+            if (attach) fragment.model.result.observe = { (pointer) ->
                 if (!bridge.deferNativeInstall(fragment, pointer)) {
                     fragment.installs += pointer
                     if (allowNativeSubmission) bridge.onInstalled(fragment, pointer)
                     else bridge.onInstalled(fragment, pointer) { _, _ -> fragment.nativeHeld = false }
                 }
             }
-            bridge.attach(fragment, publish = false)
+            if (attach) bridge.attach(fragment, publish = false)
         }
 
         fun lookupFor(id: Long): Any? {
@@ -288,6 +351,7 @@ class LyricsResultSubmissionBridgeTest {
                 .put("returns", member.returnType.name)
                 .put("static", false))
         }
+        method("loadLyrics", Model::class.java, "loadLyrics", Any::class.java)
         method("resultSet", Result::class.java, "setValue", Pair::class.java)
         method("resultValue", Result::class.java, "getValue")
         method("buildIndex", Model::class.java, "buildIndex", Pointer::class.java)
@@ -320,6 +384,8 @@ class LyricsResultSubmissionBridgeTest {
 
     private class Model {
         val result = Result()
+        var write: () -> Unit = {}
+        fun loadLyrics(item: Any) = write()
         var indexed: Pointer? = null
         fun buildIndex(pointer: Pointer?) {
             indexed = pointer
@@ -342,7 +408,7 @@ class LyricsResultSubmissionBridgeTest {
 
     private companion object {
         const val SONG_ID = 42L
-        const val WORD_TTML = "<tt xmlns:itunes=\"urn\" itunes:timing=\"Word\"><body>" +
-            "<p><span begin=\"0s\" end=\"1s\">hello</span></p></body></tt>"
+        const val WORD_TTML = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="urn" itunes:timing="Word">
+            <body><div><p begin="1" end="2"><span begin="1" end="2">hello</span></p></div></body></tt>"""
     }
 }

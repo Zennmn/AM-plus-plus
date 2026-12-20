@@ -69,6 +69,8 @@ internal class EmbeddedRuntimeSettingsController(
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
         if (before.standalonePlayerEnabled && !settings.standalonePlayerEnabled) {
             android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.disablePlayer() }
+        } else if (settings.standalonePlayerEnabled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
         }
         if (before.autoMixEnabled != settings.autoMixEnabled) onAutoMixChanged(settings.autoMixEnabled)
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {

@@ -32,7 +32,9 @@ internal class MeshGradientRenderer(
     private var resting: RestingMeshQuad? = null
     private var viewport: PlayerMeshViewport? = null
 
-    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float) {
+    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
+        // Composite the incoming mesh over the still-animating outgoing album.
+        paint.alpha = (255 * opacity).toInt()
         shader.setFloatUniform("textureMix", pinch)
         updateArtworkUniforms(shader, meshMotionSeconds(nanos, DefaultMeshFlowSpeed), pinch)
         if (pinch == 0f) {

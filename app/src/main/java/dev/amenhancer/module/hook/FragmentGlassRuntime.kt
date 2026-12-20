@@ -46,6 +46,10 @@ internal object FragmentContentRuntime {
     private var playerOnly: HostSubscription? = null
     private var failedInstall = false
 
+    fun refreshPlayers() {
+        players.values.toList().forEach { it.refreshSettings() }
+    }
+
     fun disablePlayer() {
         players.values.toList().forEach { it.disable() }
         FragmentChromeFactory.disablePlayer()

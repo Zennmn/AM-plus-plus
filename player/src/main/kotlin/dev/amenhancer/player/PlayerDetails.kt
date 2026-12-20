@@ -116,7 +116,7 @@ private fun PlayerUi.LyricsPage(tablet: Boolean) {
         }.value
     }
     if (prepared == null) {
-        BasicText(text(if (song == null && state.page.lyrics != LyricsAvailability.Pending)
+        BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
             PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))
         return
     }

@@ -45,6 +45,36 @@ internal fun PlaybackQueue.playerQueue(generation: Long): PlayerQueueSnapshot {
         queued = queued, upNext = upNext, autoplay = autoplay, canSkipToQueueItem = canSkip, isTruncated = truncated)
 }
 
+/** A pending first draw belongs to one uninterrupted non-empty queue. */
+internal class PlayerOwnership(private val release: () -> Unit) {
+    var owned = false
+        private set
+    var firstDraw = false
+        private set
+    private var generation = 0L
+
+    fun drawn(post: (() -> Unit) -> Unit, takeOver: () -> Unit) {
+        if (firstDraw) return
+        firstDraw = true
+        val stamp = generation
+        post {
+            if (stamp == generation) {
+                takeOver()
+                owned = true
+            }
+        }
+    }
+
+    fun clear() {
+        generation++
+        firstDraw = false
+        if (owned) {
+            owned = false
+            release()
+        }
+    }
+}
+
 internal class StandalonePlayerSession(
     private val surface: FragmentPlayerSurfacePort,
     private val config: TargetConfigClient,
@@ -64,8 +94,9 @@ internal class StandalonePlayerSession(
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
     private var back: PlayerBackHandler? = null
     private var subscription: HostSubscription? = null
-    private var firstDraw = false
-    private var owned = false
+    private val ownership = PlayerOwnership { surface.ownPlayer(null) }
+    private var dualPane by mutableStateOf(config.settings().dualPaneEnabled)
+    private var lastSettings: dev.amenhancer.module.model.ModuleSettings? = null
     private var closed = false
     private var active = true
     private var failing = false
@@ -83,7 +114,7 @@ internal class StandalonePlayerSession(
         layer.isClickable = true
         layer.routeTouch = { event ->
             if (event.actionMasked != MotionEvent.ACTION_DOWN) null
-            else if (!owned || !active || sheet.status == PlayerSheetStatus.HIDDEN ||
+            else if (!ownership.owned || !active || sheet.status == PlayerSheetStatus.HIDDEN ||
                 (sheet.status == PlayerSheetStatus.COLLAPSED &&
                     !sheet.geometry.miniTouchBounds.contains(Offset(event.x, event.y)))) false
             else null
@@ -99,11 +130,10 @@ internal class StandalonePlayerSession(
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         modifier = Modifier.drawWithContent {
                             drawContent()
-                            if (!firstDraw) {
-                                firstDraw = true
-                                layer.post { takeOver() }
+                            if (state.currentQueueId != null && !closed && !ownership.firstDraw) {
+                                ownership.drawn({ layer.post(it) }, ::takeOver)
                             }
-                        }, lyrics = lyrics, onBackHandlerChanged = { back = it })
+                        }, dualPane = dualPane, lyrics = lyrics, onBackHandlerChanged = { back = it })
                 }
             }
         }
@@ -123,7 +153,6 @@ internal class StandalonePlayerSession(
         runCatching {
             check(back != null && layer.isAttachedToWindow)
             surface.ownPlayer { back?.handleBack() == true }
-            owned = true
             ready()
         }.onFailure(::fail)
     }
@@ -181,7 +210,9 @@ internal class StandalonePlayerSession(
         if (closed) return
         val settings = config.settings()
         if (!settings.standalonePlayerEnabled) return disable()
-        if (next == last) return
+        if (next == last && settings == lastSettings) return
+        lastSettings = settings
+        dualPane = settings.dualPaneEnabled
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(state.queue.generation + 1)
         last = next
         val variant = when (next.variant) {
@@ -191,7 +222,12 @@ internal class StandalonePlayerSession(
             PlaybackVariant.DOLBY_AUDIO -> PlayerAudioQualityState.Variant.DolbyAudio
             null -> null
         }
-        lyrics = next.lyrics?.let {
+        val availability = when (next.lyrics) {
+            PlaybackLyrics.Pending -> LyricsAvailability.Pending
+            PlaybackLyrics.Missing -> LyricsAvailability.Missing
+            is PlaybackLyrics.Available -> LyricsAvailability.Available
+        }
+        lyrics = (next.lyrics as? PlaybackLyrics.Available)?.let {
             PlayerLyricsState(it.song, it.typography, settings.lyricsTypography.fontWeight, settings.futureBlurEnabled,
                 settings.lyricBlurRadiusOffsetPx, it.translation, it.pronunciation, it.offsetMs)
         } ?: PlayerLyricsState()
@@ -201,11 +237,15 @@ internal class StandalonePlayerSession(
             when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },
             next.favorite == true, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
                 next.shuffle != null, next.repeat != null, next.favorite != null, next.more, true, variant != null),
-            PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color),
-            page = state.page.copy(lyrics = if (next.lyrics == null) LyricsAvailability.Pending else LyricsAvailability.Available),
+            PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
+                pending = next.artworkPending),
+            page = state.page.copy(lyrics = availability),
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
         if (hadTrack != (queue.currentQueueId != null)) {
-            if (queue.currentQueueId == null) sheet.collapse()
+            if (queue.currentQueueId == null) {
+                ownership.clear()
+                sheet.collapse()
+            }
             if (layer.isLaidOut) updateGeometry(surface.snapshot())
         }
     }
@@ -229,8 +269,10 @@ internal class StandalonePlayerSession(
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
         val host = sheet.geometry.hostBounds
-        state = state.copy(page = state.page.selectDetail(detail, host.width > host.height && host.height >= 600 * sheet.geometry.density))
+        state = state.copy(page = state.page.selectDetail(detail, dualPane && host.width > host.height && host.height >= 600 * sheet.geometry.density))
     }
+
+    fun refreshSettings() = playback.refresh()
 
     fun foreground(active: Boolean) {
         this.active = active
@@ -254,6 +296,6 @@ internal class StandalonePlayerSession(
         layer.removeOnLayoutChangeListener(layoutListener)
         layer.routeTouch = null
         layer.onRenderFailure = null
-        try { surface.ownPlayer(null) } finally { root.removeView(layer) }
+        try { ownership.clear() } finally { root.removeView(layer) }
     }
 }

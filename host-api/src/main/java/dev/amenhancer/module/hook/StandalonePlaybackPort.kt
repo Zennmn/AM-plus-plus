@@ -12,6 +12,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun target(expanded: Boolean)
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
+    fun refresh()
     fun positionMs(): Long
     fun durationMs(): Long?
     fun perform(action: PlaybackAction, value: Long = 0)
@@ -30,10 +31,14 @@ data class PlaybackQueue(
     val canSkip: Boolean, val truncated: Boolean,
 )
 
-data class PlaybackLyrics(
-    val song: LyricSong, val typography: LyricTypography, val offsetMs: Long,
-    val translation: Boolean, val pronunciation: Boolean,
-)
+sealed interface PlaybackLyrics {
+    data object Pending : PlaybackLyrics
+    data object Missing : PlaybackLyrics
+    data class Available(
+        val song: LyricSong, val typography: LyricTypography, val offsetMs: Long,
+        val translation: Boolean, val pronunciation: Boolean,
+    ) : PlaybackLyrics
+}
 
 data class PlaybackSnapshot(
     val queue: PlaybackQueue, val title: String, val artist: String, val album: String,
@@ -42,5 +47,5 @@ data class PlaybackSnapshot(
     val canToggle: Boolean, val canSeek: Boolean, val previous: Boolean, val next: Boolean,
     val variant: PlaybackVariant?, val bitDepth: Int?, val sampleRate: Int?, val codec: String?,
     val hiResAvailable: Boolean, val artworkKey: String?, val generation: Long,
-    val bitmap: Bitmap?, val color: Int?, val lyrics: PlaybackLyrics?,
+    val bitmap: Bitmap?, val color: Int?, val lyrics: PlaybackLyrics, val artworkPending: Boolean = false,
 )
