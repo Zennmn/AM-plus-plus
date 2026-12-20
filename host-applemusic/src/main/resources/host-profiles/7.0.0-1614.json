@@ -3331,6 +3331,30 @@
         "static": false,
         "invocationOnly": true
       },
+      "getMediaType": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "getType",
+        "parameters": [],
+        "returns": "int",
+        "static": false,
+        "invocationOnly": true
+      },
+      "isMediaKindVideo": {
+        "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+        "name": "isMediaKindVideo",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
+      "hasVideo": {
+        "owner": "com.apple.android.music.model.PlaybackItem",
+        "name": "hasVideo",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false,
+        "invocationOnly": true
+      },
       "getDuration": {
         "owner": "J4.B",
         "name": "getDuration",

@@ -125,6 +125,26 @@ internal class PlayerOwnership(private val release: () -> Unit) {
         owned = false
         release()
     }
+
+    fun releaseForVideo(keepExpanded: () -> Unit) {
+        if (owned) keepExpanded()
+        clear()
+    }
+}
+
+internal enum class VideoTransition { NONE, RELEASE_TO_VIDEO, RETAKE_EXPANDED }
+
+internal fun videoTransition(
+    wasVideo: Boolean,
+    isVideo: Boolean,
+    owned: Boolean,
+    pending: Boolean,
+    hostExpanded: Boolean,
+    hasTrack: Boolean,
+): VideoTransition = when {
+    isVideo && (owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
+    wasVideo && !isVideo && !owned && hostExpanded && hasTrack -> VideoTransition.RETAKE_EXPANDED
+    else -> VideoTransition.NONE
 }
 
 internal fun miniDragIntent(dx: Float, dy: Float, slop: Int): Boolean? {
@@ -203,6 +223,7 @@ internal class StandalonePlayerSession(
     private var active = true
     private var failing = false
     private var last: PlaybackSnapshot? = null
+    private val isVideo get() = last?.isVideo == true
     private var plainMaterial = false
     private val origin = IntArray(2)
     private val point = IntArray(2)
@@ -214,7 +235,7 @@ internal class StandalonePlayerSession(
     private var draggingMini = false
     private var cancelling = false
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        if (!closed && active && layer.isLaidOut && state.currentQueueId != null) runCatching {
+        if (!closed && active && layer.isLaidOut && state.currentQueueId != null && !isVideo) runCatching {
             if (ownership.pending || !ownership.owned && playback.expanded) open(false)
             if (!ownership.owned) {
                 if (sheet.status == PlayerSheetStatus.HIDDEN || layer.width.toFloat() != sheet.geometry.hostBounds.width ||
@@ -241,7 +262,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun open(lyrics: Boolean): Boolean {
-        if (closed || failing) return false
+        if (closed || failing || isVideo) return false
         ownership.request(lyrics)
         if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
         if (!ownership.owned) {
@@ -267,7 +288,7 @@ internal class StandalonePlayerSession(
 
     /** Observe at the root before CoordinatorLayout can intercept the first vertical MOVE. */
     fun observeContentTouch(event: MotionEvent): Boolean? {
-        if (cancelling || closed || !active || failing) return null
+        if (cancelling || closed || !active || failing || isVideo) return null
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             releaseTouch()
             if (ownership.owned || ownership.pending || state.currentQueueId == null || back == null) return null
@@ -540,6 +561,7 @@ internal class StandalonePlayerSession(
         dualPane = settings.dualPaneEnabled
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
+        val wasVideo = isVideo
         last = next
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
@@ -579,13 +601,24 @@ internal class StandalonePlayerSession(
             autoMixEnabled = settings.autoMixEnabled.takeIf { playback.canSetAutoMix },
             autoplay = next.autoplay,
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
-        if (hadTrack != (queue.currentQueueId != null)) {
-            if (queue.currentQueueId == null) {
-                releaseTouch()
-                ownership.clear()
-                sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
-            } else {
-                root.invalidate()
+        if (next.isVideo) releaseTouch()
+        when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
+                playback.expanded, queue.currentQueueId != null)) {
+            VideoTransition.RELEASE_TO_VIDEO -> ownership.releaseForVideo {
+                runCatching { playback.syncMotion(1f, 3) }.onFailure {
+                    ModernXposedRuntime.log("Failed to keep native sheet expanded for video", it)
+                }
+                sheet.reset(true)
+            }
+            VideoTransition.RETAKE_EXPANDED -> open(false)
+            VideoTransition.NONE -> if (!next.isVideo && hadTrack != (queue.currentQueueId != null)) {
+                if (queue.currentQueueId == null) {
+                    releaseTouch()
+                    ownership.clear()
+                    sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
+                } else {
+                    root.invalidate()
+                }
             }
         }
     }

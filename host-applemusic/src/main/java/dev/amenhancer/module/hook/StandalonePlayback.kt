@@ -24,6 +24,15 @@ import org.json.JSONObject
 internal fun continuousPlaybackEnabled(mode: Int, canSet: Boolean): Boolean? =
     if (canSet && mode in 1..2) mode == 2 else null
 
+// Matches MediaQueueItemsFactory.isVideo(PlayerMediaItem) against MediaItemType (1614/1635):
+// MUSIC_VIDEO=2, MOVIE=3, TV_EPISODE=4, UPLOADED_VIDEO=6, TRAILER=7. Editorial artwork videos stay SONG=1.
+internal fun isVideoMediaType(type: Int): Boolean =
+    type == 2 || type == 3 || type == 4 || type == 6 || type == 7
+
+// StoreMediaItem/LibraryMediaItem.isMediaKindVideo() are stubbed false; RadioMediaItem uses it for video stations.
+internal fun isVideoMediaItem(type: Int, mediaKindVideo: Boolean): Boolean =
+    isVideoMediaType(type) || mediaKindVideo
+
 internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
     2 -> PlaybackVariant.LOSSLESS
     3 -> PlaybackVariant.HI_RES
@@ -106,6 +115,20 @@ internal class StandalonePlayback(
     @Volatile private var service: Any? = null
     private val scope = HookRegistrationScope()
 
+    private fun hasVideoItem(item: Any): Boolean {
+        val method = members.method("hasVideo")
+        return method.declaringClass.isInstance(item) && method.invoke(item) == true
+    }
+
+    private fun isVideoPlayer(owner: Any): Boolean =
+        sessions.firstOrNull { it.isPlayer(owner) }?.isVideo == true ||
+            field("song", owner)?.let(::hasVideoItem) == true
+
+    private fun isVideoItem(media: Any): Boolean = isVideoMediaItem(
+        call("getMediaType", media) as Int,
+        call("isMediaKindVideo", media) == true,
+    )
+
     private fun call(role: String, receiver: Any?, vararg args: Any?) =
         members.method(role).invoke(receiver, *args)
     private fun field(role: String, receiver: Any) = members.field(role).get(receiver)
@@ -170,7 +193,7 @@ internal class StandalonePlayback(
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val owner = param.thisObject ?: return
                         runCatching {
-                            if (!intercept(owner)) return
+                            if (!intercept(owner) || isVideoPlayer(owner)) return
                             if (role == "initialize") members.field("pane").set(owner, songPane)
                             else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") {
                                 sessions.firstOrNull { it.isPlayer(owner) }?.expand(true)
@@ -198,8 +221,9 @@ internal class StandalonePlayback(
                 if (session != null) {
                     param.result = null
                     session.requestMotionTarget(state)
-                } else if (state == 3 && sessions.firstOrNull { it.isBehavior(behavior) }?.expand(false) == true) {
-                    param.result = null
+                } else if (state == 3) {
+                    val target = sessions.firstOrNull { it.isBehavior(behavior) }
+                    if (target != null && !target.isVideo && target.expand(false)) param.result = null
                 }
             }
             before("settleSheet") { param ->
@@ -235,6 +259,7 @@ internal class StandalonePlayback(
     private data class QueueState(
         val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
         val url: String?, val color: Int?, val previous: Boolean, val next: Boolean, val autoplay: Boolean?,
+        val isVideo: Boolean,
     )
 
     private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
@@ -272,10 +297,12 @@ internal class StandalonePlayback(
                     call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size), history,
                     call("canEditPlaybackQueue", controller) == true)
             }
+        val isVideo = isVideoItem(item)
         return QueueState(queue, now, call("getPersistentId", item) as Long,
-            (call("getAlbumTitle", item) as? String).orEmpty(), artworkUrl(item, pixels),
+            (call("getAlbumTitle", item) as? String).orEmpty(), if (isVideo) null else artworkUrl(item, pixels),
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
-            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean, autoplay(controller))
+            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean,
+            autoplay(controller), isVideo)
     }
 
     inner class Session(
@@ -383,6 +410,7 @@ internal class StandalonePlayback(
 
         private val modes = TabletPlaybackModes(loader, profile) { player }
         private var state: QueueState? = null
+        val isVideo: Boolean get() = state?.isVideo == true
         private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
         private var favorite = FavoriteState()
@@ -558,14 +586,16 @@ internal class StandalonePlayback(
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             val previousQueue = state?.queue
+            val wasVideo = state?.isVideo == true
             if (changed) favorite = FavoriteState()
-            if (changed || state?.url != next.url) {
+            if (changed || state?.url != next.url || wasVideo != next.isVideo) {
                 generation++
                 artwork.detach()
                 artwork = ArtworkRequest { it.edge() }
             }
             state = next
-            if (previousQueue != next.queue) preloadQueue(next.queue)
+            if (next.isVideo) thumbnails.cancelPreload()
+            else if (previousQueue != next.queue || wasVideo) preloadQueue(next.queue)
             publish(next, browser, metadata)
         }
 
@@ -635,6 +665,7 @@ internal class StandalonePlayback(
             thumbnails.load(uri, QueueArtworkPixels) { decodeQueueArtwork(uri) }
 
         private fun artwork(now: QueueState): Bitmap? {
+            if (now.isVideo) return null
             val url = now.url ?: return artwork.cover
             val size = pixels
             artwork.load(artScope, size, { decode(url, size, fullDecoder) }, ::refresh,
@@ -663,7 +694,7 @@ internal class StandalonePlayback(
                         now.track.mediaId == null && now.persistent == 0L)
             }
             val item = song(now)
-            val native = player?.let { field("coverModel", it) }?.let(nativeCovers::get)
+            val native = if (now.isVideo) null else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
             if (item != null && native != null && native.id == cached?.details?.appleMusicId &&
                 native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
             val mode = modes.state(browser)
@@ -686,7 +717,8 @@ internal class StandalonePlayback(
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
-                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending, canLike, now.autoplay))
+                receiver.snapshot(player, cached, now.track.queueId, extras), !now.isVideo && artwork.pending,
+                canLike, now.autoplay, now.isVideo))
         }
 
         override fun moveQueueItem(id: Long, target: Long) {
@@ -762,6 +794,7 @@ internal class StandalonePlayback(
                 "skipToNextItem", "skipToPreviousItem", "play", "getItem", "getPlaybackQueueId", "isInQueueSection",
                 "getTitle", "getAlbumTitle", "getArtistName", "getArtworkUrl", "getArtworkBackgroundColor",
                 "getReportingAdamId", "getSubscriptionStoreId", "getPersistentId", "isFromContinuousPlayback",
+                "getMediaType", "isMediaKindVideo", "hasVideo",
                 "getDuration", "getCurrentPosition", "isPlaying", "getPlaybackState", "seekTo", "pause", "resume",
                 "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
                 "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",

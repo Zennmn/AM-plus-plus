@@ -13,6 +13,21 @@ class StandalonePlaybackTest {
         assertNull(continuousPlaybackEnabled(2, false))
     }
 
+    @Test fun videoDetectionMatchesMediaItemTypeAndSparesMotionArtworkAudio() {
+        for (videoType in listOf(2, 3, 4, 6, 7)) {
+            assertTrue("type=$videoType", isVideoMediaType(videoType))
+            assertTrue("type=$videoType", isVideoMediaItem(videoType, false))
+        }
+        // UNKNOWN(0), SONG(1, including editorial/motion artwork songs), UPLOADED_AUDIO(5), LIVE_RADIO(8), RADIO_EPISODE(9)
+        for (audioType in listOf(0, 1, 5, 8, 9)) {
+            assertFalse("type=$audioType", isVideoMediaType(audioType))
+            assertFalse("type=$audioType", isVideoMediaItem(audioType, false))
+        }
+        // RadioMediaItem can report video stations through isMediaKindVideo() even when type is 0/8/9.
+        assertTrue(isVideoMediaItem(0, true))
+        assertTrue(isVideoMediaItem(8, true))
+    }
+
     @Test fun onlyExactReleaseEndpointsHaveTheCompletePlayerContract() {
         val expected = mapOf(1614L to "7.0.0", 1635L to "7.1.0")
         for (profile in AppleMusicHostProfiles.all) {
@@ -70,6 +85,12 @@ class StandalonePlaybackTest {
             signature("libraryArtwork", "$music.provider.ArtworkContentProvider", "a", "int,long,long,java.lang.String", "java.lang.String", true)
             signature("canFavorite", if (newer) "gad" else "F9.m", "s", "$music.model.BaseContentItem", "boolean", true)
             signature("setLikeState", "$music.model.BasePlaybackItem", "setLikeState", "int", "void", false)
+            signature("getMediaType", "$music.playback.model.PlayerMediaItem", "getType", "", "int", false)
+            signature("isMediaKindVideo", "$music.playback.model.PlayerMediaItem", "isMediaKindVideo", "", "boolean", false)
+            signature("hasVideo", "$music.model.PlaybackItem", "hasVideo", "", "boolean", false)
+            for (role in listOf("getMediaType", "isMediaKindVideo", "hasVideo")) {
+                assertTrue(role, methods.getJSONObject(role).getBoolean("invocationOnly"))
+            }
             signature("artworkView", "$music.player.NowPlayingContentView", "getArtworkView", "", "$music.player.PlayerTransitionImageView", false)
             val behavior = "com.google.android.material.bottomsheet.BottomSheetBehavior"
             for ((role, name) in mapOf("motionStateToTop" to "G", "requestState" to "M",

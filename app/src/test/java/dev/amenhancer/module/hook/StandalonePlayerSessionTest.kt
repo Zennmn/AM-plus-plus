@@ -147,4 +147,39 @@ class StandalonePlayerSessionTest {
         assertTrue(queue.history.isEmpty())
         assertTrue(queue.isTruncated)
     }
+
+    @Test fun videoTransitionsCoverCollapsedReleaseRetakeAndMiniReturn() {
+        // Collapsed MV stays released and never triggers takeover.
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        // Pending expand request on MV cancels without keeping expanded endpoint.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = true, hostExpanded = false, hasTrack = true))
+        // Expanded standalone player switching to MV releases while keeping native sheet expanded.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = true, pending = false, hostExpanded = true, hasTrack = true))
+        // Expanded native MV player switching back to audio retakes ownership expanded.
+        assertEquals(VideoTransition.RETAKE_EXPANDED, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = true))
+        // Collapsed return to mini or empty queue never forces expansion.
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = false))
+    }
+
+    @Test fun releaseForVideoKeepsNativeSheetExpandedBeforeClearingOwnership() {
+        val events = mutableListOf<String>()
+        val ownership = PlayerOwnership { events += "release" }
+        // Pending-only release clears request without touching native sheet motion.
+        ownership.request(true)
+        ownership.releaseForVideo { events += "keepExpanded" }
+        assertFalse(ownership.pending)
+        assertFalse(ownership.owned)
+        assertTrue(events.isEmpty())
+        // Owned release keeps expanded endpoint first, then clears ownership and pending lyrics request.
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "acquire" })
+        ownership.request(true)
+        ownership.releaseForVideo { events += "keepExpanded" }
+        assertFalse(ownership.owned)
+        assertFalse(ownership.pending)
+        assertEquals(listOf("acquire", "keepExpanded", "release"), events)
+        // Switching back to audio can re-acquire cleanly at EXPANDED.
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
+        assertEquals(listOf("acquire", "keepExpanded", "release", "retake"), events)
+    }
 }

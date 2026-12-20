@@ -81,4 +81,5 @@ data class PlaybackSnapshot(
     val bitmap: Bitmap?, val color: Int?, val lyrics: PlaybackLyrics, val artworkPending: Boolean = false,
     val canFavorite: Boolean = favorite != null,
     val autoplay: Boolean? = null,
+    val isVideo: Boolean = false,
 )
