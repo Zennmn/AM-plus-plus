@@ -31,7 +31,8 @@ internal fun PlayerUi.PlayPauseIcon(size: Dp, mini: Boolean) {
         mini -> if (state.isPlaying) Glyph.PauseBold else Glyph.PlayBold
         else -> if (state.isPlaying) Glyph.Pause else Glyph.Play
     }
-    val motion = remember { PlayPauseMotion(icon) }
+    val visible = if (mini) foreground && artwork.sheet.transitioning else controlsActive
+    val motion = remember(visible, if (visible) null else icon) { PlayPauseMotion(icon) }
     LaunchedEffect(icon) { motion.animateTo(icon) }
     Box(Modifier.size(size).graphicsLayer {
         scaleX = motion.scale.value
@@ -41,14 +42,14 @@ internal fun PlayerUi.PlayPauseIcon(size: Dp, mini: Boolean) {
             key(layer.icon) {
                 val modifier = Modifier.graphicsLayer { alpha = layer.opacity.value }
                 val glyph = layer.icon
-                if (glyph == null) {
+                if (glyph == null && visible) {
                     val angle by rememberInfiniteTransition().animateFloat(0f, 360f,
                         infiniteRepeatable(tween(850, easing = LinearEasing)))
                     val tint = LocalPlayerForeground.current
                     Canvas(modifier.fillMaxSize(.72f)) {
                         drawArc(tint, angle, 270f, false, style = Stroke(this.size.width * .1f, cap = StrokeCap.Round))
                     }
-                } else {
+                } else if (glyph != null) {
                     val play = glyph == Glyph.Play || glyph == Glyph.PlaySemi || glyph == Glyph.PlayBold
                     val side = if (small) (if (play) 16.dp else 18.dp) else size
                     val shift = when {

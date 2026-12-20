@@ -56,8 +56,8 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
     var bitmap by mutableStateOf<Bitmap?>(null)
     var track by mutableStateOf<Pair<Long?, String?>?>(null)
     val fullActive by derivedStateOf { playerFullContentActive(sheet.morphProgress) }
-    val startFrame get() = sheet.geometry.nativeArtwork ?: mini.frame?.let {
-        it.copy(bounds = it.bounds.translate(sheet.geometry.miniContentBounds.topLeft))
+    val startFrame get() = sheet.miniArtwork ?: mini.frame?.let {
+        it.copy(bounds = it.bounds.translate(sheet.miniContent.topLeft))
     }
     val sharing by derivedStateOf {
         sheet.transitioning && startFrame?.bounds?.isUsable() == true &&
@@ -78,10 +78,10 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
             val frame = sheet.frame
             // Keep the native cover opaque and attached to the shell until the full slot is placed.
             val end = artwork.full.frame ?: return@ArtworkLayer start.copy(bounds = start.bounds.translate(
-                frame.bounds.topLeft - chrome.miniMaterialBounds.topLeft))
+                frame.bounds.topLeft - sheet.miniMaterial.topLeft))
             val p = frame.morphProgress.coerceIn(0f, 1f)
             val rect = playerArtworkRect(start.bounds,
-                end.bounds.translate(host.topLeft), chrome.miniMaterialBounds, host, frame)
+                end.bounds.translate(host.topLeft), sheet.miniMaterial, host, frame)
             ArtworkFrame(rect, mix(start.radius, end.radius, p), mix(start.shadow, end.shadow, p),
                 mix(1f, end.opacity, p))
         }

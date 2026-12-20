@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.*
 import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_COLLAPSE
 import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.mix
 
@@ -53,6 +54,7 @@ private fun PlayerUi.DetailPages(
     controlsTop: Dp = 0.dp, shift: Float = 0f, travel: Dp = 0.dp,
     coverCenter: Float? = null, queuePosition: QueuePosition? = null, controlsHeight: Dp = 0.dp,
 ) {
+    if (!artwork.fullActive) return
     var last by remember { mutableStateOf(detail) }
     if (detail != null) SideEffect { last = detail }
     val page = detail ?: last ?: return
@@ -98,12 +100,15 @@ private fun PlayerUi.Cover(
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
 ) {
     val density = LocalDensity.current
-    val paused by animateFloatAsState(if (state.isPlaying) 0f else 1f, playerPlaybackSpec(state.isPlaying))
+    val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
+    val target = if (state.isPlaying) 0f else 1f
+    val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)).value else target
     val change = remember { Animatable(1f) }
     val track = artwork.track
     var previous by remember { mutableStateOf(track) }
-    LaunchedEffect(track) {
-        if (previous == null) previous = track
+    LaunchedEffect(track, visible) {
+        if (!visible) change.snapTo(1f)
+        if (!visible || previous == null) previous = track
         if (previous != track) {
             previous = track
             change.snapTo(0f)
@@ -167,7 +172,6 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
                     header = header, queue = queue)
-                if (!artwork.fullActive) return@Box
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), entry, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
@@ -214,7 +218,6 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
         val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
         Cover(Modifier.size(side), pausedScale = .95f)
-        if (!artwork.fullActive) return@BoxWithConstraints
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry)
@@ -279,7 +282,6 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
             Handle(Modifier.height(top).width(104.dp), g.thumbWidth.toDp().coerceIn(42.dp, 72.dp),
                 g.thumbHeight.toDp().coerceIn(3.dp, 6.dp))
             Cover(Modifier.size(cover))
-            if (!artwork.fullActive) return@Column
             Spacer(Modifier.height((metadataTop - top - cover).coerceAtLeast(0.dp)))
             TitleRow(Modifier.fillMaxWidth().height(title),
                 g.metadataFontPx.toDp().value.toInt().coerceIn(15, 23), minOf(g.menuSize.toDp(), title),
@@ -291,7 +293,6 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
                 modeSize = g.modeIconSize.toDp())
             PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume), tablet = true)
         }
-        if (!artwork.fullActive) return@BoxWithConstraints
         val rightWidth = maxWidth - split
         DetailPages(Modifier.absoluteOffset(x = split).width(rightWidth).fillMaxHeight()
             .graphicsLayer { translationX = size.width * .12f * (1f - pane) },

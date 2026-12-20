@@ -12,6 +12,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -40,6 +41,38 @@ internal fun backgroundTier(sdk: Int) = when {
 
 internal interface BackgroundRenderer {
     fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float)
+    fun discardLayer() = Unit
+}
+
+/** One prepared album per player. A second renderer only lives through a visible crossfade. */
+internal class BackgroundFrames {
+    var current by mutableStateOf<BackgroundRenderer?>(null)
+        private set
+    var outgoing by mutableStateOf<BackgroundRenderer?>(null)
+        private set
+
+    fun install(next: BackgroundRenderer, visible: Boolean, mix: Float) {
+        if (next === current) return
+        if (visible && (outgoing == null || mix >= .5f)) {
+            finishFade()
+            outgoing = current
+        } else {
+            current?.discardLayer()
+            if (!visible) finishFade()
+        }
+        current = next
+    }
+
+    fun finishFade() {
+        outgoing?.discardLayer()
+        outgoing = null
+    }
+
+    fun clear() {
+        finishFade()
+        current?.discardLayer()
+        current = null
+    }
 }
 
 internal suspend fun PlayerArtworkState.readBitmap(size: Int): Bitmap? = try {
@@ -57,24 +90,31 @@ fun PlayerFluidBackground(
     isPlaying: Boolean,
     behindLyrics: Boolean,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
 ) {
     val tier = backgroundTier(Build.VERSION.SDK_INT)
     val latest by rememberUpdatedState(artwork)
+    val visible by rememberUpdatedState(active)
     // Keep the previous valid texture on screen while the next track prepares to avoid black flashes.
-    var renderer by remember { mutableStateOf<BackgroundRenderer?>(null) }
-    var outgoing by remember { mutableStateOf<BackgroundRenderer?>(null) }
+    val frames = remember { BackgroundFrames() }
+    DisposableEffect(frames) { onDispose { frames.clear() } }
     val mix = remember { Animatable(1f) }
-    LaunchedEffect(renderer) {
-        if (outgoing != null) {
+    val current = frames.current
+    LaunchedEffect(current, active) {
+        if (!active) {
+            current?.discardLayer()
+            frames.finishFade()
+            mix.snapTo(1f)
+        } else if (frames.outgoing != null) {
             mix.snapTo(0f)
             mix.animateTo(1f, tween(667))
-            outgoing = null
+            frames.finishFade()
         }
     }
     LaunchedEffect(artwork.generation, artwork.queueId, artwork.mediaId, artwork.artworkKey, artwork.bitmap, artwork.load, artwork.pending) {
         val source = artwork.readBitmap(256)
         // Only a settled miss replaces the previous album with a neutral texture.
-        if (source == null && renderer != null && artwork.pending) return@LaunchedEffect
+        if (source == null && artwork.pending && (frames.current != null || !visible)) return@LaunchedEffect
         val prepared = withContext(Dispatchers.Default) {
             val texture = try {
                 source?.takeUnless { it.isRecycled }?.let(AlbumTextureProcessor::processVariants)
@@ -91,15 +131,14 @@ fun PlayerFluidBackground(
                     subdivision = 50,
                     compactVariant = compactMeshVariantForDraw(seed % CompactMeshDrawCount),
                     wideVariant = seed % WideMeshVariantCount,
-                ))
+                )).also { if (!visible) it.warmUp() }
             } else BitmapBackground(regular, lyrics)
         }
         if (prepared == null || !latest.matches(artwork)) return@LaunchedEffect
-        if (outgoing == null || mix.value >= .5f) outgoing = renderer
-        renderer = prepared
+        frames.install(prepared, visible, mix.value)
     }
 
-    val current = renderer
+    if (!active) return
     val elapsed = remember { mutableLongStateOf(0L) }
     LaunchedEffect(isPlaying, current) {
         if (!isPlaying || current == null) return@LaunchedEffect
@@ -118,7 +157,7 @@ fun PlayerFluidBackground(
         if (!size.isEmpty()) {
             val canvas = drawContext.canvas.nativeCanvas
             val viewport = IntSize(size.width.toInt(), size.height.toInt())
-            outgoing?.draw(canvas, viewport, elapsed.longValue, pinch, 1f)
+            frames.outgoing?.draw(canvas, viewport, elapsed.longValue, pinch, 1f)
             current?.draw(canvas, viewport, elapsed.longValue, pinch, mix.value)
         }
     }

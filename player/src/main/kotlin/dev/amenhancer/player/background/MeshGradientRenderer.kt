@@ -3,12 +3,16 @@ package dev.amenhancer.player.background
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.Canvas
+import android.graphics.HardwareRenderer
 import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
+import android.media.ImageReader
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.unit.IntSize
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -41,12 +45,46 @@ internal class MeshGradientRenderer(
     private var resting: RestingMeshQuad? = null
     private var viewport: PlayerMeshViewport? = null
 
-    private val layer by lazy {
+    private val layerDelegate = lazy {
         RenderNode("Player mesh").apply {
             pivotX = 0f
             pivotY = 0f
             setUseCompositingLayer(true, null)
         }
+    }
+    private val layer by layerDelegate
+
+    override fun discardLayer() {
+        if (layerDelegate.isInitialized()) layer.discardDisplayList()
+    }
+
+    // RuntimeShader compiles AGSL on construction. Submit the same vertices once to also
+    // exercise the GPU program before the first visible frame, without touching the window.
+    fun warmUp() {
+        if (!warmed.compareAndSet(false, true)) return
+        try {
+            ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 1).use { target ->
+                val node = RenderNode("Player mesh warmup")
+                node.setPosition(0, 0, 8, 8)
+                val canvas = node.beginRecording()
+                try { render(canvas, IntSize(8, 8), 0L, 0f, 1f) } finally { node.endRecording() }
+                val renderer = HardwareRenderer()
+                try {
+                    renderer.setSurface(target.surface)
+                    renderer.setContentRoot(node)
+                    renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                } finally {
+                    renderer.destroy()
+                    node.discardDisplayList()
+                }
+            }
+        } catch (error: RuntimeException) {
+            android.util.Log.w("PlayerBackground", "Offscreen shader warmup unavailable", error)
+        }
+    }
+
+    private companion object {
+        val warmed = AtomicBoolean()
     }
 
     override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {

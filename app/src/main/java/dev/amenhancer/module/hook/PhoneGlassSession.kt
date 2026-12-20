@@ -224,12 +224,22 @@ internal open class PhoneGlassSession(
     protected val bottomInset get() = activity.window.decorView.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
     protected open val miniVisible get() = miniRoot?.isShown == true
     private var standaloneSampling = false
-    fun setStandaloneMotion(owned: Boolean, sampling: Boolean) {
+    fun setStandaloneMotion(owned: Boolean, sampling: Boolean, progress: Float) {
+        if (owned && !standalone) {
+            resetMiniPress()
+            updateMiniHint(0f)
+        }
+        if ((owned || standalone) && slide != progress) onSlide(progress)
         if (standalone == owned && standaloneSampling == sampling) return
         standalone = owned
         standaloneSampling = sampling
         if (owned) backdrop?.setCaptureStrip(null)
         activity.window.decorView.invalidate()
+    }
+
+    private fun resetMiniPress() {
+        observingPress = false
+        input.resetPress()
     }
     // AM++: user-adjustable glass lift/material, captured with the session so every
     // height consumer (frame, content padding, peek) agrees within a frame.
@@ -1016,6 +1026,7 @@ internal open class PhoneGlassSession(
             val visibility = if (hideTransparentMiniGlass) View.GONE else View.VISIBLE
             if (glass.visibility != visibility) {
                 revivedMiniGlass = visibility == View.VISIBLE
+                if (!revivedMiniGlass) resetMiniPress()
                 glass.visibility = visibility
             }
         }
@@ -1279,6 +1290,7 @@ internal open class PhoneGlassSession(
             scanNeeded = true
         }
         if (!active) {
+            resetMiniPress()
             updateMiniHint(0f)
             updateMiniForeground(false)
             captureWait.timedOut(0L, false)

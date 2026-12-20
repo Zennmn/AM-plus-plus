@@ -42,6 +42,14 @@ class NativeButtonInput {
     internal var scaleX = 1f
     internal var scaleY = 1f
     internal var translation = Offset.Zero
+    internal var onReset: (() -> Unit)? = null
+
+    fun resetPress() {
+        scaleX = 1f
+        scaleY = 1f
+        translation = Offset.Zero
+        onReset?.invoke()
+    }
 
     fun materialBounds(host: GlassHostView, hintScale: Float) = materialBounds(host.drawingBounds, host.bleed, hintScale)
 
@@ -103,7 +111,17 @@ fun NativeLiquidButton(
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> highlight.releasePress()
             }
         }
-        onDispose { input.receiver = null; input.contrast = null; latestTransform.value(1f, 1f, 0f, 0f) }
+        input.onReset = {
+            highlight.resetPress()
+            latestTransform.value(1f, 1f, 0f, 0f)
+        }
+        onDispose {
+            input.receiver = null
+            input.contrast = null
+            input.onReset = null
+            input.resetPress()
+            latestTransform.value(1f, 1f, 0f, 0f)
+        }
     }
     val shape: () -> Shape = remember(capsuleShape, miniHeightDp) {
         {

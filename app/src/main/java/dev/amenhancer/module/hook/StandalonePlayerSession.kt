@@ -220,7 +220,7 @@ internal class StandalonePlayerSession(
     private var lastPublishedSettings: ModuleSettings? = null
     private var dualPane by mutableStateOf(settings.dualPaneEnabled)
     private var closed = false
-    private var active = true
+    private var active by mutableStateOf(true)
     private var failing = false
     private var last: PlaybackSnapshot? = null
     private val isVideo get() = last?.isVideo == true
@@ -296,7 +296,6 @@ internal class StandalonePlayerSession(
             val touch = Offset(event.x - layer.left, event.y - layer.top)
             if (!content.isShown || !localBounds(content).contains(touch)) return null
             down = Offset(event.x, event.y)
-            lastY = down.y
             tracker = VelocityTracker.obtain()
         }
         val velocity = tracker ?: return null
@@ -320,7 +319,10 @@ internal class StandalonePlayerSession(
                     try { root.dispatchTouchEvent(cancel) } finally { cancelling = false; cancel.recycle() }
                     ownership.acquire(sheet.status, ::takeOver)
                     draggingMini = true
+                    // The native lens already followed this gesture up to the handoff frame.
+                    lastY = event.y
                     sheet.beginDrag()
+                    return true
                 }
                 sheet.dragBy(event.y - lastY)
                 lastY = event.y
@@ -342,7 +344,8 @@ internal class StandalonePlayerSession(
         if (Build.VERSION.SDK_INT < 33) return
         val sampling = owned && !plainMaterial && sheet.needsGlass
         when (val chrome = glass()) {
-            is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling)
+            is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling,
+                if (owned) sheet.p else surface.snapshot().expansion)
             is FragmentTabletGlassSession -> chrome.setStandaloneMotion(owned, sampling)
         }
     }
@@ -367,7 +370,8 @@ internal class StandalonePlayerSession(
                     LocalLayoutDirection provides geometry.layoutDirection,
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
-                        dualPane = dualPane, lyrics = lyrics, onBackHandlerChanged = { back = it })
+                        dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
+                        onBackHandlerChanged = { back = it })
                     if (geometry.miniSnapshot != null) SideEffect { awaitingMiniComposition = false }
                 }
             }
@@ -413,11 +417,17 @@ internal class StandalonePlayerSession(
                 captureMini()
                 awaitingMiniComposition = miniSnapshot.value != null
             }
+            val pressed = sheet.geometry
+            syncGlass(true)
+            if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
+                // Keep the return slot unpressed, including the content and artwork matrices.
+                updateGeometry(surface.snapshot(), returning = true)
+                sheet.releaseMiniPress(pressed)
+            }
             playback.ownMotion { open -> if (open) sheet.expand() else sheet.collapse() }
             playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
             surface.ownPlayer { back?.handleBack() == true }
             surface.ownPredictiveBack(predictiveBack)
-            syncGlass(true)
             layer.visibility = View.VISIBLE
             if (!reported) { reported = true; ready() }
         }.onFailure(::fail)
@@ -505,7 +515,7 @@ internal class StandalonePlayerSession(
         val expandedTop = coordinatorTop + playback.expandedTop
         val frozen = sheet.geometry.takeIf { ownership.owned && !returning && it.hostBounds == host &&
             sheet.status != PlayerSheetStatus.EXPANDED }
-        val resting = !ownership.owned && sheet.p == 0f
+        val resting = (!ownership.owned || returning) && sheet.p == 0f
         val offset = if (resting) 0f else (playback.collapsedTop - snapshot.playerSheet.top).toFloat()
         val content = snapshot.miniContent
         val contentBounds = frozen?.miniContentBounds ?: content?.let { localBounds(it).translate(0f, offset) }

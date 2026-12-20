@@ -5,6 +5,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntSize
+import dev.amenhancer.player.background.BackgroundFrames
+import dev.amenhancer.player.background.BackgroundRenderer
 import dev.amenhancer.player.background.meshWorkingSize
 import dev.amenhancer.player.sheet.PlayerSheetCaptures
 import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
@@ -14,6 +16,34 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerVisualTest {
+    @Test fun preparedBackgroundReusesTheCurrentFrameAndReleasesBothLayers() {
+        class Renderer : BackgroundRenderer {
+            var releases = 0
+            override fun discardLayer() { releases++ }
+            override fun draw(canvas: android.graphics.Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) = Unit
+        }
+        val frames = BackgroundFrames()
+        val first = Renderer()
+        val second = Renderer()
+        val third = Renderer()
+        frames.install(first, false, 1f)
+        frames.install(first, true, 1f)
+        assertSame(first, frames.current)
+        assertNull(frames.outgoing)
+        assertEquals(0, first.releases)
+        frames.install(second, false, 1f)
+        assertNull(frames.outgoing)
+        assertEquals(1, first.releases)
+        frames.install(third, true, 1f)
+        assertSame(second, frames.outgoing)
+        frames.clear()
+        frames.clear()
+        assertNull(frames.current)
+        assertNull(frames.outgoing)
+        assertEquals(1, second.releases)
+        assertEquals(1, third.releases)
+    }
+
     @Test fun allWeightsParseWithNonEmptyInk() {
         for (glyph in Glyph.entries) {
             val nodes = PathParser().parsePathString(glyph.data).toNodes()

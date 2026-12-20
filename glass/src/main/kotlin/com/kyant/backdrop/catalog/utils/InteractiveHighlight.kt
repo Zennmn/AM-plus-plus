@@ -60,23 +60,24 @@ class InteractiveHighlight(
     private val positionAnimationSpec =
         spring(0.5f, 300f, Offset.VisibilityThreshold)
 
-    private val pressProgressAnimation =
-        Animatable(0f, 0.001f)
-    private val positionAnimation =
-        Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
+    private class PressMotion {
+        val progress = Animatable(0f, .001f)
+        val position = Animatable(Offset.Zero, Offset.VectorConverter, Offset.VisibilityThreshold)
+        val glow = Animatable(0f, .001f)
+        val dissipation = Animatable(0f, .001f)
+    }
 
-    private val glow = Animatable(0f, .001f)
-    private val dissipation = Animatable(0f, .001f)
+    private var motion by mutableStateOf(PressMotion())
     private var pressJob: Job? = null
     private var pressed by mutableStateOf(false)
     private var startPosition = Offset.Zero
-    val pressProgress: Float get() = pressProgressAnimation.value
-    val isInteracting: Boolean get() = pressed || pressProgressAnimation.isRunning || glow.isRunning
-    val offset: Offset get() = positionAnimation.value - startPosition
+    val pressProgress: Float get() = motion.progress.value
+    val isInteracting: Boolean get() = pressed || motion.progress.isRunning || motion.glow.isRunning
+    val offset: Offset get() = motion.position.value - startPosition
 
     val sampleGlow: (Size) -> GlassPressGlow? = { size ->
-        val progress = glow.value
-        if (progress <= 0f) null else GlassPressGlow(position(size, positionAnimation.value), progress, dissipation.value)
+        val progress = motion.glow.value
+        if (progress <= 0f) null else GlassPressGlow(position(size, motion.position.value), progress, motion.dissipation.value)
     }
 
     // These entry points also serve native Apple Music touch observers.
@@ -84,33 +85,46 @@ class InteractiveHighlight(
         pressed = true
         startPosition = position
         pressJob?.cancel()
+        val current = motion
         pressJob = animationScope.launch {
             val spec = flexLongSizeDp?.let { GlassPressGeometry.flexSpring(true, it()) } ?: pressProgressAnimationSpec
-            launch { pressProgressAnimation.animateTo(1f, spec) }
-            launch { positionAnimation.snapTo(position) }
+            launch { current.progress.animateTo(1f, spec) }
+            launch { current.position.snapTo(position) }
             if (flexLongSizeDp != null) {
-                launch { glow.animateTo(1f, spring(1f, 3947.8418f, .001f)) }
-                launch { dissipation.snapTo(0f) }
+                launch { current.glow.animateTo(1f, spring(1f, 3947.8418f, .001f)) }
+                launch { current.dissipation.snapTo(0f) }
             }
         }
     }
 
     fun moveTo(position: Offset) {
         if (!pressed) return
-        animationScope.launch { positionAnimation.snapTo(position) }
+        val current = motion
+        animationScope.launch { current.position.snapTo(position) }
+    }
+
+    /** snapTo can suspend behind a cancelled animator. Detach its values before the next draw. */
+    fun resetPress() {
+        val job = pressJob ?: return
+        job.cancel()
+        pressJob = null
+        pressed = false
+        startPosition = Offset.Zero
+        motion = PressMotion()
     }
 
     fun releasePress() {
         if (!pressed) return
         pressed = false
         pressJob?.cancel()
+        val current = motion
         pressJob = animationScope.launch {
             val spec = flexLongSizeDp?.let { GlassPressGeometry.flexSpring(false, it()) } ?: pressProgressAnimationSpec
-            launch { pressProgressAnimation.animateTo(0f, spec) }
-            launch { positionAnimation.animateTo(startPosition, positionAnimationSpec) }
+            launch { current.progress.animateTo(0f, spec) }
+            launch { current.position.animateTo(startPosition, positionAnimationSpec) }
             if (flexLongSizeDp != null) {
-                launch { glow.animateTo(0f, spring(1f, 157.91367f, .001f)) }
-                launch { dissipation.animateTo(1f, spring(1f, 157.91367f, .001f)) }
+                launch { current.glow.animateTo(0f, spring(1f, 157.91367f, .001f)) }
+                launch { current.dissipation.animateTo(1f, spring(1f, 157.91367f, .001f)) }
             }
         }
     }
@@ -138,7 +152,7 @@ half4 main(float2 coord) {
 
     val modifier: Modifier =
         Modifier.drawWithContent {
-            val progress = pressProgressAnimation.value
+            val progress = pressProgress
             if (progress > 0f) {
                 // The additive passes below are rectangles spanning the whole node, so they are
                 // clipped to the control's own silhouette. Only the light is clipped, never the
@@ -163,7 +177,7 @@ half4 main(float2 coord) {
                 blendMode = BlendMode.Plus
             )
             shader.apply {
-                val position = position(size, positionAnimation.value)
+                val position = position(size, motion.position.value)
                 setFloatUniform("size", size.width, size.height)
                 setColorUniform("color", Color.White.copy(0.15f * progress))
                 // The reference falloff, shared by every panel that draws a highlight:

@@ -61,8 +61,8 @@ internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier) 
 }
 
 @Composable
-private fun MarqueeLine(value: String, style: TextStyle, marquee: Boolean) {
-    if (!marquee) {
+private fun MarqueeLine(value: String, style: TextStyle, mini: Boolean, active: Boolean) {
+    if (mini) {
         BasicText(value, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
@@ -81,7 +81,7 @@ private fun MarqueeLine(value: String, style: TextStyle, marquee: Boolean) {
                 drawContent()
                 if (width > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
             }
-        }.basicMarquee(iterations = Int.MAX_VALUE, repeatDelayMillis = 3000, initialDelayMillis = 3000,
+        }.basicMarquee(iterations = if (active) Int.MAX_VALUE else 0, repeatDelayMillis = 3000, initialDelayMillis = 3000,
             spacing = MarqueeSpacing(30.dp - edge),
             velocity = with(LocalDensity.current) { (viewport.toDp() / 13.5f).coerceAtLeast(1.dp) })
         .then(if (width > viewport) Modifier.padding(start = edge) else Modifier),
@@ -95,15 +95,15 @@ internal fun Metadata(
 ) {
     val foreground = LocalPlayerForeground.current
     val weight = when {
-        !mini && marquee -> FontWeight.Bold
+        !mini -> FontWeight.Bold
         font == 15 -> FontWeight.Medium
         else -> FontWeight.SemiBold
     }
     val height = if (mini) font + 2 else if (font == 16) 20 else maxOf(21, font + 3)
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        MarqueeLine(title, TextStyle(foreground, font.sp, weight, lineHeight = height.sp), marquee)
-        MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini || !marquee) .74f else .4f),
-            secondary.sp, FontWeight.Normal, lineHeight = (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), marquee)
+        MarqueeLine(title, TextStyle(foreground, font.sp, weight, lineHeight = height.sp), mini, marquee)
+        MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini) .74f else .4f),
+            secondary.sp, FontWeight.Normal, lineHeight = (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), mini, marquee)
     }
 }
 
@@ -147,12 +147,17 @@ internal fun PlayerUi.Button(
 @Composable
 internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = true)
+        Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = controlsActive)
         val foreground = LocalPlayerForeground.current
         Button(PLAYER_FAVORITE, caps.canFavorite, target, actions::toggleFavorite, state.isFavorite) {
             val scale = remember { Animatable(1f) }
             var previous by remember { mutableStateOf(state.isFavorite) }
-            LaunchedEffect(state.isFavorite) {
+            val active = controlsActive
+            LaunchedEffect(state.isFavorite, active) {
+                if (!active) {
+                    previous = state.isFavorite
+                    scale.snapTo(1f)
+                }
                 if (state.isFavorite != previous && state.isFavorite != null) {
                     previous = state.isFavorite
                     scale.animateTo(if (previous == true) 1.28f else .78f, tween(100))

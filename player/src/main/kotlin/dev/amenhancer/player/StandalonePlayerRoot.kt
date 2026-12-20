@@ -1,5 +1,7 @@
 package dev.amenhancer.player
 
+import android.os.Looper
+import android.os.MessageQueue
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -14,7 +16,21 @@ import dev.amenhancer.player.sheet.PlayerSheetContainer
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
 import java.util.Locale
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+
+private suspend fun awaitPlayerIdle() = suspendCancellableCoroutine { continuation ->
+    val queue = Looper.myQueue()
+    val idle = MessageQueue.IdleHandler {
+        continuation.resume(Unit)
+        false
+    }
+    queue.addIdleHandler(idle)
+    continuation.invokeOnCancellation { queue.removeIdleHandler(idle) }
+}
 
 internal class PlayerUi(
     val state: StandalonePlayerState,
@@ -26,9 +42,11 @@ internal class PlayerUi(
     val queueEnabled: Boolean,
     val detail: PlayerDetail?,
     val artwork: SheetArtwork,
+    val foreground: Boolean,
     val onLyricTouch: (Boolean) -> Unit,
 ) {
     val caps get() = state.capabilities
+    val controlsActive get() = foreground && artwork.fullActive
     fun text(key: ModuleText) = key.text(locale = locale)
 }
 
@@ -49,6 +67,7 @@ fun StandalonePlayerRoot(
     dualPane: Boolean = true,
     lyricsEnabled: Boolean = true,
     queueEnabled: Boolean = true,
+    foreground: Boolean = true,
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
 ) {
     val chrome = sheet.geometry
@@ -58,6 +77,18 @@ fun StandalonePlayerRoot(
     val detail = state.page.visibleDetail(layout == PlayerLayout.Tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
     val artwork = remember(sheet) { SheetArtwork(sheet) }
+    var prepared by remember(sheet) { mutableStateOf(false) }
+    LaunchedEffect(sheet, foreground) {
+        if (!foreground || prepared) return@LaunchedEffect
+        withFrameNanos { }
+        awaitPlayerIdle()
+        withContext(Dispatchers.Default) {
+            Glyph.entries.forEach { it.path }
+            prepareSpeakerPaths()
+        }
+        awaitPlayerIdle()
+        prepared = true
+    }
     val art = state.artwork
     val pixels = minOf(host.width, host.height).toInt()
     val track = state.currentQueueId to state.mediaId
@@ -70,7 +101,7 @@ fun StandalonePlayerRoot(
         }
     }
     val ui = PlayerUi(state, actions, clock, locale, lyrics,
-        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork,
+        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, foreground,
         { lyricTouchActive = it })
     val page by rememberUpdatedState(state.page.copy(detailVisible = detail != null))
     val back = remember(sheet, actions) {
@@ -98,6 +129,7 @@ fun StandalonePlayerRoot(
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
+        keepPrepared = prepared && foreground,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
@@ -105,7 +137,10 @@ fun StandalonePlayerRoot(
             if (layout != PlayerLayout.Portrait || host.width / density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
         },
-        background = { PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics) },
+        background = {
+            PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
+                active = foreground && sheet.status != PlayerSheetStatus.COLLAPSED)
+        },
         full = {
             val bars = chrome.systemBars
             val cutout = chrome.cutout

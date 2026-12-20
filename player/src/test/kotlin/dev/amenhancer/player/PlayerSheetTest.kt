@@ -35,6 +35,59 @@ internal suspend fun awaitSettled(state: PlayerSheetState) {
 }
 
 class PlayerSheetTest {
+    @Test fun reversedFlingKeepsNavigationProgressContinuousUntilRest() = runBlocking(TestFrameClock()) {
+        val progress = mutableListOf<Float>()
+        val sheet = PlayerSheetState(this, geometry, onFrame = { p, _ -> progress += p })
+        sheet.beginDrag()
+        sheet.dragBy(-64f)
+        sheet.endDrag(-1200f)
+        repeat(6) { yield() }
+        val interrupted = sheet.p
+        assertTrue(interrupted in 0.1f..0.99f)
+        sheet.beginDrag()
+        assertEquals(interrupted, progress.last(), 0f)
+        sheet.dragBy(16f)
+        sheet.endDrag(1200f)
+        awaitSettled(sheet)
+        assertEquals(0f, progress.last(), 0f)
+        assertTrue(progress[progress.lastIndex - 1] < .001f)
+    }
+
+    @Test fun materialReferenceCoversZeroSmallDragReversalAndRelease() = runBlocking(TestFrameClock()) {
+        val sheet = PlayerSheetState(this, geometry)
+        assertNull(sheet.materialReferenceSize)
+        sheet.beginDrag()
+        for (delta in listOf(0f, -1f, -62f, -1f, -1f, -300f, 364f, 1f)) {
+            sheet.dragBy(delta)
+            assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
+        }
+        sheet.endDrag(0f, cancelled = true)
+        assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
+        awaitSettled(sheet)
+        assertNull(sheet.materialReferenceSize)
+    }
+
+    @Test fun handoffStartsAtPressedPixelsAndReturnsToTheUnpressedSlot() = runBlocking(TestFrameClock()) {
+        val rest = geometry.copy(nativeArtwork = ArtworkFrame(Rect(40f, 700f, 72f, 732f), 6f))
+        val pressed = rest.copy(miniMaterialBounds = Rect(13f, 686f, 407f, 742f),
+            miniContentBounds = Rect(16f, 688f, 404f, 742f),
+            nativeArtwork = ArtworkFrame(Rect(32f, 697f, 66f, 731f), 6.5f))
+        val sheet = PlayerSheetState(this, rest)
+        sheet.releaseMiniPress(pressed)
+        sheet.beginDrag()
+        assertEquals(pressed.miniMaterialBounds, sheet.frame.bounds)
+        assertEquals(pressed.miniContentBounds, sheet.miniContent)
+        assertEquals(pressed.nativeArtwork, sheet.miniArtwork)
+        assertEquals(28f, sheet.shellCornerRadiusPx(), 0f)
+        sheet.dragBy(-1f)
+        assertTrue(pressed.miniMaterialBounds.top - sheet.frame.bounds.top in 0f..2f)
+        sheet.endDrag(80f, cancelled = true)
+        awaitSettled(sheet)
+        assertEquals(rest.miniMaterialBounds, sheet.frame.bounds)
+        assertEquals(rest.miniContentBounds, sheet.miniContent)
+        assertEquals(rest.nativeArtwork, sheet.miniArtwork)
+    }
+
     @Test fun motionPublishesDragSettleAndOnlyOneRestingFrameAfterRelease() = runBlocking(TestFrameClock()) {
         val frames = mutableListOf<Pair<Float, PlayerSheetStatus>>()
         val state = PlayerSheetState(this, geometry, initiallyExpanded = true,

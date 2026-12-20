@@ -97,7 +97,7 @@ private fun PlayerUi.Track(modifier: Modifier, wide: Boolean, textPadding: Dp, f
             verticalAlignment = Alignment.CenterVertically) {
             artwork.mini.Image(Modifier.size(size), artwork) { ArtworkFrame(it, radius) }
             Metadata(state.title, state.artist, Modifier.weight(1f).padding(start = textPadding, end = if (wide) 8.dp else 6.dp),
-                fontSize, if (wide) 14 else 11, marquee = !artwork.sheet.transitioning, mini = true)
+                fontSize, if (wide) 14 else 11, mini = true)
         }
     }
 }

@@ -116,10 +116,12 @@ internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, 
 @Composable
 internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)? = null) {
     key(clock, state.currentQueueId, state.mediaId) {
-        var position by remember { mutableLongStateOf(clock.positionMs()) }
-        var duration by remember { mutableStateOf(clock.durationMs()) }
+        val active = controlsActive
+        var position by remember { mutableLongStateOf(0L) }
+        var duration by remember { mutableStateOf<Long?>(null) }
         var pending by remember { mutableStateOf<PendingSeek?>(null) }
-        LaunchedEffect(state.isPlaying, pending) {
+        LaunchedEffect(active, state.isPlaying, pending) {
+            if (!active) return@LaunchedEffect
             val target = pending
             while (true) {
                 position = clock.positionMs()
@@ -165,8 +167,10 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)
                 BasicText(elapsedText(elapsed, locale), Modifier.align(Alignment.CenterStart), style, maxLines = 1)
                 BasicText(remainingText(elapsed, duration, locale), Modifier.align(Alignment.CenterEnd), style, maxLines = 1)
                 state.audioQuality.variant?.let { variant ->
-                    val fade = remember(variant) { Animatable(0f) }
-                    LaunchedEffect(fade) { fade.animateTo(1f, tween(160)) }
+                    val fade = remember(variant) { Animatable(if (active) 0f else 1f) }
+                    LaunchedEffect(fade, active) {
+                        if (active && fade.value < 1f) fade.animateTo(1f, tween(160))
+                    }
                     val tint = Color.White.copy(alpha = .45f)
                     Row(Modifier.fillMaxWidth(.60f).wrapContentWidth().graphicsLayer { alpha = fade.value }
                         .playerClick(caps.canShowQualityDetails, actions::showQualityDetails)

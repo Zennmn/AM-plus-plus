@@ -215,6 +215,7 @@ internal class FragmentTabletGlassSession(
                 updateMiniForeground(adaptiveForeground && active && replacing && slide <= .001f && miniVisible && backdrop?.ready == true)
             }
             if (min.glass.visibility != if (miniVisible) View.VISIBLE else View.GONE) {
+                if (!miniVisible && !standalone) resetMiniPress(min)
                 min.glass.visibility = if (miniVisible) View.VISIBLE else View.GONE
             }
             // A resized anchor makes navigation temporarily unready/transparent. Still follow
@@ -490,6 +491,7 @@ internal class FragmentTabletGlassSession(
 
     fun setStandaloneMotion(owned: Boolean, sampling: Boolean) {
         if (standalone == owned && standaloneSampling == sampling) return
+        if (owned && !standalone) mini?.let(::resetMiniPress)
         standalone = owned
         standaloneSampling = sampling
         if (owned) backdrop?.setCaptureStrip(null)
@@ -518,14 +520,14 @@ internal class FragmentTabletGlassSession(
     private fun updatePlayerLayers(frame: FragmentTabletGlassFrame) { native.playerLayers(frame, slide) }
 
     private fun transformMini(sx: Float, sy: Float, x: Float, y: Float) {
-        if (replacing && slide <= .001f) native.transformMini(sx, sy, x, y)
+        if (replacing && !standalone && slide <= .001f) native.transformMini(sx, sy, x, y)
         else native.transformMini(1f, 1f, 0f, 0f)
     }
     private fun opacity(view: View): Float = native.opacity(view)
 
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         val surface = mini ?: return null
-        if (!replacing) return null
+        if (!replacing || standalone) return null
         surface.glass.getLocationOnScreen(touchLocation)
         val x = event.rawX - touchLocation[0]
         val y = event.rawY - touchLocation[1]
@@ -551,6 +553,12 @@ internal class FragmentTabletGlassSession(
         return null
     }
 
+    private fun resetMiniPress(surface: Surface) {
+        surface.pressed = false
+        surface.press.finish()
+        surface.input.resetPress()
+    }
+
     private fun release(surface: Surface) {
         if (surface.pressed) surface.input.event(MotionEvent.ACTION_CANCEL, 0f, 0f)
         surface.pressed = false
@@ -564,7 +572,8 @@ internal class FragmentTabletGlassSession(
         if (!value) {
             updateMiniForeground(false)
             captureWait.timedOut(0L, false)
-            listOfNotNull(navigation, mini).forEach(::release)
+            navigation?.let(::release)
+            mini?.let(::resetMiniPress)
             backdrop?.setCaptureEnabled(false)
         } else root.invalidate()
     }

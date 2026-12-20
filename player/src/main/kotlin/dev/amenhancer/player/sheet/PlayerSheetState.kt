@@ -2,6 +2,7 @@ package dev.amenhancer.player.sheet
 
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -40,6 +41,9 @@ class PlayerSheetState(
     override val sheetTopPx get() = geometry.collapsedSheetTop - p * geometry.travel
 
     private var motion: Job? = null
+    private var pressMotion: Job? = null
+    private var pressedMini by mutableStateOf<StandalonePlayerChromeGeometry?>(null)
+    private var press by mutableFloatStateOf(0f)
     private var release by mutableStateOf<PlayerSheetRelease?>(null)
     private var settling by mutableStateOf(false)
     private var dragging by mutableStateOf(false)
@@ -63,6 +67,29 @@ class PlayerSheetState(
             else -> PlayerSheetStatus.HIDDEN
         }
 
+    // Only the visual origin relaxes. The optical reference and return target stay fixed.
+    internal val miniMaterial get() = pressedMini?.let {
+        playerContainerRect(geometry.miniMaterialBounds, it.miniMaterialBounds, press)
+    } ?: geometry.miniMaterialBounds
+    internal val miniContent get() = pressedMini?.let {
+        playerContainerRect(geometry.miniContentBounds, it.miniContentBounds, press)
+    } ?: geometry.miniContentBounds
+    internal val miniArtwork get() = geometry.nativeArtwork?.let { rest ->
+        pressedMini?.nativeArtwork?.let {
+            rest.copy(bounds = playerContainerRect(rest.bounds, it.bounds, press), radius = mix(rest.radius, it.radius, press))
+        } ?: rest
+    }
+
+    fun releaseMiniPress(start: StandalonePlayerChromeGeometry) {
+        if (start.miniMaterialBounds == geometry.miniMaterialBounds && start.miniContentBounds == geometry.miniContentBounds) return
+        pressedMini = start
+        press = 1f
+        pressMotion = scope.launch {
+            animate(1f, 0f, animationSpec = tween(180)) { value, _ -> press = value }
+            pressedMini = null
+        }
+    }
+
     internal val frame: PlayerSheetMotionFrame
         get() {
             release?.frame?.let { return it }
@@ -73,7 +100,7 @@ class PlayerSheetState(
                 }
                 return start.copy(bounds = start.bounds.translate(Offset(0f, (startP - p) * geometry.travel)))
             }
-            return PlayerSheetMotionFrame(playerContainerRect(geometry.miniMaterialBounds, geometry.hostBounds, p), p)
+            return PlayerSheetMotionFrame(playerContainerRect(miniMaterial, geometry.hostBounds, p), p)
         }
 
     val morphProgress get() = frame.morphProgress
@@ -92,6 +119,8 @@ class PlayerSheetState(
 
     /** Adopt a native endpoint before acquiring ownership, without starting a spring. */
     fun reset(expanded: Boolean) {
+        pressMotion?.cancel()
+        pressedMini = null
         motion?.cancel()
         motion = null
         dragging = false
@@ -188,6 +217,7 @@ class PlayerSheetState(
             }
             p = end
             shell?.join()
+            if (!open) pressMotion?.join()
             release = null
             settling = false
             onFrame(p, status)

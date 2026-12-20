@@ -11,6 +11,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun standaloneNavigationTracksSheetProgressInBothDirections() = runBlocking {
+        val geometry = StandalonePlayerChromeGeometry(Rect(0f, 0f, 400f, 900f),
+            Rect(16f, 740f, 384f, 792f), 800f, 0f)
+        val offsets = mutableListOf<Float>()
+        val sheet = PlayerSheetState(this, geometry, onFrame = { p, _ ->
+            offsets += standaloneNavigationExit(p, 100)
+        })
+        sheet.beginDrag()
+        listOf(-8f, -32f, -360f, -400f, 400f, 360f, 32f, 8f).forEach(sheet::dragBy)
+        assertArrayEquals(floatArrayOf(0f, 1f, 5f, 50f, 100f, 50f, 5f, 1f, 0f), offsets.toFloatArray(), .001f)
+    }
+
     @Test fun snapshotOnlyReleasesItsOwnAllocationsOnReplacementFailureAndTeardown() {
         val released = mutableListOf<Int>()
         val snapshot = MiniSnapshot<Int> { released += it }

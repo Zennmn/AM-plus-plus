@@ -50,6 +50,8 @@ import dev.amenhancer.player.playerFallbackMaterialColor
 import dev.amenhancer.player.playerMiniForeground
 import kotlin.math.roundToInt
 
+internal val PlayerSheetState.materialReferenceSize get() = geometry.miniMaterialBounds.size.takeIf { transitioning }
+
 /** Mount at the fixed layer origin. Slots are measured at their settled sizes. */
 @Composable
 fun PlayerSheetContainer(
@@ -74,6 +76,7 @@ internal fun PlayerSheetContainer(
     full: @Composable () -> Unit,
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
     artwork: SheetArtwork? = null,
+    keepPrepared: Boolean = false,
 ) {
     val status = state.status
     if (status == PlayerSheetStatus.HIDDEN) return
@@ -115,7 +118,7 @@ internal fun PlayerSheetContainer(
             } ?: contrast?.darkFraction,
             exteriorShadow = true,
             minLayerSize = minLayerSize,
-            materialReferenceSize = source.size.takeIf { state.transitioning && backgroundActive },
+            materialReferenceSize = state.materialReferenceSize,
             clipContent = false,
             onSampleMaterial = contrast?.sampleMaterial,
         )
@@ -158,9 +161,10 @@ internal fun PlayerSheetContainer(
                         onClick = onExpandRequest,
                     ) else Modifier)) {
                     if (!expanded && (miniActive || measuringArtwork)) {
-                        val content = chrome.miniContentBounds
                         val placement = Modifier.inBounds {
-                            Rect(playerMiniContentOrigin(content, source, Rect(Offset.Zero, source.size)), content.size)
+                            val content = state.miniContent
+                            val material = state.miniMaterial
+                            Rect(playerMiniContentOrigin(content, material, Rect(Offset.Zero, material.size)), content.size)
                         }.graphicsLayer { alpha = playerMiniContentAlpha(state.morphProgress) }
                         val snapshot = chrome.miniSnapshot
                         if (snapshot != null && measuringArtwork) {
@@ -172,8 +176,9 @@ internal fun PlayerSheetContainer(
                             }
                         }
                     }
-                    if (!collapsed && (backgroundActive || fullActive || measuringArtwork)) {
-                        Box(Modifier.inBounds { Rect(Offset.Zero, host.size) }
+                    if (keepPrepared || backgroundActive || fullActive || measuringArtwork) {
+                        // Measure the real page at rest. An unplaced subtree cannot draw or receive input.
+                        Box(Modifier.inBounds(place = !collapsed) { Rect(Offset.Zero, host.size) }
                             .graphicsLayer {
                                 val scale = playerFullContentRect(state.frame.bounds, host).width / host.width
                                 transformOrigin = TransformOrigin(0f, 0f)
@@ -183,12 +188,12 @@ internal fun PlayerSheetContainer(
                             val recordOverlayBackdrop = overlay != null && chrome.glassEnabled && Build.VERSION.SDK_INT >= 33
                             val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
-                                if (backgroundActive) {
+                                if (keepPrepared || backgroundActive) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerBackgroundAlpha(state.morphProgress)
                                     }) { background() }
                                 }
-                                if (fullActive || measuringArtwork) {
+                                if (keepPrepared || fullActive || measuringArtwork) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerContentAlpha(state.morphProgress)
                                     }.then(artwork?.full?.slotModifier() ?: Modifier)) {
@@ -216,13 +221,13 @@ private fun fallbackMaterial(state: PlayerSheetState, isDark: Boolean): Modifier
 }
 
 /** Place in absolute pixels without converting back through dp or mirroring for RTL. */
-private fun Modifier.inBounds(rect: () -> Rect) = layout { measurable, constraints ->
+private fun Modifier.inBounds(place: Boolean = true, rect: () -> Rect) = layout { measurable, constraints ->
     val bounds = rect()
     val child = measurable.measure(
         Constraints.fixed(bounds.width.roundToInt().coerceAtLeast(0), bounds.height.roundToInt().coerceAtLeast(0)),
     )
     layout(constraints.maxWidth, constraints.maxHeight) {
-        child.place(bounds.left.roundToInt(), bounds.top.roundToInt())
+        if (place) child.place(bounds.left.roundToInt(), bounds.top.roundToInt())
     }
 }
 
