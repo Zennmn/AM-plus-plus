@@ -49,6 +49,9 @@ import kotlin.math.roundToInt
 internal fun tabletNeedsCapture(active: Boolean, navOpacity: Float, miniOpacity: Float, standaloneMini: Boolean) =
     active && (navOpacity > .001f || miniOpacity > .001f || standaloneMini)
 
+internal fun tabletNavigationFade(nativeFade: Float, standaloneProgress: Float?) =
+    standaloneProgress?.let { FragmentPlayerSurfaceMotion.tabletFrame(it).alpha } ?: nativeFade
+
 internal fun tabletPlayerMiniSlotBounds(
     rootWidth: Int,
     rootHeight: Int,
@@ -98,6 +101,8 @@ internal class FragmentTabletGlassSession(
     private var miniWasVisible = false
     private var standalone by mutableStateOf(false)
     private var standaloneSampling = false
+    private var standaloneProgress: Float? = null
+    private var standaloneTransitioning by mutableStateOf(false)
     private var tabs by mutableStateOf(emptyList<GlassTab>())
     private var selectedId by mutableIntStateOf(View.NO_ID)
     private var panelHeight by mutableStateOf(56.dp)
@@ -225,7 +230,9 @@ internal class FragmentTabletGlassSession(
             // Positioning can request layout; native ownership, glass and capture must agree
             // on readiness after those writes, including frames that only move the anchor.
             val navigationStable = navigationReady() && navigationLaidOut()
-            val navOpacity = if (navigationStable) native.navigationOpacity() * transition.alpha else 0f
+            val navOpacity = if (navigationStable) {
+                native.navigationOpacity() * tabletNavigationFade(transition.alpha, standaloneProgress)
+            } else 0f
             val visible = tabletNeedsCapture(active, navOpacity, miniOpacity, standalone && standaloneSampling)
             val captureChanged = backdrop?.setCaptureEnabled(visible) == true
             if (!standalone && slide == 0f && visible) {
@@ -252,6 +259,7 @@ internal class FragmentTabletGlassSession(
                 if (!standalone) updatePlayerLayers(transition)
                 glassExpansion = transition.expansion
                 nav.glass.contentAlpha = navOpacity
+                nav.glass.visibility = if (standalone && navOpacity <= .001f) View.INVISIBLE else View.VISIBLE
                 min.glass.contentAlpha = miniOpacity
                 if (navOpacity <= 0.001f) release(nav)
                 if (miniOpacity <= 0.001f) release(min)
@@ -297,7 +305,8 @@ internal class FragmentTabletGlassSession(
             }) { native.contentBackdropNode(contentHost) as? RenderNode }
         } else ViewBackdrop(backdropView, ::fail)
         backdrop = bg
-        bg.chromeMotion = { sheetMoving || !adaptiveNavigation }
+        bg.chromeMotion = { sheetMoving || standaloneTransitioning || !adaptiveNavigation }
+        bg.deferWindowBackgroundInvalidation = standaloneTransitioning
         bg.start()
         val frame = object : FrameLayout(activity) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean = dispatchNavigation(event)
@@ -489,12 +498,19 @@ internal class FragmentTabletGlassSession(
 
     fun ownsSheet(sheet: View): Boolean = find(TabletChromeRegion.SHEET) === sheet
 
-    fun setStandaloneMotion(owned: Boolean, sampling: Boolean) {
-        if (standalone == owned && standaloneSampling == sampling) return
-        if (owned && !standalone) mini?.let(::resetMiniPress)
+    fun setStandaloneMotion(progress: Float?, sampling: Boolean, transitioning: Boolean) {
+        val owned = progress != null
+        val fadeChanged = tabletNavigationFade(1f, standaloneProgress) != tabletNavigationFade(1f, progress)
+        standaloneProgress = progress
+        standaloneTransitioning = owned && transitioning
+        backdrop?.deferWindowBackgroundInvalidation = standaloneTransitioning
+        if (standalone == owned && standaloneSampling == sampling && !fadeChanged) return
+        if (owned && !standalone) {
+            mini?.let(::resetMiniPress)
+            backdrop?.setCaptureStrip(null)
+        }
         standalone = owned
         standaloneSampling = sampling
-        if (owned) backdrop?.setCaptureStrip(null)
         root.invalidate()
     }
 
@@ -510,11 +526,11 @@ internal class FragmentTabletGlassSession(
 
     fun onSlide(progress: Float) {
         val next = progress.coerceIn(0f, 1f)
-        if (next > 0f && slide == 0f) backdrop?.setCaptureStrip(null)
+        if (!standalone && next > 0f && slide == 0f) backdrop?.setCaptureStrip(null)
         slide = next
         sheetMoving = next > 0f && next < 1f
         if (slide > 0.001f) mini?.let(::release)
-        root.invalidate()
+        if (!standalone) root.invalidate()
     }
 
     private fun updatePlayerLayers(frame: FragmentTabletGlassFrame) { native.playerLayers(frame, slide) }

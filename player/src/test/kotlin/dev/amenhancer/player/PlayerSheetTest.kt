@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.*
@@ -65,6 +66,51 @@ class PlayerSheetTest {
         assertEquals(geometry.miniMaterialBounds.size, sheet.materialReferenceSize)
         awaitSettled(sheet)
         assertNull(sheet.materialReferenceSize)
+    }
+
+    @Test fun tabletMorphUsesTheLiveBackingAndHoldsContentMotionUntilSettled() = runBlocking(TestFrameClock()) {
+        val chrome = StandalonePlayerChromeGeometry(
+            hostBounds = Rect(0f, 0f, 2560f, 1600f),
+            collapsedMiniBounds = Rect(680f, 1436f, 1880f, 1564f),
+            collapsedSheetTop = 1440f,
+            expandedSheetTop = 0f,
+            collapseHorizontal = .5f,
+        )
+        val sheet = PlayerSheetState(this, chrome)
+        assertFalse(sheet.pauseContentMotion(tablet = true))
+        assertEquals(IntSize(2560, 128), sheet.materialMinLayerSize(tablet = true))
+
+        sheet.beginDrag()
+        sheet.dragBy(-10f)
+        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertFalse(sheet.pauseContentMotion(tablet = false))
+        assertEquals(IntSize.Zero, sheet.materialMinLayerSize(tablet = true))
+        assertEquals(IntSize(2560, 128), sheet.materialMinLayerSize(tablet = false))
+        assertTrue(sheet.needsGlass)
+        sheet.dragBy(-1420f)
+        assertEquals(1f, playerBackgroundAlpha(sheet.morphProgress), 0f)
+        assertFalse(sheet.needsGlass)
+        assertTrue(sheet.pauseContentMotion(tablet = true))
+
+        sheet.endDrag(-200f)
+        assertTrue(sheet.pauseContentMotion(tablet = true))
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+        assertFalse(sheet.pauseContentMotion(tablet = true))
+
+        sheet.startPredictiveBack()
+        sheet.updatePredictiveBack(.5f)
+        assertTrue(sheet.pauseContentMotion(tablet = true))
+        assertFalse(sheet.needsGlass) // The rigid page is still opaque under the finger.
+        sheet.cancelPredictiveBack()
+        awaitSettled(sheet)
+        assertFalse(sheet.pauseContentMotion(tablet = true))
+
+        sheet.collapse()
+        assertTrue(sheet.pauseContentMotion(tablet = true))
+        awaitSettled(sheet)
+        assertTrue(sheet.needsGlass)
+        assertFalse(sheet.pauseContentMotion(tablet = true))
     }
 
     @Test fun handoffStartsAtPressedPixelsAndReturnsToTheUnpressedSlot() = runBlocking(TestFrameClock()) {

@@ -117,6 +117,18 @@ class PlayerMiniSlotGeometryTest {
     }
 
     @Test
+    fun tabletTopNavigationFollowsTheStandaloneFadeAndStopsRequestingHiddenCapture() {
+        assertEquals(.4f, tabletNavigationFade(.4f, null), 0f)
+        assertEquals(1f, tabletNavigationFade(0f, .35f), 0f)
+        assertEquals(.5f, tabletNavigationFade(1f, .475f), .000001f)
+        val hidden = tabletNavigationFade(1f, .6f)
+        assertEquals(0f, hidden, 0f)
+        assertTrue(tabletNeedsCapture(true, hidden, 0f, true))
+        assertFalse(tabletNeedsCapture(true, hidden, 0f, false))
+        assertTrue(tabletNeedsCapture(true, tabletNavigationFade(0f, .475f), 0f, false))
+    }
+
+    @Test
     fun standaloneChromeDisablesLegacyPeekAndRoutesRenderFailures() {
         val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
         val phoneFragment = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))

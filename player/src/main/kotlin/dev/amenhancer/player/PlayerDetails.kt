@@ -156,6 +156,7 @@ internal fun PlayerUi.LyricsPage(
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
+    val playing = state.isPlaying && !pauseContentMotion
     val song = lyrics.song
     val prepared = key(song) {
         produceState<NativeLyricsView.PreparedSong?>(null) {
@@ -206,7 +207,7 @@ internal fun PlayerUi.LyricsPage(
                 view.showAnnotations(lyrics.translation, lyrics.pronunciation)
                 if (view.installed !== prepared) {
                     view.installed = prepared
-                    view.setPreparedSong(prepared, clock.positionMs(), state.isPlaying)
+                    view.setPreparedSong(prepared, clock.positionMs(), playing)
                 }
             },
         )
@@ -214,14 +215,16 @@ internal fun PlayerUi.LyricsPage(
             val observation = host?.let { lyrics.observeTypeface?.invoke(it::refreshTypeface) }
             onDispose { observation?.close() }
         }
-        LaunchedEffect(host, clock, state.isPlaying, seek, seek.receipt) {
+        LaunchedEffect(host, clock, playing, pauseContentMotion, seek, seek.receipt) {
             val view = host ?: return@LaunchedEffect
             while (true) {
                 val position = clock.positionMs().coerceAtLeast(0)
                 val target = seek.receipt?.targetMs
                 if (target != null && !seek.pending(position, SystemClock.uptimeMillis())) {
-                    view.confirmSeek(position, state.isPlaying, target)
-                } else view.syncPlayback(position, state.isPlaying)
+                    view.confirmSeek(position, playing, target)
+                } else view.syncPlayback(position, playing)
+                // Hold this media sample. The next effect starts with the current player position.
+                if (pauseContentMotion) break
                 delay(if (seek.receipt != null) 50 else 500)
             }
         }

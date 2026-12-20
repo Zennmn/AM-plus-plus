@@ -24,6 +24,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -52,6 +53,16 @@ import kotlin.math.roundToInt
 
 internal val PlayerSheetState.materialReferenceSize get() = geometry.miniMaterialBounds.size.takeIf { transitioning }
 
+internal fun PlayerSheetState.materialMinLayerSize(tablet: Boolean): IntSize {
+    val chrome = geometry
+    val collapsible = chrome.collapseHorizontal != 0f || chrome.collapseVertical != 0f || chrome.collapseContent != 0f
+    if (!collapsible || status == PlayerSheetStatus.EXPANDED || pauseContentMotion(tablet)) return IntSize.Zero
+    return IntSize(
+        maxOf(chrome.miniMaterialBounds.width, chrome.hostBounds.width).roundToInt(),
+        maxOf(chrome.miniMaterialBounds.height, chrome.collapsedMiniBounds.height).roundToInt(),
+    )
+}
+
 /** Mount at the fixed layer origin. Slots are measured at their settled sizes. */
 @Composable
 fun PlayerSheetContainer(
@@ -62,7 +73,11 @@ fun PlayerSheetContainer(
     background: @Composable () -> Unit,
     full: @Composable () -> Unit,
 ) {
-    PlayerSheetContainer(state, modifier, onExpandRequest, { true }, mini, background, full, overlay = null)
+    PlayerSheetContainer(
+        state, modifier, onExpandRequest, { true }, mini,
+        background = { opacity -> Box(Modifier.fillMaxSize().graphicsLayer { alpha = opacity() }) { background() } },
+        full = full,
+    )
 }
 
 @Composable
@@ -72,7 +87,7 @@ internal fun PlayerSheetContainer(
     onExpandRequest: () -> Unit,
     verticalDragEnabled: () -> Boolean,
     mini: @Composable () -> Unit,
-    background: @Composable () -> Unit,
+    background: @Composable (opacity: () -> Float) -> Unit,
     full: @Composable () -> Unit,
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
     artwork: SheetArtwork? = null,
@@ -93,20 +108,15 @@ internal fun PlayerSheetContainer(
     val backdrop = chrome.backdrop
     val sampling by remember(state) { derivedStateOf { state.needsGlass } }
     val backgroundActive by remember(state) { derivedStateOf { playerBackgroundActive(state.morphProgress) } }
+    val backgroundOpacity = remember(state) { { playerBackgroundAlpha(state.morphProgress) } }
     val glass = sampling && chrome.glassEnabled && backdrop != null && Build.VERSION.SDK_INT >= 33
     val contrast = rememberGlassTextContrast(
         backdrop = backdrop,
         isDark = chrome.isDark,
         enabled = chrome.adaptiveForeground,
+        paused = { state.pauseContentMotion(reuseTransitionLayers) },
     )
     val foreground = playerMiniForeground(if (glass) contrast?.foreground else null, chrome.isDark)
-    val collapsible = chrome.collapseHorizontal != 0f || chrome.collapseVertical != 0f || chrome.collapseContent != 0f
-    val minLayerSize = if (!expanded && collapsible) {
-        IntSize(
-            maxOf(source.width, host.width).roundToInt().coerceAtLeast(0),
-            maxOf(source.height, chrome.collapsedMiniBounds.height).roundToInt().coerceAtLeast(0),
-        )
-    } else IntSize.Zero
     val material = if (glass) {
         Modifier.regularGlass(
             backdrop = backdrop,
@@ -118,11 +128,12 @@ internal fun PlayerSheetContainer(
                 { mix(native, contrast?.darkFraction?.invoke() ?: native, playerBackgroundAlpha(state.morphProgress)) }
             } ?: contrast?.darkFraction,
             exteriorShadow = true,
-            minLayerSize = minLayerSize,
+            minLayerSize = state.materialMinLayerSize(reuseTransitionLayers),
             materialReferenceSize = state.materialReferenceSize,
             reuseTransitionLayers = reuseTransitionLayers,
             clipContent = false,
             onSampleMaterial = contrast?.sampleMaterial,
+            materialEnabled = { state.needsGlass },
         )
     } else if (sampling) fallbackMaterial(state, chrome.isDark) else Modifier
     val fullActive by remember(state) { derivedStateOf { playerFullContentActive(state.morphProgress) } }
@@ -190,14 +201,12 @@ internal fun PlayerSheetContainer(
                             val recordOverlayBackdrop = overlay != null && chrome.glassEnabled && Build.VERSION.SDK_INT >= 33
                             val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
-                                if (keepPrepared || backgroundActive) {
-                                    Box(Modifier.fillMaxSize().graphicsLayer {
-                                        alpha = playerBackgroundAlpha(state.morphProgress)
-                                    }) { background() }
-                                }
+                                if (keepPrepared || backgroundActive) background(backgroundOpacity)
                                 if (keepPrepared || fullActive || measuringArtwork) {
                                     Box(Modifier.fillMaxSize().graphicsLayer {
                                         alpha = playerContentAlpha(state.morphProgress)
+                                        // The tablet's controls and detail pane fade independently of the cover.
+                                        if (reuseTransitionLayers) compositingStrategy = CompositingStrategy.ModulateAlpha
                                     }.then(artwork?.full?.slotModifier() ?: Modifier)) {
                                         CompositionLocalProvider(LocalViewConfiguration provides config) { full() }
                                     }

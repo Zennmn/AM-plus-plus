@@ -108,6 +108,14 @@ class ViewBackdrop(
     private var recording = false
     private var closed = false
     private var captureEnabled = true
+    private var windowBackgroundRefreshPending = false
+    /** Ignore dirt on the window from an independently moving consumer until it settles. */
+    var deferWindowBackgroundInvalidation = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (!value && windowBackgroundRefreshPending && captureEnabled && !closed) source.postInvalidateOnAnimation()
+        }
     var chromeMotion: (() -> Boolean)? = null
     var tabMotion: (() -> Boolean)? by mutableStateOf(null)
     // Host scrolling changes the material revision. Only capture and glass UI state gate sampling.
@@ -231,12 +239,16 @@ class ViewBackdrop(
             } else {
                 backgroundValues.fill(0f)
             }
+            val windowBackgroundDirty = background != null && root.isDirty &&
+                (background !is ColorDrawable || background.isStateful ||
+                    background.colorFilter != null || root.backgroundTintList != null)
+            if (windowBackgroundDirty && deferWindowBackgroundInvalidation) windowBackgroundRefreshPending = true
+            val refreshWindowBackground = !deferWindowBackgroundInvalidation &&
+                (windowBackgroundDirty || windowBackgroundRefreshPending)
             val backgroundChanged = root !== recordedRoot || background !== recordedBackground ||
                 baseColor != recordedBackgroundColor || solidColor != recordedSolidColor ||
                 !backgroundValues.contentEquals(previousBackgroundMatrix) ||
-                (background != null && (background.bounds != recordedBackgroundBounds ||
-                    (root.isDirty && (background !is ColorDrawable || background.isStateful ||
-                        background.colorFilter != null || root.backgroundTintList != null))))
+                (background != null && background.bounds != recordedBackgroundBounds) || refreshWindowBackground
 
             val boundedStrip = if (captureSource === source && (host == null || compositeCaptureStrip)) captureStrip() else null
             val strip = boundedStrip.takeIf { host == null }
@@ -274,6 +286,7 @@ class ViewBackdrop(
                 backgroundValues.copyInto(previousBackgroundMatrix)
                 if (strip == null) recordedStrip.setEmpty() else recordedStrip.set(strip)
                 ready = true
+                windowBackgroundRefreshPending = false
                 recordings++
             }
             val sourceChanged = rebuild || moved || contentDirty

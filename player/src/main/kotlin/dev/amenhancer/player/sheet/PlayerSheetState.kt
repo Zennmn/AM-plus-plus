@@ -57,6 +57,7 @@ class PlayerSheetState(
 
     private val isTransitioning get() = dragging || settling
     internal val transitioning get() = isTransitioning || release?.isRunning == true
+    internal fun pauseContentMotion(tablet: Boolean) = tablet && transitioning
     override val status: PlayerSheetStatus
         get() = when {
             !geometry.isUsable() -> PlayerSheetStatus.HIDDEN

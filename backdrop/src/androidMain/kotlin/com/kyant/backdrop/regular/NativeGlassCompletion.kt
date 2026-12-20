@@ -29,16 +29,19 @@ internal fun BackdropEffectScopeImpl.configureNativeGlassCompletion(
         ceil(fullSize.width + 2f * guard).toInt(),
         ceil(fullSize.height + 2f * guard).toInt(),
     ),
+    finishScale: Float = 1f,
 ) {
     val outputDensity = sourceDensity.density
     materialOutputOrigin = Offset(guard, guard)
     materialOutputSize = outputSize
+    materialOutputScale = finishScale
     nativeMaterialCompleted = true
 
     shader.setFloatUniform("nativeOutputOrigin", guard, guard)
     shader.setFloatUniform("nativeOutputSize", fullSize.width, fullSize.height)
     shader.setFloatUniform("nativeOutputScale", samplingScale)
     shader.setFloatUniform("nativeOutputDensity", outputDensity)
+    if (finishScale < 1f) shader.setFloatUniform("nativeFinishToLocal", 1f / finishScale)
     shader.setFloatUniform("nativeTextureOrigin", padding, padding)
     shader.setFloatUniform("nativeClear", if (clear) 1f else 0f)
     configureNativeVibrantColorMatrix(clear) { name, row -> shader.setFloatUniform(name, row) }
@@ -56,7 +59,7 @@ internal fun RuntimeShader.configureGlassAppearance(darkFraction: Float, clear: 
 }
 
 internal fun nativeGlassCompletionProgram(atlasSampler: String, shadow: Boolean, pressed: Boolean,
-    lobeUnion: Boolean = false, mixing: Boolean = false): String =
+    lobeUnion: Boolean = false, mixing: Boolean = false, scaledFinish: Boolean = false): String =
     (if (lobeUnion) GlassLobeUnionShader else GlassSdfShader) +
         atlasSampler + NativeAtlasMaterialFunctions + NativeGlassEdgeFunctions +
         NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + navigationMaterialShaderFunctions(mixing) +
@@ -69,7 +72,9 @@ uniform float2 nativeTextureOrigin;
 uniform float nativeKeyThreshold;
 uniform float nativeClear;
 ${if (lobeUnion) "uniform float4 lobeOutputBounds;" else ""}
-half4 main(float2 coordinate) {
+${if (scaledFinish) "uniform float nativeFinishToLocal;" else ""}
+half4 main(float2 pixel) {
+    float2 coordinate = ${if (scaledFinish) "pixel * nativeFinishToLocal" else "pixel"};
     if (coordinate.x < 0.0 || coordinate.y < 0.0 ||
         coordinate.x >= nativeOutputSize.x + 2.0 * nativeOutputOrigin.x ||
         coordinate.y >= nativeOutputSize.y + 2.0 * nativeOutputOrigin.y) return half4(0.0);

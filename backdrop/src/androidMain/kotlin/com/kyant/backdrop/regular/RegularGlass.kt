@@ -82,10 +82,11 @@ fun Modifier.regularGlass(
     maxLensDisplacementPx: Float = 0f,
     /** Read in the draw phase, outside effect and atlas recording observation. */
     darkFraction: (() -> Float)? = null,
-    /** Freeze the optical profile and sample at half resolution during a sheet morph. */
+    /** Freeze the optical profile during a sheet morph. */
     materialReferenceSize: Size? = null,
-    /** Reuse bounded backing sizes while a large sheet morphs. */
+    /** Reuse backing sizes and limit large-sheet fill while morphing. */
     reuseTransitionLayers: Boolean = false,
+    materialEnabled: (() -> Boolean)? = null,
 ): Modifier {
     val native = isRuntimeShaderSupported()
     val surface: (DrawScope.() -> Unit)? = if (tint.alpha > 0f) {
@@ -94,11 +95,13 @@ fun Modifier.regularGlass(
             onDrawSurface?.invoke(this)
         }
     } else onDrawSurface
-    val samplingScale = if (materialReferenceSize != null) {
-        { _: Size, _: Density, _: Shape -> TransitionCaptureScale }
-    } else if (lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0) {
-        { _: Size, density: Density, outline: Shape -> RegularCaptureScale(minLayerSize.toSize(), density, outline) }
-    } else RegularCaptureScale
+    val samplingScale = when {
+        materialReferenceSize != null && reuseTransitionLayers -> LargeTransitionCaptureScale
+        materialReferenceSize != null -> SheetCaptureScale
+        lockCaptureScaleToMinLayerSize && minLayerSize.width > 0 && minLayerSize.height > 0 ->
+            { _: Size, density: Density, outline: Shape -> RegularCaptureScale(minLayerSize.toSize(), density, outline) }
+        else -> RegularCaptureScale
+    }
     return drawMaterialBackdrop(
         backdrop = backdrop,
         shape = shape,
@@ -113,7 +116,13 @@ fun Modifier.regularGlass(
         clipContent = clipContent,
         onSampleMaterial = onSampleMaterial,
         captureBeforeTransform = native && pressGlow != null,
+        materialEnabled = materialEnabled,
     )
+}
+
+private val SheetCaptureScale: (Size, Density, Shape) -> Float = { _, _, _ -> TransitionCaptureScale }
+private val LargeTransitionCaptureScale: (Size, Density, Shape) -> Float = { size, _, _ ->
+    TransitionCaptureScale * navigationGlassTransitionFinishScale(size)
 }
 
 private val RegularCaptureScale: (Size, Density, Shape) -> Float = { size, density, shape ->

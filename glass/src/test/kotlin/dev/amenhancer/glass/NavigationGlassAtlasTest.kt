@@ -14,6 +14,7 @@ import com.kyant.backdrop.regular.navigationGlassCaptureScale
 import com.kyant.backdrop.regular.navigationGlassGeometry
 import com.kyant.backdrop.regular.navigationGlassLayerBackingSize
 import com.kyant.backdrop.regular.navigationGlassOutputSize
+import com.kyant.backdrop.regular.navigationGlassTransitionFinishScale
 import com.kyant.backdrop.regular.navigationNativeShadowProfile
 import com.kyant.backdrop.regular.regularCapturePadding
 import com.kyant.backdrop.regular.regularOutputGuard
@@ -132,6 +133,33 @@ class NavigationGlassAtlasTest {
             assertEquals(index < viewports.lastIndex, firstAtlas.matches(base, nativeGlassMipRectCount(base, lod), reserved = true))
             assertEquals(index < viewports.lastIndex, firstOutput == backing)
         }
+    }
+
+    @Test fun largeMorphScalesCaptureAndFinishWithoutChangingTheLogicalShadowOutset() {
+        val compact = IntSize(1200, 128)
+        val large = IntSize(2560, 1600)
+        val density = 2f
+        val extent = navigationMaterialExtent(large.toSize(), density, compact.toSize())
+        val guard = regularOutputGuard(density, navigationNativeShadowProfile(extent))
+        assertEquals(1f, navigationGlassTransitionFinishScale(compact.toSize()), 0f)
+        assertEquals(1f, navigationGlassTransitionFinishScale(Size(1024f, 512f)), 0f)
+        assertTrue(navigationGlassTransitionFinishScale(Size(1025f, 512f)) in .999f..<1f)
+
+        val finishScale = navigationGlassTransitionFinishScale(large.toSize())
+        val captureScale = TransitionCaptureScale * finishScale
+        assertEquals(.5f, finishScale, 0f)
+        assertEquals(.25f, captureScale, 0f)
+        val full = navigationGlassOutputSize(large.toSize(), IntSize.Zero, extent, density, guard,
+            clear = false, exteriorShadow = true)
+        val scaled = navigationGlassOutputSize(large.toSize(), IntSize.Zero, extent, density, guard,
+            clear = false, exteriorShadow = true, finishScale = finishScale)
+        assertEquals(full.width, (scaled.width / finishScale).toInt())
+        assertEquals(full.height, (scaled.height / finishScale).toInt())
+        assertEquals(full.width * full.height / 4, scaled.width * scaled.height)
+        val raw = rawBase(large, density, captureScale, extent, lod = 3f, clear = false)
+        val backing = navigationGlassLayerBackingSize(raw, reuseTransitionLayers = true)
+        assertTrue(backing.width - raw.width in 0..63 && backing.height - raw.height in 0..63)
+        assertTrue(backing.width < scaled.width)
     }
 
     private fun assertStableAtlas(viewports: List<IntSize>, floor: IntSize, density: Float) {

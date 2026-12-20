@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -536,10 +537,12 @@ private class DrawBackdropNode(
         if (effectScope.nativeMaterialCompleted && output != null) {
             val origin = effectScope.materialOutputOrigin
             val texture = effectScope.effectTextureSize ?: output
+            val scale = effectScope.materialOutputScale
             val canvas = drawContext.canvas
             canvas.save()
             try {
                 canvas.translate(-origin.x, -origin.y)
+                if (scale != 1f) canvas.scale(1f / scale, 1f / scale)
                 // Keep the whole atlas available as shader input. Completion masks the
                 // logical output in the shader; the allocation floor never sets either bound.
                 canvas.clipRect(0f, 0f, maxOf(output.width, texture.width).toFloat(),
@@ -615,6 +618,12 @@ private class DrawBackdropNode(
         }
 
         val completion = effectScope.updateCompletion?.invoke()
+        if (effectsChanged) {
+            // Rasterize in the reduced backing before scaling back to panel coordinates.
+            graphicsLayer?.compositingStrategy = if (effectScope.materialOutputScale < 1f) {
+                CompositingStrategy.Offscreen
+            } else CompositingStrategy.Auto
+        }
         onDrawBehind?.invoke(this)
         val captureChanged = prepareBackdropLayer()
         if (captureChanged) captureRevision++

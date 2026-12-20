@@ -384,7 +384,11 @@ internal class StandalonePlayerSession(
         when (val chrome = glass()) {
             is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling,
                 if (owned) sheet.p else surface.snapshot().expansion)
-            is FragmentTabletGlassSession -> chrome.setStandaloneMotion(owned, sampling)
+            is FragmentTabletGlassSession -> {
+                val status = sheet.status
+                chrome.setStandaloneMotion(sheet.p.takeIf { owned }, sampling,
+                    status == PlayerSheetStatus.DRAGGING || status == PlayerSheetStatus.SETTLING)
+            }
         }
     }
 

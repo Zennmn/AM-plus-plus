@@ -15,6 +15,7 @@ import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 internal const val RegularGlassFrostDp = 5f
 internal const val ClearGlassFrostDp = .75f
@@ -34,6 +35,10 @@ internal fun navigationMaterialExtent(size: Size, density: Float, materialRefere
     (materialReferenceSize ?: size).minDimension / density
 
 internal const val TransitionCaptureScale = .5f
+
+/** Keep the compact lens sharp and shade large morphs at up to half the display resolution. */
+internal fun navigationGlassTransitionFinishScale(size: Size): Float =
+    sqrt((512f * 1024f) / (size.width * size.height)).coerceIn(.5f, 1f)
 
 internal fun navigationGlassGeometry(extent: Float, clear: Boolean): NavigationGlassGeometry {
     if (clear) return NavigationGlassGeometry(ClearGlassFrostDp, 18f, 32.5f, 6.25f, 10f, -extent * .5f, 1f, .5f)

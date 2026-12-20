@@ -55,7 +55,8 @@ class PlayerAutoMixTest {
             var input: BackgroundRenderer? = null
             override fun setAutoMix(next: BackgroundRenderer?, progress: Float) { input = next }
             override fun discardLayer() { releases++ }
-            override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) = Unit
+            override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
+                retainFrame: Boolean) = Unit
         }
         val frames = BackgroundFrames()
         val first = Layer()

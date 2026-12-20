@@ -44,6 +44,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     val hostFraction = if (isDark) 1f else 0f
     val shadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(extent) else null
     val guard = regularOutputGuard(sourceDensity.density, shadow)
+    val finishScale = if (reuseTransitionLayers) navigationGlassTransitionFinishScale(fullSize) else 1f
 
     val lower = (2f * diffusion).coerceIn(0f, 1f)
     val upper = (2f * (diffusion - .5f)).coerceIn(0f, 1f)
@@ -65,7 +66,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         rawBase, minLayerSize, extent, sourceDensity.density, samplingScale, maximumLod, clear, exteriorShadow,
     ), reuseTransitionLayers)
     val outputSize = navigationGlassLayerBackingSize(navigationGlassOutputSize(
-        fullSize, minLayerSize, extent, sourceDensity.density, guard, clear, exteriorShadow,
+        fullSize, minLayerSize, extent, sourceDensity.density, guard, clear, exteriorShadow, finishScale,
     ), reuseTransitionLayers)
     val pyramid = cachedResource("Glasmio.Regular.Mip", NativeGlassMipPyramid::release) {
         NativeGlassMipPyramid(this)
@@ -78,7 +79,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     }
     effectTextureSize = atlas.size
 
-    val regularKey = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}.$reserved"
+    val regularKey = "Glasmio.Regular.${atlas.rectCount}.${shadow != null}.$reserved.${finishScale < 1f}"
     val key = if (lobeUnion == null) regularKey else "$regularKey.menu"
     val outputDensity = sourceDensity.density
     val textureDensity = density
@@ -87,7 +88,9 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         val appearanceKey = if (mixing) "$key.mix" else key
         val shaderKey = if (pressed) "$appearanceKey.press" else appearanceKey
         val program = cachedResource("$shaderKey.source") {
-            nativeGlassCompletionProgram(atlas.samplingShader(), shadow != null, pressed, lobeUnion != null, mixing)
+            nativeGlassCompletionProgram(
+                atlas.samplingShader(), shadow != null, pressed, lobeUnion != null, mixing, finishScale < 1f,
+            )
         }
         val shader = obtainRuntimeShader(shaderKey, program).asAndroidRuntimeShader()
         atlas.configure(shader, rawBase)
@@ -101,7 +104,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         shader.setFloatUniform("nativeAtlasLensParameters", 1f / (profile.innerHeight * density), -profile.innerAmount * density,
             1f / (profile.outerHeight * density), profile.outerAmount * density)
         shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
-        configureNativeGlassCompletion(shader, shadow, guard, clear, outputSize)
+        configureNativeGlassCompletion(shader, shadow, guard, clear, outputSize, finishScale)
         return shader
     }
 
@@ -231,15 +234,19 @@ internal fun navigationGlassOutputSize(
     guard: Float,
     clear: Boolean,
     exteriorShadow: Boolean,
+    finishScale: Float = 1f,
 ): IntSize {
-    val live = IntSize(ceil(fullSize.width + 2f * guard).toInt(), ceil(fullSize.height + 2f * guard).toInt())
+    val live = IntSize(
+        ceil((fullSize.width + 2f * guard) * finishScale).toInt(),
+        ceil((fullSize.height + 2f * guard) * finishScale).toInt(),
+    )
     if (minLayerSize.width <= 0 || minLayerSize.height <= 0) return live
     val floorExtent = maxOf(extent, minOf(minLayerSize.width, minLayerSize.height) / sourceDensity)
     val floorShadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(floorExtent) else null
     val floorGuard = regularOutputGuard(sourceDensity, floorShadow)
     return IntSize(
-        maxOf(live.width, ceil(minLayerSize.width + 2f * floorGuard).toInt()),
-        maxOf(live.height, ceil(minLayerSize.height + 2f * floorGuard).toInt()),
+        maxOf(live.width, ceil((minLayerSize.width + 2f * floorGuard) * finishScale).toInt()),
+        maxOf(live.height, ceil((minLayerSize.height + 2f * floorGuard) * finishScale).toInt()),
     )
 }
 

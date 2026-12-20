@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
+import dev.amenhancer.player.background.meshUnderlayOpacity
 import dev.amenhancer.player.background.meshWorkingSize
 import dev.amenhancer.player.sheet.PlayerSheetCaptures
 import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
@@ -16,11 +17,23 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerVisualTest {
+    @Test fun sheetAndAlbumFadesComposeWithTheSameWeightsAsAnOpaqueBackgroundLayer() {
+        for (sheet in listOf(0f, .36f, 1f)) {
+            for (album in listOf(0f, .4f, 1f)) {
+                val incoming = sheet * album
+                val outgoing = meshUnderlayOpacity(sheet, incoming)
+                assertEquals(sheet * (1f - album), outgoing * (1f - incoming), .000001f)
+                assertEquals(1f - sheet, (1f - outgoing) * (1f - incoming), .000001f)
+            }
+        }
+    }
+
     @Test fun preparedBackgroundReusesTheCurrentFrameAndReleasesBothLayers() {
         class Renderer : BackgroundRenderer {
             var releases = 0
             override fun discardLayer() { releases++ }
-            override fun draw(canvas: android.graphics.Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) = Unit
+            override fun draw(canvas: android.graphics.Canvas, size: IntSize, nanos: Long, pinch: Float,
+                opacity: Float, retainFrame: Boolean) = Unit
         }
         val frames = BackgroundFrames()
         val first = Renderer()

@@ -11,6 +11,7 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.media.ImageReader
 import androidx.annotation.RequiresApi
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.cos
@@ -39,6 +40,7 @@ internal class MeshGradientRenderer(
     private val album = sampler(regular)
     private val behindLyrics = sampler(lyrics)
     private var incoming: MeshGradientRenderer? = null
+    private var incomingMix = 0f
     private val shader = RuntimeShader(ShaderSource.MESH_SHADER).apply {
         setInputShader("albumTexture", album)
         setInputShader("blendTexture", behindLyrics)
@@ -50,6 +52,9 @@ internal class MeshGradientRenderer(
     private val paint = Paint().also { it.shader = shader }
     private var resting: RestingMeshQuad? = null
     private var viewport: PlayerMeshViewport? = null
+    private var recordedFrame: Frame? = null
+
+    private data class Frame(val size: IntSize, val nanos: Long, val pinch: Float)
 
     private val layerDelegate = lazy {
         RenderNode("Player mesh").apply {
@@ -63,17 +68,22 @@ internal class MeshGradientRenderer(
     // Mix the sources before orbit sampling and tone correction. Keep one field through the handoff.
     override fun setAutoMix(next: BackgroundRenderer?, progress: Float) {
         val target = next as? MeshGradientRenderer
+        val weight = if (target == null) 0f else progress
+        if (incoming === target && incomingMix == weight) return
         if (incoming !== target) {
             incoming = target
             shader.setInputShader("incomingTexture", target?.album ?: album)
             shader.setInputShader("incomingLyrics", target?.behindLyrics ?: behindLyrics)
         }
-        shader.setFloatUniform("incomingMix", if (target == null) 0f else progress)
+        incomingMix = weight
+        shader.setFloatUniform("incomingMix", weight)
+        recordedFrame = null
     }
 
     override fun discardLayer() {
         if (incoming != null) setAutoMix(null, 0f)
         if (layerDelegate.isInitialized()) layer.discardDisplayList()
+        recordedFrame = null
     }
 
     // RuntimeShader compiles AGSL on construction. Submit the same vertices once to also
@@ -105,9 +115,9 @@ internal class MeshGradientRenderer(
         val warmed = AtomicBoolean()
     }
 
-    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
+    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean) {
         val work = meshWorkingSize(size)
-        if (work == size || !canvas.isHardwareAccelerated) {
+        if ((!retainFrame && work == size) || !canvas.isHardwareAccelerated) {
             render(canvas, size, nanos, pinch, opacity)
             return
         }
@@ -115,12 +125,18 @@ internal class MeshGradientRenderer(
         layer.setPosition(0, 0, work.width, work.height)
         layer.scaleX = size.width.toFloat() / work.width
         layer.scaleY = size.height.toFloat() / work.height
-        val recording = layer.beginRecording()
-        try {
-            render(recording, work, nanos, pinch, opacity)
-        } finally {
-            layer.endRecording()
+        val frame = if (retainFrame) Frame(work, nanos, pinch) else null
+        if (frame == null || frame != recordedFrame || !layer.hasDisplayList()) {
+            val recording = layer.beginRecording()
+            try {
+                if (retainFrame) recording.drawColor(PlayerBackgroundBase.toArgb())
+                render(recording, work, nanos, pinch, if (retainFrame) 1f else opacity)
+            } finally {
+                layer.endRecording()
+            }
+            recordedFrame = frame
         }
+        layer.alpha = if (retainFrame) opacity else 1f
         canvas.drawRenderNode(layer)
     }
 

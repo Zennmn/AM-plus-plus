@@ -5,6 +5,7 @@ import android.os.MessageQueue
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.dp
@@ -44,6 +45,7 @@ internal class PlayerUi(
     val detail: PlayerDetail?,
     val artwork: SheetArtwork,
     val foreground: Boolean,
+    val pauseContentMotion: Boolean,
     val onLyricTouch: (Boolean) -> Unit,
 ) {
     val caps get() = state.capabilities
@@ -75,7 +77,9 @@ fun StandalonePlayerRoot(
     val host = chrome.hostBounds
     val density = LocalDensity.current.density
     val layout = playerLayout(host.width / density, host.height / density, dualPane) ?: return
-    val detail = state.page.visibleDetail(layout == PlayerLayout.Tablet, lyricsEnabled, queueEnabled)
+    val tablet = layout == PlayerLayout.Tablet
+    val pauseContentMotion = sheet.pauseContentMotion(tablet)
+    val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
     val artwork = remember(sheet) { SheetArtwork(sheet) }
     var prepared by remember(sheet) { mutableStateOf(false) }
@@ -112,6 +116,7 @@ fun StandalonePlayerRoot(
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
+        pauseContentMotion,
         { lyricTouchActive = it })
     val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {
@@ -140,7 +145,7 @@ fun StandalonePlayerRoot(
         state = sheet,
         artwork = artwork,
         keepPrepared = prepared && foreground,
-        reuseTransitionLayers = layout == PlayerLayout.Tablet,
+        reuseTransitionLayers = tablet,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
@@ -148,9 +153,11 @@ fun StandalonePlayerRoot(
             if (layout != PlayerLayout.Portrait || host.width / density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
         },
-        background = {
+        background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
-                active = visible, autoMix = mix)
+                modifier = if (tablet) Modifier else Modifier.graphicsLayer { alpha = opacity() },
+                active = visible, autoMix = mix, pauseMotion = pauseContentMotion,
+                opacity = opacity.takeIf { tablet })
         },
         full = {
             val bars = chrome.systemBars
