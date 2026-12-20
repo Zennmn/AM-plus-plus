@@ -147,9 +147,28 @@ internal fun PlayerUi.Button(
 @Composable
 internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = controlsActive)
+        val mix = state.autoMix
+        val next = mix?.incoming
+        val dominant by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
+        val actionsEnabled = !dominant && (mix == null || state.currentQueueId != mix.followId)
+        if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
+            Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = controlsActive)
+        } else {
+            val hide = Modifier.clearAndSetSemantics { }
+            Box(Modifier.weight(1f)) {
+                Metadata(mix.outgoing?.title ?: state.title, mix.outgoing?.artist ?: state.artist,
+                    Modifier.fillMaxWidth().graphicsLayer {
+                        alpha = 1f - mix.sample.metadataProgress()
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }.then(if (dominant) hide else Modifier), font, marquee = controlsActive && !dominant)
+                Metadata(next.title, next.artist, Modifier.matchParentSize().graphicsLayer {
+                    alpha = mix.sample.metadataProgress()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }.then(if (dominant) Modifier else hide), font)
+            }
+        }
         val foreground = LocalPlayerForeground.current
-        Button(PLAYER_FAVORITE, caps.canFavorite, target, actions::toggleFavorite, state.isFavorite) {
+        Button(PLAYER_FAVORITE, actionsEnabled && caps.canFavorite, target, actions::toggleFavorite, state.isFavorite) {
             val scale = remember { Animatable(1f) }
             var previous by remember { mutableStateOf(state.isFavorite) }
             val active = controlsActive
@@ -172,7 +191,7 @@ internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, action
             }
         }
         Spacer(Modifier.width(actionGap))
-        Button(PLAYER_MORE, caps.canShowMore, target, actions::showMore) {
+        Button(PLAYER_MORE, actionsEnabled && caps.canShowMore, target, actions::showMore) {
             Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
         }
     }

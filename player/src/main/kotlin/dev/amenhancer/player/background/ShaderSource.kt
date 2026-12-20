@@ -5,6 +5,9 @@ internal object ShaderSource {
 uniform shader albumTexture;
 uniform shader blendTexture;
 uniform float textureMix;
+uniform shader incomingTexture;
+uniform shader incomingLyrics;
+uniform float incomingMix;
 uniform float2 textureSize;
 // Cosine and sine pairs for the artwork orbits.
 uniform float4 primaryAndUpperOrbits;
@@ -17,8 +20,11 @@ float gradientNoise(float2 position) {
 
 half4 sampleSource(float2 texel) {
     half4 primary = albumTexture.eval(texel);
-    if (textureMix <= 0.0) return primary;
-    return mix(primary, blendTexture.eval(texel), half(textureMix));
+    if (textureMix > 0.0) primary = mix(primary, blendTexture.eval(texel), half(textureMix));
+    if (incomingMix <= 0.0) return primary;
+    half4 next = incomingTexture.eval(texel);
+    if (textureMix > 0.0) next = mix(next, incomingLyrics.eval(texel), half(textureMix));
+    return mix(primary, next, half(incomingMix));
 }
 
 half4 sampleOrbit(float2 position, float2 basis) {

@@ -355,12 +355,13 @@ internal class StandalonePlayback(
         fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
         fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
 
-        override fun ownMotion(onTarget: (Boolean) -> Unit) {
+        override fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit) {
             val nativePlayer = checkNotNull(player)
             val current = checkNotNull(chrome.playerBehavior.get(nativePlayer)) { "Player behavior unavailable" }
             motionBehavior = current
             motionPlayer = nativePlayer
             motionTarget = onTarget
+            autoMix.observeVisual(coordinator, onMix)
             receiver.refreshSelection()
             queueTicks = 0
             motionSync.reset()
@@ -374,6 +375,7 @@ internal class StandalonePlayback(
 
         override fun releaseMotion() {
             val nativePlayer = motionPlayer ?: return
+            autoMix.observeVisual(coordinator, null)
             val endpoint: Float
             try {
                 if (!sheet.isAttachedToWindow || nativePlayer !== player) return

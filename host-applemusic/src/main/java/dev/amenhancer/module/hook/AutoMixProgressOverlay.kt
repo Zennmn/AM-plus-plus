@@ -31,22 +31,12 @@ import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.hook.tabletmedia.TabletProgressContent
 import java.util.IdentityHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import kotlin.math.cos
 import kotlin.math.roundToInt
-
-internal data class AutoMixVisualSample(
-    val stamp: Stamp,
-    val lead: Float = 0f,
-    val follow: Float = 0f,
-    val leadColor: Int = 0,
-    val followColor: Int = 0,
-    val startMs: Long = 0L,
-    val handoffMs: Long? = null,
-    val remainingMs: Float = 0f,
-)
 
 /** Only the latest playback sample crosses threads. All view ownership stays on main. */
 internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: JSONObject) {
@@ -67,6 +57,23 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
     private val visibleRect = Rect()
     private val track = RectF()
 
+    // Subscription and view ownership have the same lifetime. Never consult a hidden bar for samples.
+    private val listeners = IdentityHashMap<View, (AutoMixVisualSample) -> Unit>()
+    @Volatile private var observed = false
+    private val queued = AtomicBoolean()
+    private val deliver = Runnable {
+        queued.set(false)
+        val sample = latest
+        listeners.values.toList().forEach { it(sample) }
+    }
+
+    fun observe(coordinator: View, listener: ((AutoMixVisualSample) -> Unit)?) {
+        if (listener == null) listeners.remove(coordinator) else listeners[coordinator] = listener
+        observed = listeners.isNotEmpty()
+        refresh()
+        listener?.invoke(latest)
+    }
+
     fun nextSerial(): Long = serial.incrementAndGet()
 
     fun publish(sample: AutoMixVisualSample) {
@@ -74,6 +81,7 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
             val previous = latest
             if (!sample.stamp.follows(previous.stamp)) return
             if (!samples.compareAndSet(previous, sample)) continue
+            if (observed && queued.compareAndSet(false, true)) main.post(deliver)
             if (sample.stamp.serial != previous.stamp.serial || sample.stamp.phase != previous.stamp.phase) {
                 if (Looper.myLooper() == main.looper) refresh() else main.post(refreshTask)
             }
@@ -103,6 +111,8 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         clear()
         main.post {
             main.removeCallbacks(refreshTask)
+            observed = false
+            listeners.clear()
             stop()
             roots.values.forEach(PlayerRoot::close)
             roots.clear()
@@ -232,10 +242,12 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         val sample = latest
         val stamp = sample.stamp
         val active = stamp.phase.visible && stamp.serial != suppressedSerial
-        roots.values.forEach { it.watch(active) }
-        if (binding?.serial != stamp.serial || !active) stop()
+        fun covered(root: PlayerRoot) = listeners.keys.any { it.rootView === root.view.rootView }
+        roots.values.forEach { it.watch(active && !covered(it)) }
+        if (binding?.serial != stamp.serial || !active || binding?.root?.let(::covered) == true) stop()
         if (!active || binding != null) return
         for (root in roots.values) {
+            if (covered(root)) continue
             val bar = root.findBar() ?: continue
             if (bar.isPressed) { suppress(stamp.serial); return }
             val current = Binding(root, bar, overlayHost(root, bar), sample)

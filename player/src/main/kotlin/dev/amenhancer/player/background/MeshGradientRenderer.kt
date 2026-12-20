@@ -36,9 +36,15 @@ internal class MeshGradientRenderer(
             setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         }
 
+    private val album = sampler(regular)
+    private val behindLyrics = sampler(lyrics)
+    private var incoming: MeshGradientRenderer? = null
     private val shader = RuntimeShader(ShaderSource.MESH_SHADER).apply {
-        setInputShader("albumTexture", sampler(regular))
-        setInputShader("blendTexture", sampler(lyrics))
+        setInputShader("albumTexture", album)
+        setInputShader("blendTexture", behindLyrics)
+        setInputShader("incomingTexture", album)
+        setInputShader("incomingLyrics", behindLyrics)
+        setFloatUniform("incomingMix", 0f)
         setFloatUniform("textureSize", regular.width.toFloat(), regular.height.toFloat())
     }
     private val paint = Paint().also { it.shader = shader }
@@ -54,7 +60,19 @@ internal class MeshGradientRenderer(
     }
     private val layer by layerDelegate
 
+    // Mix the sources before orbit sampling and tone correction. Keep one field through the handoff.
+    override fun setAutoMix(next: BackgroundRenderer?, progress: Float) {
+        val target = next as? MeshGradientRenderer
+        if (incoming !== target) {
+            incoming = target
+            shader.setInputShader("incomingTexture", target?.album ?: album)
+            shader.setInputShader("incomingLyrics", target?.behindLyrics ?: behindLyrics)
+        }
+        shader.setFloatUniform("incomingMix", if (target == null) 0f else progress)
+    }
+
     override fun discardLayer() {
+        if (incoming != null) setAutoMix(null, 0f)
         if (layerDelegate.isInitialized()) layer.discardDisplayList()
     }
 

@@ -1,6 +1,8 @@
 package dev.amenhancer.module.hook
 
 import androidx.compose.ui.geometry.Rect
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.player.contract.PlayerInsets
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -11,6 +13,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {
+        val lead = PlaybackTrack(11, "same", "A", "one", false, false, "coverA")
+        val follow = PlaybackTrack(33, "same", "B", "two", false, true, "coverB")
+        val queue = PlaybackQueue(0, 3, 11, listOf(lead, lead.copy(queueId = 22), follow), true, false)
+        val sample = AutoMixVisualSample(Stamp(7, Phase.Active, 100), leadId = 11, followId = 33)
+        val pair = checkNotNull(queue.playerQueue(1).resolveMix(sample, null))
+        assertEquals("B", pair.incoming?.title)
+        assertEquals("two", pair.incoming?.artist)
+        assertEquals("coverB", pair.incoming?.artwork?.artworkKey)
+        val promoted = queue.copy(currentId = 33, tracks = listOf(follow)).playerQueue(2)
+        val handoff = sample.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
+        val next = checkNotNull(promoted.resolveMix(handoff, pair))
+        assertEquals("A", next.outgoing?.title)
+        assertEquals(150L, next.sample.handoffMs)
+        assertNull(promoted.resolveMix(sample.copy(stamp = Stamp(7, Phase.Abort, 200)), next))
+        assertNull(promoted.copy(currentQueueId = 22).resolveMix(handoff, next))
+        assertNull(queue.copy(tracks = listOf(lead)).playerQueue(3).resolveMix(sample, null)?.incoming)
+    }
+
     @Test fun handoffWaitsForThisCompositionWithOrWithoutCapturedPixels() {
         val snapshot = MiniSnapshot<Int> {}
         val ownership = PlayerOwnership(snapshot::clear)

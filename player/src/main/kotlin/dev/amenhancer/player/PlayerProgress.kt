@@ -13,6 +13,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.LayerOutsets
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -50,7 +52,7 @@ internal fun holdSeek(target: Long, position: Long, elapsed: Long) =
 @Composable
 internal fun Modifier.playerSlider(
     label: String, enabled: Boolean, value: Float, steps: Int = 0,
-    start: Float = 0f, end: Float = 0f, dragThreshold: Float = 0f,
+    start: Float = 0f, end: Float = 0f, dragThreshold: Float = 0f, session: Any? = null,
     press: (Boolean) -> Unit = {}, preview: (Float?) -> Unit, commit: (Float) -> Unit,
 ): Modifier {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
@@ -64,7 +66,7 @@ internal fun Modifier.playerSlider(
         if (!enabled) disabled() else setProgress { finish(unitFraction(it)); true }
     }
     if (!enabled) return semantics
-    return semantics.pointerInput(start, end, dragThreshold, rtl) {
+    return semantics.pointerInput(start, end, dragThreshold, rtl, session) {
         awaitEachGesture {
             val down = awaitFirstDown()
             val span = size.width - start - end
@@ -102,12 +104,12 @@ internal fun Modifier.playerSlider(
     }
 }
 
-internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, fraction: Float, alpha: Float) {
+internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, fraction: Float, alpha: Float, base: Float = .24f) {
     if (right <= left) return
     val radius = CornerRadius(thickness / 2f)
     val origin = Offset(left, center.y - radius.y)
     val bounds = Size(right - left, thickness)
-    drawRoundRect(Color.White.copy(alpha = .24f), origin, bounds, radius)
+    drawRoundRect(Color.White.copy(alpha = base), origin, bounds, radius)
     clipRect(left, 0f, left + bounds.width * unitFraction(fraction), size.height) {
         drawRoundRect(Color.White.copy(alpha = alpha), origin, bounds, radius)
     }
@@ -115,57 +117,99 @@ internal fun DrawScope.capsuleRail(left: Float, right: Float, thickness: Float, 
 
 @Composable
 internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)? = null) {
-    key(clock, state.currentQueueId, state.mediaId) {
-        val active = controlsActive
-        var position by remember { mutableLongStateOf(0L) }
-        var duration by remember { mutableStateOf<Long?>(null) }
-        var pending by remember { mutableStateOf<PendingSeek?>(null) }
-        LaunchedEffect(active, state.isPlaying, pending) {
-            if (!active) return@LaunchedEffect
-            val target = pending
-            while (true) {
-                position = clock.positionMs()
-                duration = clock.durationMs()
-                if (target == null) {
-                    delay(if (state.isPlaying) 200L else 500L)
-                    continue
+    val active = controlsActive
+    val mix = state.autoMix.takeIf { active }
+    val glow = if (active) animateFloatAsState(if (mix != null) 1f else 0f,
+        tween(AutoMixIndicatorFadeMs, easing = AutoMixIndicatorFadeEasing), label = "AutoMix rail glow")
+    else remember { mutableFloatStateOf(0f) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val glowPaint = remember(density) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            setShadowLayer(with(density) { 4.dp.toPx() }, 0f, 0f, android.graphics.Color.WHITE)
+        }
+    }
+    val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
+    // Cancel a gesture when its target deck changes. Keep the rail and badge mounted across promotion.
+    val canSeek = caps.canSeek && !incoming && (mix == null || state.currentQueueId != mix.followId)
+    val session = remember(clock, state.currentQueueId, state.mediaId, canSeek) { Any() }
+    val latestSession by rememberUpdatedState(session)
+    var position by remember(clock, state.currentQueueId) { mutableLongStateOf(0L) }
+    var duration by remember(clock, state.currentQueueId) { mutableStateOf<Long?>(null) }
+    var pending by remember(session) { mutableStateOf<PendingSeek?>(null) }
+    LaunchedEffect(session, active, state.isPlaying, pending) {
+        if (!active) return@LaunchedEffect
+        val target = pending
+        while (true) {
+            position = clock.positionMs()
+            duration = clock.durationMs()
+            if (target == null) {
+                delay(if (state.isPlaying) 200L else 500L)
+                continue
+            }
+            val elapsed = android.os.SystemClock.uptimeMillis() - target.started
+            if (!holdSeek(target.target, position, elapsed)) {
+                pending = null
+                break
+            }
+            delay(minOf(100L, SeekHoldMillis - elapsed))
+        }
+    }
+    var preview by remember(session) { mutableStateOf<Float?>(null) }
+    var pressed by remember(session) { mutableStateOf(false) }
+    val allowMix = showMixRail(pressed, preview, pending?.target)
+    val rail = mix?.takeIf { allowMix }?.sample?.railTime()
+    val total = rail?.second ?: duration?.coerceAtLeast(0) ?: 0L
+    val elapsed = preview?.let { (it * total.toDouble()).roundToLong() }
+        ?: (pending?.target ?: rail?.first ?: position).coerceIn(0, total)
+    val fraction = if (total > 0) unitFraction(elapsed.toFloat() / total) else 0f
+    val railHeight = with(density) { 7.dp.toPx() }
+    val scale by animateFloatAsState(if (pressed) 1.05f else 1f, spring(.6f, 200f))
+    val opacity by animateFloatAsState(if (pressed) .62f else .45f, spring(.6f, 200f))
+    val trackOpacity by animateFloatAsState(if (pressed) .8f else .6f, spring(.6f, 200f))
+    val thickness by animateDpAsState(if (pressed) 12.dp else 7.dp, spring(.6f, 200f))
+    Column(modifier, verticalArrangement = Arrangement.Center) {
+        Canvas(Modifier.fillMaxWidth().height(23.dp).onGloballyPositioned {
+            onTrackTop?.invoke(it.positionInRoot().y + (it.size.height - railHeight) / 2f)
+        }.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            alpha = trackOpacity
+            outsets = if (allowMix && glow.value > 0f) LayerOutsets(8.dp, 8.dp, 8.dp, 8.dp) else LayerOutsets.Zero
+        }.playerSlider(text(PLAYER_POSITION),
+            canSeek && total > 0, fraction, session = session, press = { pressed = it }, preview = {
+                if (it != null) pending = null
+                preview = it?.let(::unitFraction)
+            }) {
+            if (session !== latestSession || (mix != null && mix.sample.metadataProgress() >= .5f)) return@playerSlider
+            val target = (it * total.toDouble()).roundToLong()
+            pending = PendingSeek(target, android.os.SystemClock.uptimeMillis())
+            actions.seekTo(target)
+        }) {
+            scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
+                val height = thickness.toPx().coerceIn(0f, size.height)
+                val radius = height / 2f
+                val width = size.width * fraction
+                if (allowMix && glow.value > 0f && width > 0f) {
+                    glowPaint.alpha = (glow.value * .45f * 255).toInt()
+                    drawContext.canvas.nativeCanvas.drawRoundRect(0f, center.y - radius, width,
+                        center.y + radius, radius, radius, glowPaint)
                 }
-                val elapsed = android.os.SystemClock.uptimeMillis() - target.started
-                if (!holdSeek(target.target, position, elapsed)) {
-                    pending = null
-                    break
-                }
-                delay(minOf(100L, SeekHoldMillis - elapsed))
+                capsuleRail(0f, size.width, height, fraction, 1f, .5f)
             }
         }
-        val total = duration?.coerceAtLeast(0) ?: 0L
-        var preview by remember { mutableStateOf<Float?>(null) }
-        var pressed by remember { mutableStateOf(false) }
-        val elapsed = preview?.let { (it * total.toDouble()).roundToLong() } ?: (pending?.target ?: position).coerceIn(0, total)
-        val fraction = if (total > 0) unitFraction(elapsed.toFloat() / total) else 0f
-        val railHeight = with(androidx.compose.ui.platform.LocalDensity.current) { 7.dp.toPx() }
-        val amount by animateFloatAsState(if (pressed) 1f else 0f, spring(.6f, 200f))
-        Column(modifier.graphicsLayer { scaleX = 1f + .05f * amount; scaleY = scaleX },
-            verticalArrangement = Arrangement.Center) {
-            Canvas(Modifier.fillMaxWidth().height(23.dp).onGloballyPositioned {
-                onTrackTop?.invoke(it.positionInRoot().y + (it.size.height - railHeight) / 2f)
-            }.playerSlider(text(PLAYER_POSITION),
-                caps.canSeek && total > 0, fraction, press = { pressed = it }, preview = {
-                    if (it != null) pending = null
-                    preview = it?.let(::unitFraction)
-                }) {
-                val target = (it * total.toDouble()).roundToLong()
-                pending = PendingSeek(target, android.os.SystemClock.uptimeMillis())
-                actions.seekTo(target)
+        Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
+            val style = TextStyle(Color.White, 11.sp, FontWeight.Bold)
+            Box(Modifier.fillMaxWidth().padding(horizontal = 1.dp).graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                alpha = opacity
             }) {
-                scale(if (layoutDirection == LayoutDirection.Rtl) -1f else 1f, 1f) {
-                    capsuleRail(0f, size.width, (7f + 5f * amount).dp.toPx(), fraction, .6f + .2f * amount)
-                }
-            }
-            Box(Modifier.fillMaxWidth().height(24.dp), contentAlignment = Alignment.Center) {
-                val style = TextStyle(Color.White.copy(alpha = .45f + .17f * amount), 11.sp, FontWeight.Bold)
                 BasicText(elapsedText(elapsed, locale), Modifier.align(Alignment.CenterStart), style, maxLines = 1)
-                BasicText(remainingText(elapsed, duration, locale), Modifier.align(Alignment.CenterEnd), style, maxLines = 1)
+                BasicText(remainingText(elapsed, rail?.second ?: duration, locale),
+                    Modifier.align(Alignment.CenterEnd), style, maxLines = 1)
+            }
+            ProgressBadge(active, style) {
                 state.audioQuality.variant?.let { variant ->
                     val fade = remember(variant) { Animatable(if (active) 0f else 1f) }
                     LaunchedEffect(fade, active) {
@@ -173,7 +217,7 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackTop: ((Float) -> Unit)
                     }
                     val tint = Color.White.copy(alpha = .45f)
                     Row(Modifier.fillMaxWidth(.60f).wrapContentWidth().graphicsLayer { alpha = fade.value }
-                        .playerClick(caps.canShowQualityDetails, actions::showQualityDetails)
+                        .playerClick(mix == null && caps.canShowQualityDetails, actions::showQualityDetails)
                         .background(Color(0x14FFFFFF), RoundedRectangle(5.dp))
                         .padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Glyph.Wave, Modifier.size(10.dp), tint)

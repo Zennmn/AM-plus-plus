@@ -1,6 +1,10 @@
 package dev.amenhancer.player.contract
 
 import android.graphics.Bitmap
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import dev.amenhancer.module.hook.AutoMixVisualSample
 
 /** Publish a new snapshot on changes. Position ticks belong to StandalonePlayerClock. */
 data class StandalonePlayerState(
@@ -21,8 +25,21 @@ data class StandalonePlayerState(
     val audioQuality: PlayerAudioQualityState = PlayerAudioQualityState(),
     val autoMixEnabled: Boolean? = null,
     val autoplay: Boolean? = null,
+    val autoMix: PlayerAutoMix? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
+}
+
+/** Keep the pair across queue promotion. Only consumers of the deck clocks observe each tick. */
+class PlayerAutoMix(
+    initial: AutoMixVisualSample,
+    val outgoing: PlayerQueueItem?,
+    val incoming: PlayerQueueItem?,
+) {
+    val serial = initial.stamp.serial
+    val leadId = initial.leadId
+    val followId = initial.followId
+    var sample by mutableStateOf(initial)
 }
 
 enum class RepeatMode { Off, All, One }

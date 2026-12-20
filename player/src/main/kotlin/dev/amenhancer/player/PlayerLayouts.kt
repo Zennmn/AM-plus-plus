@@ -106,9 +106,10 @@ private fun PlayerUi.Cover(
     val change = remember { Animatable(1f) }
     val track = artwork.track
     var previous by remember { mutableStateOf(track) }
-    LaunchedEffect(track, visible) {
-        if (!visible) change.snapTo(1f)
-        if (!visible || previous == null) previous = track
+    val mixing = state.autoMix != null
+    LaunchedEffect(track, visible, mixing) {
+        if (!visible || mixing) change.snapTo(1f)
+        if (!visible || mixing || previous == null) previous = track
         if (previous != track) {
             previous = track
             change.snapTo(0f)

@@ -15,6 +15,7 @@ import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.sheet.PlayerSheetContainer
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
+import dev.amenhancer.player.sheet.MixCover
 import java.util.Locale
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
@@ -89,10 +90,18 @@ fun StandalonePlayerRoot(
         awaitPlayerIdle()
         prepared = true
     }
+    val focused = foreground && LocalWindowInfo.current.isWindowFocused
+    val visible = focused && sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
+    val mix = state.autoMix.takeIf { visible }
+    artwork.MixCover(mix)
     val art = state.artwork
     val pixels = minOf(host.width, host.height).toInt()
     val track = state.currentQueueId to state.mediaId
-    LaunchedEffect(art, pixels, artwork, track) {
+    val awaitingHandoff by remember(mix, track) { derivedStateOf {
+        mix != null && mix.followId == track.first && mix.sample.handoffMs == null
+    } }
+    LaunchedEffect(art, pixels, artwork, track, awaitingHandoff) {
+        if (awaitingHandoff) return@LaunchedEffect
         val image = art.readBitmap(pixels)
         // Keep the previous image while the host resolves the next track. Animate only on delivery.
         if (image != null || !art.pending) {
@@ -100,8 +109,9 @@ fun StandalonePlayerRoot(
             artwork.track = track
         }
     }
-    val ui = PlayerUi(state, actions, clock, locale, lyrics,
-        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, foreground,
+    val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
+    val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
+        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { lyricTouchActive = it })
     val page by rememberUpdatedState(state.page.copy(detailVisible = detail != null))
     val back = remember(sheet, actions) {
@@ -139,7 +149,7 @@ fun StandalonePlayerRoot(
         },
         background = {
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
-                active = foreground && sheet.status != PlayerSheetStatus.COLLAPSED)
+                active = visible, autoMix = mix)
         },
         full = {
             val bars = chrome.systemBars

@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
@@ -29,6 +30,10 @@ internal class AppleMusicAutoMixTarget(
     private var initialEnabled: Boolean,
 ) : AutoMixTarget {
     private var session: AutoMixPlayback? = null
+    fun observeVisual(coordinator: View, listener: ((AutoMixVisualSample) -> Unit)?) {
+        session?.visual?.observe(coordinator, listener)
+    }
+
     val installed get() = session != null
 
     override fun install(): TargetCapabilityInstall {
@@ -57,7 +62,7 @@ internal class AppleMusicAutoMixTarget(
 private class AutoMixPlayback(
     private val members: FragmentProfileMembers,
     private val scope: HookRegistrationScope,
-    private val visual: AutoMixProgressOverlay,
+    val visual: AutoMixProgressOverlay,
     @Volatile private var enabled: Boolean,
 ) {
     private data class Track(val uid: Long, val item: Any, val catalog: String?, val duration: Double)
@@ -527,7 +532,9 @@ private class AutoMixPlayback(
             (leadPosition / mix.leadDuration).toFloat().coerceIn(0f, 1f),
             (followPosition / mix.followDuration).toFloat().coerceIn(0f, 1f),
             mix.leadColor, mix.followColor, previous?.startMs ?: now, previous?.handoffMs,
-            (mix.plan.duration * 1000 * (1 - mix.progress)).toFloat())
+            (mix.plan.duration * 1000 * (1 - mix.progress)).toFloat(),
+            mix.progress.toFloat(), (mix.plan.duration * 1000).toLong(), mix.id.lead, mix.id.follow,
+            (mix.leadDuration * 1000).toLong(), (mix.followDuration * 1000).toLong())
         mix.lastVisual = sample
         visual.publish(sample)
     }

@@ -2,6 +2,7 @@ package dev.amenhancer.module.hook
 
 import android.graphics.Bitmap
 import android.view.View
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import io.github.zennmn.lyrickt.LyricSong
 import io.github.zennmn.lyrickt.LyricInkTheme
 import kotlin.math.abs
@@ -12,7 +13,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     val expanded: Boolean
     val collapsedTop: Int
     val expandedTop: Int
-    fun ownMotion(onTarget: (Boolean) -> Unit)
+    fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit)
     fun syncMotion(progress: Float, state: Int)
     fun releaseMotion()
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
@@ -32,6 +33,26 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
+}
+
+data class AutoMixVisualSample(
+    val stamp: Stamp,
+    val lead: Float = 0f,
+    val follow: Float = 0f,
+    val leadColor: Int = 0,
+    val followColor: Int = 0,
+    val startMs: Long = 0L,
+    val handoffMs: Long? = null,
+    val remainingMs: Float = 0f,
+    val progress: Float = 0f,
+    val durationMs: Long = 0,
+    val leadId: Long? = null,
+    val followId: Long? = null,
+    val leadDurationMs: Long = 0,
+    val followDurationMs: Long = 0,
+) {
+    fun appliesTo(queueId: Long?) = stamp.phase.visible && queueId != null &&
+        (queueId == leadId || queueId == followId)
 }
 
 enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, MORE, OUTPUT, PLAY_QUEUE }

@@ -70,6 +70,17 @@ internal fun PlaybackQueue.playerQueue(
         canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove)
 }
 
+internal fun PlayerQueueSnapshot.resolveMix(sample: AutoMixVisualSample, previous: PlayerAutoMix?): PlayerAutoMix? {
+    if (!sample.appliesTo(currentQueueId)) return null
+    val pair = previous?.takeIf { it.serial == sample.stamp.serial }
+    fun track(id: Long?) = sequenceOf(queued, upNext, autoplay, history)
+        .flatMap { it.asSequence() }.firstOrNull { it.queueId == id }
+    val outgoing = pair?.outgoing ?: track(sample.leadId)
+    val incoming = track(sample.followId) ?: pair?.incoming
+    if (pair != null && pair.outgoing == outgoing && pair.incoming == incoming) return pair
+    return PlayerAutoMix(sample, outgoing, incoming)
+}
+
 /** Only allocations made here are owned. Host artwork never enters this path. */
 internal class MiniSnapshot<T : Any>(private val dispose: (T) -> Unit) {
     var value: T? = null
@@ -212,6 +223,7 @@ internal class StandalonePlayerSession(
     }
     private val miniSnapshot = MiniSnapshot(Bitmap::recycle)
     private val ownership = PlayerOwnership {
+        state = state.copy(autoMix = null)
         layer.visibility = View.INVISIBLE
         sheet.updateGeometry(sheet.geometry.copy(miniSnapshot = null, miniDarkFraction = null))
         miniSnapshot.clear()
@@ -435,7 +447,7 @@ internal class StandalonePlayerSession(
                 updateGeometry(surface.snapshot(), returning = true)
                 sheet.releaseMiniPress(pressed)
             }
-            playback.ownMotion { open -> if (open) sheet.expand() else sheet.collapse() }
+            playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
             playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
         }.onFailure(::fail)
     }
@@ -575,6 +587,21 @@ internal class StandalonePlayerSession(
         if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN) ownership.clear()
     }
 
+    private fun onMix(sample: AutoMixVisualSample) {
+        if (closed || isVideo) return
+        val mix = state.autoMix
+        if (!sample.appliesTo(state.currentQueueId)) {
+            if (mix != null) {
+                if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) mix.sample = sample
+                state = state.copy(autoMix = null)
+            }
+        } else if (mix?.serial == sample.stamp.serial) {
+            mix.sample = sample
+        } else {
+            state = state.copy(autoMix = state.queue.resolveMix(sample, mix))
+        }
+    }
+
     private fun publish(next: PlaybackSnapshot) {
         if (closed) return
         val settings = config.settings()
@@ -624,6 +651,7 @@ internal class StandalonePlayerSession(
             page = state.page.copy(lyrics = availability),
             autoMixEnabled = settings.autoMixEnabled.takeIf { playback.canSetAutoMix },
             autoplay = next.autoplay,
+            autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
         if (next.isVideo) releaseTouch()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
