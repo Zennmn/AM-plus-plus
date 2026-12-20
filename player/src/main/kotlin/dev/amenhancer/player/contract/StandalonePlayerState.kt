@@ -1,0 +1,134 @@
+package dev.amenhancer.player.contract
+
+import android.graphics.Bitmap
+
+/** Publish a new snapshot on changes. Position ticks belong to StandalonePlayerClock. */
+data class StandalonePlayerState(
+    val mediaId: String? = null,
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val queue: PlayerQueueSnapshot = PlayerQueueSnapshot(),
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.Off,
+    val isFavorite: Boolean = false,
+    val capabilities: PlayerCapabilities = PlayerCapabilities(),
+    val artwork: PlayerArtworkState = PlayerArtworkState(),
+    val nextArtwork: PlayerArtworkState? = null,
+    val page: PlayerPageState = PlayerPageState(),
+    val audioQuality: PlayerAudioQualityState = PlayerAudioQualityState(),
+) {
+    val currentQueueId get() = queue.currentQueueId
+}
+
+enum class RepeatMode { Off, All, One }
+
+data class PlayerCapabilities(
+    val canPlayPause: Boolean = false,
+    val canPrevious: Boolean = false,
+    val canNext: Boolean = false,
+    val canSeek: Boolean = false,
+    val canShuffle: Boolean = false,
+    val canRepeat: Boolean = false,
+    val canFavorite: Boolean = false,
+    val canShowMore: Boolean = false,
+    val canSelectOutput: Boolean = false,
+    val canShowQualityDetails: Boolean = false,
+)
+
+enum class PlayerDetail { Lyrics, Queue }
+enum class LyricsAvailability { Pending, Available, Missing }
+enum class PlayerOverlay { QualityDetails, More, Output }
+
+data class PlayerPageState(
+    val detail: PlayerDetail = PlayerDetail.Lyrics,
+    val detailVisible: Boolean = false,
+    val lyrics: LyricsAvailability = LyricsAvailability.Pending,
+    val controlsVisible: Boolean = true,
+    val overlay: PlayerOverlay? = null,
+    val tabletDetailOpen: Boolean = true,
+) {
+    /** null returns to the song. A split pane can keep controls while switching details. */
+    fun selectDetail(target: PlayerDetail?, keepControls: Boolean) = copy(
+        detail = target ?: detail,
+        detailVisible = target != null,
+        controlsVisible = target == null || keepControls,
+        tabletDetailOpen = if (keepControls) target != null else tabletDetailOpen,
+    )
+}
+
+data class PlayerAudioQualityState(
+    val variant: Variant? = null,
+    val bitDepth: Int? = null,
+    val sampleRateHz: Int? = null,
+    val codecMimeType: String? = null,
+    val hiResAvailable: Boolean = false,
+) {
+    enum class Variant { Lossless, HiResLossless, DolbyAtmos, DolbyAudio }
+}
+
+/** Bitmap is borrowed. The host keeps it valid while published or being sampled. */
+data class PlayerArtworkState(
+    val queueId: Long? = null,
+    val mediaId: String? = null,
+    val artworkKey: String? = null,
+    val generation: Long = 0,
+    val bitmap: Bitmap? = null,
+    val backgroundColor: Int? = null,
+    val load: (suspend (sizePx: Int) -> Bitmap?)? = null,
+) {
+    /** Loaders must propagate coroutine cancellation to the underlying request. */
+    fun matches(other: PlayerArtworkState) =
+        generation == other.generation && queueId == other.queueId &&
+            mediaId == other.mediaId && artworkKey == other.artworkKey
+}
+
+data class PlayerQueueItem(
+    val queueId: Long?,
+    val mediaId: String?,
+    val title: String,
+    val artist: String,
+    val artwork: PlayerArtworkState? = null,
+)
+
+/** Publish immutable section lists. The playback index refers to the host queue, not these slices. */
+data class PlayerQueueSnapshot(
+    val generation: Long = 0,
+    val currentQueueId: Long? = null,
+    val playbackQueueIndex: Int? = null,
+    val totalItemCount: Int? = null,
+    val history: List<PlayerQueueItem> = emptyList(),
+    val queued: List<PlayerQueueItem> = emptyList(),
+    val upNext: List<PlayerQueueItem> = emptyList(),
+    val autoplay: List<PlayerQueueItem> = emptyList(),
+    val canSkipToQueueItem: Boolean = false,
+    val isTruncated: Boolean = false,
+) {
+    fun canPlay(item: PlayerQueueItem) = canSkipToQueueItem && item.queueId != null
+}
+
+interface StandalonePlayerClock {
+    fun positionMs(): Long
+    fun durationMs(): Long?
+}
+
+interface StandalonePlayerActions {
+    fun togglePlayPause()
+    fun previous()
+    fun next()
+    fun seekTo(positionMs: Long)
+    fun toggleShuffle()
+    fun cycleRepeat()
+    fun toggleFavorite()
+    fun showMore()
+    fun selectOutput()
+    fun showQualityDetails()
+    fun playQueueItem(queueId: Long)
+    fun selectDetail(detail: PlayerDetail?)
+    fun setControlsVisible(visible: Boolean)
+    fun requestExpand()
+    fun requestCollapse()
+    fun closeOverlay()
+}

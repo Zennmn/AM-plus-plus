@@ -1,0 +1,109 @@
+package dev.amenhancer.player
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
+import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.player.background.PlayerFluidBackground
+import dev.amenhancer.player.contract.*
+import dev.amenhancer.player.sheet.PlayerSheetContainer
+import dev.amenhancer.player.sheet.PlayerSheetState
+import java.util.Locale
+
+internal class PlayerUi(
+    val state: StandalonePlayerState,
+    val actions: StandalonePlayerActions,
+    val clock: StandalonePlayerClock,
+    val locale: Locale,
+    val lyrics: PlayerLyricsState,
+    val lyricsEnabled: Boolean,
+    val queueEnabled: Boolean,
+    val detail: PlayerDetail?,
+    val onLyricTouch: (Boolean) -> Unit,
+) {
+    val caps get() = state.capabilities
+    fun text(key: ModuleText) = key.text(locale = locale)
+}
+
+/**
+ * Mount in the same fixed coordinate space as sheet.geometry. The owner publishes page
+ * changes through state and routes expand/collapse requests to the supplied sheet.
+ * An injected host can register the back handler without an Activity or a Dialog window.
+ */
+@Composable
+fun StandalonePlayerRoot(
+    state: StandalonePlayerState,
+    clock: StandalonePlayerClock,
+    actions: StandalonePlayerActions,
+    sheet: PlayerSheetState,
+    locale: Locale,
+    modifier: Modifier = Modifier,
+    lyrics: PlayerLyricsState = PlayerLyricsState(),
+    dualPane: Boolean = true,
+    lyricsEnabled: Boolean = true,
+    queueEnabled: Boolean = true,
+    screenCornerRadiusPx: Float = 0f,
+    onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
+) {
+    val chrome = sheet.geometry
+    val host = chrome.hostBounds
+    val density = LocalDensity.current.density
+    val layout = playerLayout(host.width / density, host.height / density, dualPane) ?: return
+    val detail = state.page.visibleDetail(layout == PlayerLayout.Tablet, lyricsEnabled, queueEnabled)
+    var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
+    val ui = PlayerUi(state, actions, clock, locale, lyrics,
+        lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail,
+        { lyricTouchActive = it })
+    val page by rememberUpdatedState(state.page)
+    val back = remember(sheet, actions) {
+        PlayerBackHandler({ page }, sheet, actions::closeOverlay, actions::selectDetail)
+    }
+    DisposableEffect(back, onBackHandlerChanged) {
+        onBackHandlerChanged?.invoke(back)
+        onDispose { onBackHandlerChanged?.invoke(null) }
+    }
+    val qualityOpen = page.overlay == PlayerOverlay.QualityDetails
+    LaunchedEffect(qualityOpen, state.audioQuality.variant) {
+        if (qualityOpen && state.audioQuality.variant == null) actions.closeOverlay()
+    }
+    PlayerSheetContainer(
+        state = sheet,
+        modifier = modifier,
+        materialColor = Color(0xFF242426),
+        screenCornerRadiusPx = screenCornerRadiusPx,
+        onExpandRequest = actions::requestExpand,
+        verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
+        mini = {
+            if (layout != PlayerLayout.Portrait || host.width / density >= 600f) ui.LandscapeMiniPlayer()
+            else ui.PortraitMiniPlayer()
+        },
+        background = { PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics) },
+        full = {
+            val bars = chrome.systemBars
+            val cutout = chrome.cutout
+            val safe = with(LocalDensity.current) {
+                Modifier.fillMaxSize().absolutePadding(
+                    left = maxOf(bars.left, cutout.left, 0).toDp(),
+                    top = maxOf(bars.top, cutout.top, 0).toDp(),
+                    right = maxOf(bars.right, cutout.right, 0).toDp(),
+                    bottom = maxOf(bars.bottom, cutout.bottom, 0).toDp(),
+                )
+            }
+            Box(safe) {
+                when (layout) {
+                    PlayerLayout.Portrait -> ui.PortraitPlayer()
+                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer()
+                    PlayerLayout.Tablet -> ui.TabletPlayerLayout()
+                }
+            }
+        },
+        overlay = if (qualityOpen) {
+            { modalBackdrop ->
+                AudioQualityDetailsDialog(state.audioQuality, locale, chrome.glassEnabled,
+                    modalBackdrop ?: chrome.backdrop, onClose = actions::closeOverlay)
+            }
+        } else null,
+    )
+}

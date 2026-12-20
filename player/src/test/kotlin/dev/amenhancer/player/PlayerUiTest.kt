@@ -1,0 +1,107 @@
+package dev.amenhancer.player
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.dp
+import dev.amenhancer.module.i18n.ModuleText.*
+import dev.amenhancer.player.contract.*
+import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
+import java.util.Locale
+import org.junit.Assert.*
+import org.junit.Test
+
+class PlayerUiTest {
+    @Test fun routesByOrientationAndShortSideIncludingBoundaries() {
+        assertEquals(PlayerLayout.Portrait, playerLayout(412f, 844f, true))
+        assertEquals(PlayerLayout.Portrait, playerLayout(700f, 700f, true))
+        assertEquals(PlayerLayout.Narrow, playerLayout(1200f, 599.9f, true))
+        assertEquals(PlayerLayout.Tablet, playerLayout(1200f, 600f, true))
+        assertEquals(PlayerLayout.Narrow, playerLayout(1200f, 600f, false))
+        assertNull(playerLayout(0f, 600f, true))
+        assertNull(playerLayout(600f, Float.NaN, true))
+    }
+
+    @Test fun missingLyricsCenterTheTabletButNeverBlockAnExplicitQueue() {
+        val page = PlayerPageState()
+        assertNull(page.visibleDetail(false, true, true))
+        assertEquals(PlayerDetail.Lyrics, page.visibleDetail(true, true, true))
+        val missing = page.copy(lyrics = LyricsAvailability.Missing)
+        assertNull(missing.visibleDetail(true, true, true))
+        val queued = missing.selectDetail(PlayerDetail.Queue, true)
+        assertEquals(PlayerDetail.Queue, queued.visibleDetail(true, true, true))
+        assertNull(queued.visibleDetail(true, true, false))
+        val closed = page.selectDetail(null, true)
+        assertNull(closed.visibleDetail(true, true, true))
+    }
+
+    @Test fun miniRectanglesRespectHostOriginDensityAndSurfaceLimit() {
+        assertEquals(Rect(42f, 1214f, 698f, 1300f),
+            playerMiniBounds(Rect(10f, 0f, 730f, 1400f), 1300f, 2f))
+        assertEquals(Rect(240f, 596f, 960f, 660f),
+            playerMiniBounds(Rect(0f, 0f, 1200f, 700f), 660f, 1f))
+        assertEquals(Rect(24f, 266f, 616f, 330f),
+            playerMiniBounds(Rect(0f, 0f, 640f, 360f), 330f, 1f))
+        assertEquals(Rect.Zero, playerMiniBounds(Rect.Zero, 0f, 1f))
+    }
+
+    @Test fun portraitKeepsVolumeAndToolbarBelowTransportOnCompactScreens() {
+        for (width in listOf(360, 390, 412)) {
+            for (height in listOf(420, 540, 599, 600, 760, 840)) {
+                with(PortraitGeometry(width.dp, height.dp)) {
+                    assertTrue(size > 0.dp)
+                    assertTrue(artworkY + size <= titleTop)
+                    assertTrue(titleTop + title <= height.dp - footer)
+                    assertTrue(detailY < height.dp - footer)
+                    assertEquals(68.dp, header)
+                    assertTrue(volume >= 38.dp)
+                    assertEquals(width.toFloat(), (controls + inset * 2).value, .001f)
+                    assertEquals(footer.value, (progress + transport + volume + toolbar + bottom).value, .001f)
+                }
+            }
+        }
+        val normal = PortraitGeometry(390.dp, 760.dp)
+        assertEquals(.878f, normal.size / normal.width, .001f)
+        assertEquals(.838f, normal.controls / normal.width, .001f)
+    }
+
+    @Test fun timeLabelsClampOutOfRangePositionsAndUnknownDurations() {
+        val en = Locale.US
+        assertEquals("0:02", elapsedText(2000, en))
+        assertEquals("-4:17", remainingText(2000, 259000, en))
+        assertEquals("-0:00", remainingText(9999, 1, en))
+        assertEquals("-0:01", remainingText(-10, 1000, en))
+        assertEquals("-:--", remainingText(0, null, en))
+        assertEquals("-:--", remainingText(0, 0, en))
+        assertEquals("60:01", elapsedText(3601000, en))
+    }
+
+    @Test fun qualityTextUsesTheRequestedLocaleAndOnlyKnownFields() {
+        val en = Locale.US
+        val zh = Locale.SIMPLIFIED_CHINESE
+        val q = PlayerAudioQualityState(Variant.Lossless, 16, 44100, "audio/x-alac", true)
+        assertEquals("16-bit/44.1 kHz ALAC", q.description(en))
+        assertEquals("24-bit/192 kHz FLAC", q.copy(bitDepth = 24, sampleRateHz = 192000,
+            codecMimeType = "audio/flac").description(en))
+        assertEquals("Hi-Res Lossless", Variant.HiResLossless.label(en))
+        assertEquals(PLAYER_LOSSLESS.text(locale = zh), Variant.Lossless.label(zh))
+        assertEquals(PLAYER_RATE.text("44.1", locale = zh),
+            q.copy(bitDepth = null, codecMimeType = null).description(zh))
+        assertEquals("", PlayerAudioQualityState(bitDepth = -1, sampleRateHz = 0).description(en))
+    }
+
+    @Test fun volumeDragFollowsTheConfirmedLevelWhenTheSystemCapsIt() {
+        assertEquals(.82f, volumePreview(.82f, 8, 0, 10), .001f)
+        assertEquals(.6f, volumePreview(.82f, 6, 0, 10), .001f)
+        assertEquals(.8f, volumePreview(null, 8, 0, 10), .001f)
+        assertEquals(1f, volumePreview(1.4f, 10, 0, 10), .001f)
+    }
+
+    @Test fun volumeUsesActualStreamStepsAndRejectsInvalidFractions() {
+        for (level in 2..17) assertEquals(level, volumeLevel(volumeFraction(level, 2, 17), 2, 17))
+        assertEquals(10, volumeLevel(.5f, 2, 17))
+        assertEquals(2, volumeLevel(Float.NaN, 2, 17))
+        assertEquals(2, volumeLevel(Float.POSITIVE_INFINITY, 2, 17))
+        assertEquals(17, volumeLevel(2f, 2, 17))
+        assertEquals(0f, volumeFraction(5, 5, 5), 0f)
+        assertEquals(5, volumeLevel(.5f, 5, 5))
+    }
+}

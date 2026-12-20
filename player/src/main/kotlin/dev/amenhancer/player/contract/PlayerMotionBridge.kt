@@ -1,0 +1,65 @@
+package dev.amenhancer.player.contract
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.LayoutDirection
+import com.kyant.backdrop.Backdrop
+
+data class PlayerInsets(val left: Int = 0, val top: Int = 0, val right: Int = 0, val bottom: Int = 0)
+
+/** All rectangles and sheet tops are pixels local to the fixed host layer, including in RTL. */
+data class StandalonePlayerChromeGeometry(
+    val hostBounds: Rect,
+    val collapsedMiniBounds: Rect,
+    val collapsedSheetTop: Float,
+    val expandedSheetTop: Float,
+    val miniContentBounds: Rect = collapsedMiniBounds,
+    val miniMaterialBounds: Rect = collapsedMiniBounds,
+    val miniTouchBounds: Rect = collapsedMiniBounds,
+    val topBarBounds: Rect? = null,
+    val bottomBarBounds: Rect? = null,
+    val drawerOpen: Boolean = false,
+    val systemBars: PlayerInsets = PlayerInsets(),
+    val cutout: PlayerInsets = PlayerInsets(),
+    val layoutDirection: LayoutDirection = LayoutDirection.Ltr,
+    val density: Float = 1f,
+    val fontScale: Float = 1f,
+    val miniVisible: Boolean = true,
+    val backdrop: Backdrop? = null,
+    val glassEnabled: Boolean = false,
+)
+
+enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }
+
+/** Main thread. Read the three observable properties together, e.g. in snapshotFlow. */
+interface PlayerMotionBridge {
+    val sheetTopPx: Float
+    val p: Float
+    val status: PlayerSheetStatus
+
+    fun expand()
+    fun collapse()
+    fun updateGeometry(geometry: StandalonePlayerChromeGeometry)
+    fun interruptForBack()
+    fun startPredictiveBack()
+    fun updatePredictiveBack(progress: Float)
+    fun cancelPredictiveBack()
+    fun commitPredictiveBack()
+}
+
+class PlayerBackHandler(
+    private val page: () -> PlayerPageState,
+    private val motion: PlayerMotionBridge,
+    private val closeOverlay: () -> Unit,
+    private val selectDetail: (PlayerDetail?) -> Unit,
+) {
+    fun handleBack(): Boolean {
+        val current = page()
+        when {
+            current.overlay != null -> closeOverlay()
+            current.detailVisible -> selectDetail(null)
+            motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN -> return false
+            else -> motion.interruptForBack()
+        }
+        return true
+    }
+}
