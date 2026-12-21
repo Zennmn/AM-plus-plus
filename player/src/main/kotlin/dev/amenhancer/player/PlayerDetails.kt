@@ -73,10 +73,10 @@ internal enum class TabletLyricsStage {
     }
 }
 
-internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus): TabletLyricsStage? =
-    if (layout != PlayerLayout.Tablet) null else when (sheet) {
-        PlayerSheetStatus.COLLAPSED -> TabletLyricsStage.Prepare
-        PlayerSheetStatus.EXPANDED -> TabletLyricsStage.Live
+internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus, frozen: Boolean = false): TabletLyricsStage? =
+    if (layout != PlayerLayout.Tablet) null else when {
+        sheet == PlayerSheetStatus.COLLAPSED -> TabletLyricsStage.Prepare
+        sheet == PlayerSheetStatus.EXPANDED && !frozen -> TabletLyricsStage.Live
         else -> TabletLyricsStage.Transition
     }
 
@@ -283,7 +283,8 @@ internal fun PlayerUi.LyricsPage(
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
-    val stage = tabletLyricsStage(layout, artwork.sheet.status)
+    val moreFrozen = state.page.overlay == PlayerOverlay.More
+    val stage = tabletLyricsStage(layout, artwork.sheet.status, frozen = moreFrozen)
     val playing = state.isPlaying
     val song = lyrics.song
     val prepared = key(song) {
@@ -352,6 +353,7 @@ internal fun PlayerUi.LyricsPage(
                     )
                 }
                 if (stage?.canInstall == false) return@AndroidView
+                if (stage == null) view.setMotionPaused(moreFrozen)
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
@@ -398,8 +400,8 @@ internal fun PlayerUi.LyricsPage(
             }
             onDispose { observation?.close() }
         }
-        LaunchedEffect(host, clock, playing, stage, seek, seek.receipt) {
-            if (stage?.retained == true) return@LaunchedEffect
+        LaunchedEffect(host, clock, playing, stage, moreFrozen, seek, seek.receipt) {
+            if (stage?.retained == true || moreFrozen) return@LaunchedEffect
             val view = host ?: return@LaunchedEffect
             while (true) {
                 val position = clock.positionMs().coerceAtLeast(0)

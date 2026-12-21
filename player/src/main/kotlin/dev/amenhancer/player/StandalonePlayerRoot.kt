@@ -145,7 +145,8 @@ fun StandalonePlayerRoot(
         }
     }
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
-    val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning, visible, focused, state.isVideo,
+    val moreOpen = state.page.overlay == PlayerOverlay.More
+    val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning || moreOpen, visible, focused, state.isVideo,
         layout, detail)
     val editorialArt by remember(state) { derivedStateOf { state.editorialPlaybackArtwork } }
     val editorialSource = editorialArt?.queueId
@@ -173,7 +174,6 @@ fun StandalonePlayerRoot(
         { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
         mixArtwork, menuState)
     val page by rememberUpdatedState(state.page)
-    val moreOpen = page.overlay == PlayerOverlay.More
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
         if (moreOpen && state.moreActions != null) dismissMore = true else actions.closeOverlay()

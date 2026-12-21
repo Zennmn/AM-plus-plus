@@ -42,7 +42,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.regular.transitionGlass
-import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.hook.PlaybackMoreAction
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -198,7 +197,9 @@ internal fun PlayerMoreActionsSheet(
             }
         }
         if (Build.VERSION.SDK_INT >= 33 && backdrop != null && !fullScreen) {
-            val referenceSize = Size(layout.naturalWidth, (layout.containerHeight - layout.fullTop).coerceAtLeast(1f))
+            // Keep the 64dp Regular profile so TransitionGlass uses 1-tap pre-baked interior sampling.
+            val referencePx = 64f * density.density
+            val referenceSize = Size(referencePx, referencePx)
             val cornerPx = with(density) { (if (floating) 32.dp else 38.dp).toPx() }
             Box(Modifier.matchParentSize().transitionGlass(
                 backdrop = backdrop,
@@ -269,7 +270,7 @@ internal fun PlayerMoreActionsSheet(
             Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(start = sidePadding, end = sidePadding, top = 8.dp,
                     bottom = 16.dp + with(density) { layout.safeBottom.toDp() })) {
-                Column(Modifier.fillMaxWidth().clip(RoundedRectangle(26.dp)).drawBehind {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).drawBehind {
                     val vibrant = if (backdrop != null) glass.value else 0f
                     val alpha = 1f - vibrant * (1f - MoreSheetCardTranslucentAlpha)
                     drawRect(MoreSheetCardBackground.copy(alpha = alpha))
