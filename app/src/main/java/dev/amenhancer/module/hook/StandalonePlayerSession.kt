@@ -471,12 +471,14 @@ internal class StandalonePlayerSession(
         }
     }
 
-    private fun captureMini(content: View?, returning: Boolean = false) {
+    private fun captureMini(
+        content: View?, returning: Boolean = false, findArtwork: () -> View? = { content?.let(playback::miniArtwork) },
+    ) {
         if (content == null) return
         if (!returning && (!content.isShown || content.alpha <= 0f)) return
         if (!content.isLaidOut || content.width <= 0 || content.height <= 0) return
-        val artworkView = playback.miniArtwork(content) ?: return
         if (sheet.geometry.nativeArtwork == null) return
+        val artworkView = findArtwork() ?: return
         val visibility = artworkView.visibility
         val recording = runCatching {
             artworkView.visibility = View.INVISIBLE
@@ -496,12 +498,13 @@ internal class StandalonePlayerSession(
         if (closed) return
         runCatching {
             refreshEditorialArtwork()
-            if (sheet.p == 0f) captureMini(snapshot.miniContent)
+            val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
+            if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
             val pressed = sheet.geometry
             syncGlass(true)
             if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
                 // Keep the return slot unpressed, including the content and artwork matrices.
-                updateGeometry(snapshot, returning = true)
+                updateGeometry(snapshot, returning = true) { artworkView }
                 sheet.releaseMiniPress(pressed)
             }
             playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
@@ -588,7 +591,10 @@ internal class StandalonePlayerSession(
     }
 
     @Suppress("DEPRECATION")
-    private fun updateGeometry(snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false): IntOffset {
+    private fun updateGeometry(
+        snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false,
+        findArtwork: () -> View? = { snapshot.miniContent?.let(playback::miniArtwork) },
+    ): IntOffset {
         geometryDirty = false
         if (layer.width <= 0 || layer.height <= 0) {
             if (ownership.owned) ownership.clear()
@@ -662,7 +668,7 @@ internal class StandalonePlayerSession(
         val content = snapshot.miniContent
         val contentBounds = frozen?.miniContentBounds ?: content?.let { localBounds(it).translate(0f, offset) }
             ?.takeIf { !it.isEmpty && host.intersect(it) == it }
-        val native = if (frozen != null) frozen.nativeArtwork else content?.let(playback::miniArtwork)?.let { view ->
+        val native = if (frozen != null) frozen.nativeArtwork else findArtwork()?.let { view ->
             val bounds = localBounds(view).translate(0f, offset)
             if (bounds.isEmpty) null else ArtworkFrame(bounds, playback.miniArtworkRadius * bounds.width / view.width)
         } ?: previous.nativeArtwork?.takeIf { ownership.owned }

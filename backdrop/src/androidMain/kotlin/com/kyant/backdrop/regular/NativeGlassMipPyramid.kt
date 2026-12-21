@@ -98,9 +98,9 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
 internal class NativeGlassTransitionPyramid(
     private val context: GraphicsContext,
     base: IntSize,
-    maximumLod: Float,
+    levelCount: Int,
 ) {
-    private val atlas = NativeGlassMipAtlas(base, nativeGlassMipRectCount(base, maximumLod), reserved = false)
+    private val atlas = NativeGlassMipAtlas(base, levelCount, reserved = false)
 
     private fun texture() = context.createGraphicsLayer().apply {
         clip = true
@@ -120,19 +120,18 @@ internal class NativeGlassTransitionPyramid(
             original.record(scope, scope.layoutDirection, atlas.base, source)
         }
         if (filters.isNotEmpty()) traceBackdrop("AM++/glass/recordTransitionMip") {
-            val downsample = RuntimeShader(NativeMipTextureStage)
-            filters.forEachIndexed { index, filter ->
-                val input = levels[index]
-                val src = atlas.rects[index].size
-                val dst = atlas.rects[index + 1].size
-                downsample.setFloatUniform("mipSizes", src.width.toFloat(), src.height.toFloat(),
-                    dst.width.toFloat(), dst.height.toFloat())
-                filter.renderEffect = RenderEffect.createRuntimeShaderEffect(downsample, "content").asComposeRenderEffect()
-                // HWUI needs the preceding level's full input support. Only the smaller
-                // output rectangle is drawn into the next retained, unfiltered texture.
-                filter.record(scope, scope.layoutDirection, src) { drawLayer(input) }
-                levels[index + 1].record(scope, scope.layoutDirection, dst) {
-                    clipRect(0f, 0f, dst.width.toFloat(), dst.height.toFloat()) { drawLayer(filter) }
+            transitionMipShader.use { downsample ->
+                filters.forEachIndexed { index, filter ->
+                    val input = levels[index]
+                    val src = atlas.rects[index].size
+                    val dst = atlas.rects[index + 1].size
+                    filter.renderEffect = transitionMipEffect(downsample, src, dst).asComposeRenderEffect()
+                    // HWUI needs the preceding level's full input support. Only the smaller
+                    // output rectangle is drawn into the next retained, unfiltered texture.
+                    filter.record(scope, scope.layoutDirection, src) { drawLayer(input) }
+                    levels[index + 1].record(scope, scope.layoutDirection, dst) {
+                        clipRect(0f, 0f, dst.width.toFloat(), dst.height.toFloat()) { drawLayer(filter) }
+                    }
                 }
             }
         }
@@ -142,14 +141,7 @@ internal class NativeGlassTransitionPyramid(
                     translate(tile.left.toFloat(), tile.top.toFloat()) { drawLayer(levels[index]) }
                 }
             }
-            val blur = RuntimeShader(transitionGlassBlurProgram(atlas.samplingShader()))
-            atlas.configure(blur, atlas.base)
-            val optics = material.optics
-            optics.configure(blur)
-            blur.setFloatUniform("interiorDistance", material.interiorDistance)
-            blur.setFloatUniform("nativeAtlasFillWeights", optics.minMax * darkFraction, optics.minMax * (1f - darkFraction),
-                optics.normal)
-            packed.renderEffect = RenderEffect.createRuntimeShaderEffect(blur, "content").asComposeRenderEffect()
+            packed.renderEffect = atlas.transitionBlurEffect(material, darkFraction).asComposeRenderEffect()
             // Retain the filtered pixels as a layer in this window. Cropping the moving consumer
             // cannot change the blur filter's clip or make it run again.
             blurred.record(scope, scope.layoutDirection, atlas.base) { drawLayer(packed) }
@@ -220,6 +212,17 @@ internal class TransitionGlassInput(val samples: IntRect, base: IntSize, levelCo
             crop
         }
     }
+
+    @RequiresApi(33)
+    fun configure(shader: RuntimeShader, levelCount: Int) {
+        shader.setFloatUniform("nativeAtlasLastLevel", (levelCount - 1).toFloat())
+        shader.setFloatUniform("blurOffset", samples.width.toFloat(), 0f)
+        shader.setFloatUniform("blurScale", .5f)
+        if (levelCount > 1) {
+            shader.setFloatUniform("mipTransforms", transforms)
+            shader.setFloatUniform("mipClamps", clamps)
+        }
+    }
 }
 
 internal fun nativeGlassMipRectCount(base: IntSize, maximumLod: Float): Int {
@@ -266,22 +269,7 @@ internal class NativeGlassMipAtlas(val base: IntSize, val rectCount: Int, val re
         if (reserved) shader.setFloatUniform("mipSourceRow", sourceInfoRow.toFloat())
     }
 
-    fun samplingShader(): String = buildString {
-        append("""
-uniform shader content;
-uniform float2 nativeAtlasBaseSize;
-uniform float nativeAtlasLastLevel;
-uniform float4 nativeAtlasRects[$rectCount];
-float4 nativeAtlasRect(int level) {
-""")
-        // Literal accesses avoid dynamic uniform-array indexing on older AGSL compilers.
-        for (level in 1 until rectCount) appendLine("    if (level == $level) return nativeAtlasRects[$level];")
-        appendLine("    return nativeAtlasRects[0];")
-        appendLine("}")
-        append(nativeAtlasHardwareLinearBilinear(reserved))
-        append(NativeAtlasHardwareLinearLodFunctions)
-        append(NativeAtlasLodFromRadius)
-    }
+    fun samplingShader(): String = nativeAtlasSamplingShader(rectCount, reserved)
 
     fun configure(shader: RuntimeShader, rawBase: IntSize) {
         if (reserved) {
@@ -297,6 +285,43 @@ float4 nativeAtlasRect(int level) {
         shader.setFloatUniform("nativeAtlasRects", samplingRects)
     }
 }
+
+private fun nativeAtlasSamplingShader(rectCount: Int, reserved: Boolean): String = buildString {
+    append("""
+uniform shader content;
+uniform float2 nativeAtlasBaseSize;
+uniform float nativeAtlasLastLevel;
+uniform float4 nativeAtlasRects[$rectCount];
+float4 nativeAtlasRect(int level) {
+""")
+    // Literal accesses avoid dynamic uniform-array indexing on older AGSL compilers.
+    for (level in 1 until rectCount) appendLine("    if (level == $level) return nativeAtlasRects[$level];")
+    appendLine("    return nativeAtlasRects[0];")
+    appendLine("}")
+    append(nativeAtlasHardwareLinearBilinear(reserved))
+    append(NativeAtlasHardwareLinearLodFunctions)
+    append(NativeAtlasLodFromRadius)
+}
+
+internal val transitionMipShader = TransitionGlassShader { NativeMipTextureStage }
+private val transitionBlurShader = TransitionGlassShader { transitionGlassBlurProgram(nativeAtlasSamplingShader(it, false)) }
+
+@RequiresApi(33)
+internal fun transitionMipEffect(shader: RuntimeShader, src: IntSize, dst: IntSize): RenderEffect {
+    shader.setFloatUniform("mipSizes", src.width.toFloat(), src.height.toFloat(), dst.width.toFloat(), dst.height.toFloat())
+    return RenderEffect.createRuntimeShaderEffect(shader, "content")
+}
+
+@RequiresApi(33)
+internal fun NativeGlassMipAtlas.transitionBlurEffect(material: TransitionGlassMaterial, dark: Float): RenderEffect =
+    transitionBlurShader.use(rectCount) { blur ->
+        configure(blur, base)
+        val optics = material.optics
+        optics.configure(blur)
+        blur.setFloatUniform("interiorDistance", material.interiorDistance)
+        blur.setFloatUniform("nativeAtlasFillWeights", optics.minMax * dark, optics.minMax * (1f - dark), optics.normal)
+        RenderEffect.createRuntimeShaderEffect(blur, "content")
+    }
 
 private const val NativeMipHalfKernelBody = """
     half4 axisInner = half4(nativeMipBilinear(srcRect, center + float2(0.0, -inner.y))) + half4(nativeMipBilinear(srcRect, center + float2(-inner.x, 0.0)));

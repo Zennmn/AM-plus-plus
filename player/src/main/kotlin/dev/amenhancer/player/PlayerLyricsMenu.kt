@@ -112,9 +112,6 @@ internal fun PlayerLyricsMenu(
         }
     }
     val icon = remember(resourceContext, menu.buttonIconRes) { resourceContext.lyricMenuIcon(menu.buttonIconRes) } ?: return
-    val rows = remember(resourceContext, menu.rows) {
-        menu.rows.map { LiquidTranslationRow(it.label, resourceContext.lyricMenuIcon(it.iconRes)) }
-    }
     val density = LocalDensity.current.density
     Box(Modifier.fillMaxSize().onGloballyPositioned { state.placeContainer(it) }) {
         val size = state.containerSize ?: return@Box
@@ -124,7 +121,7 @@ internal fun PlayerLyricsMenu(
         val viewport = IntRect(maxOf(bars.left, cutout.left), maxOf(bars.top, cutout.top),
             size.width - maxOf(bars.right, cutout.right),
             size.height - maxOf(bars.bottom, cutout.bottom))
-        val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, rows.size)
+        val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, menu.rows.size)
         if (bounds == null) {
             SideEffect {
                 state.expanded = false
@@ -132,13 +129,17 @@ internal fun PlayerLyricsMenu(
             }
             return@Box
         }
-        if (state.blocking) {
+        val rows = if (state.blocking) {
+            val rows = remember(resourceContext, menu.rows) {
+                menu.rows.map { LiquidTranslationRow(it.label, resourceContext.lyricMenuIcon(it.iconRes)) }
+            }
             Box(Modifier.matchParentSize().pointerInput(state, bounds.menu) {
                 detectTapGestures { point ->
                     if (!bounds.menu.contains(IntOffset(point.x.toInt(), point.y.toInt()))) state.expanded = false
                 }
             })
-        }
+            rows
+        } else emptyList()
         val controlsSettled by remember(state) { derivedStateOf { (state.visibility?.value ?: 1f) >= 1f } }
         LiquidTranslationMenu(backdrop, bounds, icon, menu.buttonLabel, rows, menu.translationActive,
             state.expanded, chrome.diffusion, !chrome.regular, chrome.adaptiveForeground,

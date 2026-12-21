@@ -55,6 +55,8 @@ internal class LyricSeek(private val seek: (Long) -> Unit) {
         return false
     }
 
+    inline fun framePosition(read: () -> Long): Long? = if (receipt == null) read() else null
+
     fun clear() { receipt = null }
 }
 
@@ -354,7 +356,7 @@ internal fun PlayerUi.LyricsPage(
                 if (stage?.canInstall == false) return@AndroidView
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
-                view.playbackPositionReader = clock::positionMs
+                view.playbackPositionReader = { seek.framePosition(clock::positionMs) }
                 view.lyricOffsetMs = lyrics.offsetMs
                 view.onSeek = if (caps.canSeek) { target ->
                     seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())

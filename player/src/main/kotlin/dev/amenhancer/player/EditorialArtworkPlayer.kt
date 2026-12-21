@@ -88,6 +88,8 @@ internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
         if (outputReady && still == null) still = capture()
     }
 
+    fun canPresent(mounted: Boolean, deferColdMount: Boolean) = mounted || revealed || !deferColdMount
+
     fun requestPrepare(allowed: Boolean, opening: Boolean = false, binding: Boolean = false): Boolean {
         if (!allowed || prepareRequested) return false
         if (attempted) {
@@ -366,24 +368,25 @@ internal const val EditorialTextureMinAlpha = 1f / 255f
 @Composable
 internal fun EditorialArtworkTexture(
     playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
-    present: Boolean = play, fadeFirstFrame: Boolean = true,
+    present: Boolean = play, fadeFirstFrame: Boolean = true, deferColdMount: Boolean = false,
 ) {
     val current = playback.visitFor(source) ?: return
     key(playback, source) {
         // Presentation can start on a paused frame. Playback follows the settled sheet independently.
         var mounted by remember { mutableStateOf(false) }
-        if (present && !mounted) SideEffect { mounted = true }
-        if (present || mounted) {
-            val fade = if (present && fadeFirstFrame) {
+        val showing = present && current.canPresent(mounted, deferColdMount)
+        if (showing && !mounted) SideEffect { mounted = true }
+        if (showing || mounted) {
+            val fade = if (showing && fadeFirstFrame) {
                 animateFloatAsState(if (current.revealed) 1f else 0f, tween(300))
             } else null
             AndroidView(
                 factory = { EditorialTextureView(it, playback, source) },
-                update = { it.showPlayback(present, play) },
+                update = { it.showPlayback(showing, play) },
                 onRelease = playback::unbind,
                 modifier = modifier.graphicsLayer {
                     alpha = when {
-                        !present -> 0f
+                        !showing -> 0f
                         current.outputReady -> (fade?.value ?: 1f).coerceAtLeast(EditorialTextureMinAlpha)
                         else -> EditorialTextureMinAlpha
                     }

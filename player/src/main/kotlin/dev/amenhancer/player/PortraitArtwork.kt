@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.roundToInt
 
 private const val PortraitArtworkRatio = .75f
@@ -59,18 +60,23 @@ internal fun portraitArtworkBand(width: Float, height: Float, titleTop: Float): 
     return PortraitArtworkBand(videoHeight, start, minOf(start + width * .14f, focus), minOf(start + width * .64f, height))
 }
 
+private val portraitBlurBuilder = AtomicReference<RuntimeShader>()
+
 @RequiresApi(33)
-private fun progressivePortraitBlur(size: IntSize, radius: Float, end: Float): androidx.compose.ui.graphics.RenderEffect {
+internal fun progressivePortraitBlur(size: IntSize, radius: Float, end: Float): RenderEffect {
+    val shader = portraitBlurBuilder.getAndSet(null) ?: RuntimeShader(PortraitBlurShader)
     fun pass(x: Float, y: Float, extent: Int): RenderEffect {
-        val shader = RuntimeShader(PortraitBlurShader).apply {
-            setFloatUniform("direction", x, y)
-            setFloatUniform("extent", extent.toFloat())
-            setFloatUniform("maxRadius", radius)
-            setFloatUniform("blurEnd", end.coerceAtLeast(1f))
-        }
+        shader.setFloatUniform("direction", x, y)
+        shader.setFloatUniform("extent", extent.toFloat())
+        shader.setFloatUniform("maxRadius", radius)
+        shader.setFloatUniform("blurEnd", end.coerceAtLeast(1f))
         return RenderEffect.createRuntimeShaderEffect(shader, "content")
     }
-    return RenderEffect.createChainEffect(pass(0f, 1f, size.height), pass(1f, 0f, size.width)).asComposeRenderEffect()
+    try {
+        return RenderEffect.createChainEffect(pass(0f, 1f, size.height), pass(1f, 0f, size.width))
+    } finally {
+        portraitBlurBuilder.compareAndSet(null, shader)
+    }
 }
 
 // Specialized two-pass progressive Gaussian for the 160 px reflection band.
@@ -167,6 +173,7 @@ internal fun PortraitArtwork(
     val detailsShowing by remember(progress) { derivedStateOf { progress.value >= 1f } }
     val detailsSettled by remember(progress) { derivedStateOf { progress.value <= 0f } }
     val present = artwork.sheet.status != PlayerSheetStatus.COLLAPSED && !detailsShowing
+    val deferColdMount = artwork.sheet.status != PlayerSheetStatus.EXPANDED
     Box(Modifier.fillMaxSize()
         .graphicsLayer {
             val p = progress.value.coerceIn(0f, 1f)
@@ -198,7 +205,7 @@ internal fun PortraitArtwork(
             val radius = sampleWidth * .32f
             blurred.clip = true
             blurred.renderEffect = when {
-                Build.VERSION.SDK_INT >= 33 -> progressivePortraitBlur(sampleSize, radius, (end - top) * sy)
+                Build.VERSION.SDK_INT >= 33 -> progressivePortraitBlur(sampleSize, radius, (end - top) * sy).asComposeRenderEffect()
                 Build.VERSION.SDK_INT >= 31 -> RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP).asComposeRenderEffect()
                 else -> null
             }
@@ -250,7 +257,7 @@ internal fun PortraitArtwork(
             if (still != null) Image(still.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             if (playback != null && video != null) {
                 EditorialArtworkTexture(playback, video, play && detailsSettled, Modifier.fillMaxSize(),
-                    present = present, fadeFirstFrame = reveal == null || still != null)
+                    present = present, fadeFirstFrame = reveal == null || still != null, deferColdMount = deferColdMount)
             }
         }
     }

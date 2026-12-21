@@ -48,7 +48,7 @@ internal class TransitionGlassShadow {
         setClipToBounds(true)
         setUseCompositingLayer(true, Paint(Paint.FILTER_BITMAP_FLAG))
     }
-    private val shader = RuntimeShader(TransitionShadowProgram)
+    private val shader = transitionShadowShader.obtain()
     private val paint = Paint().apply { shader = this@TransitionGlassShadow.shader }
     private var recorded: MaskGeometry? = null
 
@@ -63,10 +63,7 @@ internal class TransitionGlassShadow {
             shader.setFloatUniform("shadowOrigin", next.origin.x, next.origin.y)
             if (previous == null) shader.setFloatUniform("shadowScale", TransitionCaptureScale)
             if (previous?.density != scope.density || previous.profile != profile) {
-                shader.setFloatUniform("shadowOffsetY", 8f * scope.density)
-                // Over an opaque backdrop the old .7 * original contribution leaves
-                // the same exterior attenuation as a black mask at .3 of that alpha.
-                shader.setFloatUniform("nativeShadow", profile.radius * scope.density, .3f * profile.opacity)
+                configureTransitionShadowProfile(shader, profile, scope.density)
             }
             val raster = paddedCaptureSize(bounds.size * TransitionCaptureScale, padding = 0f)
             // One duplicated edge texel preserves linear sampling at the viewport clip.
@@ -101,12 +98,35 @@ internal class TransitionGlassShadow {
         node.discardDisplayList()
         node.setUseCompositingLayer(false, null)
         paint.shader = null
+        transitionShadowShader.recycle(shader)
     }
 
     private data class MaskGeometry(
         val body: Size, val bounds: Size, val origin: Offset, val radius: Float,
         val density: Float, val profile: NativeNavigationShadowProfile,
     )
+}
+
+private val transitionShadowShader = TransitionGlassShader { TransitionShadowProgram }
+
+@RequiresApi(33)
+private fun configureTransitionShadowProfile(shader: RuntimeShader, profile: NativeNavigationShadowProfile, density: Float) {
+    shader.setFloatUniform("shadowOffsetY", 8f * density)
+    // Over opaque content, a black mask at .3 of the old alpha gives the same exterior attenuation.
+    shader.setFloatUniform("nativeShadow", profile.radius * density, .3f * profile.opacity)
+}
+
+@RequiresApi(33)
+internal fun recordTransitionShadowWarmup(profile: NativeNavigationShadowProfile, density: Float, draw: (Paint) -> Unit) {
+    transitionShadowShader.use { shader ->
+        configureTransitionShadowProfile(shader, profile, density)
+        shader.setFloatUniform("size", 2f, 2f)
+        shader.setFloatUniform("cornerRadii", 1f, 1f, 1f, 1f)
+        shader.setFloatUniform("shadowOrigin", -1f, -1f)
+        shader.setFloatUniform("shadowScale", TransitionCaptureScale)
+        shader.setFloatUniform("rasterLimit", 1.5f, 1.5f)
+        draw(Paint().apply { this.shader = shader })
+    }
 }
 
 private const val TransitionShadowProgram = GlassSdfShader + NativeGlassEdgeFunctions + NativeExteriorShadowMain + """

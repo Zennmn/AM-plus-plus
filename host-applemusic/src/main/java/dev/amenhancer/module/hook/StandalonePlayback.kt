@@ -158,6 +158,7 @@ internal class StandalonePlayback(
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
     private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
+    private val lyricsClock by lazy(LazyThreadSafetyMode.NONE) { AppleMusicLyricsLocalClock.resolve(profile, loader) }
     private var musicVideo: StandaloneMusicVideo? = null
     private var actionSheet: StandaloneActionSheet? = null
     private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
@@ -651,6 +652,7 @@ internal class StandalonePlayback(
                 call("lyricDisplayOption", null) as? Enum<*>)
         }
         private var identity: HostSubscription? = null
+        private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
 
         override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
             this.update = update
@@ -663,6 +665,7 @@ internal class StandalonePlayback(
 
         override fun foreground(active: Boolean) {
             if (!active) {
+                localPosition?.reset()
                 closeMoreActions()
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
@@ -710,7 +713,22 @@ internal class StandalonePlayback(
                 (call(role, browser) as Long).takeIf { it >= 0 }
             }.onFailure(failure).getOrNull()
         }
-        override fun positionMs() = clock("getCurrentPosition") ?: 0L
+        private fun browserPosition(browser: Any): Long? =
+            (call("getCurrentPosition", browser) as Long).takeIf { it >= 0L }
+
+        override fun positionMs(): Long {
+            if (!active) return 0L
+            return runCatching {
+                val browser = modes.connectedBrowser()
+                if (browser == null) {
+                    localPosition?.reset()
+                    return 0L
+                }
+                localPosition?.positionMs(browser) {
+                    state?.track?.queueId?.let { metadataForQueue(browser, it) != null } == true
+                } ?: browserPosition(browser)
+            }.onFailure(failure).getOrNull() ?: 0L
+        }
         override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
 
         // MediaPlaybackService creates the manager on its own HandlerThread.
@@ -759,6 +777,7 @@ internal class StandalonePlayback(
         }
 
         private fun unavailable() {
+            localPosition?.reset()
             if (refreshes.pending) { epoch++; refreshes.finish() }
             playToggle.clear()
             metadataLag = false
@@ -786,16 +805,18 @@ internal class StandalonePlayback(
         private fun accept(next: QueueState?, controller: Any) {
             if (next == null) return unavailable()
             val browser = modes.connectedBrowser() ?: return unavailable()
+            val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
+                state?.persistent != next.persistent
+            if (changed) localPosition?.reset()
             val metadata = metadataForQueue(browser, next.track.queueId)
             if (metadata == null) {
+                localPosition?.invalidateSupplier()
                 // Keep one coherent frame across the two loopers, including a pending toggle's confirmation window.
                 if (metadataLag && !playToggle.awaitingConfirmation(SystemClock.uptimeMillis())) return unavailable()
                 metadataLag = true
                 return
             }
             metadataLag = false
-            val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
-                state?.persistent != next.persistent
             val wasVideo = state?.isVideo == true
             if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
@@ -1008,6 +1029,7 @@ internal class StandalonePlayback(
                 native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
             val mode = modes.state(browser)
             val extras = call("extras", browser) as? Bundle
+            localPosition?.sync(browser, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
@@ -1118,7 +1140,11 @@ internal class StandalonePlayback(
                 val now = state ?: return
                 if (metadataLag) return
                 when (action) {
-                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) call("seekTo", browser, value.coerceAtLeast(0))
+                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) {
+                        val target = value.coerceAtLeast(0)
+                        localPosition?.seekTo(target, browserPosition(browser), SystemClock.uptimeMillis())
+                        call("seekTo", browser, target)
+                    }
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
                     PlaybackAction.OUTPUT -> PlatformAudioOutputSwitcher.open(activity)

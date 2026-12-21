@@ -113,14 +113,18 @@ class EditorialArtworkTest {
         assertFalse(visit.requestPrepare(allowed = true))
         visit.beginPrepare()
         assertFalse(visit.revealed)
+        assertFalse(visit.canPresent(mounted = false, deferColdMount = true))
+        assertTrue(visit.canPresent(mounted = false, deferColdMount = false))
+        assertTrue(visit.canPresent(mounted = true, deferColdMount = true))
         visit.firstFrame()
         assertTrue(visit.outputReady)
         visit.detachOutput()
         assertFalse(visit.outputReady)
         assertTrue(visit.revealed)
+        assertTrue(visit.canPresent(mounted = false, deferColdMount = true))
         visit.firstFrame()
         assertTrue(visit.outputReady)
-        assertFalse(EditorialArtworkVisit(source.copy(queueId = 21)).revealed)
+        assertFalse(EditorialArtworkVisit(source.copy(queueId = 21)).canPresent(mounted = false, deferColdMount = true))
     }
 
     @Test fun portraitSharedCoverFollowsTheOriginalFlightAndComplementsTheBackground() {

@@ -2,8 +2,18 @@ package dev.amenhancer.player
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.HardwareRenderer
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.media.ImageReader
+import android.os.Build
 import android.os.Looper
 import android.os.MessageQueue
+import android.util.Log
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -12,7 +22,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.kyant.backdrop.regular.recordTransitionGlassWarmup
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.background.PlayerFluidBackground
 import dev.amenhancer.player.background.readBitmap
@@ -22,11 +34,16 @@ import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.playerContentAlpha
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+private const val PlayerIdleTimeoutMs = 100L
 
 private suspend fun awaitPlayerIdle() = suspendCancellableCoroutine { continuation ->
     val queue = Looper.myQueue()
@@ -36,6 +53,72 @@ private suspend fun awaitPlayerIdle() = suspendCancellableCoroutine { continuati
     }
     queue.addIdleHandler(idle)
     continuation.invokeOnCancellation { queue.removeIdleHandler(idle) }
+}
+
+private val portraitBlurWarmed = AtomicBoolean()
+private val transitionGlassWarmed = AtomicBoolean()
+
+@RequiresApi(33)
+private fun warmUpPlayerShaders(chrome: StandalonePlayerChromeGeometry, density: Float) {
+    val warmGlass = chrome.glassEnabled && chrome.backdrop != null && !chrome.miniMaterialBounds.isEmpty &&
+        transitionGlassWarmed.compareAndSet(false, true)
+    val warmPortrait = portraitBlurWarmed.compareAndSet(false, true)
+    if (!warmGlass && !warmPortrait) return
+    try {
+        ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 1).use { target ->
+            val root = RenderNode("AM++ player shader warmup").apply { setPosition(0, 0, 8, 8) }
+            val tiles = mutableListOf<RenderNode>()
+            try {
+                val canvas = root.beginRecording()
+                try {
+                    fun recordTile(effect: RenderEffect? = null, shadow: Paint? = null) {
+                        val x = tiles.size % 4 * 2
+                        val y = tiles.size / 4 * 2
+                        val tile = RenderNode("AM++ player shader warmup tile")
+                        tiles += tile
+                        tile.setPosition(x, y, x + 2, y + 2)
+                        tile.setClipToBounds(true)
+                        if (effect != null) tile.setRenderEffect(effect)
+                        if (shadow != null) tile.setUseCompositingLayer(true, null)
+                        val sample = tile.beginRecording()
+                        try {
+                            if (shadow == null) sample.drawColor(Color.GRAY)
+                            else sample.drawRect(0f, 0f, 2f, 2f, shadow)
+                        } finally {
+                            tile.endRecording()
+                        }
+                        canvas.drawRenderNode(tile)
+                    }
+                    if (warmGlass) {
+                        recordTransitionGlassWarmup(chrome.hostBounds.size, chrome.miniMaterialBounds.size,
+                            chrome.diffusion, !chrome.regular, density, chrome.adaptiveForeground,
+                            drawEffect = { recordTile(effect = it) }, drawShadow = { recordTile(shadow = it) })
+                    }
+                    if (warmPortrait) {
+                        recordTile(effect = progressivePortraitBlur(IntSize(2, 2), radius = 2f, end = 2f))
+                    }
+                } finally {
+                    root.endRecording()
+                }
+                val renderer = HardwareRenderer()
+                try {
+                    renderer.setSurface(target.surface)
+                    renderer.setContentRoot(root)
+                    renderer.createRenderRequest().setWaitForPresent(true).syncAndDraw()
+                } finally {
+                    renderer.destroy()
+                }
+            } finally {
+                root.discardDisplayList()
+                tiles.forEach {
+                    it.setRenderEffect(null)
+                    it.discardDisplayList()
+                }
+            }
+        }
+    } catch (error: RuntimeException) {
+        Log.w("AM++", "Offscreen player shader warmup unavailable", error)
+    }
 }
 
 internal class PlayerUi(
@@ -119,13 +202,23 @@ fun StandalonePlayerRoot(
     LaunchedEffect(sheet, foreground) {
         if (!foreground || prepared) return@LaunchedEffect
         withFrameNanos { }
-        awaitPlayerIdle()
+        withTimeoutOrNull(PlayerIdleTimeoutMs) { awaitPlayerIdle() }
+        if (Build.VERSION.SDK_INT >= 33) {
+            val current = sheet.geometry
+            launch(Dispatchers.Default) { warmUpPlayerShaders(current, current.density) }
+        }
         withContext(Dispatchers.Default) {
             Glyph.entries.forEach { it.path }
             prepareSpeakerPaths()
         }
-        awaitPlayerIdle()
         prepared = true
+    }
+    val glassReady = chrome.glassEnabled && chrome.backdrop != null && !chrome.miniMaterialBounds.isEmpty
+    LaunchedEffect(sheet, foreground, prepared, glassReady) {
+        if (Build.VERSION.SDK_INT >= 33 && foreground && prepared && glassReady && !transitionGlassWarmed.get()) {
+            val current = sheet.geometry
+            withContext(Dispatchers.Default) { warmUpPlayerShaders(current, current.density) }
+        }
     }
     val focused = foreground && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused, menuState) { if (!focused) menuState.expanded = false }

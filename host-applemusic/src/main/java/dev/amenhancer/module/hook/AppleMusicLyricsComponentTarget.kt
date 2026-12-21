@@ -781,7 +781,7 @@ internal class AppleMusicLyricsComponentTarget(
             // controller before using it for this document.
             if (supplier !== nativePositionSupplier) {
                 nativePositionSupplier = supplier?.takeIf {
-                    position != null && abs(position - sample.positionMs) <= MAX_LOCAL_CLOCK_SKEW_MS
+                    position != null && abs(position - sample.positionMs) <= AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS
                 }
             }
             return if (nativePositionSupplier != null && position != null) position else sample.positionMs
@@ -1074,7 +1074,6 @@ internal class AppleMusicLyricsComponentTarget(
         const val FORMAT_CODECS = "com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS"
         const val CLOCK_INTERVAL_MS = 100L
         const val EVENT_SETTLE_MS = 40L
-        const val MAX_LOCAL_CLOCK_SKEW_MS = 500L
         const val BACKWARD_JUMP_MS = 1_500L
         const val FORWARD_JUMP_MS = 1_500L
         const val NO_POSITION = -1L

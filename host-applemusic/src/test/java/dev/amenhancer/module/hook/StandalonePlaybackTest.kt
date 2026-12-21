@@ -1,9 +1,13 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
+import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -11,6 +15,92 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import kotlinx.coroutines.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneLyricsClockTest {
+    private class Browser {
+        var extras = Bundle()
+        var matchesTrack = true
+        fun routeExtras(): Bundle = extras
+    }
+
+    private class Supplier(var positionUs: Long) {
+        fun position(): Any = positionUs
+
+        companion object { @JvmField var current: Supplier? = null }
+    }
+
+    private fun clock(): StandaloneLyricsClock {
+        fun method(owner: Class<*>, name: String, returns: Class<*>) = JSONObject()
+            .put("owner", owner.name).put("name", name).put("returns", returns.name)
+            .put("parameters", JSONArray()).put("static", false)
+        val document = JSONObject(AppleMusicHostProfiles.all.first { it.versionCode == 1614L }.document.toString())
+        val supplier = Supplier::class.java
+        val section = JSONObject().put("contractVersion", 1)
+            .put("methods", JSONObject()
+                .put("routeExtras", method(Browser::class.java, "routeExtras", Bundle::class.java))
+                .put("positionUs", method(supplier, "position", Any::class.java)))
+            .put("fields", JSONObject().put("positionSupplier", JSONObject()
+                .put("owner", supplier.name).put("name", "current").put("type", supplier.name).put("static", true)))
+        document.put("lyricsComponentLocalClock", section)
+        val loader = checkNotNull(javaClass.classLoader)
+        return StandaloneLyricsClock(checkNotNull(AppleMusicLyricsLocalClock.resolve(AppleMusicHostProfile(document), loader)))
+    }
+
+    private fun StandaloneLyricsClock.positionMs(browser: Browser) = positionMs(browser) { browser.matchesTrack }
+
+    @Test fun aNewSupplierOrRouteMustValidateAgainstTheCurrentBrowser() {
+        val clock = clock()
+        val browser = Browser()
+        Supplier.current = Supplier(10_500_999)
+        clock.sync(browser, browser.extras, 0) { 10_000 }
+        assertEquals(10_500L, clock.positionMs(browser))
+        Supplier.current = Supplier(14_000_000)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 100) { 13_499 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 200) { 13_500 }
+        assertEquals(14_000L, clock.positionMs(browser))
+
+        browser.extras.putBoolean("com.apple.android.music.IS_REMOTE_PLAYBACK", true)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 300) { error("Remote playback uses the browser directly") }
+        browser.extras = Bundle()
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 400) { 14_000 }
+        assertEquals(14_000L, clock.positionMs(browser))
+        browser.matchesTrack = false
+        assertNull(clock.positionMs(browser))
+        browser.matchesTrack = true
+        assertNull(clock.positionMs(browser))
+        clock.reset()
+        clock.sync(browser, browser.extras, 500) { 0 }
+        assertNull(clock.positionMs(browser))
+    }
+
+    @Test fun seekWaitsForBothClocksEvenWhenTheOldPositionIsWithinTheSkewLimit() {
+        val clock = clock()
+        val browser = Browser()
+        val supplier = Supplier(10_000_000).also { Supplier.current = it }
+        clock.sync(browser, browser.extras, 0) { 10_000 }
+        clock.seekTo(10_200, 10_000, 100)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 200) { 10_000 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 300) { 10_200 }
+        assertNull(clock.positionMs(browser))
+        supplier.positionUs = 10_200_000
+        clock.sync(browser, browser.extras, 400) { 10_200 }
+        assertEquals(10_200L, clock.positionMs(browser))
+
+        clock.seekTo(20_000, 10_200, 500)
+        clock.sync(browser, browser.extras, 2_999) { 10_200 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 3_000) { 10_200 }
+        assertEquals(10_200L, clock.positionMs(browser))
+    }
+}
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)

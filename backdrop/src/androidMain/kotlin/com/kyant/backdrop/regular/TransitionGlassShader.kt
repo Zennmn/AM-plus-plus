@@ -1,5 +1,33 @@
 package com.kyant.backdrop.regular
 
+import android.graphics.RuntimeShader
+import androidx.annotation.RequiresApi
+
+/** One spare builder per pass. Borrowers own the uniforms and any effects snapshot them. */
+@RequiresApi(33)
+internal class TransitionGlassShader(private val source: (Int) -> String) {
+    private var spare: Pair<Int, RuntimeShader>? = null
+
+    fun obtain(levelCount: Int = 1): RuntimeShader =
+        synchronized(this) {
+            spare?.takeIf { it.first == levelCount }?.second?.also { spare = null }
+        } ?: RuntimeShader(source(levelCount))
+
+    @Synchronized
+    fun recycle(shader: RuntimeShader, levelCount: Int = 1) {
+        spare = levelCount to shader
+    }
+
+    inline fun <T> use(levelCount: Int = 1, block: (RuntimeShader) -> T): T {
+        val shader = obtain(levelCount)
+        try { return block(shader) } finally { recycle(shader, levelCount) }
+    }
+}
+
+internal val transitionGlassShaders = Array(2) { index ->
+    TransitionGlassShader { levelCount -> transitionGlassProgram(levelCount, mixing = index == 1) }
+}
+
 internal fun transitionGlassBlurProgram(atlasSampler: String): String = atlasSampler + NativeAtlasMaterialFunctions + """
 uniform float interiorDistance;
 half4 main(float2 p) {

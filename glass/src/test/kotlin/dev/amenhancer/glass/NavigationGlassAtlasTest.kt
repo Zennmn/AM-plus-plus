@@ -314,6 +314,20 @@ class NavigationGlassAtlasTest {
         assertTrue(layout.clamps.indices.filter { it % 4 == 1 }.all { layout.clamps[it + 2] > layout.clamps[it] })
     }
 
+    @Test fun transitionShaderShapeFollowsViewportOpticsForSingleAndMultiLevelMaterials() {
+        val viewport = Size(1440f, 3000f)
+        val mini = Size(1200f, 224f)
+        val regular = TransitionGlassMaterial(mini, diffusion = .8f, clear = false, density = 4f)
+        val clear = TransitionGlassMaterial(mini, diffusion = 0f, clear = true, density = 4f)
+        val regularLevels = regular.levelCount(regular.captureSize(viewport))
+        val clearLevels = clear.levelCount(clear.captureSize(viewport))
+        assertEquals(6, regularLevels)
+        assertEquals(1, clearLevels)
+        assertTrue(transitionGlassProgram(regularLevels, mixing = true).contains("uniform float materialAppearanceMix;"))
+        assertTrue(transitionGlassProgram(regularLevels, mixing = false).contains("uniform float4 mipClamps[5]"))
+        assertFalse(transitionGlassProgram(clearLevels, mixing = false).contains("uniform float4 mipClamps["))
+    }
+
     private class EqualBackdrop : Backdrop by emptyBackdrop() {
         override fun equals(other: Any?) = other is EqualBackdrop
         override fun hashCode() = 0

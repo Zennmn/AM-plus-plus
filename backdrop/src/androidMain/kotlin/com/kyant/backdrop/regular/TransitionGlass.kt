@@ -1,5 +1,6 @@
 package com.kyant.backdrop.regular
 
+import android.graphics.Paint
 import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import androidx.annotation.RequiresApi
@@ -32,6 +33,43 @@ import com.kyant.backdrop.backdrops.ViewBackdrop
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
+
+/** Record the window's shader variants against synthetic 2 px tiles for an offscreen HWUI draw. */
+@RequiresApi(33)
+fun recordTransitionGlassWarmup(
+    viewport: Size,
+    referenceSize: Size,
+    diffusion: Float,
+    clear: Boolean,
+    density: Float,
+    adaptiveAppearance: Boolean,
+    drawEffect: (RenderEffect) -> Unit,
+    drawShadow: (Paint) -> Unit,
+) {
+    val material = TransitionGlassMaterial(referenceSize, diffusion.coerceIn(0f, 1f), clear, density)
+    val levels = material.levelCount(material.captureSize(viewport))
+    val tile = IntSize(2, 2)
+    if (levels > 1) transitionMipShader.use { drawEffect(transitionMipEffect(it, tile, IntSize(1, 1))) }
+    drawEffect(NativeGlassMipAtlas(tile, levels, reserved = false).transitionBlurEffect(material, dark = 0f))
+    val input = TransitionGlassInput(IntRect(0, 0, 1, 2), tile, levels)
+    fun complete(index: Int, dark: Float) = transitionGlassShaders[index].use(levels) { shader ->
+        material.configureEdges(shader)
+        configureNavigationMaterial(shader, material.light, material.dark.takeIf { index == 1 })
+        shader.configureGlassAppearance(dark, clear, material.optics.minMax, material.optics.normal)
+        input.configure(shader, levels)
+        shader.setFloatUniform("size", 2f, 2f)
+        shader.setFloatUniform("cornerRadii", 1f, 1f, 1f, 1f)
+        shader.setFloatUniform("bodyOrigin", 0f, 0f)
+        shader.setFloatUniform("finish", 0f, 0f, 2f, 2f)
+        shader.setFloatUniform("sampleOrigin", 0f, 0f)
+        shader.setFloatUniform("sampleClamp", .5f, .5f, .5f, 1.5f)
+        shader.setFloatUniform("blurClamp", 1.5f, .5f, 1.5f, .5f)
+        drawEffect(RenderEffect.createRuntimeShaderEffect(shader, "content"))
+    }
+    complete(0, 0f)
+    if (!clear && adaptiveAppearance) complete(1, .5f)
+    material.shadow?.let { recordTransitionShadowWarmup(it, density, drawShadow) }
+}
 
 /** Render a moving sheet on a fixed viewport. Mount this only for the duration of the morph. */
 @RequiresApi(33)
@@ -77,6 +115,7 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
     private var shadow: TransitionGlassShadow? = null
     private var material: TransitionGlassMaterial? = null
     private val programs = arrayOfNulls<RuntimeShader>(2)
+    private var programLevels = 0
     private var frame: CompletionFrame? = null
 
     fun update(next: TransitionGlassElement) {
@@ -126,8 +165,8 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
         )
         // A cold ViewBackdrop must invalidate this draw when its first recording arrives.
         val baked = recording.recordIfNeeded(capture, ready = (source as? ViewBackdrop)?.ready != false) {
-            val base = paddedCaptureSize(viewportSize * TransitionCaptureScale, material.padding)
-            val pyramid = NativeGlassTransitionPyramid(requireGraphicsContext(), base, material.optics.maximumLod)
+            val base = material.captureSize(viewportSize)
+            val pyramid = NativeGlassTransitionPyramid(requireGraphicsContext(), base, material.levelCount(base))
             try {
                 pyramid.record(this, material, dark) {
                     translate(material.padding, material.padding) {
@@ -168,18 +207,15 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
             } else cached
             val mixing = dark.isMixedAppearance()
             val index = if (mixing) 1 else 0
-            if (previous?.baked?.levelCount != baked.levelCount) programs.fill(null)
+            if (programLevels != baked.levelCount) {
+                releasePrograms()
+                programLevels = baked.levelCount
+            }
             val shaderCreated = programs[index] == null
-            val shader = programs[index] ?: RuntimeShader(transitionGlassProgram(baked.levelCount, mixing))
+            val shader = programs[index] ?: transitionGlassShaders[index].obtain(programLevels)
                 .also { programs[index] = it }
             if (layout !== cached || shaderCreated || mixing != previous?.dark?.isMixedAppearance()) {
-                shader.setFloatUniform("nativeAtlasLastLevel", (baked.levelCount - 1).toFloat())
-                shader.setFloatUniform("blurOffset", input.width.toFloat(), 0f)
-                shader.setFloatUniform("blurScale", .5f)
-                if (baked.levelCount > 1) {
-                    shader.setFloatUniform("mipTransforms", layout.transforms)
-                    shader.setFloatUniform("mipClamps", layout.clamps)
-                }
+                layout.configure(shader, programLevels)
             }
             if (shaderCreated || previous?.material !== material || mixing != previous.dark.isMixedAppearance() || !mixing && dark != previous.dark) {
                 material.configureEdges(shader)
@@ -222,12 +258,19 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
         consumer = null
         consumerInput = null
         frame = null
-        programs.fill(null)
+        releasePrograms()
         recording.release()
         shadow?.release()
         shadow = null
         material = null
         coordinates = null
+    }
+
+    private fun releasePrograms() {
+        programs.forEachIndexed { index, shader ->
+            if (shader != null) transitionGlassShaders[index].recycle(shader, programLevels)
+        }
+        programs.fill(null)
     }
 
     private data class CompletionFrame(
@@ -255,6 +298,10 @@ internal class TransitionGlassMaterial(referenceSize: Size, diffusion: Float, va
     // The 43dp and 64dp Regular profiles have constant blur once the inner lens ends.
     val opticalDepth = if (profile.mainBlurAlpha0 == profile.mainBlurAlpha1) profile.innerHeight * density
         else -interiorDistance / TransitionCaptureScale
+
+    fun captureSize(viewport: Size) = paddedCaptureSize(viewport * TransitionCaptureScale, padding)
+
+    fun levelCount(base: IntSize) = nativeGlassMipRectCount(base, optics.maximumLod)
 
     @RequiresApi(33)
     fun configureEdges(shader: RuntimeShader) {

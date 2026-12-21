@@ -77,10 +77,12 @@ class PlayerDetailTest {
         val commands = mutableListOf<Long>()
         val seek = LyricSeek { commands.add(it) }
         seek.request(5000, 1000, 0)
+        assertNull(seek.framePosition { error("The frame reader must preserve the tap preview") })
         assertTrue(seek.pending(1000, 100))
         seek.request(7000, 1000, 200)
         assertTrue(seek.pending(5000, 300))
         assertFalse(seek.pending(7000, 400))
+        assertEquals(7000L, seek.framePosition { 7000L })
         seek.request(7100, 7000, 500)
         assertTrue(seek.pending(7010, 600))
         assertTrue(seek.pending(7000, 2999))
