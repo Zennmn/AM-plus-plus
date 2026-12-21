@@ -606,4 +606,24 @@ class StandalonePlaybackTest {
         assertEquals(false, loadingDuringCallback)
         assertEquals(1024, fresh.cover)
     }
+
+    @Test fun pendingPlaybackToggleHoldsUntilConfirmedBufferingOrTimeout() {
+        val toggle = PendingPlaybackToggle()
+        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 0L))
+
+        toggle.submit(desired = false, nowMs = 100L)
+        assertFalse(toggle.resolve(actual = true, buffering = false, nowMs = 200L))
+        // Rapid reversal before host catches up flips target cleanly.
+        toggle.submit(desired = true, nowMs = 250L)
+        assertTrue(toggle.resolve(actual = false, buffering = false, nowMs = 300L))
+        // Confirm clears pending state.
+        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 350L))
+        assertFalse(toggle.resolve(actual = false, buffering = false, nowMs = 400L))
+
+        // Timeout or buffering yields to real host state.
+        toggle.submit(desired = true, nowMs = 500L)
+        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 550L))
+        toggle.submit(desired = false, nowMs = 600L)
+        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 1_200L))
+    }
 }

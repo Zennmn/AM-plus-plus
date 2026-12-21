@@ -109,6 +109,30 @@ internal class PlaybackRefresh {
     }
 }
 
+/** Keeps an optimistic play/pause flip until the async host browser confirms or times out. */
+internal class PendingPlaybackToggle {
+    private var target: Boolean? = null
+    private var expiresAtMs = 0L
+
+    fun submit(desired: Boolean, nowMs: Long) {
+        target = desired
+        expiresAtMs = nowMs + 600L
+    }
+
+    fun resolve(actual: Boolean, buffering: Boolean, nowMs: Long): Boolean {
+        val desired = target ?: return actual
+        if (actual == desired || buffering || nowMs >= expiresAtMs) {
+            target = null
+            return actual
+        }
+        return desired
+    }
+
+    fun clear() {
+        target = null
+    }
+}
+
 /** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
 internal class StandalonePlayback(
     private val loader: ClassLoader,
@@ -551,6 +575,7 @@ internal class StandalonePlayback(
         private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge() })
         private var preloadedQueue: PlaybackQueue? = null
         private var favorite = FavoriteState()
+        private val playToggle = PendingPlaybackToggle()
         private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
         private fun decoder(limit: Int? = null): Any {
             val builder = members.constructor("artworkBuilder").newInstance(activity.applicationContext)
@@ -616,6 +641,7 @@ internal class StandalonePlayback(
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
                 refreshes.finish()
+                playToggle.clear()
                 artwork.detach()
                 preloadedQueue = null
                 thumbnails.cancelPreload()
@@ -708,6 +734,7 @@ internal class StandalonePlayback(
 
         private fun unavailable() {
             if (refreshes.pending) { epoch++; refreshes.finish() }
+            playToggle.clear()
             metadataLag = false
             if (state == null) return
             generation++
@@ -743,7 +770,10 @@ internal class StandalonePlayback(
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             val wasVideo = state?.isVideo == true
-            if (changed) favorite = FavoriteState()
+            if (changed) {
+                favorite = FavoriteState()
+                playToggle.clear()
+            }
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
                 generation++
                 artwork.detach()
@@ -928,11 +958,13 @@ internal class StandalonePlayback(
             val like = item?.let { call("getLikeState", it) as Int } ?: 0
             favorite.observe(like)
             val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
+            val buffering = call("getPlaybackState", browser) == 2
+            val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
             update(PlaybackSnapshot(now.queue,
                 item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
                 item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
                 item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
-                call("isPlaying", browser) as Boolean, call("getPlaybackState", browser) == 2,
+                playing, buffering,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
                 favorite.confirmed, actions,
                 modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
@@ -965,8 +997,21 @@ internal class StandalonePlayback(
                 val now = state ?: return
                 if (metadataLag) return
                 when (action) {
-                    PlaybackAction.TOGGLE -> if (modes.command(browser, 1))
-                        call(if (call("isPlaying", browser) == true) "pause" else "resume", browser)
+                    PlaybackAction.TOGGLE -> if (modes.command(browser, 1)) {
+                        val nowMs = SystemClock.uptimeMillis()
+                        val buffering = call("getPlaybackState", browser) == 2
+                        val target = !playToggle.resolve(call("isPlaying", browser) == true, buffering, nowMs)
+                        call(if (target) "resume" else "pause", browser)
+                        playToggle.submit(target, nowMs)
+                        val metadata = call("metadata", browser)?.let { field("metadataExtras", it) as? Bundle }
+                        if (metadata != null && metadata.containsKey(QUEUE_ID) &&
+                            metadata.getLong(QUEUE_ID) == now.track.queueId) {
+                            publish(now, browser, metadata)
+                        }
+                        main.removeCallbacks(tick)
+                        main.postDelayed(tick, 120)
+                        return
+                    }
                     PlaybackAction.SEEK -> if (modes.command(browser, 5)) call("seekTo", browser, value.coerceAtLeast(0))
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
@@ -980,21 +1025,27 @@ internal class StandalonePlayback(
                             call("favorite", actions, activity, item)
                         }
                     }
-                    else -> controller { target ->
-                        when (action) {
-                            PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
-                            PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
-                            PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
-                            PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
-                                (now.queue.tracks.any { it.queueId == value } || now.queue.history.any { it.queueId == value })) {
-                                call("skipToQueueItemWithId", target, value)
-                                call("play", target)
+                    else -> {
+                        if (action != PlaybackAction.AUTOPLAY) playToggle.clear()
+                        controller { target ->
+                            when (action) {
+                                PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
+                                PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
+                                PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
+                                PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
+                                    (now.queue.tracks.any { it.queueId == value } || now.queue.history.any { it.queueId == value })) {
+                                    call("skipToQueueItemWithId", target, value)
+                                    call("play", target)
+                                }
                             }
+                            main.post(tick)
                         }
-                        main.post(tick)
                     }
                 }
-                queueTicks = 0
+                if (action != PlaybackAction.SEEK && action != PlaybackAction.OUTPUT &&
+                    action != PlaybackAction.MORE && action != PlaybackAction.FAVORITE) {
+                    queueTicks = 0
+                }
                 refresh()
             }.onFailure(failure)
         }
