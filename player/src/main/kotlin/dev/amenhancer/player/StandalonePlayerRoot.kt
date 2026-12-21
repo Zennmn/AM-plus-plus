@@ -146,7 +146,7 @@ fun StandalonePlayerRoot(
     }
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
     val moreOpen = state.page.overlay == PlayerOverlay.More
-    val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning || moreOpen, visible, focused, state.isVideo,
+    val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning, visible, focused, state.isVideo,
         layout, detail)
     val editorialArt by remember(state) { derivedStateOf { state.editorialPlaybackArtwork } }
     val editorialSource = editorialArt?.queueId
@@ -226,7 +226,7 @@ fun StandalonePlayerRoot(
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning || moreOpen, focused), opacity = opacity)
+                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
             if (portraitProgress != null && portraitGeometry != null) {
                 val blend = mixArtwork?.portrait
                 val titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() }

@@ -283,7 +283,6 @@ internal fun PlayerUi.LyricsPage(
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
-    val moreFrozen = state.page.overlay == PlayerOverlay.More
     val stage = tabletLyricsStage(layout, artwork.sheet.status)
     val playing = state.isPlaying
     val song = lyrics.song
@@ -353,7 +352,6 @@ internal fun PlayerUi.LyricsPage(
                     )
                 }
                 if (stage?.canInstall == false) return@AndroidView
-                if (stage?.retained != true) view.setMotionPaused(moreFrozen)
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
@@ -400,8 +398,8 @@ internal fun PlayerUi.LyricsPage(
             }
             onDispose { observation?.close() }
         }
-        LaunchedEffect(host, clock, playing, stage, moreFrozen, seek, seek.receipt) {
-            if (stage?.retained == true || moreFrozen) return@LaunchedEffect
+        LaunchedEffect(host, clock, playing, stage, seek, seek.receipt) {
+            if (stage?.retained == true) return@LaunchedEffect
             val view = host ?: return@LaunchedEffect
             while (true) {
                 val position = clock.positionMs().coerceAtLeast(0)
