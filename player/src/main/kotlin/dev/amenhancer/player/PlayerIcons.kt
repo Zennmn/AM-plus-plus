@@ -16,6 +16,9 @@ import androidx.compose.ui.graphics.vector.PathParser
  * Skip reuses play.fill for each triangle. Output retains its original viewBox units.
  */
 internal enum class Glyph(val ink: Rect, val data: String) {
+    FullScreen(Rect(0f, 0f, 1760f, 1760f),
+        "M0 0H640V200H200V640H0ZM1120 0H1760V640H1560V200H1120Z" +
+            "M0 1120H200V1560H640V1760H0ZM1560 1120H1760V1760H1120V1560H1560Z"),
     // line.3.horizontal · 500
     Reorder(Rect(329.4000f, -1847.9339f, 2952.4462f, -467.5271f),
         "M429.9766 -467.5271L2850.4379 -467.5271C2907.0523 -467.5271 2952.4462 -513.9336 2952.4462 -570.612" +

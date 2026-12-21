@@ -4,6 +4,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Picture
 import android.graphics.RectF
+import android.graphics.SurfaceTexture
 import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -151,7 +152,9 @@ internal fun videoTransition(
     pending: Boolean,
     hostExpanded: Boolean,
     hasTrack: Boolean,
+    supportsMusicVideo: Boolean = false,
 ): VideoTransition = when {
+    supportsMusicVideo -> VideoTransition.NONE
     isVideo && (!wasVideo || owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
     wasVideo && !isVideo && !owned && hostExpanded && hasTrack -> VideoTransition.RETAKE_EXPANDED
     else -> VideoTransition.NONE
@@ -249,6 +252,7 @@ internal class StandalonePlayerSession(
             ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
         }
         surface.ownPlayer(null)
+        playback.releaseMusicVideoCard(restoreMini = started && sheet.status == PlayerSheetStatus.COLLAPSED)
         syncGlass(false)
         layer.visibility = View.INVISIBLE
         sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
@@ -263,6 +267,7 @@ internal class StandalonePlayerSession(
     private var failing = false
     private var last: PlaybackSnapshot? = null
     private val isVideo get() = last?.isVideo == true
+    private val usesNativeVideoPlayer get() = isVideo && !playback.supportsMusicVideo
     private var plainMaterial = false
     private val origin = IntArray(2)
     private val point = IntArray(2)
@@ -274,7 +279,7 @@ internal class StandalonePlayerSession(
     private var draggingMini = false
     private var cancelling = false
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
-        if (!closed && active && layer.isLaidOut && state.currentQueueId != null && !isVideo) runCatching {
+        if (!closed && active && layer.isLaidOut && state.currentQueueId != null && !usesNativeVideoPlayer) runCatching {
             if (ownership.pending || !ownership.owned && playback.expanded) open(false)
             if (!ownership.owned) {
                 if (sheet.status == PlayerSheetStatus.HIDDEN || layer.width.toFloat() != sheet.geometry.hostBounds.width ||
@@ -303,7 +308,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun open(lyrics: Boolean): Boolean {
-        if (closed || failing || isVideo) return false
+        if (closed || failing || usesNativeVideoPlayer) return false
         ownership.request(lyrics)
         if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
         if (!ownership.owned) {
@@ -330,7 +335,7 @@ internal class StandalonePlayerSession(
 
     /** Observe at the root before CoordinatorLayout can intercept the first vertical MOVE. */
     fun observeContentTouch(event: MotionEvent): Boolean? {
-        if (cancelling || closed || !active || failing || isVideo) return null
+        if (cancelling || closed || !active || failing || usesNativeVideoPlayer) return null
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             releaseTouch()
             if (ownership.owned || ownership.pending || state.currentQueueId == null || back == null) return null
@@ -414,15 +419,15 @@ internal class StandalonePlayerSession(
         }
         layer.content {
             val geometry = sheet.geometry
-            if (state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN) {
+            if (state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN && !usesNativeVideoPlayer) {
                 CompositionLocalProvider(
                     LocalConfiguration provides configuration,
                     LocalDensity provides Density(geometry.density, geometry.fontScale),
                     LocalLayoutDirection provides geometry.layoutDirection,
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
-                        dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
-                        visible = started && !isVideo, onBackHandlerChanged = { back = it },
+                        dualPane = dualPane, lyrics = lyrics, foreground = active,
+                        visible = started, onBackHandlerChanged = { back = it },
                         editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork)
                     // The Compose Mini fallback and native recording share the first-frame handoff.
                     ownership.handoff?.takeIf { it.pending }?.let { frame ->
@@ -481,6 +486,7 @@ internal class StandalonePlayerSession(
                 sheet.releaseMiniPress(pressed)
             }
             playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
+            if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
             playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
         }.onFailure(::fail)
     }
@@ -503,6 +509,7 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.HIDDEN -> return
         }
         runCatching {
+            if (status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
             playback.syncMotion(progress, code)
             if (status == PlayerSheetStatus.EXPANDED) syncedSheetTop = nativeSheet.top
             if (status == PlayerSheetStatus.COLLAPSED) {
@@ -510,6 +517,11 @@ internal class StandalonePlayerSession(
                 ownership.clear()
             } else syncGlass(true)
         }.onFailure(::fail)
+    }
+
+    private fun ownMusicVideoCard(resuming: Boolean = false) {
+        if (started && active && ownership.owned && isVideo && !closed && !failing)
+            playback.ownMusicVideoCard(resuming)
     }
 
     private fun playerGlass() = if (Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) glass() else null
@@ -732,6 +744,7 @@ internal class StandalonePlayerSession(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
         last = next
+        if (!wasVideo && next.isVideo && playback.supportsMusicVideo) handBackEditorialArtwork()
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
             PlaybackVariant.HI_RES -> PlayerAudioQualityState.Variant.HiResLossless
@@ -767,15 +780,17 @@ internal class StandalonePlayerSession(
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
                 pending = next.artworkPending, editorialArtwork = next.editorialArtwork),
             page = state.page.copy(lyrics = availability),
-            autoMixEnabled = settings.autoMixEnabled.takeIf { playback.canSetAutoMix },
+            autoMixEnabled = settings.autoMixEnabled.takeIf { !next.isVideo && playback.canSetAutoMix },
             autoplay = next.autoplay,
             autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
-            isVideo = next.isVideo)
+            isVideo = next.isVideo,
+            videoAspectRatio = next.videoAspectRatio)
         if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
-        if (next.isVideo) releaseTouch()
+        if (usesNativeVideoPlayer) releaseTouch()
+        if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
-                playback.expanded, queue.currentQueueId != null)) {
+                playback.expanded, queue.currentQueueId != null, playback.supportsMusicVideo)) {
             VideoTransition.RELEASE_TO_VIDEO -> ownership.releaseForVideo {
                 runCatching { playback.syncMotion(1f, 3) }.onFailure {
                     ModernXposedRuntime.log("Failed to keep native sheet expanded for video", it)
@@ -783,7 +798,7 @@ internal class StandalonePlayerSession(
                 sheet.reset(true)
             }
             VideoTransition.RETAKE_EXPANDED -> open(false)
-            VideoTransition.NONE -> if (!next.isVideo && hadTrack != (queue.currentQueueId != null)) {
+            VideoTransition.NONE -> if (!usesNativeVideoPlayer && hadTrack != (queue.currentQueueId != null)) {
                 if (queue.currentQueueId == null) {
                     releaseTouch()
                     ownership.clear()
@@ -816,6 +831,13 @@ internal class StandalonePlayerSession(
     override fun playQueueItem(queueId: Long) = playback.perform(PlaybackAction.PLAY_QUEUE, queueId)
     override fun requestExpand() = sheet.expand()
     override fun requestCollapse() = sheet.collapse()
+    override fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {
+        playback.musicVideoTextureChanged(texture, available)
+    }
+    override fun launchMusicVideoFullScreen() {
+        if (active && !closed && !failing && ownership.owned && isVideo && sheet.status == PlayerSheetStatus.EXPANDED)
+            playback.launchMusicVideoFullScreen()
+    }
     override fun showQualityDetails() { state = state.copy(page = state.page.copy(overlay = PlayerOverlay.QualityDetails)) }
     override fun closeOverlay() { state = state.copy(page = state.page.copy(overlay = null)) }
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
@@ -864,7 +886,10 @@ internal class StandalonePlayerSession(
             geometryDirty = true
             root.invalidate()
             refreshEditorialArtwork()
-        } else editorialPlayer.release()
+        } else {
+            editorialPlayer.release()
+            playback.releaseMusicVideoCard()
+        }
     }
 
     fun foreground(active: Boolean) {
@@ -879,6 +904,8 @@ internal class StandalonePlayerSession(
             geometryDirty = true
             root.invalidate()
             refreshEditorialArtwork()
+            if (sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN)
+                ownMusicVideoCard(resuming = true)
         }
         layer.foreground(active)
         playback.foreground(active)
@@ -889,6 +916,7 @@ internal class StandalonePlayerSession(
         if (closed || failing) return
         failing = true
         handBackEditorialArtwork()
+        playback.releaseMusicVideoCard()
         root.post { if (!closed) fallback(error) }
     }
 

@@ -14,6 +14,7 @@ import dev.amenhancer.module.automix.AutoMixPlanner
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
@@ -41,9 +42,15 @@ internal class AppleMusicAutoMixTarget(
             ?: return TargetCapabilityInstall.Unsupported("AutoMix has no exact host contract")
         val scope = HookRegistrationScope()
         return runCatching {
+            val standalone = profile.document.optJSONObject("standalonePlayer")?.takeIf { it.has("musicVideo") }
+            if (standalone != null) {
+                contract.getJSONObject("methods").put("isMediaKindVideo",
+                    standalone.getJSONObject("methods").getJSONObject("isMediaKindVideo"))
+            }
             val members = FragmentProfileMembers(loader, contract, "autoMix", FragmentMemberRequirements())
             val visual = AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"))
-            session = AutoMixPlayback(members, scope, visual, initialEnabled).also { it.install() }
+            val videoKind = standalone?.let { members.method("isMediaKindVideo") }
+            session = AutoMixPlayback(members, scope, visual, initialEnabled, videoKind).also { it.install() }
             scope.activate()
             TargetCapabilityInstall.Active("AutoMix installed for ${profile.id}")
         }.getOrElse {
@@ -64,6 +71,7 @@ private class AutoMixPlayback(
     private val scope: HookRegistrationScope,
     val visual: AutoMixProgressOverlay,
     @Volatile private var enabled: Boolean,
+    private val videoKind: Method?,
 ) {
     private data class Track(val uid: Long, val item: Any, val catalog: String?, val duration: Double)
     private data class PairId(val lead: Long, val follow: Long)
@@ -292,7 +300,9 @@ private class AutoMixPlayback(
         val mix = player.mix
         if (mix != null) {
             val current = call("playing", player.queue)
-            if (current !== mix.lead && current !== mix.follow ||
+            val item = videoKind?.let { call("currentItem", player.host)?.let { entry -> call("queueItem", entry) } }
+            if (item != null && !isAudioTrack(item)) abort(player, "videoTrack")
+            else if (current !== mix.lead && current !== mix.follow ||
                 (current === mix.lead && call("holderNext", mix.lead) !== mix.follow)) abort(player, "queueChanged")
             return
         }
@@ -641,7 +651,7 @@ private class AutoMixPlayback(
         val player = players.values.firstOrNull { it.context === context } ?: return
         if (call("configuredMode", context) != OFF) return
         val item = read("assetItem", request) ?: return
-        if (call("itemType", item) != 1) return
+        if (!isAudioTrack(item)) return
         val id = catalog(item) ?: return
         submitAnalysis {
             guarded("prefetch") {
@@ -737,11 +747,14 @@ private class AutoMixPlayback(
 
     private fun track(queueItem: Any?): Track? {
         val item = call("queueItem", queueItem) ?: return null
-        if (call("itemType", item) != 1) return null
+        if (!isAudioTrack(item)) return null
         val durationMs = call("itemDuration", item) as Long
         if (durationMs < 2_000) return null
         return Track(call("queueId", queueItem) as Long, item, catalog(item), durationMs / 1000.0)
     }
+
+    private fun isAudioTrack(item: Any): Boolean =
+        call("itemType", item) == 1 && videoKind?.invoke(item) != true
 
     private fun nextTrack(player: Player): Track? {
         val next = call("nextItemIndex", player.host) as Int

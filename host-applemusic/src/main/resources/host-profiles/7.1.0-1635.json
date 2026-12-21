@@ -3011,6 +3011,66 @@
     }
   },
   "standalonePlayer": {
+    "musicVideo": {
+      "fullScreenActivity": "com.apple.android.music.player2.FullScreenVideoActivity",
+      "enterAnimation": 2130771980,
+      "exitAnimation": 2130771981,
+      "requestCode": 2131362822,
+      "methods": {
+        "setVideoOutputSurface": {
+          "owner": "com.apple.android.music.playback.controller.LocalMediaPlayerController",
+          "name": "setVideoOutputSurface",
+          "parameters": [
+            "android.view.Surface"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "getVideoWidth": {
+          "owner": "com.apple.android.music.playback.controller.LocalMediaPlayerController",
+          "name": "getVideoWidth",
+          "parameters": [],
+          "returns": "int",
+          "static": false
+        },
+        "getVideoHeight": {
+          "owner": "com.apple.android.music.playback.controller.LocalMediaPlayerController",
+          "name": "getVideoHeight",
+          "parameters": [],
+          "returns": "int",
+          "static": false
+        },
+        "getVideoPixelAspectRatio": {
+          "owner": "com.apple.android.music.playback.controller.LocalMediaPlayerController",
+          "name": "getVideoPixelAspectRatio",
+          "parameters": [],
+          "returns": "float",
+          "static": false
+        },
+        "getVideoDisplay": {
+          "owner": "com.apple.android.music.player.NowPlayingContentView",
+          "name": "getVideoDisplay",
+          "parameters": [],
+          "returns": "android.view.TextureView",
+          "static": false
+        },
+        "fullScreenStop": {
+          "owner": "com.apple.android.music.player2.FullScreenVideoActivity",
+          "name": "onStop",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        }
+      },
+      "fields": {
+        "controllerHandler": {
+          "owner": "com.apple.android.music.playback.controller.LocalMediaPlayerController",
+          "name": "controllerHandler",
+          "type": "android.os.Handler",
+          "static": false
+        }
+      }
+    },
     "editorialVideo": {
       "methods": {
         "mediaVideos": {

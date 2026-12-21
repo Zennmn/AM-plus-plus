@@ -46,7 +46,7 @@ internal class PlayerUi(
     val detail: PlayerDetail?,
     val artwork: SheetArtwork,
     val foreground: Boolean,
-    val onLyricTouch: (Boolean) -> Unit,
+    val onChildTouch: (Boolean) -> Unit,
     val editorialPlayer: EditorialArtworkPlayer?,
     val editorialSource: EditorialArtworkSource?,
     val playEditorialArtwork: Boolean,
@@ -91,7 +91,7 @@ fun StandalonePlayerRoot(
     val layout = chrome.playerLayout(dualPane) ?: return
     val tablet = layout == PlayerLayout.Tablet
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
-    var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
+    var childTouchActive by remember(sheet) { mutableStateOf(false) }
     val artwork = remember(sheet) { SheetArtwork(sheet) }
     var prepared by remember(sheet) { mutableStateOf(false) }
     LaunchedEffect(sheet, foreground) {
@@ -138,7 +138,7 @@ fun StandalonePlayerRoot(
     }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
-        { lyricTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing)
+        { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing)
     val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {
         PlayerBackHandler({ page }, sheet, actions::closeOverlay)
@@ -175,13 +175,14 @@ fun StandalonePlayerRoot(
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
+        musicVideo = state.isVideo,
         portraitHandoff = portraitSource != null && detail == null,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
-        verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
+        verticalDragEnabled = { !childTouchActive && !qualityOpen },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)

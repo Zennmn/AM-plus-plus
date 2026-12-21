@@ -97,6 +97,7 @@ internal fun PlayerSheetContainer(
     full: @Composable () -> Unit,
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
     artwork: SheetArtwork? = null,
+    musicVideo: Boolean = false,
     portraitHandoff: Boolean = false,
     keepPrepared: Boolean = false,
     fullContentCompositing: CompositingStrategy = CompositingStrategy.Auto,
@@ -265,7 +266,7 @@ internal fun PlayerSheetContainer(
                 }
             }
         }
-        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork, portraitHandoff)
+        if (measuringArtwork) PlayerSheetArtworkOverlay(artwork, portraitHandoff, musicVideo)
     }
 }
 

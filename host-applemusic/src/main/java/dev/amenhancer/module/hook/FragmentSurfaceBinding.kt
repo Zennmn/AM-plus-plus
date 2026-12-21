@@ -110,7 +110,7 @@ internal class FragmentSurfaceBinding(
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
         return playback.Session(owner, activity, anchor, sheet, contract,
-            { back?.invoke() == true }, { predictiveBack }, onMotionState = { state ->
+            { back?.invoke() == true }, { predictiveBack }, { nativeMini ?: miniTouch ?: mini }, onMotionState = { state ->
                 playerTransitioning = state in 1..2
                 motionStateChanged = true
             }) { endpoint, state ->

@@ -1,6 +1,7 @@
 package dev.amenhancer.player.contract
 
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -28,6 +29,7 @@ data class StandalonePlayerState(
     val autoplay: Boolean? = null,
     val autoMix: PlayerAutoMix? = null,
     val isVideo: Boolean = false,
+    val videoAspectRatio: Float? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
 }
@@ -140,6 +142,8 @@ interface StandalonePlayerClock {
 }
 
 interface StandalonePlayerActions {
+    fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {}
+    fun launchMusicVideoFullScreen() {}
     fun togglePlayPause()
     fun previous()
     fun next()

@@ -14,6 +14,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     STANDALONE_FAILED("Restored the native player", "已恢复原生播放器"),
     PLAYER_PLAY("Play", "播放"),
     PLAYER_COLLAPSE("Collapse player", "收起播放器"),
+    PLAYER_VIDEO_FULL_SCREEN("Full-screen music video", "全屏播放音乐视频"),
     PLAYER_PAUSE("Pause", "暂停"),
     PLAYER_PREVIOUS("Previous track", "上一首"),
     PLAYER_NEXT("Next track", "下一首"),

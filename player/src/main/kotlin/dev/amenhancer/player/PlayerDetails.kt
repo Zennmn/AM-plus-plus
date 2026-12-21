@@ -349,7 +349,7 @@ internal fun PlayerUi.LyricsPage(
                     )
                 }
                 if (stage?.canInstall == false) return@AndroidView
-                view.touch = onLyricTouch
+                view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
                 view.lyricOffsetMs = lyrics.offsetMs

@@ -40,7 +40,8 @@ internal class ArtworkAnchor {
     @Composable
     fun Image(
         modifier: Modifier, artwork: SheetArtwork,
-        overlay: (@Composable () -> Unit)? = null, placement: (Rect) -> ArtworkFrame,
+        overlay: (@Composable () -> Unit)? = null, content: (@Composable () -> Unit)? = null,
+        placement: (Rect) -> ArtworkFrame,
     ) {
         SideEffect { transform = placement }
         DisposableEffect(this) {
@@ -53,7 +54,7 @@ internal class ArtworkAnchor {
             // Measure before the endpoint transform, relative to the settled slot. Shell scale cancels.
             local = slot?.takeIf { it.isAttached }?.localBoundingBoxOf(image, clipBounds = false) ?: Rect.Zero
         }) {
-            ArtworkLayer(artwork, Modifier.fillMaxSize(), overlay = overlay) { size ->
+            ArtworkLayer(artwork, Modifier.fillMaxSize(), overlay = overlay, content = content) { size ->
                 if (artwork.sharing) null else placement(Rect(Offset.Zero, size))
             }
         }
@@ -122,7 +123,7 @@ internal fun playerArtworkContinuousCornerRadiusPx(end: ArtworkFrame?, overlaySi
 }
 
 @Composable
-internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: Boolean) {
+internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: Boolean, musicVideo: Boolean) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -133,13 +134,26 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: B
     val staticContinuousShape = remember(continuousRadiusPx, density) {
         continuousRadiusPx?.let { RoundedRectangle(with(density) { it.toDp() }) }
     }
+    val pose: (Size) -> ArtworkFrame? = {
+        val start = artwork.startFrame
+        if (!artwork.sharing || start == null) null
+        else playerSharedArtworkFrame(start, artwork.full.frame, sheet.miniMaterial, host, sheet.frame, portraitHandoff)
+    }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
         ArtworkLayer(artwork, Modifier.size(side), nativeClip = true,
-            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx) {
-            val start = artwork.startFrame
-            if (!artwork.sharing || start == null) return@ArtworkLayer null
-            playerSharedArtworkFrame(start, artwork.full.frame, sheet.miniMaterial, host, sheet.frame, portraitHandoff)
-        }
+            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx,
+            content = if (musicVideo) {
+                {
+                    ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().graphicsLayer {
+                        // Compensate for the shared layer morphing between a square Mini and the MV rectangle.
+                        val bounds = pose(size)?.bounds ?: return@graphicsLayer
+                        if (!bounds.isUsable() || size.isEmpty()) return@graphicsLayer
+                        val aspectScale = (bounds.width / bounds.height) / (size.width / size.height)
+                        scaleX = maxOf(1f, 1f / aspectScale)
+                        scaleY = maxOf(1f, aspectScale)
+                    })
+                }
+            } else null, frame = pose)
     }
 }
 
@@ -170,6 +184,7 @@ private fun ArtworkLayer(
     staticContinuousShape: RoundedRectangle? = null,
     staticContinuousRadiusPx: Float? = null,
     overlay: (@Composable () -> Unit)? = null,
+    content: (@Composable () -> Unit)? = null,
     frame: (Size) -> ArtworkFrame?,
 ) {
     Box(modifier.graphicsLayer {
@@ -210,11 +225,15 @@ private fun ArtworkLayer(
             }
         }
         Box(Modifier.fillMaxSize().then(continuousClip)) {
-            ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().drawWithContent {
-                drawContent()
-                artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
-                    0f, 0f, size.width, size.height, 0f)
-            })
+            if (content != null) {
+                content()
+            } else {
+                ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().drawWithContent {
+                    drawContent()
+                    artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
+                        0f, 0f, size.width, size.height, 0f)
+                })
+            }
             overlay?.invoke()
         }
     }

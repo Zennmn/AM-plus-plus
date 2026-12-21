@@ -111,6 +111,10 @@ private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
 ) {
+    if (state.isVideo) {
+        MusicVideoCover(modifier, entry, shiftX, shiftY, header, queue)
+        return
+    }
     val density = LocalDensity.current
     val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
     val target = if (state.isPlaying) 0f else 1f
@@ -242,7 +246,8 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         val top = if (short) 0.dp else lerp(32.dp, 8.dp, entry)
         val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
         val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
-        Cover(Modifier.size(side), pausedScale = .95f)
+        val coverTop = if (state.isVideo) (available - side) / 2 else 0.dp
+        Cover(Modifier.offset(y = coverTop).size(side), pausedScale = .95f)
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry)

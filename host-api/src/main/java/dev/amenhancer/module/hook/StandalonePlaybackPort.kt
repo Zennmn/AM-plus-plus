@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.view.View
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import io.github.zennmn.lyrickt.LyricSong
@@ -18,6 +19,11 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun releaseMotion()
     fun ownEditorialArtwork(owned: Boolean) {}
     fun prepareEditorialArtwork(): Boolean = false
+    val supportsMusicVideo: Boolean get() = false
+    fun ownMusicVideoCard(resuming: Boolean = false) {}
+    fun releaseMusicVideoCard(restoreMini: Boolean = false) {}
+    fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {}
+    fun launchMusicVideoFullScreen() {}
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
     fun refresh()
@@ -111,4 +117,5 @@ data class PlaybackSnapshot(
     val autoplay: Boolean? = null,
     val isVideo: Boolean = false,
     val editorialArtwork: PlaybackEditorialArtwork? = null,
+    val videoAspectRatio: Float? = null,
 )

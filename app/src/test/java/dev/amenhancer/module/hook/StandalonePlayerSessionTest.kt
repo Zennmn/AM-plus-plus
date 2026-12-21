@@ -230,6 +230,15 @@ class StandalonePlayerSessionTest {
         assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = false))
     }
 
+    @Test fun musicVideoContractKeepsTheCurrentSheetAcrossTrackChanges() {
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = true,
+            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = false,
+            pending = true, hostExpanded = false, hasTrack = true, supportsMusicVideo = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = true,
+            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+    }
+
     @Test fun releaseForVideoStopsEditorialPlaybackBeforeReturningTheExpandedNativeSheet() {
         val events = mutableListOf<String>()
         val ownership = PlayerOwnership({ events += "stopEditorial" }) { events += "release" }
@@ -267,8 +276,11 @@ class StandalonePlayerSessionTest {
         val player = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
         val visibility = player.substringAfter("fun visible(started: Boolean)").substringBefore("fun foreground(")
         val foreground = player.substringAfter("fun foreground(active: Boolean)").substringBefore("fun disable(")
-        assertTrue(visibility.contains("else editorialPlayer.release()"))
+        val stop = visibility.substringAfter("} else {")
+        assertTrue(stop.contains("editorialPlayer.release()"))
+        assertTrue(stop.contains("playback.releaseMusicVideoCard()"))
         assertTrue(foreground.contains("editorialPlayer.pause()"))
         assertFalse(foreground.contains("editorialPlayer.release()"))
+        assertTrue(foreground.contains("ownMusicVideoCard(resuming = true)"))
     }
 }

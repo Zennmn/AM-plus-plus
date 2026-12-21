@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.app.Activity
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -19,6 +20,7 @@ import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
 import java.io.File
 import java.lang.ref.WeakReference
+import java.lang.reflect.Method
 import java.util.WeakHashMap
 import kotlinx.coroutines.*
 import java.util.concurrent.Future
@@ -97,6 +99,7 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private var musicVideo: StandaloneMusicVideo? = null
     private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
         runCatching { StandaloneEditorialVideo(loader, editorial) }
             .onFailure { ModernXposedRuntime.log("Standalone Editorial Video contract unavailable", it) }
@@ -201,7 +204,7 @@ internal class StandalonePlayback(
                     override fun beforeHookedMethod(param: MethodHookParam) {
                         val owner = param.thisObject ?: return
                         runCatching {
-                            if (!intercept(owner) || isVideoPlayer(owner)) return
+                            if (!intercept(owner) || musicVideo == null && isVideoPlayer(owner)) return
                             if (role == "initialize") members.field("pane").set(owner, songPane)
                             else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") {
                                 sessions.firstOrNull { it.isPlayer(owner) }?.expand(true)
@@ -231,7 +234,8 @@ internal class StandalonePlayback(
                     session.requestMotionTarget(state)
                 } else if (state == 3) {
                     val target = sessions.firstOrNull { it.isBehavior(behavior) }
-                    if (target != null && !target.isVideo && target.expand(false)) param.result = null
+                    if (target != null && (!target.isVideo || target.supportsMusicVideo) && target.expand(false))
+                        param.result = null
                 }
             }
             before("settleSheet") { param ->
@@ -259,6 +263,11 @@ internal class StandalonePlayback(
                     ModernXposedRuntime.log("Standalone Editorial Video attach hook unavailable", it)
                 }
             }
+            musicVideo = names.optJSONObject("musicVideo")?.let { video ->
+                runCatching { StandaloneMusicVideo(loader, video).also { it.install(scope) } }
+                    .onFailure { ModernXposedRuntime.log("Standalone music video contract unavailable", it) }
+                    .getOrNull()
+            }
             scope.activate()
         } catch (error: Throwable) {
             scope.close()
@@ -267,6 +276,7 @@ internal class StandalonePlayback(
     }
 
     fun close() {
+        sessions.forEach(Session::closeMusicVideo)
         scope.close()
         nativeCovers.clear()
         service = null
@@ -275,7 +285,7 @@ internal class StandalonePlayback(
     private data class QueueState(
         val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
         val url: String?, val color: Int?, val previous: Boolean, val next: Boolean, val autoplay: Boolean?,
-        val isVideo: Boolean, val editorialArtwork: PlaybackEditorialArtwork?,
+        val isVideo: Boolean, val editorialArtwork: PlaybackEditorialArtwork?, val videoAspectRatio: Float?,
     )
 
     private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
@@ -314,11 +324,13 @@ internal class StandalonePlayback(
                     call("canEditPlaybackQueue", controller) == true)
             }
         val isVideo = isVideoItem(item)
+        val video = musicVideo.takeIf { isVideo }
         return QueueState(queue, now, call("getPersistentId", item) as Long,
-            (call("getAlbumTitle", item) as? String).orEmpty(), if (isVideo) null else artworkUrl(item, pixels),
+            (call("getAlbumTitle", item) as? String).orEmpty(), if (!isVideo || video != null) artworkUrl(item, pixels) else null,
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
             call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean,
-            autoplay(controller), isVideo, if (isVideo) null else editorialVideo?.fromMedia(item))
+            autoplay(controller), isVideo, if (isVideo) null else editorialVideo?.fromMedia(item),
+            video?.localController(controller)?.let(video::videoAspectRatio))
     }
 
     inner class Session(
@@ -326,6 +338,7 @@ internal class StandalonePlayback(
         private val sheet: View, private val chrome: FragmentContentContract,
         private val handleBack: () -> Boolean,
         private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
+        private val miniRoot: () -> View?,
         onMotionState: (Int) -> Unit,
         private val restoreMini: (Float, Int?) -> Unit,
     ) : StandalonePlaybackPort {
@@ -341,15 +354,54 @@ internal class StandalonePlayback(
         private val radiusId = activity.resources.getIdentifier(resources.getString("artworkRadius"), "dimen", activity.packageName)
             .also { check(it != 0) { "Missing mini artwork radius" } }
         override val miniArtworkRadius get() = activity.resources.getDimension(radiusId)
-        override fun miniArtwork(content: View): View? {
+        override fun miniArtwork(content: View): View? =
+            if (isVideo && supportsMusicVideo) content.findViewById(artworkId)
+            else miniArtworkChild(content, members.method("artworkView"))
+
+        private fun miniArtworkChild(content: View, method: Method): View? {
             val container = content.findViewById<ViewGroup>(artworkId) ?: return null
-            val method = members.method("artworkView")
             for (index in 0 until container.childCount) {
                 val child = container.getChildAt(index)
                 if (method.declaringClass.isInstance(child)) return method.invoke(child) as? View
             }
             return null
         }
+
+        private val videoBridge = musicVideo
+        private val videoSurface = videoBridge?.newSurface()
+        override val supportsMusicVideo get() = videoSurface != null
+
+        override fun ownMusicVideoCard(resuming: Boolean) {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).showCard(video, resuming)
+        }
+
+        override fun releaseMusicVideoCard(restoreMini: Boolean) {
+            val video = videoSurface ?: return
+            // The host window stops underneath its full-screen Activity. That Activity owns its output.
+            if (video.owner == MusicVideoSurface.Owner.FullScreen && !video.launchPending && !restoreMini) return
+            val bridge = checkNotNull(videoBridge)
+            bridge.release(video)
+            if (restoreMini && isVideo) bridge.restoreMini(video) {
+                miniRoot()?.let { miniArtworkChild(it, bridge.miniVideoDisplay) }
+            }
+        }
+
+        override fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {
+            videoSurface?.textureChanged(texture, available)
+        }
+
+        override fun launchMusicVideoFullScreen() {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).launch(video, activity)
+        }
+
+        fun closeMusicVideo() {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).release(video)
+            video.controllerChanged(null)
+        }
+
         override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
         private var motionBehavior: Any? = null
         private var motionPlayer: Any? = null
@@ -446,7 +498,7 @@ internal class StandalonePlayback(
         }
 
         private fun reconcileMini(endpoint: Float) {
-            if (motionPlayer != null || state?.isVideo != false) return
+            if (motionPlayer != null || state == null || isVideo && !supportsMusicVideo) return
             restoreMini(endpoint, behavior?.let(chrome.behaviorState::getInt))
         }
 
@@ -538,6 +590,7 @@ internal class StandalonePlayback(
 
         override fun foreground(active: Boolean) {
             if (!active) {
+                if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
                 pending = false
                 artwork.detach()
@@ -554,6 +607,7 @@ internal class StandalonePlayback(
         }
 
         override fun close() {
+            closeMusicVideo()
             ownEditorialArtwork(false)
             foreground(false)
             thumbnails.close()
@@ -621,7 +675,7 @@ internal class StandalonePlayback(
                         main.post {
                             if (!active || epoch != expected) return@post
                             pending = false
-                            runCatching { accept(next.takeIf { source === service }) }.onFailure(failure)
+                            runCatching { accept(next.takeIf { source === service }, controller) }.onFailure(failure)
                         }
                     }
                     if (!pending) return unavailable()
@@ -641,6 +695,7 @@ internal class StandalonePlayback(
             fullCovers.clear()
             receiver.reset()
             state = null
+            closeMusicVideo()
             update(PlaybackSnapshot(
                 queue = PlaybackQueue(-1, 0, null, emptyList(), false, false),
                 title = "", artist = "", album = "", mediaId = null,
@@ -651,7 +706,7 @@ internal class StandalonePlayback(
             ))
         }
 
-        private fun accept(next: QueueState?) {
+        private fun accept(next: QueueState?, controller: Any) {
             if (next == null) return unavailable()
             val browser = modes.connectedBrowser() ?: return unavailable()
             val metadata = call("metadata", browser)?.let { field("metadataExtras", it) as? Bundle }
@@ -670,7 +725,7 @@ internal class StandalonePlayback(
                 generation++
                 artwork.detach()
                 artwork = ArtworkRequest { it.edge() }
-                if (!next.isVideo) {
+                if (!next.isVideo || supportsMusicVideo) {
                     val size = pixels
                     next.url?.let { fullCovers.peek(it, size) }?.takeUnless { it.isRecycled }
                         ?.let { artwork.offerCached(it, size) }
@@ -678,10 +733,11 @@ internal class StandalonePlayback(
             }
             state = next
             if (next.isVideo) {
+                videoSurface?.controllerChanged(videoBridge?.localController(controller))
                 preloadedQueue = null
                 thumbnails.cancelPreload()
                 fullCovers.cancelPrefetch()
-            }
+            } else if (wasVideo) closeMusicVideo()
             publish(next, browser, metadata)
         }
 
@@ -765,7 +821,7 @@ internal class StandalonePlayback(
         }
 
         private fun artwork(now: QueueState): Bitmap? {
-            if (now.isVideo) return null
+            if (now.isVideo && !supportsMusicVideo) return null
             val size = pixels
             val url = now.url
             if (url != null) {
@@ -781,6 +837,7 @@ internal class StandalonePlayback(
                     image
                 }, ::refresh, { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
             }
+            if (now.isVideo) return artwork.cover
             if (artwork.loading) {
                 preloadedQueue = null
                 thumbnails.cancelPreload()
@@ -819,7 +876,7 @@ internal class StandalonePlayback(
 
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
             // A restored sheet may already be collapsed without ever passing through releaseMotion.
-            reconcileMini(0f)
+            if (!now.isVideo) reconcileMini(0f)
             val identity = cache.current()
             val metadataQueueId = identity?.let { call("itemQueueId", it.item) as Long }
             val cached = identity?.takeIf {
@@ -834,7 +891,8 @@ internal class StandalonePlayback(
                 }
             }
             val item = song(now)
-            val native = if (now.isVideo) null else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
+            val native = if (now.isVideo && !supportsMusicVideo) null
+                else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
             if (item != null && native != null && native.id == cached?.details?.appleMusicId &&
                 native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
             val mode = modes.state(browser)
@@ -857,8 +915,8 @@ internal class StandalonePlayback(
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
-                receiver.snapshot(player, cached, now.track.queueId, extras), !now.isVideo && artwork.pending,
-                canLike, now.autoplay, now.isVideo, editorialArtwork))
+                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending,
+                canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio))
         }
 
         override fun moveQueueItem(id: Long, target: Long) {
