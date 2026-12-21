@@ -104,12 +104,11 @@ fun StandalonePlayerRoot(
     val track = state.currentQueueId to state.mediaId
     val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
     val translationMenu = state.lyricsMenu?.takeIf {
-        it.buttonIconRes != 0 && track.first != null && visible && detail == PlayerDetail.Lyrics &&
-            state.page.overlay == null && sheetShown
+        it.buttonIconRes != 0 && track.first != null && visible && detail == PlayerDetail.Lyrics && sheetShown
     }
     val menuState = remember(sheet) { PlayerLyricsMenuState() }
     val menuActive = translationMenu != null
-    LaunchedEffect(menuState, menuActive, expanded, layout, track, translationMenu?.songId, host, bars, cutout, density.density) {
+    LaunchedEffect(menuState, menuActive, expanded, layout, track, translationMenu?.songId, state.page.overlay, host, bars, cutout, density.density) {
         menuState.expanded = false
         if (!menuActive) menuState.usesEnvelope = false
     }
@@ -261,34 +260,34 @@ fun StandalonePlayerRoot(
             }
         },
         overlayGlassEnabled = when {
-            qualityOpen -> chrome.glassEnabled
-            moreOpen -> chrome.glassEnabled && state.moreActions != null
+            qualityOpen -> chrome.glassEnabled || (menuVisible && lyricsGlassEnabled)
+            moreOpen -> (chrome.glassEnabled && state.moreActions != null) || (menuVisible && lyricsGlassEnabled)
             else -> lyricsGlassEnabled
         },
-        overlay = when {
-            qualityOpen -> { modalBackdrop ->
-                AudioQualityDetailsDialog(state.audioQuality, locale, chrome.glassEnabled,
-                    modalBackdrop ?: chrome.backdrop, onClose = actions::closeOverlay)
+        overlay = if (!qualityOpen && !moreOpen && !(menuVisible && translationMenu != null)) null else { backdrop ->
+            if (menuVisible && translationMenu != null) {
+                PlayerLyricsMenu(menuState, translationMenu, layout, chrome,
+                    if (lyricsGlassEnabled) backdrop else null, hostResourceContext,
+                    controlsActive = expanded && focused && page.overlay == null && (tablet || page.controlsVisible),
+                    contentOpacity = { playerContentAlpha(sheet.morphProgress) }, onSelect = {
+                        actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)
+                    })
             }
-            moreOpen -> { backdrop ->
+            if (qualityOpen) {
+                AudioQualityDetailsDialog(state.audioQuality, locale, chrome.glassEnabled,
+                    (if (chrome.glassEnabled) backdrop else null) ?: chrome.backdrop, onClose = actions::closeOverlay)
+            } else if (moreOpen) {
                 val rows = state.moreActions
                 if (rows == null) {
                     Box(Modifier.fillMaxSize().playerClick(onClick = actions::closeOverlay).clearAndSetSemantics {})
                 } else {
-                    PlayerMoreActionsSheet(rows, locale, hostResourceContext, chrome, backdrop,
+                    PlayerMoreActionsSheet(rows, locale, hostResourceContext, chrome,
+                        if (chrome.glassEnabled) backdrop else null,
                         dismissRequested = dismissMore, onDismissRequest = { dismissMore = true }, onClosed = { position ->
                             if (position == null) actions.closeOverlay() else actions.selectMoreAction(position)
                         })
                 }
             }
-            menuVisible && translationMenu != null -> { backdrop ->
-                PlayerLyricsMenu(menuState, translationMenu, layout, chrome, backdrop, hostResourceContext,
-                    controlsActive = expanded && focused && (tablet || page.controlsVisible),
-                    contentOpacity = { playerContentAlpha(sheet.morphProgress) }, onSelect = {
-                        actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)
-                    })
-            }
-            else -> null
         },
     )
 }
