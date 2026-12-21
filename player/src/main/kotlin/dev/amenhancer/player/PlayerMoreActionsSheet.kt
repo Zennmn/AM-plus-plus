@@ -1,6 +1,7 @@
 package dev.amenhancer.player
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -15,6 +16,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
@@ -23,6 +25,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -38,9 +41,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.regular.regularGlass
+import com.kyant.backdrop.regular.transitionGlass
 import com.kyant.shapes.RoundedRectangle
-import com.kyant.shapes.UnevenRoundedRectangle
 import dev.amenhancer.module.hook.PlaybackMoreAction
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -181,29 +183,48 @@ internal fun PlayerMoreActionsSheet(
             )
         }
         val height by remember(frame) { derivedStateOf { frame.value.naturalHeight.roundToInt() } }
+        val useTransitionGlass = backdrop != null && Build.VERSION.SDK_INT >= 33 && !fullScreen
         val shape = remember(layout.placement, frame, chrome.screenCornerRadiusPx, density) {
             derivedStateOf {
                 when (layout.placement) {
                     IosSheetPlacement.FullScreen -> RectangleShape
-                    IosSheetPlacement.Floating -> RoundedRectangle(32.dp)
+                    IosSheetPlacement.Floating -> RoundedCornerShape(32.dp)
                     IosSheetPlacement.Bottom -> {
                         val radius = with(density) { (chrome.screenCornerRadiusPx - frame.value.sideInset).toDp() }
                             .coerceAtLeast(20.dp)
-                        UnevenRoundedRectangle(topStart = 38.dp, topEnd = 38.dp, bottomStart = radius, bottomEnd = radius)
+                        RoundedCornerShape(topStart = 38.dp, topEnd = 38.dp, bottomStart = radius, bottomEnd = radius)
                     }
                 }
             }
         }
-        val material = if (backdrop != null) {
-            Modifier.regularGlass(backdrop, shape = { shape.value }, isDark = true, diffusion = chrome.diffusion,
-                onDrawSurface = {
-                    val solid = 1f - glass.value
-                    if (solid > 0.001f) drawRect(MoreSheetSystemBackground.copy(alpha = solid))
-                })
-        } else Modifier.graphicsLayer {
-            this.shape = shape.value
-            clip = true
-        }.background(MoreSheetSystemBackground)
+        if (Build.VERSION.SDK_INT >= 33 && backdrop != null && !fullScreen) {
+            val referenceSize = Size(layout.naturalWidth, (layout.containerHeight - layout.fullTop).coerceAtLeast(1f))
+            val cornerPx = with(density) { (if (floating) 32.dp else 38.dp).toPx() }
+            Box(Modifier.matchParentSize().transitionGlass(
+                backdrop = backdrop,
+                materialReferenceSize = referenceSize,
+                diffusion = chrome.diffusion,
+                clear = false,
+                isDark = true,
+                darkFraction = null,
+                backgroundAlpha = { 1f - glass.value },
+                bounds = {
+                    if (!sheet.hasAnchors) Rect.Zero
+                    else {
+                        val geometry = frame.value
+                        val translation = sheet.presentationDetent?.let { sheet.offset - anchors.offsetOf(it) } ?: 0f
+                        val topY = geometry.visibleTop + translation
+                        Rect(
+                            geometry.visibleLeft,
+                            topY,
+                            geometry.visibleLeft + layout.naturalWidth * geometry.scale,
+                            topY + geometry.naturalHeight * geometry.scale,
+                        )
+                    }
+                },
+                cornerRadius = { cornerPx * frame.value.scale },
+            ))
+        }
         Column(
             Modifier.absoluteOffset {
                 val geometry = frame.value
@@ -215,8 +236,13 @@ internal fun PlayerMoreActionsSheet(
                     scaleX = frame.value.scale
                     scaleY = scaleX
                     transformOrigin = TransformOrigin(0f, 0f)
+                    this.shape = shape.value
+                    clip = true
                 }
-                .then(material)
+                .drawBehind {
+                    val solid = if (useTransitionGlass) 1f - glass.value else 1f
+                    if (solid > 0.001f) drawRect(MoreSheetSystemBackground.copy(alpha = solid))
+                }
                 .then(if (fullScreen) Modifier else drag.nestedScroll(nestedScroll))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .semantics {

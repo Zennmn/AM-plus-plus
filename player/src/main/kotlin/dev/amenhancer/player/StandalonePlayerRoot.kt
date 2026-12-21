@@ -226,7 +226,7 @@ fun StandalonePlayerRoot(
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
+                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning || moreOpen, focused), opacity = opacity)
             if (portraitProgress != null && portraitGeometry != null) {
                 val blend = mixArtwork?.portrait
                 val titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() }
