@@ -396,6 +396,22 @@ class StandalonePlaybackTest {
         assertFalse(gate.isCancelled)
     }
 
+    @Test fun queuePreloadWarmsInOrderWithoutEvictingTopEntries() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, limit = 12, clock = { 0L })
+        val order = mutableListOf<String>()
+        cache.preload(listOf("a", "b", "c", "d", "e"), 144) { uri ->
+            order += uri
+            yield()
+            4
+        }
+        repeat(10) { yield() }
+        assertEquals(listOf("a", "b", "c"), order)
+        assertEquals(4, cache.peek("a", 144))
+        assertEquals(4, cache.peek("b", 144))
+        assertEquals(4, cache.peek("c", 144))
+        assertNull(cache.peek("d", 144))
+    }
+
     @Test fun unknownRetainsConfirmationAndOnlyChangedWritebackUnlocks() {
         val favorite = FavoriteState()
         var sent = 0

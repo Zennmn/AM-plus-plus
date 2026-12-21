@@ -159,7 +159,7 @@ internal class FullArtworkPrefetch<T : Any>(
 internal class QueueArtworkCache<T : Any>(
     private val scope: CoroutineScope,
     private val bytes: (T) -> Int,
-    private val limit: Int = 8 * 1024 * 1024,
+    private val limit: Int = 16 * 1024 * 1024,
     private val clock: () -> Long = SystemClock::uptimeMillis,
 ) {
     private data class Key(val uri: String, val pixels: Int)
@@ -183,13 +183,19 @@ internal class QueueArtworkCache<T : Any>(
         cancelPreload()
         if (closed || uris.isEmpty()) return
         val now = clock()
-        val pending = uris.asSequence().distinct().filter { uri ->
+        val ordered = uris.asSequence().distinct().toList()
+        // Keep current queue entries hottest so tail preloading never evicts the top of the list.
+        ordered.asReversed().forEach { cache[Key(it, pixels)] }
+        val pending = ordered.filter { uri ->
             val key = Key(uri, pixels)
             !cache.containsKey(key) && (failures[key] ?: 0L) <= now
-        }.toList()
+        }
         if (pending.isEmpty()) return
         preloading = scope.launch {
-            for (uri in pending) launch { load(uri, pixels) { fetch(uri) } }
+            for (uri in pending) {
+                if (cache.isNotEmpty() && used + (used / cache.size) > limit) break
+                load(uri, pixels) { fetch(uri) }
+            }
         }
     }
 

@@ -429,6 +429,7 @@ internal class StandalonePlayback(
         private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
         private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge() })
+        private var preloadedQueue: PlaybackQueue? = null
         private var favorite = FavoriteState()
         private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
         private fun decoder(limit: Int? = null): Any {
@@ -485,6 +486,8 @@ internal class StandalonePlayback(
                 epoch++
                 pending = false
                 artwork.detach()
+                preloadedQueue = null
+                thumbnails.cancelPreload()
                 fullCovers.cancelPrefetch()
             }
             this.active = active
@@ -577,6 +580,7 @@ internal class StandalonePlayback(
             generation++
             artwork.detach()
             artwork = ArtworkRequest { it.edge() }
+            preloadedQueue = null
             thumbnails.cancelPreload()
             fullCovers.clear()
             receiver.reset()
@@ -604,7 +608,6 @@ internal class StandalonePlayback(
             metadataLag = false
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
-            val previousQueue = state?.queue
             val wasVideo = state?.isVideo == true
             if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
@@ -619,9 +622,10 @@ internal class StandalonePlayback(
             }
             state = next
             if (next.isVideo) {
+                preloadedQueue = null
                 thumbnails.cancelPreload()
                 fullCovers.cancelPrefetch()
-            } else if (previousQueue != next.queue || wasVideo) preloadQueue(next.queue)
+            }
             publish(next, browser, metadata)
         }
 
@@ -677,11 +681,9 @@ internal class StandalonePlayback(
                 queue.tracks.asSequence()
                     .filter { it.queueId != queue.currentId }
                     .mapNotNull { it.artworkUri }
-                    .take(16)
                     .forEach(::add)
-                queue.history.asSequence()
+                queue.history.asReversed().asSequence()
                     .mapNotNull { it.artworkUri }
-                    .take(8)
                     .forEach(::add)
             }
             thumbnails.preload(uris, QueueArtworkPixels, ::decodeQueueArtwork)
@@ -692,20 +694,31 @@ internal class StandalonePlayback(
 
         private fun artwork(now: QueueState): Bitmap? {
             if (now.isVideo) return null
-            val url = now.url ?: return artwork.cover
             val size = pixels
-            artwork.load(artScope, size, {
-                val inFlight = fullCovers.takeInFlight(url, size)
-                val image = if (inFlight != null) {
-                    try { inFlight.await() } catch (cancelled: CancellationException) {
-                        inFlight.cancel()
-                        throw cancelled
-                    }
-                } else decode(url, size, fullDecoder)
-                if (image != null && !image.isRecycled) fullCovers.remember(url, size, image)
-                image
-            }, ::refresh, { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
-            if (!artwork.loading) prefetchNextArtwork(now, size)
+            val url = now.url
+            if (url != null) {
+                artwork.load(artScope, size, {
+                    val inFlight = fullCovers.takeInFlight(url, size)
+                    val image = if (inFlight != null) {
+                        try { inFlight.await() } catch (cancelled: CancellationException) {
+                            inFlight.cancel()
+                            throw cancelled
+                        }
+                    } else decode(url, size, fullDecoder)
+                    if (image != null && !image.isRecycled) fullCovers.remember(url, size, image)
+                    image
+                }, ::refresh, { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
+            }
+            if (artwork.loading) {
+                preloadedQueue = null
+                thumbnails.cancelPreload()
+            } else {
+                prefetchNextArtwork(now, size)
+                if (preloadedQueue != now.queue) {
+                    preloadedQueue = now.queue
+                    preloadQueue(now.queue)
+                }
+            }
             return artwork.cover
         }
 
