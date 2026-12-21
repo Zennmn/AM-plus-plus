@@ -54,9 +54,9 @@ internal enum class EditorialArtworkTarget { Released, Paused, Playing }
 
 internal fun editorialArtworkTarget(
     status: PlayerSheetStatus, transitioning: Boolean, visible: Boolean, focused: Boolean, isVideo: Boolean,
-    mixing: Boolean, layout: PlayerLayout, detail: PlayerDetail?,
+    layout: PlayerLayout, detail: PlayerDetail?,
 ) = when {
-    !visible || isVideo || mixing -> EditorialArtworkTarget.Released
+    !visible || isVideo -> EditorialArtworkTarget.Released
     status == PlayerSheetStatus.EXPANDED && !transitioning && focused &&
         (layout != PlayerLayout.Portrait || detail == null) -> EditorialArtworkTarget.Playing
     else -> EditorialArtworkTarget.Paused
@@ -76,6 +76,7 @@ internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
     private var retriedOnOpen = false
     var failed by mutableStateOf(false)
         private set
+    var prepareDenied by mutableStateOf(false)
     var revealed by mutableStateOf(false)
         private set
     var outputReady by mutableStateOf(false)
@@ -92,6 +93,7 @@ internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
             }
         }
         failed = false
+        prepareDenied = false
         prepareRequested = true
         return true
     }
@@ -137,6 +139,9 @@ class EditorialArtworkPlayer(
     internal fun visitFor(source: EditorialArtworkSource): EditorialArtworkVisit? =
         visit?.takeIf { it.source == source && !it.failed }
 
+    internal fun unavailableForHandoff(source: EditorialArtworkSource, expired: Boolean): Boolean =
+        visit?.let { it.source == source && (it.failed || expired && it.prepareDenied) } == true
+
     fun warm(
         queueId: Long?, artwork: PlaybackEditorialArtwork?, portrait: Boolean, prepareNow: Boolean,
         opening: Boolean = false,
@@ -158,6 +163,7 @@ class EditorialArtworkPlayer(
             if (activeOwner != null && activeOwner !== this || !beforePrepare(source.queueId, source.url)) {
                 // The view may have bound before the posted warm-up reached the native registry.
                 if (current.requestPrepare(texture?.canShow() == true, binding = true)) main.postDelayed(prepare, 150)
+                else current.prepareDenied = true
                 return
             }
             activeOwner = this
@@ -251,8 +257,17 @@ class EditorialArtworkPlayer(
     fun pauseForDetail() {
         pause()
         val view = texture ?: return
+        if (view.source.portrait) captureStill(view)
+    }
+
+    fun captureForHandoff(leadId: Long?) {
+        val view = texture ?: return
+        if (view.source.queueId == leadId) captureStill(view)
+    }
+
+    private fun captureStill(view: EditorialTextureView) {
         val current = visitFor(view.source) ?: return
-        if (view.source.portrait && current.outputReady && view.canShow())
+        if (current.outputReady && view.canShow())
             view.capture()?.let { current.still = it }
     }
 
@@ -350,7 +365,7 @@ internal const val EditorialTextureMinAlpha = 1f / 255f
 @Composable
 internal fun EditorialArtworkTexture(
     playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
-    present: Boolean = play,
+    present: Boolean = play, fadeFirstFrame: Boolean = true,
 ) {
     val current = playback.visitFor(source) ?: return
     key(playback, source) {
@@ -358,15 +373,17 @@ internal fun EditorialArtworkTexture(
         var mounted by remember { mutableStateOf(false) }
         if (present && !mounted) SideEffect { mounted = true }
         if (present || mounted) {
-            val fade = if (present) animateFloatAsState(if (current.revealed) 1f else 0f, tween(300)) else null
+            val fade = if (present && fadeFirstFrame) {
+                animateFloatAsState(if (current.revealed) 1f else 0f, tween(300))
+            } else null
             AndroidView(
                 factory = { EditorialTextureView(it, playback, source) },
                 update = { it.showPlayback(present, play) },
                 onRelease = playback::unbind,
                 modifier = modifier.graphicsLayer {
                     alpha = when {
-                        fade == null -> 0f
-                        current.outputReady -> fade.value.coerceAtLeast(EditorialTextureMinAlpha)
+                        !present -> 0f
+                        current.outputReady -> (fade?.value ?: 1f).coerceAtLeast(EditorialTextureMinAlpha)
                         else -> EditorialTextureMinAlpha
                     }
                 },

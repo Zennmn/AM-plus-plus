@@ -148,15 +148,16 @@ internal fun portraitArtworkBounds(viewport: Size, square: Rect, progress: Float
 
 @Composable
 internal fun PortraitArtwork(
-    playback: EditorialArtworkPlayer,
-    video: EditorialArtworkSource,
     preview: Bitmap?,
     artwork: SheetArtwork,
     progress: State<Float>,
-    play: Boolean,
     opacity: () -> Float,
     titleTop: Float,
     backgroundColor: Int?,
+    playback: EditorialArtworkPlayer? = null,
+    video: EditorialArtworkSource? = null,
+    play: Boolean = false,
+    reveal: State<Float>? = null,
 ) {
     val source = rememberGraphicsLayer()
     val blurred = rememberGraphicsLayer()
@@ -176,7 +177,8 @@ internal fun PortraitArtwork(
             translationY = bounds.top
             scaleX = scale
             scaleY = scale
-            alpha = opacity() * (1f - portraitCardAlpha(p))
+            alpha = opacity() * (1f - portraitCardAlpha(p)) *
+                (reveal?.value?.coerceAtLeast(EditorialTextureMinAlpha) ?: 1f)
             val radius = 36.dp.toPx() * (p * 8f).coerceAtMost(1f)
             clip = radius > 0f
             if (clip) shape = RoundedCornerShape(radius / scale.coerceAtLeast(.01f))
@@ -243,10 +245,13 @@ internal fun PortraitArtwork(
             }
         }) {
         Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).aspectRatio(PortraitArtworkRatio)) {
-            val current = playback.visitFor(video)
+            val current = video?.let { playback?.visitFor(it) }
             val still = current?.still.takeIf { current?.outputReady != true } ?: preview
             if (still != null) Image(still.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            EditorialArtworkTexture(playback, video, play && detailsSettled, Modifier.fillMaxSize(), present = present)
+            if (playback != null && video != null) {
+                EditorialArtworkTexture(playback, video, play && detailsSettled, Modifier.fillMaxSize(),
+                    present = present, fadeFirstFrame = reveal == null || still != null)
+            }
         }
     }
 }

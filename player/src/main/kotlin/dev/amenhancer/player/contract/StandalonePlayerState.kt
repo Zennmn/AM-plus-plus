@@ -35,18 +35,30 @@ data class StandalonePlayerState(
     val lyricsMenu: TabletTranslationMenu? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
+
+    // The queue can promote the follow deck before the playback thread publishes its handoff.
+    val awaitingArtworkHandoff: Boolean get() = autoMix?.let {
+        currentQueueId != null && currentQueueId == it.followId && it.sample.handoffMs == null
+    } == true
+
+    val editorialPlaybackArtwork: PlayerArtworkState? get() =
+        if (awaitingArtworkHandoff) autoMix?.leadArtwork else artwork.takeIf { it.queueId == currentQueueId }
 }
 
 /** Keep the pair across queue promotion. Only consumers of the deck clocks observe each tick. */
 class PlayerAutoMix(
     initial: AutoMixVisualSample,
-    val outgoing: PlayerQueueItem?,
-    val incoming: PlayerQueueItem?,
+    outgoing: PlayerQueueItem?,
+    incoming: PlayerQueueItem?,
+    leadArtwork: PlayerArtworkState? = null,
 ) {
     val serial = initial.stamp.serial
     val leadId = initial.leadId
     val followId = initial.followId
     var sample by mutableStateOf(initial)
+    var outgoing by mutableStateOf(outgoing)
+    var incoming by mutableStateOf(incoming)
+    var leadArtwork by mutableStateOf(leadArtwork)
 }
 
 enum class RepeatMode { Off, All, One }

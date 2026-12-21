@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
@@ -76,15 +77,24 @@ internal fun PlaybackQueue.playerQueue(
         canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove)
 }
 
-internal fun PlayerQueueSnapshot.resolveMix(sample: AutoMixVisualSample, previous: PlayerAutoMix?): PlayerAutoMix? {
+internal fun PlayerQueueSnapshot.resolveMix(
+    sample: AutoMixVisualSample, previous: PlayerAutoMix?, artwork: PlayerArtworkState? = null,
+): PlayerAutoMix? {
     if (!sample.appliesTo(currentQueueId)) return null
     val pair = previous?.takeIf { it.serial == sample.stamp.serial }
     fun track(id: Long?) = sequenceOf(queued, upNext, autoplay, history)
         .flatMap { it.asSequence() }.firstOrNull { it.queueId == id }
     val outgoing = pair?.outgoing ?: track(sample.leadId)
     val incoming = track(sample.followId) ?: pair?.incoming
-    if (pair != null && pair.outgoing == outgoing && pair.incoming == incoming) return pair
-    return PlayerAutoMix(sample, outgoing, incoming)
+    val leadArtwork = if (currentQueueId == sample.followId && sample.handoffMs == null) {
+        artwork?.takeIf { it.queueId == sample.leadId } ?: pair?.leadArtwork
+    } else null
+    if (pair == null) return PlayerAutoMix(sample, outgoing, incoming, leadArtwork)
+    pair.sample = sample
+    pair.outgoing = outgoing
+    pair.incoming = incoming
+    pair.leadArtwork = leadArtwork
+    return pair
 }
 
 /** A queue snapshot alone never takes ownership of the native player. */
@@ -693,34 +703,49 @@ internal class StandalonePlayerSession(
         val mix = state.autoMix
         if (!sample.appliesTo(state.currentQueueId)) {
             if (mix != null) {
-                if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) mix.sample = sample
+                if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) {
+                    // A completed audio overlap can leave an artwork fade still in flight.
+                    if (sample.stamp.phase == Phase.Complete && mix.sample.handoffMs != null) {
+                        editorialPlayer.captureForHandoff(mix.leadId)
+                    }
+                    mix.sample = sample.copy(handoffMs = mix.sample.handoffMs)
+                }
+                mix.leadArtwork = null
                 state = state.copy(autoMix = null)
                 refreshEditorialArtwork()
             }
-        } else if (mix?.serial == sample.stamp.serial) {
-            mix.sample = sample
         } else {
-            editorialPlayer.release()
-            state = state.copy(autoMix = state.queue.resolveMix(sample, mix))
+            val sameMix = mix?.takeIf { it.serial == sample.stamp.serial }
+            val handedOff = sameMix?.sample?.handoffMs == null && sample.handoffMs != null
+            if (sameMix != null) {
+                sameMix.sample = sample
+                if (handedOff) sameMix.leadArtwork = null
+            } else state = state.copy(autoMix = state.queue.resolveMix(sample, mix, state.artwork))
+            if (sameMix == null || handedOff) refreshEditorialArtwork()
         }
     }
 
     private fun refreshEditorialArtwork(opening: Boolean = false) {
         val layout = sheet.geometry.playerLayout(dualPane)
-        val queueId = state.currentQueueId.takeIf { started && !closed && !failing && !isVideo && state.autoMix == null }
-        editorialPlayer.warm(queueId.takeIf { layout != null }, state.artwork.editorialArtwork,
-            portrait = layout == PlayerLayout.Portrait, prepareNow = active, opening = opening)
+        val artwork = state.editorialPlaybackArtwork
+        val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
+        state.autoMix?.let { mix ->
+            if (mix.sample.handoffMs != null && queueId == mix.followId) editorialPlayer.captureForHandoff(mix.leadId)
+        }
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait,
+            prepareNow = active, opening = opening)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
-        started && active && ownership.owned && !closed && !failing && !isVideo && state.autoMix == null &&
+        started && active && ownership.owned && !closed && !failing && !isVideo &&
             sheet.status == PlayerSheetStatus.EXPANDED && layer.isShown
 
     private fun prepareEditorialArtwork(queueId: Long, url: String): Boolean {
-        val art = state.artwork.editorialArtwork ?: return false
-        return !closed && !failing && started && active && !isVideo && state.autoMix == null &&
+        val artwork = state.editorialPlaybackArtwork ?: return false
+        val art = artwork.editorialArtwork ?: return false
+        return !closed && !failing && started && active && !isVideo &&
             root.isAttachedToWindow && root.windowVisibility == View.VISIBLE &&
-            state.currentQueueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
+            artwork.queueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
             playback.prepareEditorialArtwork()
     }
 
@@ -784,7 +809,7 @@ internal class StandalonePlayerSession(
             page = state.page.copy(lyrics = availability),
             autoMixEnabled = settings.autoMixEnabled.takeIf { !next.isVideo && playback.canSetAutoMix },
             autoplay = next.autoplay,
-            autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
+            autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it, state.artwork) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo,
             videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu)

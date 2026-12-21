@@ -124,7 +124,7 @@ private fun PlayerUi.Cover(
     val change = remember { Animatable(1f) }
     val track = artwork.track
     var previous by remember { mutableStateOf(track) }
-    val mixing = state.autoMix != null
+    val mixing = state.autoMix != null || mixArtwork != null
     LaunchedEffect(track, visible, mixing) {
         if (!visible || mixing) change.snapTo(1f)
         if (!visible || mixing || previous == null) previous = track
@@ -136,10 +136,24 @@ private fun PlayerUi.Cover(
     }
     val player = editorialPlayer
     val portrait = editorialSource?.portrait == true
-    val squareSource = editorialSource?.takeUnless { it.portrait }
-    artwork.full.Image(modifier, artwork, overlay = if (player != null && squareSource != null) {
-        { EditorialSquareArtwork(player, squareSource, playEditorialArtwork && (entry?.value ?: 0f) <= 0f, Modifier.fillMaxSize()) }
-    } else null) { base ->
+    val squareSource = editorialSource?.takeUnless { it.portrait || mixArtwork?.holdSquareVideo == true }
+    val blend = mixArtwork?.portrait
+    val still = mixArtwork?.squareStill
+    artwork.full.Image(modifier, artwork,
+        content = if (blend != null && !blend.keepDissolve) {
+            {
+                ArtworkImage(blend.incomingSquare, Modifier.fillMaxSize())
+                if (blend.showLeadSquare) {
+                    ArtworkImage(blend.leadSquare, Modifier.fillMaxSize().graphicsLayer { alpha = 1f - blend.squareReveal.value })
+                }
+            }
+        } else null,
+        overlay = if (player != null && squareSource != null) {
+            { EditorialSquareArtwork(player, squareSource, playEditorialArtwork && (entry?.value ?: 0f) <= 0f, Modifier.fillMaxSize()) }
+        } else if (still != null) {
+            { ArtworkImage(still, Modifier.fillMaxSize().graphicsLayer { alpha = mixArtwork.squareStillAlpha.value }) }
+        } else null,
+    ) { base ->
         with(density) {
             val p = entry?.value ?: 0f
             val playback = if (portrait) 1f else 1f - (1f - pausedScale) * (paused?.value ?: target)
@@ -147,7 +161,7 @@ private fun PlayerUi.Cover(
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
-            val cardAlpha = if (portrait) portraitCardAlpha(p) else 1f
+            val cardAlpha = blend?.squareAlpha() ?: if (portrait) portraitCardAlpha(p) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
                 18.dp.toPx() * (1f - p) * scale, cardAlpha * change.value * mix(1f, queue?.opacity ?: 1f, p))
         }

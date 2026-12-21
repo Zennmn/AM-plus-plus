@@ -51,7 +51,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     AUTO_MIX("AutoMix", "自动混音"),
     AUTO_MIX_SUMMARY("Beat-matched transitions between supported songs", "为支持的歌曲匹配节拍并混音过渡"),
     AUTO_MIX_MIXING("Mixing", "过渡"),
-    PLAYER_MIXING("Mixing", "混音中"),
+    PLAYER_MIXING("Mixing", "智能混音"),
     PLAYER_MIX_ACTIVE("AutoMix active", "自动混音中"),
     PLAYER_MIX_NEXT("AutoMix active, transitioning to %1\$s", "自动混音中，正在过渡到%1\$s"),
     REMOTE_CONFIG_UNREADABLE("Cannot read remote configuration", "无法读取远程配置"),

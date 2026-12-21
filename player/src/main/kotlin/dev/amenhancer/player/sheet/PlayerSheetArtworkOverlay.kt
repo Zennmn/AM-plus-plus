@@ -67,6 +67,8 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
     var cover by mutableStateOf<AutoMixCoverLayer?>(null, neverEqualPolicy())
     var bitmap by mutableStateOf<Bitmap?>(null)
     var track by mutableStateOf<Pair<Long?, String?>?>(null)
+    var requiredArtworkQueueId by mutableStateOf<Long?>(null)
+    val displayedBitmap get() = bitmap.takeIf { requiredArtworkQueueId == null || track?.first == requiredArtworkQueueId }
     val fullActive by derivedStateOf { playerFullContentActive(sheet.morphProgress) }
     val startFrame get() = sheet.miniArtwork ?: mini.frame?.let {
         it.copy(bounds = it.bounds.translate(sheet.miniContent.topLeft))
@@ -79,16 +81,16 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
 
 /** One capture and one clock for the sheet, including the shared artwork flight. */
 @Composable
-internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
-    if (mix == null) return
+internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?, handoff: Long?): Boolean {
+    if (mix == null) return false
     val layer = remember(mix.serial) { AutoMixCoverLayer() }
+    var finished by remember(layer) { mutableStateOf(false) }
     DisposableEffect(layer) {
         onDispose {
             cover = null
             layer.close()
         }
     }
-    val handoff by remember(mix) { derivedStateOf { mix.sample.handoffMs } }
     val image = bitmap?.takeIf { !it.isRecycled && it.width >= 32 && it.height >= 32 }
     val queueId = track?.first
     // A decoder may update pixels in place. Check the generation at the host sample cadence.
@@ -96,6 +98,7 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
         if (mix.sample.handoffMs == null) image?.generationId else null
     } }
     LaunchedEffect(layer, handoff, image, queueId, generation) {
+        if (finished) return@LaunchedEffect
         val start = handoff
         if (start == null) {
             if (queueId == mix.leadId) layer.update(image, null, SystemClock.uptimeMillis())
@@ -111,7 +114,9 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?) {
         }
         cover = null
         layer.close()
+        finished = true
     }
+    return handoff != null && !finished
 }
 
 internal fun playerArtworkOverlaySidePx(fullBaseSize: Size?, host: Rect): Float =
@@ -144,7 +149,7 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: B
             staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx,
             content = if (musicVideo) {
                 {
-                    ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().graphicsLayer {
+                    ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().graphicsLayer {
                         // Compensate for the shared layer morphing between a square Mini and the MV rectangle.
                         val bounds = pose(size)?.bounds ?: return@graphicsLayer
                         if (!bounds.isUsable() || size.isEmpty()) return@graphicsLayer
@@ -228,7 +233,7 @@ private fun ArtworkLayer(
             if (content != null) {
                 content()
             } else {
-                ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().drawWithContent {
+                ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().drawWithContent {
                     drawContent()
                     artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
                         0f, 0f, size.width, size.height, 0f)

@@ -4,9 +4,11 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerInsets
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
+import dev.amenhancer.player.contract.StandalonePlayerState
 import dev.amenhancer.player.sheet.PlayerSheetState
 import java.io.File
 import kotlinx.coroutines.runBlocking
@@ -41,11 +43,40 @@ class StandalonePlayerSessionTest {
         val promoted = queue.copy(currentId = 33, tracks = listOf(follow)).playerQueue(2)
         val handoff = sample.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
         val next = checkNotNull(promoted.resolveMix(handoff, pair))
+        assertSame(pair, next)
         assertEquals("A", next.outgoing?.title)
         assertEquals(150L, next.sample.handoffMs)
         assertNull(promoted.resolveMix(sample.copy(stamp = Stamp(7, Phase.Abort, 200)), next))
         assertNull(promoted.copy(currentQueueId = 22).resolveMix(handoff, next))
         assertNull(queue.copy(tracks = listOf(lead)).playerQueue(3).resolveMix(sample, null)?.incoming)
+    }
+
+    @Test fun editorialSourceWaitsForBothPromotionAndHandoffEvenWithTheSameMediaId() {
+        val lead = PlayerArtworkState(11, "same", editorialArtwork = PlaybackEditorialArtwork("lead.m3u8", null))
+        val follow = lead.copy(queueId = 33, editorialArtwork = PlaybackEditorialArtwork("follow.m3u8", null))
+        val queue = PlaybackQueue(0, 2, 11, emptyList(), false, false).playerQueue(1)
+        val promoted = queue.copy(currentQueueId = 33)
+        val active = AutoMixVisualSample(Stamp(7, Phase.Active, 100), leadId = 11, followId = 33)
+        val handoff = active.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
+        val live = StandalonePlayerState(queue = queue, artwork = lead, autoMix = queue.resolveMix(active, null))
+
+        assertSame(lead, live.editorialPlaybackArtwork)
+        val earlyQueue = live.copy(queue = promoted, artwork = follow,
+            autoMix = promoted.resolveMix(active, live.autoMix, lead))
+        assertTrue(earlyQueue.awaitingArtworkHandoff)
+        assertSame(lead, earlyQueue.editorialPlaybackArtwork)
+        val refreshed = earlyQueue.copy(autoMix = promoted.resolveMix(active, earlyQueue.autoMix, follow))
+        assertSame(lead, refreshed.editorialPlaybackArtwork)
+        assertSame(follow, earlyQueue.copy(autoMix = null).editorialPlaybackArtwork)
+        val handedOff = earlyQueue.copy(autoMix = promoted.resolveMix(handoff, earlyQueue.autoMix, follow))
+        assertFalse(handedOff.awaitingArtworkHandoff)
+        assertNull(handedOff.autoMix?.leadArtwork)
+        assertSame(follow, handedOff.editorialPlaybackArtwork)
+
+        val earlyMarker = live.copy(autoMix = queue.resolveMix(handoff, null, lead))
+        assertSame(lead, earlyMarker.editorialPlaybackArtwork)
+        assertNull(earlyMarker.copy(queue = promoted).editorialPlaybackArtwork)
+        assertSame(follow, earlyMarker.copy(queue = promoted, artwork = follow).editorialPlaybackArtwork)
     }
 
     @Test fun handoffWaitsForThisCompositionWithOrWithoutNativeMiniRecording() {

@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import androidx.compose.runtime.mutableFloatStateOf
 import android.graphics.Canvas
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
@@ -11,12 +12,97 @@ import dev.amenhancer.player.background.BackgroundTier
 import dev.amenhancer.player.background.drawBackgroundFrame
 import dev.amenhancer.player.background.shouldPromoteAutoMix
 import dev.amenhancer.player.contract.PlayerAutoMix
+import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.contract.PlayerSheetStatus
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerAutoMixTest {
     private val sample = AutoMixVisualSample(Stamp(1, Phase.Active, 100), lead = .875f, follow = .125f,
         durationMs = 8_000, leadDurationMs = 240_000, followDurationMs = 160_000)
+
+    @Test fun artworkRoutesAllFourPortraitPairsAndKeepsWideCardsOnTheDissolve() {
+        for (leadPortrait in listOf(false, true)) for (followPortrait in listOf(false, true)) {
+            assertEquals(leadPortrait || followPortrait, usePortraitMix(true, leadPortrait, followPortrait))
+            assertFalse(usePortraitMix(false, leadPortrait, followPortrait))
+        }
+        val portraitIn = mutableFloatStateOf(0f)
+        val squareIn = mutableFloatStateOf(0f)
+        fun blend(leadPortrait: Boolean) = AutoMixPortraitBlend(null, null, portraitIn, squareIn, leadPortrait,
+            showLeadSquare = !leadPortrait, leadSquare = null, incomingSquare = null, keepDissolve = false)
+        val fromPortrait = blend(true)
+        val fromSquare = blend(false)
+        assertEquals(0f, fromPortrait.squareAlpha(), 0f)
+        assertEquals(1f, fromSquare.squareAlpha(), 0f)
+        portraitIn.floatValue = .5f
+        assertEquals(0f, fromPortrait.squareAlpha(), 0f)
+        assertEquals(.5f, fromSquare.squareAlpha(), 0f)
+        portraitIn.floatValue = 1f
+        assertEquals(0f, fromSquare.squareAlpha(), 0f)
+        portraitIn.floatValue = 0f
+        squareIn.floatValue = .5f
+        assertEquals(.5f, fromPortrait.squareAlpha(), 0f)
+        squareIn.floatValue = 1f
+        assertEquals(1f, fromPortrait.squareAlpha(), 0f)
+    }
+
+    @Test fun latePortraitReadinessHoldsTheLeadFrameAndCanRecoverAfterSquareFallback() {
+        fun target(portrait: Boolean, preview: Boolean = false, frame: Boolean = false, square: Boolean = false,
+                   failed: Boolean = false, expired: Boolean = false) =
+            autoMixPortraitTarget(portrait, preview, frame, failed, square, expired)
+        assertEquals(AutoMixPortraitTarget.Waiting, target(false, square = true))
+        assertEquals(AutoMixPortraitTarget.Waiting, target(true, square = true))
+        assertEquals(AutoMixPortraitTarget.Portrait, target(true, preview = true))
+        assertEquals(AutoMixPortraitTarget.Portrait, target(true, frame = true))
+        assertEquals(AutoMixPortraitTarget.Waiting, target(true, failed = true))
+        assertEquals(AutoMixPortraitTarget.Square, target(true, square = true, failed = true))
+        assertEquals(AutoMixPortraitTarget.Waiting, target(false, expired = true))
+        assertEquals(AutoMixPortraitTarget.Square, target(false, square = true, expired = true))
+        assertEquals(AutoMixPortraitTarget.Waiting, target(true, square = true, expired = true))
+        assertEquals(AutoMixPortraitTarget.Portrait, target(true, expired = true, preview = true))
+    }
+
+    @Test fun interruptedArtworkScopeDoesNotResumeOnReturnToThePlayer() {
+        val active = sample.copy(leadId = 11, followId = 33)
+        val handoff = active.copy(stamp = Stamp(1, Phase.HandedOff, 150), handoffMs = 150)
+        fun scene(detail: PlayerDetail? = null, status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED,
+                  transitioning: Boolean = false, focused: Boolean = true, visible: Boolean = true, mv: Boolean = false) =
+            artworkMixScene(PlayerLayout.Portrait, detail, status, transitioning, visible, focused, mv)
+        val rest = scene()
+        val interruptions = listOf(
+            99L to rest,
+            11L to rest,
+            33L to scene(PlayerDetail.Lyrics),
+            33L to scene(PlayerDetail.Queue),
+            33L to scene(status = PlayerSheetStatus.DRAGGING),
+            33L to scene(transitioning = true),
+            33L to scene(focused = false),
+            33L to scene(visible = false),
+            33L to scene(mv = true),
+        )
+        for ((queue, interruption) in interruptions) {
+            val mix = PlayerAutoMix(active, null, null)
+            val scope = AutoMixArtworkScope(rest)
+            assertTrue(scope.accepts(mix, 11, rest))
+            assertTrue(scope.accepts(mix, 33, rest))
+            scope.present(mix, 33, rest, accepted = true)
+            mix.sample = handoff
+            assertTrue(scope.accepts(mix, 11, rest))
+            assertTrue(scope.accepts(mix, 33, rest))
+            scope.present(mix, 33, rest, accepted = true)
+            assertFalse(scope.accepts(mix, queue, interruption))
+            scope.present(mix, queue, interruption, accepted = false)
+            assertFalse(scope.accepts(mix, 33, rest))
+            assertTrue(AutoMixArtworkScope(rest).accepts(mix, 33, rest))
+        }
+        assertFalse(AutoMixArtworkScope(scene(PlayerDetail.Lyrics)).accepts(PlayerAutoMix(handoff, null, null), 33, rest))
+        val scope = AutoMixArtworkScope(rest)
+        val ending = PlayerAutoMix(handoff, null, null)
+        ending.sample = handoff.copy(stamp = Stamp(1, Phase.Complete, 300))
+        assertTrue(scope.accepts(ending, 33, rest))
+        ending.sample = handoff.copy(stamp = Stamp(1, Phase.Abort, 300))
+        assertFalse(scope.accepts(ending, 33, rest))
+    }
 
     @Test fun deckClockChangesAtMetadataDominanceAndUsesBothRealDurations() {
         val before = sample.copy(progress = .51f)

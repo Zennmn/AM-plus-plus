@@ -24,7 +24,9 @@ class EditorialArtworkTest {
         val visit = EditorialArtworkVisit(EditorialArtworkSource(42, "cover.m3u8", true))
         assertTrue(visit.requestPrepare(true))
         visit.beginPrepare()
+        visit.prepareDenied = true
         assertTrue(visit.requestPrepare(true, binding = true))
+        assertFalse(visit.prepareDenied)
         visit.beginPrepare()
         assertFalse(visit.requestPrepare(true, binding = true))
         visit.fail()
@@ -49,12 +51,12 @@ class EditorialArtworkTest {
         assertNotEquals(covers.source(4, true), covers.source(5, true))
     }
 
-    @Test fun collapsedAndMovingSheetsWarmWhileBackgroundVideoAndDissolveRelease() {
+    @Test fun collapsedAndMovingSheetsWarmWhileBackgroundAndMusicVideoRelease() {
         fun target(
             status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED, transitioning: Boolean = false,
-            visible: Boolean = true, focused: Boolean = true, video: Boolean = false, mixing: Boolean = false,
+            visible: Boolean = true, focused: Boolean = true, video: Boolean = false,
             detail: PlayerDetail? = null,
-        ) = editorialArtworkTarget(status, transitioning, visible, focused, video, mixing, PlayerLayout.Portrait, detail)
+        ) = editorialArtworkTarget(status, transitioning, visible, focused, video, PlayerLayout.Portrait, detail)
         val paused = EditorialArtworkTarget.Paused
         val released = EditorialArtworkTarget.Released
         assertEquals(paused, target(PlayerSheetStatus.COLLAPSED))
@@ -66,7 +68,6 @@ class EditorialArtworkTest {
         assertEquals(EditorialArtworkTarget.Playing, target())
         assertEquals(released, target(visible = false))
         assertEquals(released, target(PlayerSheetStatus.COLLAPSED, video = true))
-        assertEquals(released, target(mixing = true))
     }
 
     @Test fun wideLayoutsKeepTheSquarePlayingBesideBothDetailPages() {
@@ -78,7 +79,7 @@ class EditorialArtworkTest {
             assertEquals(artwork.squareUrl, artwork.source(24, layout == PlayerLayout.Portrait)?.url)
             for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
                 assertEquals(EditorialArtworkTarget.Playing, editorialArtworkTarget(PlayerSheetStatus.EXPANDED,
-                    transitioning = false, visible = true, focused = true, isVideo = false, mixing = false, layout, detail))
+                    transitioning = false, visible = true, focused = true, isVideo = false, layout, detail))
             }
         }
     }
