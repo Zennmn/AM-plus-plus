@@ -18,6 +18,7 @@ import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
@@ -31,6 +32,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -274,7 +276,8 @@ internal class FragmentTabletGlassSession(
                 }
             }
         }
-        if (miniReturn == null) return draw
+        if (draw && !failurePending) backdrop?.syncLiveConsumerPositions()
+        if (miniReturn == null) return draw && !failurePending
         safely {
             val ready = draw && slide <= .001f && backdrop?.ready == true && mini?.glass?.let {
                 it.isShown && it.isLaidOut && !it.isLayoutRequested && it.width > 0 && it.height > 0 && it.contentAlpha > .001f
@@ -361,14 +364,19 @@ internal class FragmentTabletGlassSession(
                                 adaptiveForeground = adaptiveNavigation)
                         }
                     } else {
+                        val miniView = LocalView.current
                         val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
                             { color -> if (miniForegroundEnabled && mini?.glass === glass) miniForeground?.apply(color) }
                         } else null
-                        NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
-                            readExpansion = { if (standalone) 0f else glassExpansion },
-                            miniHeightDp = miniHeightDp,
-                            onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
-                            transformMini(sx, sy, x, y)
+                        Box(Modifier.fillMaxSize().onGloballyPositioned {
+                            bg.trackMovingConsumer(miniView, it, alwaysLive = true)
+                        }) {
+                            NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
+                                readExpansion = { if (standalone) 0f else glassExpansion },
+                                miniHeightDp = miniHeightDp,
+                                onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
+                                transformMini(sx, sy, x, y)
+                            }
                         }
                     }
                 }

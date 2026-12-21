@@ -554,8 +554,11 @@ internal open class PhoneGlassSession(
                     val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
                         { color -> if (miniForegroundEnabled && miniGlass === glass) miniForeground?.apply(color) }
                     } else null
+                    val miniView = LocalView.current
                     val reserveBackdrop by remember { derivedStateOf { barCollapse.hasPresentation && glassExpansion == 0f } }
-                    Box(Modifier.fillMaxSize().graphicsLayer {
+                    Box(Modifier.fillMaxSize().onGloballyPositioned {
+                        bg.trackMovingConsumer(miniView, it, alwaysLive = true)
+                    }.graphicsLayer {
                         val scale = miniHintScale
                         scaleX = scale
                         scaleY = scale
@@ -761,6 +764,7 @@ internal open class PhoneGlassSession(
                     )
                     navBackdropWasSliding = sliding
                 }
+                backdrop?.syncLiveConsumerPositions()
                 firstFrame = false
             } else if (backdrop?.ready == true) {
                 // Keep the initial capture for activation, but stop recording while

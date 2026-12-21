@@ -70,12 +70,19 @@ class ViewBackdrop(
     private var samples: BackdropSamples? = null
     private val consumerBounds = Rect()
     private val bottomEdgePaint = Paint()
-    private var movingConsumerView: View? = null
-    private var movingConsumerRoot: LayoutCoordinates? = null
-    private var useLiveConsumerMatrix = false
-    private var consumerPositionRevision by mutableLongStateOf(0L)
+    private class TrackedConsumer(
+        val view: View,
+        var root: LayoutCoordinates,
+        var alwaysLive: Boolean,
+    ) {
+        var useLiveMatrix = alwaysLive
+        var positionRevision by mutableLongStateOf(0L)
+        val previousToGlobal = Matrix()
+        var hasPrevious = false
+    }
+
+    private val trackedConsumers = mutableListOf<TrackedConsumer>()
     private val consumerToGlobal = Matrix()
-    private val previousConsumerToGlobal = Matrix()
     private var globalToWindowOffset = Offset.Zero
     private val sourceToWindow = Matrix()
     private val targetToWindow = Matrix()
@@ -148,24 +155,51 @@ class ViewBackdrop(
         return enabled // The caller can defer this draw until the fresh capture.
     }
 
-    /** Bind the Compose root of a bottom surface whose Android ancestors can move independently. */
-    fun trackMovingConsumer(view: View, coordinates: LayoutCoordinates) {
-        movingConsumerView = view
-        movingConsumerRoot = coordinates.findRootCoordinates()
+    /** Bind the Compose root of a surface whose Android ancestors can move independently. */
+    fun trackMovingConsumer(view: View, coordinates: LayoutCoordinates, alwaysLive: Boolean = false) {
+        val root = coordinates.findRootCoordinates()
+        trackedConsumers.removeAll { it.view !== view && (!it.view.isAttachedToWindow || !it.root.isAttached) }
+        val existing = trackedConsumers.firstOrNull { it.view === view }
+        if (existing != null) {
+            existing.root = root
+            existing.alwaysLive = alwaysLive
+            if (alwaysLive) existing.useLiveMatrix = true
+        } else {
+            trackedConsumers += TrackedConsumer(view, root, alwaysLive).apply {
+                if (alwaysLive && view.isAttachedToWindow) {
+                    view.transformMatrixToGlobal(previousToGlobal)
+                    hasPrevious = true
+                }
+            }
+        }
     }
 
     /** Publish placement before drawing the visible transition, including its landing frame. */
     fun updateMovingConsumerPosition(follow: Boolean) {
-        val wasFollowing = useLiveConsumerMatrix
-        val view = movingConsumerView.takeIf { follow }
-        useLiveConsumerMatrix = view != null
-        if (view == null) return
+        for (consumer in trackedConsumers) {
+            if (!consumer.alwaysLive) syncConsumer(consumer, follow)
+        }
+    }
+
+    /** Publish live ancestor placement for always-tracked surfaces such as the Mini glass. */
+    fun syncLiveConsumerPositions() {
+        trackedConsumers.removeAll { !it.view.isAttachedToWindow || !it.root.isAttached }
+        for (consumer in trackedConsumers) {
+            if (consumer.alwaysLive) syncConsumer(consumer, follow = true)
+        }
+    }
+
+    private fun syncConsumer(consumer: TrackedConsumer, follow: Boolean) {
+        val wasFollowing = consumer.useLiveMatrix
+        consumer.useLiveMatrix = consumer.alwaysLive || follow
+        if (!consumer.useLiveMatrix || !consumer.view.isAttachedToWindow) return
         consumerToGlobal.reset()
-        view.transformMatrixToGlobal(consumerToGlobal)
-        if (wasFollowing && previousConsumerToGlobal == consumerToGlobal) return
-        previousConsumerToGlobal.set(consumerToGlobal)
+        consumer.view.transformMatrixToGlobal(consumerToGlobal)
+        if (wasFollowing && consumer.hasPrevious && consumer.previousToGlobal == consumerToGlobal) return
+        consumer.previousToGlobal.set(consumerToGlobal)
+        consumer.hasPrevious = true
         // Apply now so the capture observers invalidate their draw nodes in this traversal.
-        Snapshot.withMutableSnapshot { consumerPositionRevision++ }
+        Snapshot.withMutableSnapshot { consumer.positionRevision++ }
     }
 
     /** Source-local pixels. The strip must cover all consumers and their effect padding. */
@@ -356,14 +390,14 @@ class ViewBackdrop(
     }
 
     private fun updateTargetMatrix(coordinates: LayoutCoordinates): Boolean {
-        val movingView = movingConsumerView?.takeIf {
-            coordinates.findRootCoordinates() === movingConsumerRoot
+        val consumer = trackedConsumers.firstOrNull {
+            coordinates.findRootCoordinates() === it.root
         }
-        if (movingView != null) {
+        if (consumer != null) {
             // Read under the capture observer so moving this root dirties only its recordings.
-            @Suppress("UNUSED_VARIABLE") val position = consumerPositionRevision
+            @Suppress("UNUSED_VARIABLE") val position = consumer.positionRevision
         }
-        val useLiveMatrix = movingView != null && useLiveConsumerMatrix
+        val useLiveMatrix = consumer != null && consumer.useLiveMatrix
         // Compose's View-to-window matrix can still be cached from before pre-draw.
         fun map(point: Offset) = if (useLiveMatrix) coordinates.localToRoot(point) else coordinates.localToWindow(point)
         val origin = map(Offset.Zero)
@@ -379,11 +413,11 @@ class ViewBackdrop(
         if (useLiveMatrix) {
             // Read after any island layout in pre-draw. localToRoot includes the Compose layers.
             consumerToGlobal.reset()
-            movingView.transformMatrixToGlobal(consumerToGlobal)
+            consumer.view.transformMatrixToGlobal(consumerToGlobal)
             targetToWindow.postConcat(consumerToGlobal)
             targetToWindow.postTranslate(globalToWindowOffset.x, globalToWindowOffset.y)
         }
-        return movingView != null
+        return consumer != null
     }
 
     internal fun sharedSamples() = samples ?: BackdropSamples(this).also { samples = it }
@@ -456,8 +490,7 @@ class ViewBackdrop(
         recordedSource = null
         recordedRoot = null
         recordedBackground = null
-        movingConsumerView = null
-        movingConsumerRoot = null
+        trackedConsumers.clear()
         ready = false
         generation++
     }
