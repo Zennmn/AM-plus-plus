@@ -109,7 +109,7 @@ internal class FragmentPhoneGlassSession(
         }
         reconcileNativeMaterials()
         if (activated && !reported) { reported = true; ready() }
-        return draw
+        return finishStandaloneMiniDraw(draw)
     }
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         if (!standalone) observeTouch(event)

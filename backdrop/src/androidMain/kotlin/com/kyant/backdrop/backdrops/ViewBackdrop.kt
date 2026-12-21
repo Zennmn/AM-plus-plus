@@ -123,7 +123,7 @@ class ViewBackdrop(
         get() = closed || !captureEnabled || !ready ||
             chromeMotion?.invoke() == true || tabMotion?.invoke() == true
     val isBorrowingHostRenderNode: Boolean get() = recordedHost != null
-    var ready: Boolean = false
+    var ready by mutableStateOf(false)
         private set
     var recordings: Long = 0
         private set

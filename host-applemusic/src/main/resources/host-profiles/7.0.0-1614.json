@@ -4605,7 +4605,8 @@
         "collapsedPeekMode": "offset"
       },
       "presentation": {
-        "buttons": "buttons_container"
+        "buttons": "buttons_container",
+        "hideCollapsedPlayerBackground": true
       },
       "views": {
         "scrollTypes": [

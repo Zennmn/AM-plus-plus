@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.backdrops.ViewBackdrop
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -123,7 +124,8 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
             viewport.localToWindow(Offset.Zero), viewport.localToWindow(Offset(1f, 0f)),
             viewport.localToWindow(Offset(0f, 1f)),
         )
-        val baked = recording.recordIfNeeded(capture) {
+        // A cold ViewBackdrop must invalidate this draw when its first recording arrives.
+        val baked = recording.recordIfNeeded(capture, ready = (source as? ViewBackdrop)?.ready != false) {
             val base = paddedCaptureSize(viewportSize * TransitionCaptureScale, material.padding)
             val pyramid = NativeGlassTransitionPyramid(requireGraphicsContext(), base, material.optics.maximumLod)
             try {
@@ -145,7 +147,7 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
                 pyramid.release()
                 throw error
             }
-        }
+        } ?: return
 
         val region = transitionGlassRegion(finish, viewportSize, baked.baseSize, material.padding, material.lensOutset,
             baked.levelCount)
@@ -278,11 +280,12 @@ internal data class TransitionGlassCapture(
 internal class TransitionGlassRecording<T : Any>(private val release: (T) -> Unit) {
     private var last: Pair<TransitionGlassCapture, T>? = null
 
-    fun recordIfNeeded(capture: TransitionGlassCapture, record: () -> T): T {
+    fun recordIfNeeded(capture: TransitionGlassCapture, ready: Boolean = true, record: () -> T): T? {
         val previous = last
         if (previous != null && previous.first.source === capture.source && previous.first == capture) {
             return previous.second
         }
+        if (!ready) return null
         // ViewBackdrop reads its revision while drawing. The sheet owns this capture until its viewport changes.
         val baked = Snapshot.withoutReadObservation(record)
         previous?.second?.let(release)

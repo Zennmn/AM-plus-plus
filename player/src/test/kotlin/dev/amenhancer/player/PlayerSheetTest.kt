@@ -298,6 +298,30 @@ class PlayerSheetTest {
         assertFalse(sheet.transitioning)
     }
 
+    @Test fun rigidReleaseAtZeroPrewarmsBeforeTheShellNeedsGlass() = runBlocking(TestFrameClock()) {
+        val frames = mutableListOf<Triple<PlayerSheetStatus, Boolean, Boolean>>()
+        lateinit var sheet: PlayerSheetState
+        sheet = PlayerSheetState(this, geometry, initiallyExpanded = true, onFrame = { p, status ->
+            if (status == PlayerSheetStatus.SETTLING) assertEquals(0f, p, 0f)
+            frames += Triple(status, sheet.needsGlass, sheet.needsGlassCapture)
+        })
+        sheet.beginDrag()
+        sheet.dragBy(geometry.collapsedSheetTop - geometry.expandedSheetTop)
+        assertEquals(0f, sheet.p, 0f)
+        assertEquals(Triple(PlayerSheetStatus.DRAGGING, false, false), frames.last())
+        val rigidBounds = sheet.frame.bounds
+        frames.clear()
+
+        sheet.endDrag(0f)
+        assertEquals(Triple(PlayerSheetStatus.SETTLING, false, true), frames.first())
+        assertEquals(rigidBounds, sheet.frame.bounds)
+        awaitSettled(sheet)
+
+        assertTrue(Triple(PlayerSheetStatus.SETTLING, true, true) in frames)
+        assertTrue(frames.all { it.third })
+        assertEquals(Triple(PlayerSheetStatus.COLLAPSED, true, true), frames.last())
+    }
+
     @Test fun tabletLyricsPrepareBeforeOpeningAndKeepTheirLayerUntilTheSheetSettles() = runBlocking(TestFrameClock()) {
         val sheet = PlayerSheetState(this, StandalonePlayerChromeGeometry(
             hostBounds = Rect(0f, 0f, 2560f, 1600f),

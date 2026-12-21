@@ -55,24 +55,18 @@ internal fun playerReleaseFrame(
 }
 
 /** Size settles independently while the entire shell retains the finger's vertical velocity. */
-internal class PlayerSheetRelease {
+internal class PlayerSheetRelease(
+    private val start: PlayerSheetMotionFrame,
+    private val target: Rect,
+    private val returning: Boolean,
+) {
     private val morph = Animatable(1f)
-    private val top = Animatable(0f)
-    private var start by mutableStateOf<PlayerSheetMotionFrame?>(null)
-    private var target = Rect.Zero
-    private var returning = false
+    private val top = Animatable(start.bounds.top)
     var isRunning by mutableStateOf(false)
         private set
-    val frame: PlayerSheetMotionFrame? get() = start?.let {
-        playerReleaseFrame(it, target, returning, morph.value, top.value)
-    }
+    val frame get() = playerReleaseFrame(start, target, returning, morph.value, top.value)
 
-    suspend fun settle(start: PlayerSheetMotionFrame, target: Rect, returning: Boolean, velocityY: Float) {
-        this.target = target
-        this.returning = returning
-        morph.snapTo(1f)
-        top.snapTo(start.bounds.top)
-        this.start = start
+    suspend fun settle(velocityY: Float, onMorphFrame: () -> Unit) {
         isRunning = true
         try {
             coroutineScope {
@@ -81,7 +75,7 @@ internal class PlayerSheetRelease {
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = PlayerSheetStiffness,
                         visibilityThreshold = PlayerSheetMorphVisibilityThreshold,
-                    ))
+                    )) { onMorphFrame() }
                 }
                 launch {
                     top.animateTo(target.top, spring(

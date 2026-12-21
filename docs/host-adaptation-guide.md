@@ -659,6 +659,8 @@ sheet 校准先于 mini 锚点采样，材质岛尺寸/边距在同轮绘制前�
 
 手机档案可声明 `fragmentChrome.phone.presentation.hideCollapsedPlayerBackground`。先核对 `BACKGROUND_LAYERS` 隐藏时暂停动效且保留绘制资源，恢复可见时能继续动效并重绘。模块只在播放器完全收起时将原本可见的背景设为 `INVISIBLE`，打开首帧和释放会话时恢复宿主可见性并继续原有 alpha 过渡。
 
+独立播放器向 mini 收起时，从 `SETTLING` 首帧开始预热 `ViewBackdrop`。刚性下拉的 `p` 可先到 `0f`，壳体跨过材质阈值时仍需通知会话。`TransitionGlass` 等源采样就绪后再缓存预烤。落稳后同步恢复原生 mini 内容、材质可见态和原生触摸。手机应服从当前底栏折叠位置，平板应服从原生 mini 锚点。独立层及其内容录制保留到原生 mini 布局和采样均可绘制的同一轮预绘制。无玻璃时立即交接，重新展开、切视频、关闭和故障回退时取消待交接状态。
+
 Fragment 手机/平板共用 `FragmentMiniStartup`，在 `FragmentSurfaceBinding` 创建时启动。先检查一次，条件未就绪每 250ms 再查，最多 40 次；已显示、补调成功或异常即结束。补调要求原生登录且存在当前播放对象；每次确认 owner 当前 root 仍附着，销毁取消全部回调。该接入沿既有玻璃资格，不等同独立播放器恢复能力。
 
 原生内容、材质采样和模块岛按视图会话管理。关闭/失败/视图替换恢复仍拥有的透明度、裁剪、尺寸和原生触摸，旧回调不能影响新树。旧 Activity 保留自己的导航/mini 组合与视频语义。

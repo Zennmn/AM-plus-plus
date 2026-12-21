@@ -110,6 +110,8 @@ class PlayerSheetState(
 
     val morphProgress get() = frame.morphProgress
     val needsGlass get() = playerBackgroundAlpha(morphProgress) < 1f
+    // A closing spring can start with an opaque shell and the position already at zero.
+    val needsGlassCapture get() = (settling && !targetOpen) || needsGlass
 
     override fun updateGeometry(geometry: StandalonePlayerChromeGeometry) {
         val previous = this.geometry
@@ -216,13 +218,20 @@ class PlayerSheetState(
         rigidStart = null
         dragging = false
         settling = true
-        val visual = start?.let { PlayerSheetRelease() }
+        val visual = start?.let { PlayerSheetRelease(it, target, returning = open) }
         release = visual
         onFrame(p, status)
         motion = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             // The visual top follows screen Y. The host's expansion axis points up.
             val shell = if (visual != null) launch(start = CoroutineStart.UNDISPATCHED) {
-                visual.settle(start, target, open, velocityY)
+                var needsMaterial = needsGlass
+                visual.settle(velocityY) {
+                    val next = needsGlass
+                    if (next != needsMaterial) {
+                        needsMaterial = next
+                        onFrame(p, status)
+                    }
+                }
             } else null
             animate(
                 initialValue = p, targetValue = end,

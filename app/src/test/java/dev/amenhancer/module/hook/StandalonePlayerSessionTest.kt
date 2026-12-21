@@ -105,6 +105,61 @@ class StandalonePlayerSessionTest {
         assertNull(ownership.handoff)
     }
 
+    @Test fun collapseReturnsNativeOwnershipBeforeHidingTheIndependentMini() {
+        val events = mutableListOf<String>()
+        var returning: PlayerOwnership.MiniReturn? = null
+        val ownership = PlayerOwnership(hideLayer = { events += "hide" }) { frame ->
+            returning = frame
+            events += "release"
+        }
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        ownership.clear(waitForMini = true)
+        val frame = checkNotNull(returning)
+        assertFalse(ownership.owned)
+        assertFalse(frame.allowDraw(ready = false, now = 0L))
+        assertEquals(listOf("release"), events)
+
+        assertTrue(frame.allowDraw(ready = true, now = 16L))
+        assertTrue(frame.allowDraw(ready = true, now = 32L))
+        assertEquals(listOf("release", "hide"), events)
+
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        ownership.clear()
+        assertNull(returning)
+        assertEquals(listOf("release", "hide", "release", "hide"), events)
+    }
+
+    @Test fun reopeningAndVideoReleaseCancelThePendingMiniDraw() {
+        var hidden = 0
+        var returning: PlayerOwnership.MiniReturn? = null
+        val ownership = PlayerOwnership(hideLayer = { hidden++ }) { returning = it }
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        ownership.clear(waitForMini = true)
+        val first = checkNotNull(returning)
+
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) { assertEquals(1, hidden) }
+        assertTrue(first.allowDraw(ready = false, now = 16L))
+        assertTrue(ownership.owned)
+        assertEquals(1, hidden)
+
+        ownership.clear(waitForMini = true)
+        val second = checkNotNull(returning)
+        ownership.releaseForVideo { fail("The native player already owns the sheet") }
+        assertTrue(second.allowDraw(ready = false, now = 32L))
+        assertFalse(ownership.owned)
+        assertEquals(2, hidden)
+    }
+
+    @Test fun aStalledNativeMiniReleasesTheLayerBeforeReportingFailure() {
+        var hidden = 0
+        val returning = PlayerOwnership.MiniReturn { hidden++ }
+        assertFalse(returning.allowDraw(ready = false, now = 0L))
+        assertThrows(IllegalStateException::class.java) { returning.allowDraw(ready = false, now = 750L) }
+        assertFalse(returning.pending)
+        assertTrue(returning.allowDraw(ready = false, now = 766L))
+        assertEquals(1, hidden)
+    }
+
     @Test fun stalledCompositionReleasesDrawGateWithoutHidingNativePlayer() {
         val ownership = PlayerOwnership {}
         ownership.acquire(PlayerSheetStatus.EXPANDED) {}

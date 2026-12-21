@@ -154,6 +154,21 @@ class NavigationGlassAtlasTest {
         assertEquals(0, observed)
     }
 
+    @Test fun transitionWaitsForAReadyBackdropBeforeBakingTheSameCapture() {
+        val released = mutableListOf<Int>()
+        val recording = TransitionGlassRecording<Int> { released.add(it) }
+        val capture = TransitionGlassCapture(emptyBackdrop(), Size(2560f, 1600f), 2f, LayoutDirection.Ltr,
+            60f, Offset.Zero, Offset(1f, 0f), Offset(0f, 1f))
+        repeat(2) {
+            assertNull(recording.recordIfNeeded(capture, ready = false) { error("No backdrop yet") })
+        }
+
+        assertEquals(1, recording.recordIfNeeded(capture, ready = true) { 1 })
+        assertEquals(1, recording.recordIfNeeded(capture.copy(), ready = true) { error("Already baked") })
+        recording.release()
+        assertEquals(listOf(1), released)
+    }
+
     @Test fun tabletCaptureReplacesAndReleasesOnlyWhenItsSourceOrViewportChanges() {
         val released = mutableListOf<Int>()
         val recording = TransitionGlassRecording<Int> { released.add(it) }

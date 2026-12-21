@@ -34,6 +34,7 @@ import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.host.GlassCaptureWait
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.EditorialArtworkPlayer
@@ -100,11 +101,33 @@ internal fun PlayerQueueSnapshot.resolveMix(
 /** A queue snapshot alone never takes ownership of the native player. */
 internal class PlayerOwnership(
     private val stopEditorialArtwork: () -> Unit = {},
-    private val release: () -> Unit,
+    private val hideLayer: () -> Unit = {},
+    private val release: (MiniReturn?) -> Unit,
 ) {
+    /** Keep the independent pixels until the native Mini can draw in the same traversal. */
+    class MiniReturn(private var hideLayer: (() -> Unit)?) {
+        private val wait = GlassCaptureWait()
+        val pending get() = hideLayer != null
+
+        fun allowDraw(ready: Boolean, now: Long): Boolean {
+            if (!pending) return true
+            if (!ready && !wait.timedOut(now, waiting = true)) return false
+            finish()
+            check(ready) { "Native mini glass handoff timed out" }
+            return true
+        }
+
+        fun finish() {
+            val hide = hideLayer
+            hideLayer = null
+            hide?.invoke()
+        }
+    }
+
     var handoff by mutableStateOf<GlassFirstFrame?>(null)
         private set
     val owned get() = handoff != null
+    private var returningMini: MiniReturn? = null
 
     fun onComposed(frame: GlassFirstFrame, show: () -> Unit) {
         if (frame !== handoff || !frame.pending) return
@@ -115,6 +138,7 @@ internal class PlayerOwnership(
     fun acquire(status: PlayerSheetStatus, takeOver: () -> Unit): Boolean {
         if (status == PlayerSheetStatus.HIDDEN) return false
         if (!owned) {
+            finishMiniReturn()
             handoff = GlassFirstFrame()
             takeOver()
         }
@@ -136,15 +160,24 @@ internal class PlayerOwnership(
         return lyrics.also { lyrics = false }
     }
 
-    fun clear() = clear(null)
+    fun clear(waitForMini: Boolean = false) = clear(null, waitForMini)
 
-    private fun clear(keepExpanded: (() -> Unit)?) {
+    private fun clear(keepExpanded: (() -> Unit)?, waitForMini: Boolean = false) {
         consumeRequest()
+        finishMiniReturn()
         if (!owned) return
         try { keepExpanded?.invoke() } finally {
             handoff = null
-            release()
+            val miniReturn = if (waitForMini) MiniReturn(hideLayer) else null
+            returningMini = miniReturn
+            try { release(miniReturn) } finally { if (miniReturn == null) hideLayer() }
         }
+    }
+
+    fun finishMiniReturn() {
+        val miniReturn = returningMini
+        returningMini = null
+        miniReturn?.finish()
     }
 
     fun releaseForVideo(keepExpanded: () -> Unit) {
@@ -253,22 +286,8 @@ internal class StandalonePlayerSession(
     private var phoneMiniSlotRevision = 0
     private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { geometryDirty = true }
-    private val ownership = PlayerOwnership(::handBackEditorialArtwork) {
-        closeMoreOverlay()
-        syncedSheetTop = null
-        motionEndpoints = IntOffset.Zero
-        state = state.copy(autoMix = null)
-        surface.ownPredictiveBack(null)
-        runCatching { playback.releaseMotion() }.onFailure {
-            ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
-        }
-        surface.ownPlayer(null)
-        playback.releaseMusicVideoCard(restoreMini = started && sheet.status == PlayerSheetStatus.COLLAPSED)
-        syncGlass(false)
-        layer.visibility = View.INVISIBLE
-        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
-        releaseTouch()
-    }
+    private val ownership = PlayerOwnership(::handBackEditorialArtwork, ::hidePlayerLayer, ::releaseNativePlayer)
+
     private var settings by mutableStateOf(config.settings())
     private var lastPublishedSettings: ModuleSettings? = null
     private var dualPane by mutableStateOf(settings.dualPaneEnabled)
@@ -320,6 +339,7 @@ internal class StandalonePlayerSession(
 
     private fun open(lyrics: Boolean): Boolean {
         if (closed || failing || usesNativeVideoPlayer) return false
+        ownership.finishMiniReturn()
         ownership.request(lyrics)
         if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
         if (!ownership.owned) {
@@ -368,6 +388,7 @@ internal class StandalonePlayerSession(
                 if (!draggingMini) {
                     val up = miniDragIntent(event.x - down.x, event.y - down.y, slop) ?: return null
                     if (!up) { releaseTouch(); return null }
+                    ownership.finishMiniReturn()
                     sheet.reset(false)
                     val snapshot = surface.snapshot()
                     updateGeometry(snapshot)
@@ -399,17 +420,39 @@ internal class StandalonePlayerSession(
         return true.takeIf { draggingMini }
     }
 
-    private fun syncGlass(owned: Boolean) {
+    private fun releaseNativePlayer(miniReturn: PlayerOwnership.MiniReturn?) {
+        closeMoreOverlay()
+        syncedSheetTop = null
+        motionEndpoints = IntOffset.Zero
+        state = state.copy(autoMix = null)
+        surface.ownPredictiveBack(null)
+        runCatching { playback.releaseMotion() }.onFailure {
+            miniReturn?.finish()
+            ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
+        }
+        surface.ownPlayer(null)
+        playback.releaseMusicVideoCard(restoreMini = started && sheet.status == PlayerSheetStatus.COLLAPSED)
+        releaseTouch()
+        syncGlass(false, miniReturn?.takeIf { it.pending })
+    }
+
+    private fun hidePlayerLayer() {
+        layer.visibility = View.INVISIBLE
+        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
+    }
+
+    private fun syncGlass(owned: Boolean, miniReturn: PlayerOwnership.MiniReturn? = null) {
         if (Build.VERSION.SDK_INT < 33) return
-        val sampling = owned && !plainMaterial && sheet.needsGlass
+        val sampling = owned && !plainMaterial && sheet.needsGlassCapture
         when (val chrome = glass()) {
             is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling,
-                if (owned) sheet.p else surface.snapshot().expansion)
+                if (owned) sheet.p else surface.snapshot().expansion, miniReturn)
             is FragmentTabletGlassSession -> {
                 val status = sheet.status
                 chrome.setStandaloneMotion(sheet.p.takeIf { owned }, sampling,
-                    status == PlayerSheetStatus.DRAGGING || status == PlayerSheetStatus.SETTLING)
+                    status == PlayerSheetStatus.DRAGGING || status == PlayerSheetStatus.SETTLING, miniReturn)
             }
+            else -> miniReturn?.finish()
         }
     }
 
@@ -530,7 +573,8 @@ internal class StandalonePlayerSession(
             if (status == PlayerSheetStatus.EXPANDED) syncedSheetTop = nativeSheet.top
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
-                ownership.clear()
+                ownership.clear(waitForMini = active && layer.visibility == View.VISIBLE &&
+                    !plainMaterial && playerGlass() != null)
             } else syncGlass(true)
         }.onFailure(::fail)
     }
@@ -762,6 +806,7 @@ internal class StandalonePlayerSession(
         if (closed || failing) return
         val settings = config.settings()
         if (!settings.standalonePlayerEnabled) return disable()
+        if (!settings.phoneLiquidGlassEnabled) ownership.finishMiniReturn()
         if (!next.isVideo && next.queue.currentId != null) playback.ownEditorialArtwork(true)
         if (next == last && settings == lastPublishedSettings) {
             refreshEditorialArtwork()
@@ -774,6 +819,7 @@ internal class StandalonePlayerSession(
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
+        if (!wasVideo && next.isVideo) ownership.finishMiniReturn()
         if (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId || wasVideo != next.isVideo) {
             closeMoreOverlay()
         }
@@ -916,11 +962,13 @@ internal class StandalonePlayerSession(
 
     fun updateMaterial(settings: ModuleSettings) {
         this.settings = settings
+        if (!settings.phoneLiquidGlassEnabled) ownership.finishMiniReturn()
         geometryDirty = true
         layer.invalidate()
     }
 
     fun dropGlass() {
+        ownership.finishMiniReturn()
         sheet.dropGlass()
         layer.invalidate()
     }
@@ -929,6 +977,7 @@ internal class StandalonePlayerSession(
         if (!sheet.geometry.glassEnabled || plainMaterial) return fail(error)
         // A failed GlassHostView stops drawing. Replace its composition once with plain material.
         plainMaterial = true
+        ownership.finishMiniReturn()
         ModernXposedRuntime.log("Standalone mini switched to plain material", error)
         root.post {
             if (!closed) runCatching {
@@ -958,6 +1007,7 @@ internal class StandalonePlayerSession(
         if (active) started = true
         this.active = active
         if (!active) {
+            ownership.finishMiniReturn()
             closeMoreOverlay()
             editorialPlayer.pause()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
@@ -978,6 +1028,7 @@ internal class StandalonePlayerSession(
     private fun fail(error: Throwable) {
         if (closed || failing) return
         failing = true
+        ownership.finishMiniReturn()
         closeMoreOverlay()
         handBackEditorialArtwork()
         playback.releaseMusicVideoCard()
