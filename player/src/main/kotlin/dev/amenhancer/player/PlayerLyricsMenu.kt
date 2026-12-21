@@ -40,9 +40,12 @@ import dev.amenhancer.module.hook.TabletTranslationMenu
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import kotlin.math.roundToInt
 
-internal val TabletLyricsMenuMargin = 16.dp
-internal val TabletLyricsMenuClearance = TabletLyricsMenuMargin + (
-    (TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP + TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP) / 2 + 8
+// Match TabletPlayerComponents.updateRightTools(): right edge 24dp + vocal paddingEnd 32dp + 36dp/2 center,
+// top 12dp + vocal paddingTop 10dp + 36dp body + 13dp gap.
+internal val TabletLyricsMenuEndInset = (24 + 32 + 18 - TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP / 2).dp
+internal val TabletLyricsMenuTopInset = (12 + 10 + 36 + 13).dp
+internal val TabletLyricsMenuClearance = (
+    24 + 32 + 18 + TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP / 2 + 8
 ).dp
 internal val PortraitLyricsMenuRailGap = 30.dp
 

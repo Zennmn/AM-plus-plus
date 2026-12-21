@@ -342,7 +342,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         if (lyricsMenu != null) {
             DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
             Spacer(Modifier.align(AbsoluteAlignment.TopRight)
-                .absoluteOffset(x = -TabletLyricsMenuMargin, y = TabletLyricsMenuMargin)
+                .absoluteOffset(x = -TabletLyricsMenuEndInset, y = TabletLyricsMenuTopInset)
                 .onGloballyPositioned { lyricsMenu.place(it.positionInRoot()) })
         }
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
