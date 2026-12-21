@@ -1,6 +1,7 @@
 package dev.amenhancer.player
 
 import android.content.Context
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -43,7 +44,9 @@ import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.GlasmioSheetState
 import dev.amenhancer.player.sheet.GlasmioSheetValue
 import dev.amenhancer.player.sheet.IosSheetLayout
+import dev.amenhancer.player.sheet.IosSheetMotion
 import dev.amenhancer.player.sheet.IosSheetPlacement
+import dev.amenhancer.player.sheet.IosSheetPresentationMotion
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
@@ -157,6 +160,24 @@ internal fun PlayerMoreActionsSheet(
                 layout.frame(rest ?: if (sheet.hasAnchors) sheet.offset else anchors.hidden, anchors.medium ?: anchors.large)
             }
         }
+        val opaqueLarge by remember(layout, anchors, sheet, fullScreen) {
+            derivedStateOf {
+                if (fullScreen) true
+                else if (layout.placement != IosSheetPlacement.Bottom) false
+                else {
+                    val medium = anchors.medium ?: return@derivedStateOf false
+                    val span = medium - layout.fullTop
+                    span > 0f && ((medium - (if (sheet.hasAnchors) sheet.offset else anchors.hidden)) / span) > 0.5f
+                }
+            }
+        }
+        val glass = remember(sheet) { Animatable(if (fullScreen) 0f else 1f) }
+        LaunchedEffect(opaqueLarge, closing) {
+            glass.animateTo(
+                if (opaqueLarge && !closing) 0f else 1f,
+                if (sheet.presentationDetent != null) IosSheetPresentationMotion else IosSheetMotion.springSpec(),
+            )
+        }
         val height by remember(frame) { derivedStateOf { frame.value.naturalHeight.roundToInt() } }
         val shape = remember(layout.placement, frame, chrome.screenCornerRadiusPx, density) {
             derivedStateOf {
@@ -173,11 +194,14 @@ internal fun PlayerMoreActionsSheet(
         }
         val material = if (backdrop != null) {
             Modifier.regularGlass(backdrop, shape = { shape.value }, isDark = true, diffusion = chrome.diffusion,
-                tint = Color.Black.copy(alpha = .24f))
+                onDrawSurface = {
+                    val solid = 1f - glass.value
+                    if (solid > 0.001f) drawRect(MoreSheetSystemBackground.copy(alpha = solid))
+                })
         } else Modifier.graphicsLayer {
             this.shape = shape.value
             clip = true
-        }.background(Color(0xE629292D))
+        }.background(MoreSheetSystemBackground)
         Column(
             Modifier.absoluteOffset {
                 val geometry = frame.value
@@ -207,7 +231,7 @@ internal fun PlayerMoreActionsSheet(
                 .padding(top = if (fullScreen) with(density) { top.toDp() } else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.height(20.dp).padding(top = 6.dp)) {
-                    Box(Modifier.size(60.dp, 4.dp).background(Color.White.copy(alpha = .55f), CircleShape))
+                    Box(Modifier.size(60.dp, 4.dp).background(MoreSheetGrabberColor, CircleShape))
                 }
                 Box(Modifier.fillMaxWidth().height(54.dp), contentAlignment = Alignment.Center) {
                     BasicText(title, Modifier.semantics { heading() }, style = TextStyle(Color.White, 17.sp, FontWeight.SemiBold))
@@ -218,8 +242,9 @@ internal fun PlayerMoreActionsSheet(
                 .padding(start = sidePadding, end = sidePadding, top = 8.dp,
                     bottom = 16.dp + with(density) { layout.safeBottom.toDp() })) {
                 Column(Modifier.fillMaxWidth().clip(RoundedRectangle(26.dp)).drawBehind {
-                    drawRect(Color.Black.copy(alpha = .30f))
-                    drawRect(Color.White.copy(alpha = .06f), blendMode = BlendMode.Plus)
+                    val vibrant = if (backdrop != null) glass.value else 0f
+                    val alpha = 1f - vibrant * (1f - MoreSheetCardTranslucentAlpha)
+                    drawRect(MoreSheetCardBackground.copy(alpha = alpha))
                 }) {
                     rows.forEachIndexed { index, row ->
                         MoreActionRow(row, row.title ?: goToAlbum, resources, index > 0, !closing) {
@@ -237,7 +262,7 @@ private fun MoreActionRow(row: PlaybackMoreAction, title: String, resources: Con
                           selectable: Boolean, onClick: () -> Unit) {
     val icon = remember(resources, row.iconResourceId) {
         if (row.iconResourceId == 0) null else resources.getDrawable(row.iconResourceId)?.mutate()?.apply {
-            setTint(Color.White.toArgb())
+            setTint(MoreActionAccentBlue.toArgb())
         }
     }
     val alpha = if (row.enabled) 1f else .4f
@@ -253,14 +278,14 @@ private fun MoreActionRow(row: PlaybackMoreAction, title: String, resources: Con
         Row(Modifier.weight(1f).fillMaxHeight().drawBehind {
             if (separator) {
                 val stroke = 1.dp.toPx()
-                drawLine(Color.White.copy(alpha = .12f), Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), stroke)
+                drawLine(MoreSheetSeparatorColor, Offset(0f, stroke / 2f), Offset(size.width, stroke / 2f), stroke)
             }
         }, verticalAlignment = Alignment.CenterVertically) {
             BasicText(title, Modifier.weight(1f).padding(end = 12.dp), style = TextStyle(Color.White.copy(alpha = alpha), 17.sp),
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Canvas(Modifier.size(width = 7.dp, height = 12.dp)) {
                 val stroke = 1.6.dp.toPx()
-                val color = Color.White.copy(alpha = .38f * alpha)
+                val color = MoreSheetChevronColor.copy(alpha = MoreSheetChevronColor.alpha * alpha)
                 val start = if (layoutDirection == LayoutDirection.Ltr) stroke / 2f else size.width - stroke / 2f
                 val end = size.width - start
                 val point = Offset(end, center.y)
@@ -293,3 +318,11 @@ private class MoreSheetDragInteractions : MutableInteractionSource {
         return delegate.tryEmit(interaction)
     }
 }
+
+private val MoreActionAccentBlue = Color(0xFF0A84FF)
+private val MoreSheetSystemBackground = Color(0xFF1C1C1E)
+private val MoreSheetCardBackground = Color(0xFF2C2C2E)
+private val MoreSheetSeparatorColor = Color(0x80545458)
+private val MoreSheetChevronColor = Color(0x4DEBEBF5)
+private val MoreSheetGrabberColor = Color(0x6BEBEBF5)
+private const val MoreSheetCardTranslucentAlpha = 0.55f
