@@ -213,8 +213,15 @@ internal open class PhoneGlassSession(
         private set
     private var adaptiveForeground by mutableStateOf(glassSettings.glassAdaptiveForegroundEnabled)
     private val adaptiveNavigation by derivedStateOf { adaptiveForeground && foregroundActive && glassExpansion < 1f }
+    private val reconcilePeek = (hostBinding as? FragmentPhoneChromePort)?.supportsPeekReconciliation == true
     private val barCollapse = GlassBarCollapseController(activity, hostBinding,
-        inputActive = { activated && !closed && slide == 0f }, failure = ::scheduleFailure)
+        inputActive = { activated && !closed && slide == 0f },
+        onSettled = {
+            if (reconcilePeek) {
+                lastPeek = -1
+                standaloneGeometryDirty = true
+            }
+        }, failure = ::scheduleFailure)
     private val collapseSupported: Boolean get() = !geometry.sideBySide && hostBinding.supportsScrollCollapse
     private var standaloneGeometryDirty = true
     internal var miniSlotRevision = 0
@@ -244,6 +251,14 @@ internal open class PhoneGlassSession(
         standalone = owned
         if (ownershipChanged) standaloneGeometryDirty = true
         if (progressChanged) onSlide(progress)
+        if (ownershipChanged && !owned) {
+            lastPeek = -1
+            if (activated && !closed) runCatching {
+                syncPeek()
+                reconcileCollapsedPlayer()
+                syncMiniPresentation()
+            }.onFailure(::scheduleFailure)
+        }
         if (owned && (progressChanged || ownershipChanged)) driveNavFrameExit(slide)
         if (!ownershipChanged && standaloneSampling == sampling) return
         standaloneSampling = sampling
@@ -364,6 +379,7 @@ internal open class PhoneGlassSession(
 
     /** Host-specific collapse target/layout coordination, before sampling the mini's anchor. */
     protected open fun reconcileCollapsedPlayer(): Boolean = false
+    protected open fun syncMiniPresentation() = Unit
 
     /** Phone keeps its bottom fade inside the native tabs frame. */
     protected open fun attachNavigationScrim(frame: FrameLayout, scrim: GlassHostView) {
@@ -489,6 +505,10 @@ internal open class PhoneGlassSession(
             overflowClips.retainOnly((overflowAncestors(navFrame) + overflowAncestors(root)).asIterable())
             miniRoot = root
             miniContent = content
+            if (reconcilePeek) {
+                lastPeek = -1
+                if (activated) findPlayerBehavior()?.let { playerBehavior = it }
+            }
             miniForeground = GlassMiniForeground(content)
             val bg = backdrop ?: return
             val glass = GlassHostView(moduleContext(), bleedDp = GlassPolicy.MINI_GLASS_BLEED_DP, traceName = "AM++/mini").also {
@@ -861,11 +881,16 @@ internal open class PhoneGlassSession(
             }
         }
         if (standalone && !barCollapse.isRunning) miniSlotRevision++
+        syncPeek()
+        if (reconcilePeek) syncMiniPresentation()
+    }
+
+    private fun syncPeek() {
         if (!standalone) {
             val peek = peekHeight()
             if (lastPeek != peek) {
-                lastPeek = peek
                 writePeek(peek)
+                lastPeek = peek
             }
         }
     }

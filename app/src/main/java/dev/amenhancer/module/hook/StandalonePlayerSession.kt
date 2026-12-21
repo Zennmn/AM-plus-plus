@@ -445,7 +445,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun onTargetChanged(open: Boolean) {
-        if (open) refreshEditorialArtwork() else editorialPlayer.pause()
+        if (open) refreshEditorialArtwork(opening = true) else editorialPlayer.pause()
         // A track or window change can invalidate the opening pixels while the sheet is expanded.
         if (!open && sheet.geometry.miniRecording == null) {
             captureMini(surface.snapshot().miniContent, returning = true)
@@ -703,11 +703,11 @@ internal class StandalonePlayerSession(
         }
     }
 
-    private fun refreshEditorialArtwork() {
+    private fun refreshEditorialArtwork(opening: Boolean = false) {
         val layout = sheet.geometry.playerLayout(dualPane)
         val queueId = state.currentQueueId.takeIf { started && !closed && !failing && !isVideo && state.autoMix == null }
         editorialPlayer.warm(queueId.takeIf { layout != null }, state.artwork.editorialArtwork,
-            portrait = layout == PlayerLayout.Portrait, prepareNow = active)
+            portrait = layout == PlayerLayout.Portrait, prepareNow = active, opening = opening)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =

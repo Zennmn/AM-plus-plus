@@ -145,6 +145,16 @@ class PlayerMiniSlotGeometryTest {
     }
 
     @Test
+    fun phoneHandbackInvalidatesThePeekBeforeRestoringSheetAndMiniInTheSameFrame() {
+        val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
+        val handback = phone.substringAfter("if (ownershipChanged && !owned) {").substringBefore(".onFailure")
+        assertTrue(handback.startsWith(" lastPeek = -1"))
+        assertTrue(handback.contains("syncPeek() reconcileCollapsedPlayer() syncMiniPresentation()"))
+        assertTrue(phone.contains("onSettled = { if (reconcilePeek) { lastPeek = -1"))
+        assertTrue(phone.contains("miniRoot = root miniContent = content if (reconcilePeek) { lastPeek = -1"))
+    }
+
+    @Test
     fun standaloneChromeDisablesLegacyPeekAndRoutesRenderFailures() {
         val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
         val phoneFragment = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))

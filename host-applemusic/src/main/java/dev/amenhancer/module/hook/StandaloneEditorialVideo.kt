@@ -50,18 +50,18 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
             members.method("motionEnabled").invoke(null) == true,
             members.method("reduceMotion").invoke(null) == true,
         ) { members.method("canLoadContent").invoke(network, context) == true }
-    }.getOrDefault(false)
+    }.onFailure { ModernXposedRuntime.log("Editorial Video policy lookup failed", it) }.getOrDefault(false)
 
     fun fromMedia(media: Any): PlaybackEditorialArtwork? = runCatching {
         val videos = mediaVideos.invoke(media) as? Map<*, *> ?: return null
         read(videos) { _, video -> videoUrl.invoke(video) as? String }
-    }.getOrNull()
+    }.onFailure { ModernXposedRuntime.log("Media editorial video lookup failed", it) }.getOrNull()
 
     fun fromSong(item: Any): PlaybackEditorialArtwork? = runCatching {
         if (!songVideos.declaringClass.isInstance(item)) return null
         val videos = songVideos.invoke(item) as? Map<*, *> ?: return null
         read(videos) { flavor, _ -> selectUrl.invoke(null, item, flavor.ratio, flavor.argument) as? String }
-    }.getOrNull()
+    }.onFailure { ModernXposedRuntime.log("Song editorial video lookup failed", it) }.getOrNull()
 
     private fun read(videos: Map<*, *>, url: (Flavor, Any) -> String?): PlaybackEditorialArtwork? {
         val tallVideo = videos[tall.key]?.takeIf(videoUrl.declaringClass::isInstance)

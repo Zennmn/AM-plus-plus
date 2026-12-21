@@ -15,6 +15,19 @@ import kotlinx.coroutines.*
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class StandaloneMiniRestoreTest {
+    @Test fun equalPeekStillRecomputesTheCollapsedTopAndMovesTheSheet() {
+        val sheet = View(Robolectric.buildActivity(Activity::class.java).setup().get())
+        sheet.layout(0, 720, 480, 1720)
+        applyCollapsedPeek(sheet, 1000, 120, 120, { error("Peek already matches") }) { 880 }
+        assertEquals(880, sheet.top)
+        var peek = 120
+        applyCollapsedPeek(sheet, 1000, peek, 240, { peek = it }) { 1000 - peek }
+        assertEquals(760, sheet.top)
+        applyCollapsedPeek(sheet, 1000, peek, peek, { error("Unexpected write") }) { -1 }
+        assertTrue(sheet.isLayoutRequested)
+        assertEquals(760, sheet.top)
+    }
+
     @Test fun collapsedEndpointRestoresShownContentAndAlphaAcrossRepeatedHandoffs() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val root = FrameLayout(activity)
@@ -47,6 +60,28 @@ class StandaloneMiniRestoreTest {
 }
 
 class StandalonePlaybackTest {
+    @Test fun metadataDuringPendingReadSchedulesExactlyOneImmediateRefresh() {
+        val reads = PlaybackRefresh()
+        val cache = CurrentSongIdentityCache()
+        var requests = 0
+        fun refresh() { if (reads.request()) requests++ }
+        cache.addListener { refresh() }
+        refresh()
+        val song = Any()
+        repeat(3) { cache.publish(song, null, -17L) }
+        assertNull(cache.current())
+        assertSame(song, cache.libraryItemWithoutAdamId(-17L))
+        assertNull(cache.libraryItemWithoutAdamId(-18L))
+        assertNull(cache.libraryItemWithoutAdamId(0L))
+        assertEquals(1, requests)
+        if (reads.finish()) refresh()
+        assertEquals(2, requests)
+        assertFalse(reads.finish())
+        cache.publish(null, null)
+        assertNull(cache.libraryItemWithoutAdamId(-17L))
+        assertEquals(3, requests)
+    }
+
     @Test fun autoplayOnlyTogglesSupportedModes() {
         assertEquals(false, continuousPlaybackEnabled(1, true))
         assertEquals(true, continuousPlaybackEnabled(2, true))

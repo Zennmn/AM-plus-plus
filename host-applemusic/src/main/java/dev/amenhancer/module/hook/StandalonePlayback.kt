@@ -86,6 +86,29 @@ internal class FavoriteState {
     }
 }
 
+/** Main-thread requests arriving during a queue read share one immediate follow-up. */
+internal class PlaybackRefresh {
+    var pending = false
+        private set
+    private var queued = false
+
+    fun request(): Boolean {
+        if (pending) {
+            queued = true
+            return false
+        }
+        pending = true
+        return true
+    }
+
+    fun finish(): Boolean {
+        pending = false
+        val again = queued
+        queued = false
+        return again
+    }
+}
+
 /** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
 internal class StandalonePlayback(
     private val loader: ClassLoader,
@@ -559,7 +582,7 @@ internal class StandalonePlayback(
         }
 
         private var metadataLag = false
-        private var pending = false
+        private val refreshes = PlaybackRefresh()
         @Volatile private var epoch = 0L
         @Volatile private var active = false
         private lateinit var update: (PlaybackSnapshot) -> Unit
@@ -592,7 +615,7 @@ internal class StandalonePlayback(
             if (!active) {
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
-                pending = false
+                refreshes.finish()
                 artwork.detach()
                 preloadedQueue = null
                 thumbnails.cancelPreload()
@@ -639,21 +662,21 @@ internal class StandalonePlayback(
         override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
 
         // MediaPlaybackService creates the manager on its own HandlerThread.
-        private fun controller(block: (Any) -> Unit): Boolean {
+        private fun controller(onError: (Throwable) -> Unit = failure, block: (Any) -> Unit): Boolean {
             val current = service ?: return false
             val handler = field("handler", current) as Handler
             val expected = epoch
             return handler.post {
                 if (!active || expected != epoch) return@post
                 if (current !== service) {
-                    main.post { if (active && expected == epoch) { pending = false; unavailable() } }
+                    main.post { if (active && expected == epoch) unavailable() }
                     return@post
                 }
                 runCatching {
                     check(Looper.myLooper() === handler.looper)
                     val manager = checkNotNull(field("manager", current))
                     block(checkNotNull(field("controller", manager)))
-                }.onFailure { error -> main.post { if (active && expected == epoch) failure(error) } }
+                }.onFailure { error -> main.post { if (active && expected == epoch) onError(error) } }
             }
         }
 
@@ -663,28 +686,28 @@ internal class StandalonePlayback(
             main.postDelayed(tick, 500)
             runCatching {
                 if (service == null || modes.connectedBrowser() == null) return unavailable()
-                if (!pending) {
-                    val expected = epoch
-                    val source = service
-                    val old = state?.queue
-                    val full = queueTicks++ % 4 == 0
-                    val size = pixels
-                    val includeHistory = queueVisible && motionPlayer != null
-                    pending = controller { controller ->
-                        val next = readQueue(controller, size, full, old, includeHistory)
-                        main.post {
-                            if (!active || epoch != expected) return@post
-                            pending = false
-                            runCatching { accept(next.takeIf { source === service }, controller) }.onFailure(failure)
-                        }
+                if (!refreshes.request()) return
+                val expected = epoch
+                val source = service
+                val old = state?.queue
+                val full = queueTicks++ % 4 == 0
+                val size = pixels
+                val includeHistory = queueVisible && motionPlayer != null
+                val posted = controller(onError = { refreshes.finish(); failure(it) }) { controller ->
+                    val next = readQueue(controller, size, full, old, includeHistory)
+                    main.post {
+                        if (!active || epoch != expected) return@post
+                        val again = refreshes.finish()
+                        runCatching { accept(next.takeIf { source === service }, controller) }.onFailure(failure)
+                        if (again && active && epoch == expected) refresh()
                     }
-                    if (!pending) return unavailable()
                 }
-            }.onFailure(failure)
+                if (!posted) unavailable()
+            }.onFailure { refreshes.finish(); failure(it) }
         }
 
         private fun unavailable() {
-            if (pending) { epoch++; pending = false }
+            if (refreshes.pending) { epoch++; refreshes.finish() }
             metadataLag = false
             if (state == null) return
             generation++
@@ -886,8 +909,10 @@ internal class StandalonePlayback(
                         now.track.mediaId == null && now.persistent == 0L)
             }
             val editorialArtwork = editorialVideo?.takeIf { !now.isVideo && it.allowed(activity) }?.let { editorial ->
-                editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, metadataQueueId.takeIf { cached != null }) {
-                    cached?.item?.let(editorial::fromSong)
+                val song = cached?.item ?: cache.libraryItemWithoutAdamId(now.persistent)
+                val queueId = if (cached != null) metadataQueueId else song?.let { call("itemQueueId", it) as Long }
+                editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, queueId) {
+                    song?.let(editorial::fromSong)
                 }
             }
             val item = song(now)

@@ -20,6 +20,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EditorialArtworkTest {
+    @Test fun deniedPreparationCanRetryOnBindAndDecoderFailureOnlyOnOneExplicitOpen() {
+        val visit = EditorialArtworkVisit(EditorialArtworkSource(42, "cover.m3u8", true))
+        assertTrue(visit.requestPrepare(true))
+        visit.beginPrepare()
+        assertTrue(visit.requestPrepare(true, binding = true))
+        visit.beginPrepare()
+        assertFalse(visit.requestPrepare(true, binding = true))
+        visit.fail()
+        assertFalse(visit.requestPrepare(true))
+        assertTrue(visit.requestPrepare(true, opening = true))
+        assertFalse(visit.failed)
+        visit.beginPrepare()
+        visit.fail()
+        assertFalse(visit.requestPrepare(true, opening = true))
+        assertFalse(visit.requestPrepare(true, binding = true))
+        assertTrue(visit.failed)
+    }
+
     @Test fun orientationChoosesTheAvailableVariantAndKeepsQueueIdentity() {
         val covers = PlaybackEditorialArtwork("tall.m3u8", "square.mp4")
         assertEquals(EditorialArtworkSource(4, "tall.m3u8", true), covers.source(4, portraitLayout = true))

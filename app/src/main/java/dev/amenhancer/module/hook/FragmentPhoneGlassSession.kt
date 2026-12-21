@@ -96,8 +96,9 @@ internal class FragmentPhoneGlassSession(
         super.suppressNativeChromeSeams()
         clearNativeBackground(native.find(ChromeResource.MINI_PLAYER_CONTENT))
         hideSeam(native.find(ChromeResource.NAVIGATION_TABS_DIVIDER))
-        native.syncMiniPresentation(miniRoot, miniDropPx())
+        if (!native.supportsPeekReconciliation) syncMiniPresentation()
     }
+    override fun syncMiniPresentation() = native.syncMiniPresentation(miniRoot, miniDropPx())
     override fun onPreDraw(): Boolean {
         val draw = super.onPreDraw()
         // Flush after the shared renderer changes the material bounds, even when the

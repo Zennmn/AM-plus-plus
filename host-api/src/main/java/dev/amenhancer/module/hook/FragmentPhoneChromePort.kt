@@ -10,6 +10,7 @@ interface FragmentPhoneChromePort : ChromeHostBinding {
     fun contentBackdropNode(source: View): Any? = null
     /** The profiled player background resumes its own animation when shown. */
     val canHideCollapsedPlayerBackground: Boolean get() = false
+    val supportsPeekReconciliation: Boolean get() = false
     fun eligible(): Boolean
     fun navigationFrameParams(height: Int): ViewGroup.MarginLayoutParams
     fun nativePeekBaseline(owner: Any): Int

@@ -33,8 +33,10 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -69,19 +71,40 @@ internal fun editorialCenterCrop(view: Size, videoAspect: Float): Size {
 /** A new output needs a frame of its own. The reveal belongs to the source across rebinds. */
 internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
     private var prepareRequested = false
+    private var attempted = false
+    private var retriedOnBind = false
+    private var retriedOnOpen = false
+    var failed by mutableStateOf(false)
+        private set
     var revealed by mutableStateOf(false)
         private set
     var outputReady by mutableStateOf(false)
         private set
     var still by mutableStateOf<Bitmap?>(null)
 
-    fun requestPrepare(allowed: Boolean): Boolean {
+    fun requestPrepare(allowed: Boolean, opening: Boolean = false, binding: Boolean = false): Boolean {
         if (!allowed || prepareRequested) return false
+        if (attempted) {
+            when {
+                opening && !retriedOnOpen -> retriedOnOpen = true
+                binding && !failed && !retriedOnBind -> retriedOnBind = true
+                else -> return false
+            }
+        }
+        failed = false
         prepareRequested = true
         return true
     }
 
-    fun beginPrepare() { prepareRequested = false }
+    fun beginPrepare() {
+        prepareRequested = false
+        attempted = true
+    }
+
+    fun fail() {
+        still = null
+        failed = true
+    }
 
     fun firstFrame() {
         revealed = true
@@ -111,31 +134,39 @@ class EditorialArtworkPlayer(
         if (current.outputReady && current.still == null && view.canShow() && canPlay())
             current.still = view.capture()
     }
-    private var failed by mutableStateOf<EditorialArtworkSource?>(null)
-
     internal fun visitFor(source: EditorialArtworkSource): EditorialArtworkVisit? =
-        visit?.takeIf { it.source == source && failed != source }
+        visit?.takeIf { it.source == source && !it.failed }
 
-    fun warm(queueId: Long?, artwork: PlaybackEditorialArtwork?, portrait: Boolean, prepareNow: Boolean) {
+    fun warm(
+        queueId: Long?, artwork: PlaybackEditorialArtwork?, portrait: Boolean, prepareNow: Boolean,
+        opening: Boolean = false,
+    ) {
         val source = queueId?.let { artwork?.source(it, portrait) }
         if (visit?.source != source) {
             release()
             visit = source?.let(::EditorialArtworkVisit)
         }
-        if (visit?.requestPrepare(prepareNow && decoder == null && failed != source) == true) main.post(prepare)
+        if (visit?.requestPrepare(prepareNow && decoder == null, opening) == true) main.post(prepare)
     }
 
     private fun prepareSource() {
         val current = visit ?: return
         current.beginPrepare()
         val source = current.source
-        if (decoder != null || failed == source || activeOwner != null && activeOwner !== this ||
-            !beforePrepare(source.queueId, source.url)) return
+        if (decoder != null || current.failed) return
         runCatching {
+            if (activeOwner != null && activeOwner !== this || !beforePrepare(source.queueId, source.url)) {
+                // The view may have bound before the posted warm-up reached the native registry.
+                if (current.requestPrepare(texture?.canShow() == true, binding = true)) main.postDelayed(prepare, 150)
+                return
+            }
             activeOwner = this
-            val player = ExoPlayer.Builder(context).setLoadControl(
-                DefaultLoadControl.Builder().setBufferDurationsMs(1_500, 4_000, 500, 1_000).build(),
-            ).build().also { decoder = it }
+            val app = context.applicationContext
+            val dataSources = DataSource.Factory { EditorialVideoCache.factory(app).createDataSource() }
+            val player = ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSources))
+                .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(1_500, 4_000, 500, 1_000).build())
+                .build().also { decoder = it }
             player.volume = 0f
             player.repeatMode = Player.REPEAT_MODE_ONE
             player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -156,7 +187,7 @@ class EditorialArtworkPlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (decoder === player) fail(source)
+                    if (decoder === player) fail(error)
                 }
             })
             // The default media source factory recognizes .m3u8 and uses progressive extraction for MP4.
@@ -166,18 +197,19 @@ class EditorialArtworkPlayer(
             val waiting = texture
             texture = null
             waiting?.let(::bind)
-        }.onFailure { fail(source) }
+        }.onFailure(::fail)
     }
 
-    private fun fail(source: EditorialArtworkSource) {
+    private fun fail(error: Throwable) {
+        Log.w("EditorialArtwork", "Editorial video playback failed", error)
         releaseDecoder()
-        visit?.still = null
-        failed = source
+        visit?.fail()
     }
 
     internal fun bind(view: EditorialTextureView) {
         val current = visitFor(view.source) ?: return
         if (!view.canShow()) return
+        if (current.requestPrepare(decoder == null, binding = true)) main.post(prepare)
         runCatching {
             if (texture !== view) {
                 texture?.let(::unbind)
@@ -189,7 +221,7 @@ class EditorialArtworkPlayer(
                 if (decoder?.playWhenReady == false) decoder?.play()
                 cacheWhenPlaying(view, current)
             } else pause()
-        }.onFailure { fail(view.source) }
+        }.onFailure(::fail)
     }
 
     private fun cacheWhenPlaying(view: EditorialTextureView, current: EditorialArtworkVisit) {
@@ -205,7 +237,7 @@ class EditorialArtworkPlayer(
         view.removeCallbacks(cacheFrame)
         texture = null
         visit?.detachOutput()
-        runCatching { decoder?.clearVideoTextureView(view) }.onFailure { fail(view.source) }
+        runCatching { decoder?.clearVideoTextureView(view) }.onFailure(::fail)
     }
 
     internal fun pause(view: EditorialTextureView) {
@@ -228,7 +260,6 @@ class EditorialArtworkPlayer(
         main.removeCallbacks(prepare)
         releaseDecoder()
         visit = null
-        failed = null
     }
 
     private fun releaseDecoder() {
