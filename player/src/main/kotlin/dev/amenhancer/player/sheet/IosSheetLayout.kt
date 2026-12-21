@@ -5,7 +5,6 @@ import androidx.compose.runtime.Immutable
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sqrt
 
 internal enum class IosSheetPlacement { Bottom, Floating, FullScreen }
 
@@ -22,7 +21,7 @@ internal data class IosSheetLayout(
     val windowHeight: Float,
 ) {
     fun anchors(): GlasmioSheetAnchors {
-        val medium = if (placement == IosSheetPlacement.Bottom) {
+        val medium = if (placement != IosSheetPlacement.FullScreen) {
             val ratio = if (windowHeight / density > 568f) 0.56f else 0.63f
             val maximumDetentValue = max(0f, containerHeight - fullTop - safeBottom)
             val mediumHeight = min(containerHeight - fullTop, (maximumDetentValue * ratio).roundToInt() + safeBottom)
@@ -56,12 +55,10 @@ internal data class IosSheetLayout(
             }
             if (placement == IosSheetPlacement.Floating) {
                 val naturalWidth = min(936f * density, centeredWidth - 2f * 25f * density)
-                // Give the centered detent the same safe clearance above and below.
-                val clearance = max(safeTop, safeBottom) + 44f * density
-                val naturalHeight = min((height - 2f * clearance).coerceAtLeast(1f), naturalWidth * sqrt(2f))
-                val fullTop = (height - naturalHeight) / 2f
+                val availableBottom = (height - safeBottom).coerceAtLeast(1f)
+                val fullTop = (safeTop + 44f * density).coerceAtMost(availableBottom - 1f)
                 return IosSheetLayout(placement, naturalWidth, (width - naturalWidth) / 2f,
-                    fullTop + naturalHeight, fullTop, 0f, density, height)
+                    availableBottom, fullTop, 0f, density, height)
             }
             val fullTop = if (placement == IosSheetPlacement.FullScreen) 0f else safeTop.coerceAtMost(height - 1f)
             return IosSheetLayout(placement, width, 0f, height, fullTop, safeBottom, density, height)

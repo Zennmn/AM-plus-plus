@@ -166,7 +166,6 @@ internal fun PlayerMoreActionsSheet(
         val opaqueLarge by remember(layout, anchors, sheet, fullScreen) {
             derivedStateOf {
                 if (fullScreen) true
-                else if (layout.placement != IosSheetPlacement.Bottom) false
                 else {
                     val medium = anchors.medium ?: return@derivedStateOf false
                     val span = medium - layout.fullTop
