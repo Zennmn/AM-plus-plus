@@ -76,6 +76,7 @@ data class PlayerCapabilities(
     val canShowMore: Boolean = false,
     val canSelectOutput: Boolean = false,
     val canShowQualityDetails: Boolean = false,
+    val canOpenAudioQualitySettings: Boolean = false,
 )
 
 enum class PlayerDetail { Lyrics, Queue }
@@ -174,6 +175,7 @@ interface StandalonePlayerActions {
     fun selectMoreAction(position: Int)
     fun selectOutput()
     fun showQualityDetails()
+    fun openAudioQualitySettings() {}
     fun moveQueueItem(id: Long, target: Long)
     fun playQueueItem(queueId: Long)
     fun selectDetail(detail: PlayerDetail?)

@@ -30,6 +30,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     val lyricsTheme: LyricInkTheme
     fun observeTypeface(refresh: () -> Unit): AutoCloseable
     val canSetAutoMix: Boolean
+    val canOpenAudioQualitySettings: Boolean get() = false
     fun showQueue(visible: Boolean)
     fun setAutoMix(enabled: Boolean): Boolean
     fun cachedQueueArtwork(uri: String): Bitmap? = null
@@ -77,7 +78,7 @@ data class AutoMixVisualSample(
         (queueId == leadId || queueId == followId)
 }
 
-enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, OUTPUT, PLAY_QUEUE }
+enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, OUTPUT, PLAY_QUEUE, AUDIO_QUALITY_SETTINGS }
 enum class PlaybackVariant { LOSSLESS, HI_RES, ATMOS, DOLBY_AUDIO }
 
 data class PlaybackTrack(

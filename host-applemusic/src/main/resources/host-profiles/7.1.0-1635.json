@@ -3445,6 +3445,24 @@
         }
       }
     },
+    "audioQualitySettings": {
+      "activity": "com.apple.android.music.common.MainActivity",
+      "resources": {
+        "destination": "settings_audio_quality"
+      },
+      "methods": {
+        "open": {
+          "owner": "wge",
+          "name": "a",
+          "parameters": [
+            "android.content.Context",
+            "int"
+          ],
+          "returns": "void",
+          "static": true
+        }
+      }
+    },
     "dolbyAudio": true,
     "resources": {
       "root": "content_container",

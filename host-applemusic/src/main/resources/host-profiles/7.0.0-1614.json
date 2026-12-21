@@ -3489,6 +3489,24 @@
         }
       }
     },
+    "audioQualitySettings": {
+      "activity": "com.apple.android.music.common.MainActivity",
+      "resources": {
+        "destination": "settings_audio_quality"
+      },
+      "methods": {
+        "open": {
+          "owner": "M9.p",
+          "name": "a",
+          "parameters": [
+            "android.content.Context",
+            "int"
+          ],
+          "returns": "void",
+          "static": true
+        }
+      }
+    },
     "dolbyAudio": false,
     "resources": {
       "root": "content_container",

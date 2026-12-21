@@ -102,9 +102,15 @@ internal fun PlayerSheetContainer(
     portraitHandoff: Boolean = false,
     keepPrepared: Boolean = false,
     fullContentCompositing: CompositingStrategy = CompositingStrategy.Auto,
+    viewportOverlay: (@Composable (Backdrop?) -> Unit)? = null,
 ) {
     val status = state.status
-    if (status == PlayerSheetStatus.HIDDEN) return
+    val recordOverlayBackdrop = (overlay != null || viewportOverlay != null) && overlayGlassEnabled && Build.VERSION.SDK_INT >= 33
+    val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
+    if (status == PlayerSheetStatus.HIDDEN) {
+        if (viewportOverlay != null) Box(modifier.fillMaxSize()) { viewportOverlay(overlayBackdrop) }
+        return
+    }
     val chrome = state.geometry
     val host = chrome.hostBounds
     val source = chrome.miniMaterialBounds
@@ -244,8 +250,6 @@ internal fun PlayerSheetContainer(
                                 scaleX = scale
                                 scaleY = scale
                             }) {
-                            val recordOverlayBackdrop = overlay != null && overlayGlassEnabled && Build.VERSION.SDK_INT >= 33
-                            val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
                                 if (keepPrepared || backgroundActive) background(backgroundOpacity)
                                 if (keepPrepared || measuringArtwork || fullActive) {
@@ -268,6 +272,7 @@ internal fun PlayerSheetContainer(
             }
         }
         if (measuringArtwork) PlayerSheetArtworkOverlay(artwork, portraitHandoff, musicVideo)
+        viewportOverlay?.invoke(overlayBackdrop)
     }
 }
 

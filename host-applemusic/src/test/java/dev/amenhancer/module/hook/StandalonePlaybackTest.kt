@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.content.Context
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
@@ -149,6 +150,52 @@ class StandaloneMiniRestoreTest {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneAudioQualitySettingsTest {
+    class HostActivity : Activity() {
+        var destination = 0
+
+        companion object {
+            @JvmStatic fun open(context: Context, destination: Int) {
+                (context as HostActivity).destination = destination
+            }
+        }
+    }
+
+    private fun contract(method: String = "open", destination: String = "android:id/content") = JSONObject().apply {
+        put("activity", HostActivity::class.java.name)
+        put("resources", JSONObject().put("destination", destination))
+        put("methods", JSONObject().put("open", JSONObject().apply {
+            put("owner", HostActivity::class.java.name)
+            put("name", method)
+            put("parameters", JSONArray(listOf("android.content.Context", "int")))
+            put("returns", "void")
+            put("static", true)
+        }))
+    }
+
+    @Test fun opensTheResolvedDestinationWithTheHostActivity() {
+        val activity = Robolectric.buildActivity(HostActivity::class.java).setup().get()
+        val open = checkNotNull(resolveAudioQualitySettings(activity.classLoader, contract(), activity))
+
+        assertEquals(0, activity.destination)
+        open()
+        assertEquals(android.R.id.content, activity.destination)
+    }
+
+    @Test fun unavailableContractMethodResourceOrActivityDisablesTheAction() {
+        val host = Robolectric.buildActivity(HostActivity::class.java).setup().get()
+        val otherActivity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val loader = host.classLoader
+
+        assertNull(resolveAudioQualitySettings(loader, null, host))
+        assertNull(resolveAudioQualitySettings(loader, contract(method = "missing"), host))
+        assertNull(resolveAudioQualitySettings(loader, contract(destination = "missing_settings"), host))
+        assertNull(resolveAudioQualitySettings(loader, contract(), otherActivity))
+    }
+}
+
 class StandalonePlaybackTest {
     @Test fun metadataDuringPendingReadSchedulesExactlyOneImmediateRefresh() {
         val reads = PlaybackRefresh()
@@ -209,6 +256,16 @@ class StandalonePlaybackTest {
             assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
             assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
             val newer = build.versionCode == 1635L
+            val audioQuality = player.getJSONObject("audioQualitySettings")
+            assertEquals("com.apple.android.music.common.MainActivity", audioQuality.getString("activity"))
+            assertEquals("settings_audio_quality", audioQuality.getJSONObject("resources").getString("destination"))
+            val openSettings = audioQuality.getJSONObject("methods").getJSONObject("open")
+            assertEquals(if (newer) "wge" else "M9.p", openSettings.getString("owner"))
+            assertEquals("a", openSettings.getString("name"))
+            val parameters = openSettings.getJSONArray("parameters")
+            assertEquals(listOf("android.content.Context", "int"), (0 until parameters.length()).map(parameters::getString))
+            assertEquals("void", openSettings.getString("returns"))
+            assertTrue(openSettings.getBoolean("static"))
             val constructors = player.getJSONObject("constructors")
             assertEquals(StandalonePlayback.inventory.constructors, constructors.keys().asSequence().toSet())
             val decoder = if (newer) "ke5" else "F3.k"

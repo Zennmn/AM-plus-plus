@@ -83,9 +83,10 @@ fun Modifier.transitionGlass(
     backgroundAlpha: () -> Float,
     bounds: () -> Rect,
     cornerRadius: () -> Float,
+    snapBoundsToPixels: Boolean = true,
 ): Modifier = this then TransitionGlassElement(
     backdrop, materialReferenceSize, diffusion.coerceIn(0f, 1f), clear, isDark,
-    darkFraction, backgroundAlpha, bounds, cornerRadius,
+    darkFraction, backgroundAlpha, bounds, cornerRadius, snapBoundsToPixels,
 )
 
 @RequiresApi(33)
@@ -99,6 +100,7 @@ private data class TransitionGlassElement(
     val backgroundAlpha: () -> Float,
     val bounds: () -> Rect,
     val cornerRadius: () -> Float,
+    val snapBoundsToPixels: Boolean,
 ) : ModifierNodeElement<TransitionGlassNode>() {
     override fun create() = TransitionGlassNode(this)
     override fun update(node: TransitionGlassNode) = node.update(this)
@@ -135,7 +137,7 @@ private class TransitionGlassNode(private var element: TransitionGlassElement) :
 
     override fun ContentDrawScope.draw() {
         val alpha = element.backgroundAlpha()
-        val bounds = transitionGlassBounds(alpha, element.bounds)
+        val bounds = transitionGlassBounds(alpha, element.snapBoundsToPixels, element.bounds)
         val viewport = coordinates
         if (bounds != null && !size.isEmpty() && viewport?.isAttached == true) {
             val radius = element.cornerRadius().coerceIn(0f, bounds.size.minDimension * .5f)
@@ -346,9 +348,10 @@ internal class TransitionGlassRecording<T : Any>(private val release: (T) -> Uni
     }
 }
 
-internal inline fun transitionGlassBounds(backgroundAlpha: Float, bounds: () -> Rect): Rect? {
+internal inline fun transitionGlassBounds(backgroundAlpha: Float, snapToPixels: Boolean = true, bounds: () -> Rect): Rect? {
     if (backgroundAlpha >= 1f) return null
     val shell = bounds()
+    if (!snapToPixels) return shell.takeUnless { it.isEmpty }
     // Match the sheet's pixel placement, including the Mini at the handoff.
     val origin = Offset(shell.left.roundToInt().toFloat(), shell.top.roundToInt().toFloat())
     val size = IntSize(shell.width.roundToInt(), shell.height.roundToInt())

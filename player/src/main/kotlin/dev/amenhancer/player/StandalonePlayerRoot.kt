@@ -15,15 +15,10 @@ import android.os.MessageQueue
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -144,7 +139,6 @@ internal class PlayerUi(
     val playEditorialArtwork: Boolean,
     val mixArtwork: AutoMixArtworkPresentation?,
     val lyricsMenu: PlayerLyricsMenuState?,
-    val onProgressTrackPositioned: (LayoutCoordinates?, Float) -> Unit,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -190,25 +184,27 @@ fun StandalonePlayerRoot(
     val track = state.currentQueueId to state.mediaId
     val qualityOpen = state.page.overlay == PlayerOverlay.QualityDetails
     val qualityTrack = remember(sheet, qualityOpen) { track }
-    val qualityReveal = remember(sheet, qualityOpen) { Animatable(0f) }
-    var dismissQuality by remember(sheet, qualityOpen) { mutableStateOf(false) }
-    val qualityClosing = dismissQuality || qualityTrack != track || state.audioQuality.variant == null ||
-        !expanded || !visible || layout == null
+    val qualityScale = remember(sheet, qualityOpen) { Animatable(IosAlertMotion.InitialScale) }
+    val qualityOpacity = remember(sheet, qualityOpen) { Animatable(0f) }
+    val qualityDimming = remember(sheet, qualityOpen) { Animatable(0f) }
+    // A non-null dismissal also records whether to open settings after the fade.
+    var qualityDismissal by remember(sheet, qualityOpen) { mutableStateOf<Boolean?>(null) }
+    val qualityAvailable = qualityTrack == track && state.audioQuality.variant != null && expanded && visible && layout != null
+    val qualityClosing = qualityDismissal != null || !qualityAvailable
     var lastQuality by remember(sheet, qualityOpen) { mutableStateOf(state.audioQuality) }
-    if (qualityOpen && !qualityClosing) SideEffect { lastQuality = state.audioQuality }
-    val closeQuality by rememberUpdatedState(actions::closeOverlay)
-    // The animation outlives the full-content slot if the player itself collapses.
-    LaunchedEffect(qualityReveal, qualityOpen, qualityClosing) {
+    if (qualityOpen) SideEffect {
+        if (!qualityAvailable) qualityDismissal = false
+        else if (!qualityClosing) lastQuality = state.audioQuality
+    }
+    val finishQualityDismissal by rememberUpdatedState {
+        val openSettings = qualityDismissal == true && qualityAvailable && state.capabilities.canOpenAudioQualitySettings
+        actions.closeOverlay()
+        if (openSettings) actions.openAudioQualitySettings()
+    }
+    LaunchedEffect(sheet, qualityOpen, qualityClosing) {
         if (!qualityOpen) return@LaunchedEffect
-        if (qualityClosing) {
-            dismissQuality = true
-            if (qualityReveal.value > 0f) {
-                qualityReveal.animateTo(0f, tween(220, easing = CubicBezierEasing(.45f, 0f, .78f, .65f)))
-            }
-            closeQuality()
-        } else {
-            qualityReveal.animateTo(1f, tween(260, easing = CubicBezierEasing(.2f, .7f, .3f, 1f)))
-        }
+        IosAlertMotion.animate(!qualityClosing, qualityScale, qualityOpacity, qualityDimming)
+        if (qualityClosing) finishQualityDismissal()
     }
     layout ?: return
     val tablet = layout == PlayerLayout.Tablet
@@ -291,26 +287,15 @@ fun StandalonePlayerRoot(
         artwork.AutoMixArtwork(artworkMix, state.currentQueueId, layout == PlayerLayout.Portrait && detail == null,
             editorialSource, editorialPlayer, preview, portraitColor)
     }
-    var contentCoordinates by remember(sheet) { mutableStateOf<LayoutCoordinates?>(null) }
-    var qualityAnchor by remember(sheet, layout) { mutableStateOf<Offset?>(null) }
-    val onProgressTrackPositioned = remember(sheet, layout) {
-        { rail: LayoutCoordinates?, inset: Float ->
-            val content = contentCoordinates
-            // The full page and overlay are measured in the same sheet-local viewport.
-            qualityAnchor = if (content?.isAttached == true && rail?.isAttached == true && rail.size.width > 0) {
-                content.localPositionOf(rail, Offset(rail.size.width / 2f, inset))
-            } else null
-        }
-    }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
-        mixArtwork, menuState, onProgressTrackPositioned)
+        mixArtwork, menuState)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
         when {
-            qualityOpen -> dismissQuality = true
+            qualityOpen -> if (qualityDismissal == null) qualityDismissal = false
             moreOpen && state.moreActions != null -> dismissMore = true
             else -> actions.closeOverlay()
         }
@@ -388,12 +373,10 @@ fun StandalonePlayerRoot(
                     bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
                 )
             }
-            Box(Modifier.fillMaxSize().onPlaced { contentCoordinates = it }) {
-                when (layout) {
-                    PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
-                    PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
-                    PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
-                }
+            when (layout) {
+                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
+                PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
+                PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
             }
         },
         overlayGlassEnabled = when {
@@ -401,7 +384,7 @@ fun StandalonePlayerRoot(
             moreOpen -> (chrome.glassEnabled && state.moreActions != null) || (menuVisible && lyricsGlassEnabled)
             else -> lyricsGlassEnabled
         },
-        overlay = if (!qualityOpen && !moreOpen && !(menuVisible && translationMenu != null)) null else { backdrop ->
+        overlay = if (!moreOpen && !(menuVisible && translationMenu != null)) null else { backdrop ->
             if (menuVisible && translationMenu != null) {
                 PlayerLyricsMenu(menuState, translationMenu, layout, chrome,
                     if (lyricsGlassEnabled) backdrop else null, hostResourceContext,
@@ -410,13 +393,7 @@ fun StandalonePlayerRoot(
                         actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)
                     })
             }
-            if (qualityOpen) {
-                AudioQualityDetailsDialog(
-                    if (qualityClosing) lastQuality else state.audioQuality,
-                    locale, chrome, if (chrome.glassEnabled) backdrop else null, qualityAnchor,
-                    reveal = { qualityReveal.value }, closing = qualityClosing, onDismissRequest = dismissOverlay,
-                )
-            } else if (moreOpen) {
+            if (moreOpen) {
                 val rows = state.moreActions
                 if (rows == null) {
                     Box(Modifier.fillMaxSize().playerClick(onClick = actions::closeOverlay).clearAndSetSemantics {})
@@ -428,6 +405,16 @@ fun StandalonePlayerRoot(
                         })
                 }
             }
+        },
+        viewportOverlay = if (!qualityOpen) null else { backdrop ->
+            AudioQualityDetailsDialog(
+                if (qualityClosing) lastQuality else state.audioQuality,
+                locale, chrome, if (chrome.glassEnabled) backdrop else null,
+                scale = { qualityScale.value }, opacity = { qualityOpacity.value }, dimming = { qualityDimming.value },
+                closing = qualityClosing, canOpenAudioQualitySettings = state.capabilities.canOpenAudioQualitySettings,
+                onDismissRequest = dismissOverlay,
+                onSettingsRequest = { if (!qualityClosing && qualityDismissal == null) qualityDismissal = true },
+            )
         },
     )
 }

@@ -50,6 +50,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     PLAYER_FLAC("FLAC", "FLAC"),
     PLAYER_AAC("AAC", "AAC"),
     PLAYER_HI_RES_NOTE("Also available in Hi-Res Lossless.", "此歌曲还提供高解析度无损音频。"),
+    PLAYER_AUDIO_QUALITY_SETTINGS("Audio Quality", "音频质量设置"),
     AUTO_MIX("AutoMix", "自动混音"),
     AUTO_MIX_SUMMARY("Beat-matched transitions between supported songs", "为支持的歌曲匹配节拍并混音过渡"),
     AUTO_MIX_MIXING("Mixing", "过渡"),

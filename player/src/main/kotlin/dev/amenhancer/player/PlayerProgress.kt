@@ -168,13 +168,8 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackPositioned: ((LayoutCo
     val opacity by animateFloatAsState(if (pressed) .62f else .45f, spring(.6f, 200f))
     val trackOpacity by animateFloatAsState(if (pressed) .8f else .6f, spring(.6f, 200f))
     val thickness by animateDpAsState(if (pressed) 12.dp else 7.dp, spring(.6f, 200f))
-    DisposableEffect(onProgressTrackPositioned) {
-        onDispose { onProgressTrackPositioned(null, 0f) }
-    }
-    val trackPosition = Modifier.onGloballyPositioned {
-        val inset = (it.size.height - railHeight) / 2f
-        onProgressTrackPositioned(it, inset)
-        onTrackPositioned?.invoke(it, inset)
+    val trackPosition = if (onTrackPositioned == null) Modifier else Modifier.onGloballyPositioned {
+        onTrackPositioned(it, (it.size.height - railHeight) / 2f)
     }
     Column(modifier, verticalArrangement = Arrangement.Center) {
         Canvas(Modifier.fillMaxWidth().height(23.dp).then(trackPosition).graphicsLayer {

@@ -143,6 +143,25 @@ internal class PendingPlaybackToggle {
     }
 }
 
+internal fun resolveAudioQualitySettings(
+    loader: ClassLoader,
+    contract: JSONObject?,
+    activity: Activity,
+): (() -> Unit)? {
+    contract ?: return null
+    return runCatching {
+        val members = FragmentProfileMembers(loader, contract, "standalonePlayer.audioQualitySettings",
+            FragmentMemberRequirements(methods = setOf("open")))
+        if (!members.type(contract.getString("activity")).isInstance(activity)) return null
+        val resource = contract.getJSONObject("resources").getString("destination")
+        val destination = activity.resources.getIdentifier(resource, "id", activity.packageName)
+        check(destination != 0) { "Missing audio quality navigation destination $resource" }
+        val open = members.method("open")
+        val navigate: () -> Unit = { open.invoke(null, activity, destination) }
+        navigate
+    }.onFailure { ModernXposedRuntime.log("Standalone audio quality settings contract unavailable", it) }.getOrNull()
+}
+
 /** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
 internal class StandalonePlayback(
     private val loader: ClassLoader,
@@ -157,6 +176,7 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val audioQualitySettingsProfile = names.optJSONObject("audioQualitySettings")
     private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
     private val lyricsClock by lazy(LazyThreadSafetyMode.NONE) { AppleMusicLyricsLocalClock.resolve(profile, loader) }
     private var musicVideo: StandaloneMusicVideo? = null
@@ -417,6 +437,8 @@ internal class StandalonePlayback(
         private val behavior get() = player?.let(chrome.playerBehavior::get)
         private var requestExpand: ((Boolean) -> Boolean)? = null
         override fun onExpand(request: (Boolean) -> Boolean) { requestExpand = request }
+        private var audioQualitySettings = resolveAudioQualitySettings(loader, audioQualitySettingsProfile, activity)
+        override val canOpenAudioQualitySettings get() = audioQualitySettings != null
         fun expand(lyrics: Boolean) = requestExpand?.invoke(lyrics) == true
         fun isPlayer(candidate: Any) = player === candidate
         fun isBehavior(candidate: Any) = behavior === candidate
@@ -1123,6 +1145,14 @@ internal class StandalonePlayback(
 
         override fun perform(action: PlaybackAction, value: Long) {
             if (!active) return
+            if (action == PlaybackAction.AUDIO_QUALITY_SETTINGS) {
+                val open = audioQualitySettings ?: return
+                runCatching(open).onFailure {
+                    audioQualitySettings = null
+                    ModernXposedRuntime.log("Standalone audio quality settings navigation failed", it)
+                }
+                return
+            }
             runCatching {
                 val browser = modes.connectedBrowser() ?: return unavailable()
                 if (action == PlaybackAction.TOGGLE) {

@@ -1,9 +1,6 @@
 package dev.amenhancer.player
 
 import android.os.Build
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateOffsetAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,7 +11,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -28,12 +25,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.regular.transitionGlass
 import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.i18n.ModuleText.OK
+import dev.amenhancer.module.i18n.ModuleText.PLAYER_AUDIO_QUALITY_SETTINGS
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_HI_RES_NOTE
 import dev.amenhancer.player.contract.PlayerAudioQualityState
 import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
@@ -55,17 +54,29 @@ internal fun audioQualityCardViewport(size: IntSize, bars: PlayerInsets, cutout:
     return IntRect(left, top, right, bottom)
 }
 
-/** The card can wrap its content up to this height and sits against the bottom when anchored. */
-internal fun audioQualityCardArea(viewport: IntRect, rail: Offset?, density: Float): IntRect? {
+/** Center a width-limited column that can wrap up to the full safe height. */
+internal fun audioQualityCardArea(viewport: IntRect, density: Float): IntRect? {
     val width = minOf((312f * density).roundToInt(), viewport.width)
-    val bottom = if (rail == null) viewport.bottom else minOf(viewport.bottom, (rail.y - 10f * density).roundToInt())
-    if (width <= 0 || bottom <= viewport.top) return null
-    val center = rail?.x ?: (viewport.left + viewport.right) / 2f
-    val left = (center - width / 2f).roundToInt().coerceIn(viewport.left, viewport.right - width)
-    return IntRect(left, viewport.top, left + width, bottom)
+    if (width <= 0 || viewport.height <= 0) return null
+    val left = viewport.left + ((viewport.width - width) / 2f).roundToInt()
+    return IntRect(left, viewport.top, left + width, viewport.bottom)
 }
 
-private fun qualityScale(reveal: Float) = .86f + .14f * reveal
+internal fun audioQualityCardOrigin(area: IntRect, card: IntSize) = IntOffset(
+    area.left,
+    area.top + ((area.height - card.height) / 2f).roundToInt(),
+)
+
+internal fun audioQualityGlassBounds(area: IntRect, card: IntSize, scale: Float): Rect {
+    if (card == IntSize.Zero) return Rect.Zero
+    val origin = audioQualityCardOrigin(area, card)
+    val width = card.width * scale
+    val height = card.height * scale
+    return Rect(
+        Offset(origin.x + (card.width - width) / 2f, origin.y + (card.height - height) / 2f),
+        Size(width, height),
+    )
+}
 
 @Composable
 internal fun AudioQualityDetailsDialog(
@@ -73,80 +84,57 @@ internal fun AudioQualityDetailsDialog(
     locale: Locale,
     chrome: StandalonePlayerChromeGeometry,
     backdrop: Backdrop?,
-    rail: Offset?,
-    reveal: () -> Float,
+    scale: () -> Float,
+    opacity: () -> Float,
+    dimming: () -> Float,
     closing: Boolean,
+    canOpenAudioQualitySettings: Boolean,
     onDismissRequest: () -> Unit,
+    onSettingsRequest: () -> Unit,
 ) {
     val variant = quality.variant ?: return
     val heading = variant.label(locale)
     val density = LocalDensity.current
     val requestDismiss by rememberUpdatedState { if (!closing) onDismissRequest() }
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        Box(Modifier.matchParentSize().pointerInput(Unit) { detectTapGestures { requestDismiss() } })
+        Box(Modifier.matchParentSize()
+            .drawBehind { drawRect(Color.Black.copy(alpha = 0.20f * dimming())) }
+            .pointerInput(Unit) { detectTapGestures { requestDismiss() } })
 
         val viewport = audioQualityCardViewport(IntSize(constraints.maxWidth, constraints.maxHeight),
             chrome.systemBars, chrome.cutout, density.density)
-        val centered = audioQualityCardArea(viewport, null, density.density) ?: return@BoxWithConstraints
-        val anchored = rail?.let { audioQualityCardArea(viewport, it, density.density) }
-        val area = anchored ?: centered
-        val reference by animateOffsetAsState(
-            Offset(area.left.toFloat(), anchored?.bottom?.toFloat() ?: (centered.top + centered.bottom) / 2f),
-            tween(160), label = "Audio quality anchor",
-        )
-        val verticalBias by animateFloatAsState(if (anchored == null) .5f else 1f, tween(160),
-            label = "Audio quality alignment")
-        fun cardOrigin(card: IntSize) = IntOffset(
-            reference.x.roundToInt().coerceIn(viewport.left, viewport.right - card.width),
-            (reference.y - verticalBias * card.height).roundToInt().coerceIn(viewport.top, area.bottom - card.height),
-        )
-        val alignment = Alignment { card, _, _ -> cardOrigin(card) }
+        val area = audioQualityCardArea(viewport, density.density) ?: return@BoxWithConstraints
+        val alignment = Alignment { card, _, _ -> audioQualityCardOrigin(area, card) }
         val heightLimit = with(density) { area.height.toDp() }
-        val risePx = with(density) { 14.dp.toPx() }
         var cardSize by remember { mutableStateOf(IntSize.Zero) }
         val useGlass = backdrop != null && Build.VERSION.SDK_INT >= 33
         if (useGlass) {
             val referencePx = with(density) { 64.dp.toPx() }
             val radiusPx = with(density) { QualityCardRadius.toPx() }
-            // Keep TransitionGlass on the full viewport so exterior shadow is unclipped and hits the warmed mip level.
-            Box(Modifier.matchParentSize().graphicsLayer { alpha = reveal() }.transitionGlass(
+            // Fade the face and its exterior shadow together on the fixed viewport.
+            Box(Modifier.matchParentSize().graphicsLayer { alpha = opacity() }.transitionGlass(
                 backdrop = backdrop,
                 materialReferenceSize = Size(referencePx, referencePx),
                 diffusion = chrome.diffusion,
                 clear = false,
                 isDark = true,
                 darkFraction = null,
-                backgroundAlpha = { 1f - reveal() },
-                bounds = {
-                    if (cardSize.width <= 0 || cardSize.height <= 0) Rect.Zero
-                    else {
-                        val progress = reveal()
-                        val scale = qualityScale(progress)
-                        val origin = cardOrigin(cardSize)
-                        val width = cardSize.width * scale
-                        val height = cardSize.height * scale
-                        val left = origin.x + (cardSize.width - width) / 2f
-                        val bottom = origin.y + cardSize.height + (1f - progress) * risePx
-                        Rect(left, bottom - height, left + width, bottom)
-                    }
-                },
-                cornerRadius = { radiusPx * qualityScale(reveal()) },
+                backgroundAlpha = { if (opacity() > 0f) 0f else 1f },
+                bounds = { audioQualityGlassBounds(area, cardSize, scale()) },
+                cornerRadius = { radiusPx * scale() },
+                snapBoundsToPixels = false,
             ))
         }
         val surface = if (useGlass) Modifier
             else Modifier.background(QualityCardFallback).border(1.dp, Color.White.copy(alpha = .10f), QualityCardShape)
-        val scroll = rememberScrollState()
-        val pinAction = heightLimit >= 120.dp
         Column(Modifier.align(alignment).width(with(density) { area.width.toDp() }).heightIn(max = heightLimit)
             .onSizeChanged { cardSize = it }
             .graphicsLayer {
-                val progress = reveal()
-                val scale = qualityScale(progress)
-                alpha = progress
-                scaleX = scale
-                scaleY = scale
-                translationY = (1f - progress) * risePx
-                transformOrigin = TransformOrigin(.5f, 1f)
+                val currentScale = scale()
+                alpha = opacity()
+                scaleX = currentScale
+                scaleY = currentScale
+                transformOrigin = TransformOrigin.Center
                 shape = QualityCardShape
                 clip = true
             }.then(surface).semantics {
@@ -157,11 +145,9 @@ internal fun AudioQualityDetailsDialog(
                     true
                 }
             }.pointerInput(Unit) { detectTapGestures {} }
-            .then(if (pinAction) Modifier else Modifier.verticalScroll(scroll, enabled = !closing))
+            .verticalScroll(rememberScrollState(), enabled = !closing)
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-            val details = if (pinAction) Modifier.weight(1f, fill = false).verticalScroll(scroll, enabled = !closing)
-                else Modifier
-            Column(details.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 22.dp, bottom = 16.dp),
+            Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 22.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (variant == Variant.Lossless || variant == Variant.HiResLossless) {
                     Icon(Glyph.Wave, Modifier.size(48.dp))
@@ -174,18 +160,36 @@ internal fun AudioQualityDetailsDialog(
                     BasicText(PLAYER_HI_RES_NOTE.text(locale = locale), style = style)
                 }
             }
-            val interaction = remember { MutableInteractionSource() }
-            val pressed by interaction.collectIsPressedAsState()
-            var confirmed by remember { mutableStateOf(false) }
-            Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(CircleShape)
-                .background(if (pressed || confirmed) Color(0xFFC8C8CE) else Color.White)
-                .clickable(interactionSource = interaction, indication = null, enabled = !closing, role = Role.Button) {
-                    confirmed = true
-                    requestDismiss()
-                }.padding(horizontal = 12.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
-                BasicText(OK.text(locale = locale), style = TextStyle(Color(0xFF222227), 16.sp, FontWeight.SemiBold,
-                    textAlign = TextAlign.Center))
+            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (canOpenAudioQualitySettings) {
+                    AudioQualityAction(PLAYER_AUDIO_QUALITY_SETTINGS.text(locale = locale), primary = false,
+                        enabled = !closing, onClick = onSettingsRequest, modifier = Modifier.weight(1f))
+                }
+                AudioQualityAction(OK.text(locale = locale), primary = true,
+                    enabled = !closing, onClick = requestDismiss, modifier = Modifier.weight(1f))
             }
         }
+    }
+}
+
+@Composable
+private fun AudioQualityAction(
+    label: String,
+    primary: Boolean,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val fill = if (primary) {
+        if (pressed) Color(0xFFC8C8CE) else Color.White
+    } else Color.White.copy(alpha = if (pressed) .26f else .16f)
+    Box(modifier.fillMaxHeight().heightIn(min = 48.dp)
+        .background(fill, CircleShape)
+        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(horizontal = 8.dp, vertical = 10.dp), contentAlignment = Alignment.Center) {
+        BasicText(label, style = TextStyle(if (primary) Color(0xFF222227) else Color.White,
+            16.sp, FontWeight.SemiBold, textAlign = TextAlign.Center, lineBreak = LineBreak.Heading))
     }
 }

@@ -236,6 +236,7 @@ internal class StandalonePlayerSession(
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
         playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
     private var state by mutableStateOf(StandalonePlayerState())
+    private val qualityDetailsOpen get() = state.page.overlay == PlayerOverlay.QualityDetails
     private val editorialPlayer = EditorialArtworkPlayer(layer.context, ::prepareEditorialArtwork, ::canPlayEditorialArtwork)
     private var lyrics by mutableStateOf(PlayerLyricsState())
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
@@ -428,12 +429,13 @@ internal class StandalonePlayerSession(
         layer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         layer.routeTouch = { event ->
             if (event.actionMasked != MotionEvent.ACTION_DOWN) null
-            else if (!ownership.owned || !active || !sheet.containsPoint(Offset(event.x, event.y))) false
+            else if (!ownership.owned || !active ||
+                !qualityDetailsOpen && !sheet.containsPoint(Offset(event.x, event.y))) false
             else null
         }
         layer.content {
             val geometry = sheet.geometry
-            if (state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN && !usesNativeVideoPlayer) {
+            if (qualityDetailsOpen || state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN && !usesNativeVideoPlayer) {
                 CompositionLocalProvider(
                     LocalConfiguration provides configuration,
                     LocalDensity provides Density(geometry.density, geometry.fontScale),
@@ -536,7 +538,7 @@ internal class StandalonePlayerSession(
             if (status == PlayerSheetStatus.EXPANDED) syncedSheetTop = nativeSheet.top
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
-                ownership.clear()
+                if (!qualityDetailsOpen) ownership.clear()
             } else syncGlass(true)
         }.onFailure(::fail)
     }
@@ -572,7 +574,8 @@ internal class StandalonePlayerSession(
     }
 
     private fun updateLayerZ(status: PlayerSheetStatus) {
-        val z = playerLayerZ(status, navigation.z, navigationBlur?.z ?: navigation.z)
+        val layerStatus = if (qualityDetailsOpen) PlayerSheetStatus.EXPANDED else status
+        val z = playerLayerZ(layerStatus, navigation.z, navigationBlur?.z ?: navigation.z)
         if (layer.z != z) layer.z = z
     }
 
@@ -707,7 +710,7 @@ internal class StandalonePlayerSession(
             adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
         refreshEditorialArtwork()
         updateLayerZ(sheet.status)
-        if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN) ownership.clear()
+        if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN && !qualityDetailsOpen) ownership.clear()
         return endpoints
     }
 
@@ -819,7 +822,8 @@ internal class StandalonePlayerSession(
             next.playing, next.buffering, next.shuffle == true,
             when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },
             next.favorite, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
-                next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null),
+                next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null,
+                canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings),
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
                 pending = next.artworkPending, editorialArtwork = next.editorialArtwork),
             page = state.page.copy(lyrics = availability),
@@ -844,7 +848,7 @@ internal class StandalonePlayerSession(
             VideoTransition.NONE -> if (!usesNativeVideoPlayer && hadTrack != (queue.currentQueueId != null)) {
                 if (queue.currentQueueId == null) {
                     releaseTouch()
-                    ownership.clear()
+                    if (!qualityDetailsOpen) ownership.clear()
                     sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
                 } else {
                     root.invalidate()
@@ -897,12 +901,26 @@ internal class StandalonePlayerSession(
             playback.launchMusicVideoFullScreen()
     }
     override fun showQualityDetails() {
-        if (state.page.overlay == null) state = state.copy(page = state.page.copy(overlay = PlayerOverlay.QualityDetails))
+        if (!active || closed || failing || sheet.status != PlayerSheetStatus.EXPANDED ||
+            state.page.overlay != null || state.audioQuality.variant == null) return
+        state = state.copy(page = state.page.copy(overlay = PlayerOverlay.QualityDetails),
+            capabilities = state.capabilities.copy(canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings))
+    }
+    override fun openAudioQualitySettings() {
+        if (active && !closed && !failing && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED &&
+            state.page.overlay == null && state.audioQuality.variant != null) {
+            playback.perform(PlaybackAction.AUDIO_QUALITY_SETTINGS)
+        }
     }
     override fun closeOverlay() {
-        val more = state.page.overlay == PlayerOverlay.More
+        val overlay = state.page.overlay
         state = state.copy(page = state.page.copy(overlay = null), moreActions = null)
-        if (more) playback.closeMoreActions()
+        if (overlay == PlayerOverlay.More) playback.closeMoreActions()
+        if (overlay == PlayerOverlay.QualityDetails && ownership.owned && (state.currentQueueId == null ||
+                sheet.status == PlayerSheetStatus.COLLAPSED || sheet.status == PlayerSheetStatus.HIDDEN)) {
+            ownership.clear()
+            updateLayerZ(sheet.status)
+        }
     }
 
     private fun closeMoreOverlay() {
