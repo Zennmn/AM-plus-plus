@@ -23,14 +23,10 @@ import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.automix.AutoMixCoverDissolve
 import dev.amenhancer.module.hook.AutoMixCoverLayer
 import dev.amenhancer.player.ArtworkImage
-import dev.amenhancer.player.portraitArtworkBounds
 import dev.amenhancer.player.contract.PlayerAutoMix
 import kotlinx.coroutines.delay
 
-data class ArtworkFrame(
-    val bounds: Rect, val radius: Float, val shadow: Float = 0f, val opacity: Float = 1f,
-    val portraitBounds: Rect? = null,
-)
+data class ArtworkFrame(val bounds: Rect, val radius: Float, val shadow: Float = 0f, val opacity: Float = 1f)
 
 internal class ArtworkAnchor {
     private var slot: LayoutCoordinates? = null
@@ -70,29 +66,13 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
     var cover by mutableStateOf<AutoMixCoverLayer?>(null, neverEqualPolicy())
     var bitmap by mutableStateOf<Bitmap?>(null)
     var track by mutableStateOf<Pair<Long?, String?>?>(null)
-    var portraitProgress by mutableStateOf<State<Float>?>(null)
-    private var frozenPortrait by mutableStateOf<ArtworkFrame?>(null)
-    val portraitFrame: ArtworkFrame? by derivedStateOf(structuralEqualityPolicy()) {
-        val progress = portraitProgress ?: return@derivedStateOf null
-        frozenPortrait?.let { return@derivedStateOf it }
-        val p = progress.value
-        if (p >= 1f) return@derivedStateOf null
-        val viewport = sheet.geometry.hostBounds.size
-        val target = full.frame ?: ArtworkFrame(Rect(Offset.Zero, viewport), 0f, opacity = 0f)
-        target.copy(portraitBounds = portraitArtworkBounds(viewport, target.bounds, p))
-    }
-    val targetFrame get() = portraitFrame ?: full.frame
-
-    fun freezePortrait() { frozenPortrait = portraitFrame }
-    fun resetPortrait() { frozenPortrait = null }
-
     val fullActive by derivedStateOf { playerFullContentActive(sheet.morphProgress) }
     val startFrame get() = sheet.miniArtwork ?: mini.frame?.let {
         it.copy(bounds = it.bounds.translate(sheet.miniContent.topLeft))
     }
     val sharing by derivedStateOf {
         sheet.transitioning && startFrame?.bounds?.isUsable() == true &&
-            (sheet.geometry.nativeArtwork != null || targetFrame?.bounds?.isUsable() == true)
+            (sheet.geometry.nativeArtwork != null || full.frame?.bounds?.isUsable() == true)
     }
 }
 
@@ -142,7 +122,7 @@ internal fun playerArtworkContinuousCornerRadiusPx(end: ArtworkFrame?, overlaySi
 }
 
 @Composable
-internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
+internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: Boolean) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -153,36 +133,32 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
     val staticContinuousShape = remember(continuousRadiusPx, density) {
         continuousRadiusPx?.let { RoundedRectangle(with(density) { it.toDp() }) }
     }
-    val nativeCover = chrome.miniArtworkRecording.takeIf { sheet.portraitTransition }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
         ArtworkLayer(artwork, Modifier.size(side), nativeClip = true,
-            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx,
-            overlay = if (nativeCover != null) {
-                {
-                    Box(Modifier.fillMaxSize().graphicsLayer {
-                        alpha = 1f - playerPortraitReveal(sheet.morphProgress)
-                    }.nativeMini(nativeCover))
-                }
-            } else null,
-        ) {
+            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
-            val frame = sheet.frame
-            // Keep the native cover opaque and attached to the shell until the full slot is placed.
-            val end = artwork.targetFrame ?: return@ArtworkLayer start.copy(bounds = start.bounds.translate(
-                frame.bounds.topLeft - sheet.miniMaterial.topLeft))
-            val p = frame.morphProgress.coerceIn(0f, 1f)
-            val card = end.bounds.translate(host.topLeft)
-            val portrait = sheet.targetPortrait
-            val rect = if (portrait != null) {
-                val target = playerPortraitCardTarget(portrait, card, end.opacity, p)
-                sheet.movingArtwork(target, start.bounds).translate(host.topLeft + sheet.motionOffset)
-            } else playerArtworkRect(start.bounds, card, sheet.miniMaterial, host, frame)
-            val reveal = if (portrait != null) playerPortraitReveal(p) else p
-            ArtworkFrame(rect, mix(start.radius, end.radius, p), mix(start.shadow, end.shadow, p),
-                playerArtworkOpacity(end.opacity, reveal))
+            playerSharedArtworkFrame(start, artwork.full.frame, sheet.miniMaterial, host, sheet.frame, portraitHandoff)
         }
     }
+}
+
+internal fun playerSharedArtworkFrame(
+    start: ArtworkFrame, end: ArtworkFrame?, miniMaterial: Rect, host: Rect, frame: PlayerSheetMotionFrame,
+    portraitHandoff: Boolean,
+): ArtworkFrame {
+    val p = frame.morphProgress.coerceIn(0f, 1f)
+    val opacity = when {
+        portraitHandoff -> 1f - playerBackgroundAlpha(p)
+        end != null -> mix(1f, end.opacity.coerceIn(0f, 1f), p)
+        else -> start.opacity
+    }
+    // Keep the measured Mini inset until the full slot is placed.
+    if (end == null) return start.copy(
+        bounds = start.bounds.translate(frame.bounds.topLeft - miniMaterial.topLeft), opacity = opacity,
+    )
+    val bounds = playerArtworkRect(start.bounds, end.bounds.translate(host.topLeft), miniMaterial, host, frame)
+    return ArtworkFrame(bounds, mix(start.radius, end.radius, p), mix(start.shadow, end.shadow, p), opacity)
 }
 
 /** Keep the analytic shadow outside the continuous image clip on both sides of the handoff. */

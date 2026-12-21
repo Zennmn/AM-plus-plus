@@ -92,7 +92,7 @@ fun StandalonePlayerRoot(
     val tablet = layout == PlayerLayout.Tablet
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
-    val artwork = sheet.artwork
+    val artwork = remember(sheet) { SheetArtwork(sheet) }
     var prepared by remember(sheet) { mutableStateOf(false) }
     LaunchedEffect(sheet, foreground) {
         if (!foreground || prepared) return@LaunchedEffect
@@ -132,8 +132,6 @@ fun StandalonePlayerRoot(
         ?.let { state.artwork.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
     val portraitSource = editorialSource?.takeIf { it.portrait }
     val portraitProgress = if (layout == PlayerLayout.Portrait) detailProgress(detail) else null
-    SideEffect { artwork.portraitProgress = portraitProgress.takeIf { portraitSource != null } }
-    DisposableEffect(artwork) { onDispose { artwork.portraitProgress = null } }
     val previewUrl = state.artwork.editorialArtwork?.tallPreviewUrl.takeIf { portraitSource != null }
     val preview by key(portraitSource, previewUrl) {
         produceState<Bitmap?>(null) { if (previewUrl != null) value = loadEditorialPreview(previewUrl) }
@@ -177,15 +175,7 @@ fun StandalonePlayerRoot(
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
-        portraitBackground = if (portraitSource != null && editorialPlayer != null && portraitProgress != null && portraitGeometry != null) {
-            {
-                val poster = preview ?: artwork.bitmap.takeIf { artwork.track?.first == portraitSource.queueId }
-                PortraitArtwork(editorialPlayer, portraitSource, poster, sheet, portraitProgress,
-                    play = ui.playEditorialArtwork,
-                    titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() },
-                    backgroundColor = state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor)
-            }
-        } else null,
+        portraitHandoff = portraitSource != null && detail == null,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
@@ -200,6 +190,13 @@ fun StandalonePlayerRoot(
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 active = backgroundActive, autoMix = mix,
                 pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
+            if (portraitSource != null && editorialPlayer != null && portraitProgress != null && portraitGeometry != null) {
+                val poster = preview ?: artwork.bitmap.takeIf { artwork.track?.first == portraitSource.queueId }
+                PortraitArtwork(editorialPlayer, portraitSource, poster, artwork, portraitProgress,
+                    play = ui.playEditorialArtwork, opacity = opacity,
+                    titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() },
+                    backgroundColor = state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor)
+            }
         },
         full = {
             val safe = with(density) {

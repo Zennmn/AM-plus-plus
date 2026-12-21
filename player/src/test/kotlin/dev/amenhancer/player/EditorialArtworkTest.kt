@@ -1,7 +1,5 @@
 package dev.amenhancer.player
 
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
@@ -9,16 +7,14 @@ import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
 import dev.amenhancer.player.sheet.PlayerSheetState
-import dev.amenhancer.player.sheet.playerArtworkOpacity
-import dev.amenhancer.player.sheet.playerContainerAnchoredArtworkRect
+import dev.amenhancer.player.sheet.containsPoint
+import dev.amenhancer.player.sheet.playerArtworkRect
+import dev.amenhancer.player.sheet.playerBackgroundAlpha
 import dev.amenhancer.player.sheet.playerContainerRect
-import dev.amenhancer.player.sheet.playerContentAlpha
-import dev.amenhancer.player.sheet.playerPortraitCardTarget
-import dev.amenhancer.player.sheet.playerPortraitCornerRadius
-import dev.amenhancer.player.sheet.playerPortraitMotionFrame
-import dev.amenhancer.player.sheet.playerPortraitReveal
-import dev.amenhancer.player.sheet.playerReleaseFrame
+import dev.amenhancer.player.sheet.playerSharedArtworkFrame
+import dev.amenhancer.player.sheet.shellDrawBounds
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -87,69 +83,62 @@ class EditorialArtworkTest {
         assertFalse(EditorialArtworkVisit(source.copy(queueId = 21)).revealed)
     }
 
-    @Test fun portraitPreviewTakesOverFromTheSharedSquareBeforeTheSheetSettles() {
-        assertEquals(0f, playerPortraitReveal(.02f), 0f)
-        assertEquals(.5f, playerPortraitReveal(.1f), .001f)
-        assertEquals(1f, playerPortraitReveal(.18f), 0f)
-        for (i in 0..18) {
-            val p = i / 100f
-            val reveal = playerPortraitReveal(p)
-            assertEquals(1f, reveal + playerArtworkOpacity(0f, reveal), .001f)
-            assertEquals(0f, playerContentAlpha(p), 0f)
-        }
-    }
-
-    @Test fun portraitAndStaticCardFollowTheMeasuredMiniSlotInBothDirections() {
+    @Test fun portraitSharedCoverFollowsTheOriginalFlightAndComplementsTheBackground() {
         val host = Rect(25f, 30f, 425f, 830f)
         val bar = Rect(90f, 750f, 360f, 798f)
-        val mini = Rect(104f, 760f, 132f, 788f)
-        val computed = Rect(60f, 130f, 390f, 460f)
-        var previous = host
-        for (step in 100 downTo 0) {
-            val frame = playerPortraitMotionFrame(bar, host, step / 100f)
-            val p = frame.morphProgress
-            val offset = Offset(0f, frame.bounds.top - playerContainerRect(bar, host, p).top)
-            val portrait = playerContainerAnchoredArtworkRect(mini, host, bar, host, p).translate(offset)
-            val target = playerPortraitCardTarget(host, computed, 0f, p)
-            val still = playerContainerAnchoredArtworkRect(mini, target, bar, host, p).translate(offset)
-            assertEquals(portrait.topLeft, still.topLeft)
-            assertEquals(portrait.width, still.width, .001f)
-            assertTrue(portrait.width <= previous.width + .001f && portrait.top >= previous.top)
-            if (step == 90) {
-                assertEquals(host.width, portrait.width, .001f)
-                assertEquals(host.top + 72f, portrait.top, .001f)
-            }
-            if (step == 0) {
-                assertEquals(mini, portrait)
-                assertEquals(mini, still)
-                assertEquals(1f, playerArtworkOpacity(0f, playerPortraitReveal(p)), 0f)
-            }
-            previous = portrait
+        val mini = ArtworkFrame(Rect(104f, 760f, 132f, 788f), 9f)
+        val card = ArtworkFrame(Rect(35f, 100f, 365f, 430f), 12f, 18f)
+        for (step in 0..100) {
+            val p = step / 100f
+            val frame = PlayerSheetMotionFrame(playerContainerRect(bar, host, p), p)
+            val ordinary = playerSharedArtworkFrame(mini, card, bar, host, frame, portraitHandoff = false)
+            val portrait = playerSharedArtworkFrame(mini, card.copy(opacity = 0f), bar, host, frame, portraitHandoff = true)
+            assertEquals(playerArtworkRect(mini.bounds, card.bounds.translate(host.topLeft), bar, host, frame), portrait.bounds)
+            assertEquals(ordinary.copy(opacity = 1f - playerBackgroundAlpha(p)), portrait)
+            if (step == 0) assertEquals(mini, portrait)
+            if (step == 100) assertEquals(0f, portrait.opacity, 0f)
         }
-        val release = playerPortraitMotionFrame(bar, host, .1f)
-        assertEquals(release, playerReleaseFrame(release, bar, false, 1f, release.bounds.top))
-        assertEquals(bar, playerReleaseFrame(release, bar, false, 0f, bar.top).bounds)
-        assertEquals(3f, playerPortraitCornerRadius(9f, 16f, 1f, 3f), 0f)
-        assertEquals(computed, playerPortraitCardTarget(host, computed, 1f, 1f))
+        val halfway = PlayerSheetMotionFrame(playerContainerRect(bar, host, .5f), .5f)
+        val header = card.copy(bounds = Rect(8f, 20f, 76f, 88f), opacity = .4f)
+        assertEquals(.7f, playerSharedArtworkFrame(mini, header, bar, host, halfway, portraitHandoff = false).opacity, .001f)
+        val unmeasured = playerSharedArtworkFrame(mini, null, bar, host, halfway, portraitHandoff = true)
+        assertEquals(mini.bounds.translate(halfway.bounds.topLeft - bar.topLeft), unmeasured.bounds)
+        assertEquals(1f, unmeasured.opacity + playerBackgroundAlpha(.5f), .001f)
     }
 
-    @Test fun portraitClosingDragClipsThePageAndReturnsToTheNativeEndpoint() = runBlocking {
-        val host = Rect(25f, 30f, 425f, 830f)
-        val bar = Rect(90f, 750f, 360f, 798f)
-        val mini = Rect(104f, 760f, 132f, 788f)
-        val geometry = StandalonePlayerChromeGeometry(host, bar, 750f, 30f, nativeArtwork = ArtworkFrame(mini, 9f))
-        val sheet = PlayerSheetState(this, geometry, initiallyExpanded = true)
-        sheet.artwork.portraitProgress = mutableFloatStateOf(0f)
+    @Test fun portraitCoverUsesTheGlassShellDuringExpansionAndReturnsToTheNativeSlot() = runBlocking(TestFrameClock()) {
+        val host = Rect(24f, 32f, 424f, 832f)
+        val bar = Rect(88f, 752f, 360f, 800f)
+        val mini = ArtworkFrame(Rect(104f, 760f, 136f, 792f), 9f)
+        val geometry = StandalonePlayerChromeGeometry(host, bar, 752f, 32f, nativeArtwork = mini)
+        val sheet = PlayerSheetState(this, geometry)
+        val card = ArtworkFrame(Rect(35f, 100f, 365f, 430f), 12f, opacity = 0f)
+        fun sharedCover() = playerSharedArtworkFrame(mini, card, sheet.miniMaterial, host, sheet.frame, portraitHandoff = true)
+
         sheet.beginDrag()
-        sheet.dragBy(72f)
-        assertTrue(sheet.portraitTransition)
-        assertEquals(host.translate(0f, 72f), sheet.pageBounds)
-        sheet.dragBy(648f)
-        assertEquals(mini, sheet.pageBounds)
-        assertEquals(0f, sheet.portraitBarTranslationY, 0f)
-        sheet.reset(false)
-        assertFalse(sheet.portraitTransition)
-        assertEquals(bar, sheet.pageBounds)
+        assertEquals(mini, sharedCover())
+        sheet.dragBy(-180f)
+        val shell = playerContainerRect(bar, host, .25f)
+        assertEquals(PlayerSheetMotionFrame(shell, .25f), sheet.frame)
+        assertEquals(shell.translate(-host.topLeft), sheet.shellDrawBounds(host))
+        assertTrue(sheet.containsPoint(shell.center))
+        assertTrue(sheet.needsGlass)
+        assertEquals(1f, sharedCover().opacity + playerBackgroundAlpha(sheet.morphProgress), .001f)
+        sheet.endDrag(-1000f)
+        awaitSettled(sheet)
+        assertEquals(host, sheet.frame.bounds)
+        assertEquals(0f, sharedCover().opacity, 0f)
+
+        sheet.beginDrag()
+        sheet.dragBy(180f)
+        assertEquals(PlayerSheetMotionFrame(host.translate(0f, 180f), 1f), sheet.frame)
+        assertEquals(.75f, sheet.p, 0f)
+        assertEquals(0f, sharedCover().opacity, 0f)
+        sheet.endDrag(1000f)
+        awaitSettled(sheet)
+        assertEquals(PlayerSheetStatus.COLLAPSED, sheet.status)
+        assertEquals(bar, sheet.frame.bounds)
+        assertEquals(mini, sharedCover())
     }
 
     @Test fun portraitBandBlendsBeforeTheJoinAndFitsAboveTheTitle() {

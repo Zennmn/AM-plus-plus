@@ -44,10 +44,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.player.contract.PlayerSheetStatus
-import dev.amenhancer.player.sheet.PlayerSheetState
-import dev.amenhancer.player.sheet.isUsable
+import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
-import dev.amenhancer.player.sheet.playerPortraitReveal
 import kotlin.math.roundToInt
 
 private const val PortraitArtworkRatio = .75f
@@ -153,9 +151,10 @@ internal fun PortraitArtwork(
     playback: EditorialArtworkPlayer,
     video: EditorialArtworkSource,
     preview: Bitmap?,
-    sheet: PlayerSheetState,
+    artwork: SheetArtwork,
     progress: State<Float>,
     play: Boolean,
+    opacity: () -> Float,
     titleTop: Float,
     backgroundColor: Int?,
 ) {
@@ -166,35 +165,20 @@ internal fun PortraitArtwork(
     val vertical = if (Build.VERSION.SDK_INT < 31) rememberGraphicsLayer() else null
     val detailsShowing by remember(progress) { derivedStateOf { progress.value >= 1f } }
     val detailsSettled by remember(progress) { derivedStateOf { progress.value <= 0f } }
-    val present = sheet.status != PlayerSheetStatus.COLLAPSED && !detailsShowing
+    val present = artwork.sheet.status != PlayerSheetStatus.COLLAPSED && !detailsShowing
     Box(Modifier.fillMaxSize()
         .graphicsLayer {
             val p = progress.value.coerceIn(0f, 1f)
-            val target = sheet.targetPortrait.takeIf { sheet.transitioning }
-            val mini = sheet.artwork.startFrame
-            val moving = target != null && mini?.bounds?.isUsable() == true
-            // The background parent already applies the sheet's vertical displacement.
-            val bounds = if (moving) sheet.movingArtwork(checkNotNull(target), checkNotNull(mini).bounds)
-                else portraitArtworkBounds(size, sheet.artwork.full.frame?.bounds ?: Rect(Offset.Zero, size), p)
+            val bounds = portraitArtworkBounds(size, artwork.full.frame?.bounds ?: Rect(Offset.Zero, size), p)
             val scale = bounds.width / size.width.coerceAtLeast(1f)
             transformOrigin = TransformOrigin(0f, 0f)
             translationX = bounds.left
             translationY = bounds.top
             scaleX = scale
             scaleY = scale
-            val reveal = when {
-                !sheet.transitioning -> 1f
-                target == null -> 0f
-                else -> playerPortraitReveal(sheet.morphProgress)
-            }
-            alpha = reveal * (1f - portraitCardAlpha(p))
-            val lyricRadius = 36.dp.toPx() * (p * 8f).coerceAtMost(1f)
-            val radius = if (moving) {
-                val distance = sheet.frame.bounds.top - sheet.geometry.hostBounds.top
-                val edge = minOf(16.dp.toPx(), distance.coerceAtLeast(0f))
-                mix(checkNotNull(mini).radius, maxOf(edge, lyricRadius), sheet.morphProgress)
-            } else lyricRadius
-            clip = radius > 0f && !sheet.portraitFillsPage
+            alpha = opacity() * (1f - portraitCardAlpha(p))
+            val radius = 36.dp.toPx() * (p * 8f).coerceAtMost(1f)
+            clip = radius > 0f
             if (clip) shape = RoundedCornerShape(radius / scale.coerceAtLeast(.01f))
         }
         .drawWithCache {

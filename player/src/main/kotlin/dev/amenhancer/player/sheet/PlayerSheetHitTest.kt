@@ -8,10 +8,6 @@ import kotlin.math.abs
 internal fun PlayerSheetState.shellCornerRadiusPx(): Float {
     val source = miniMaterial.height / 2f
     val target = geometry.screenCornerRadiusPx
-    if (portraitTransition) return playerPortraitCornerRadius(
-        if (portraitFillsPage) checkNotNull(artwork.startFrame).radius else source,
-        maxOf(target, 16f * geometry.density), morphProgress, frame.bounds.top - geometry.hostBounds.top,
-    )
     return if (transitioning && closing) mix(source, target, morphProgress.coerceIn(0f, 1f))
         else playerContainerCornerRadius(source, target, morphProgress)
 }
@@ -19,7 +15,7 @@ internal fun PlayerSheetState.shellCornerRadiusPx(): Float {
 /** Distance from the inset rectangle covers the four corners even for fractional animation frames. */
 fun PlayerSheetState.containsPoint(point: Offset): Boolean {
     if (status == PlayerSheetStatus.HIDDEN || !geometry.hostBounds.contains(point)) return false
-    val bounds = pageBounds
+    val bounds = frame.bounds
     if (!bounds.contains(point)) return false
     val radius = minOf(shellCornerRadiusPx(), bounds.width / 2f, bounds.height / 2f)
     val dx = (abs(point.x - bounds.center.x) - (bounds.width / 2f - radius)).coerceAtLeast(0f)
