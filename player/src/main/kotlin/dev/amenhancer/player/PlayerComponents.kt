@@ -155,16 +155,16 @@ internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, action
             Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = controlsActive)
         } else {
             val hide = Modifier.clearAndSetSemantics { }
-            Box(Modifier.weight(1f)) {
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 Metadata(mix.outgoing?.title ?: state.title, mix.outgoing?.artist ?: state.artist,
                     Modifier.fillMaxWidth().graphicsLayer {
                         alpha = 1f - mix.sample.metadataProgress()
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }.then(if (dominant) hide else Modifier), font, marquee = controlsActive && !dominant)
-                Metadata(next.title, next.artist, Modifier.matchParentSize().graphicsLayer {
+                Metadata(next.title, next.artist, Modifier.fillMaxWidth().graphicsLayer {
                     alpha = mix.sample.metadataProgress()
                     compositingStrategy = CompositingStrategy.ModulateAlpha
-                }.then(if (dominant) Modifier else hide), font)
+                }.then(if (dominant) Modifier else hide), font, marquee = controlsActive && dominant)
             }
         }
         val foreground = LocalPlayerForeground.current
