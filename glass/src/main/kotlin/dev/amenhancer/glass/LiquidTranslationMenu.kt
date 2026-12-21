@@ -155,11 +155,10 @@ fun LiquidTranslationMenu(
         motion.updateTarget(menu, radius)
         motion.retarget(expanded)
         if (motion.isRunning) {
-            val rate = if (bottomStart) 1.5f else 1f
             var previous = withFrameNanos { it }
             while (motion.isRunning) {
                 val now = withFrameNanos { it }
-                motion.advanceBy((now - previous) / 1_000_000_000f * rate)
+                motion.advanceBy((now - previous) / 1_000_000_000f)
                 previous = now
             }
         }
