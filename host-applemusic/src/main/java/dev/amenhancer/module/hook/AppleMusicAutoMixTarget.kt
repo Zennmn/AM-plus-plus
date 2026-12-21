@@ -226,8 +226,8 @@ private class AutoMixPlayback(
             }
         }
         before("resetFade") { p -> players[p.thisObject]?.let { resetDsp(it) } }
-        before("pauseFade") { p -> if (players[p.thisObject]?.mix != null) p.result = null }
-        before("resumeFade") { p -> if (players[p.thisObject]?.mix != null) p.result = null }
+        before("pauseFade", ::suppressNativePauseResume)
+        before("resumeFade", ::suppressNativePauseResume)
         before("playWhenReady") { p ->
             if (p.args[0] == false) enginePlayer(p.thisObject!!)?.takeIf { it.mix != null }
                 ?.let { abort(it, "paused", blockPair = false) }
@@ -263,6 +263,13 @@ private class AutoMixPlayback(
             player.queue?.let { queues.remove(it) }
             players.remove(player.control)
         }
+    }
+
+    private fun suppressNativePauseResume(param: ModernMethodHook.MethodHookParam) {
+        val player = players[param.thisObject] ?: return
+        if (player.mix == null) return
+        val phase = read("phase", player.control)
+        if (phase === fadeOut || phase === fadeIn) param.result = null
     }
 
     fun setEnabled(value: Boolean) {
@@ -451,9 +458,10 @@ private class AutoMixPlayback(
             smart == null -> candidate.fallbackReason
             else -> ""
         }
-        player.mix = Mix(candidate.id, kind, reason, late, plan, lead, follow, a, b, pos, incoming, now,
+        val mix = Mix(candidate.id, kind, reason, late, plan, lead, follow, a, b, pos, incoming, now,
             visual.nextSerial(), duration(lead), duration(follow), artworkColor(candidate.lead), artworkColor(candidate.follow))
         write("phase", player.control, fadeOut)
+        player.mix = mix
         param.result = true
     }
 
@@ -522,6 +530,7 @@ private class AutoMixPlayback(
             restoreDeck(mix.b, mix.tempoWritten)
             restoreClockRate(player, mix)
             write("phase", player.control, completed)
+            // Native tail release calls resetFade, which clears the mix after the outgoing renderer is detached.
             endVisual(mix, Phase.Complete)
             event(player, mix.id, "complete")
         } else publishVisual(mix, aElapsed + mix.leadStart, bElapsed + mix.followStart)
@@ -590,38 +599,42 @@ private class AutoMixPlayback(
         val mix = player.mix
         if (blockPair) player.blocked = candidate?.id ?: player.blocked
         player.candidate = null
-        if (mix == null && candidate?.positioned != true) return
-        val engine = player.engine ?: return
-        val queue = player.queue ?: return
-        val playing = call("playing", queue)
-        if (mix != null) {
+        val engine = player.engine
+        val queue = player.queue
+        if (mix == null) {
+            if (candidate?.positioned == true && engine != null && queue != null) {
+                call("resetCaching", queue)
+                call("invalidateNext", engine)
+            }
+            return
+        }
+        try {
             endVisual(mix, Phase.Abort)
             event(player, mix.id, "abort", reason)
-            try {
-                if (playing === mix.follow && read("enginePlaying", engine) == true) {
-                    guarded("mute lead") { restoreDeck(mix.a, mix.tempoWritten, gain = 0f) }
-                    guarded("restore follow") { restoreDeck(mix.b, mix.tempoWritten) }
-                    call("forceReleaseTail", engine, true)
-                } else if (playing != null && (playing === mix.lead || playing === mix.follow)) {
-                    guarded("restore lead tempo") { if (mix.tempoWritten) setRate(mix.a, 1f, force = true) }
-                    guarded("restore follow tempo") { if (mix.tempoWritten) setRate(mix.b, 1f, force = true) }
-                    guarded("restore clock tempo") { restoreClockRate(player, mix) }
-                    val pid = read("periodId", read("periodInfo", playing))
-                    val position = read("playbackPosition", read("engineInfo", engine))
-                    // Reset both renderer slots in the native seek path before returning control.
-                    call("reseek", engine, pid, position, true)
-                    call("updatePositions", engine)
-                }
-            } finally {
-                resetDsp(player)
+            if (engine == null || queue == null) return
+            val playing = call("playing", queue)
+            if (playing === mix.follow && read("enginePlaying", engine) == true) {
+                guarded("mute lead") { restoreDeck(mix.a, mix.tempoWritten, gain = 0f) }
+                guarded("restore follow") { restoreDeck(mix.b, mix.tempoWritten) }
+                call("forceReleaseTail", engine, true)
+            } else if (playing != null && (playing === mix.lead || playing === mix.follow)) {
+                guarded("restore lead tempo") { if (mix.tempoWritten) setRate(mix.a, 1f, force = true) }
+                guarded("restore follow tempo") { if (mix.tempoWritten) setRate(mix.b, 1f, force = true) }
                 guarded("restore clock tempo") { restoreClockRate(player, mix) }
-                guarded("reset host fade") { call("resetFade", player.control) }
+                val pid = read("periodId", read("periodInfo", playing))
+                val position = read("playbackPosition", read("engineInfo", engine))
+                // Reset both renderer slots in the native seek path before returning control.
+                call("reseek", engine, pid, position, true)
+                call("updatePositions", engine)
+            }
+        } finally {
+            resetDsp(player)
+            guarded("restore clock tempo") { restoreClockRate(player, mix) }
+            guarded("reset host fade") { call("resetFade", player.control) }
+            if (engine != null) {
                 write("engineStarted", engine, false)
                 write("engineMetadata", engine, false)
             }
-        } else {
-            call("resetCaching", queue)
-            call("invalidateNext", engine)
         }
     }
 

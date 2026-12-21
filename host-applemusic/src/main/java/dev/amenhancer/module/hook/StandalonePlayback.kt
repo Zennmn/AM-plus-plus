@@ -113,20 +113,30 @@ internal class PlaybackRefresh {
 internal class PendingPlaybackToggle {
     private var target: Boolean? = null
     private var expiresAtMs = 0L
+    val pausing get() = target == false
 
-    fun submit(desired: Boolean, nowMs: Long) {
+    fun submit(
+        actual: Boolean, buffering: Boolean, nowMs: Long, snapshot: PlaybackSnapshot?, dispatch: (Boolean) -> Unit,
+    ): PlaybackSnapshot? {
+        val desired = !resolve(actual, buffering, nowMs)
+        dispatch(desired)
         target = desired
-        expiresAtMs = nowMs + 600L
+        expiresAtMs = nowMs + 1_200L
+        return snapshot?.copy(playing = desired, buffering = false)
     }
 
     fun resolve(actual: Boolean, buffering: Boolean, nowMs: Long): Boolean {
         val desired = target ?: return actual
-        if (actual == desired || buffering || nowMs >= expiresAtMs) {
+        // Buffering can confirm a resume, while isPlaying can transiently be false before a pause takes effect.
+        val confirmed = if (buffering) desired else actual == desired
+        if (confirmed || !awaitingConfirmation(nowMs)) {
             target = null
             return actual
         }
         return desired
     }
+
+    fun awaitingConfirmation(nowMs: Long) = target != null && nowMs < expiresAtMs
 
     fun clear() {
         target = null
@@ -612,6 +622,7 @@ internal class StandalonePlayback(
         private val refreshes = PlaybackRefresh()
         @Volatile private var epoch = 0L
         @Volatile private var active = false
+        private var lastSnapshot: PlaybackSnapshot? = null
         private lateinit var update: (PlaybackSnapshot) -> Unit
         private lateinit var failure: (Throwable) -> Unit
         private val tick = Runnable { refresh() }
@@ -738,6 +749,7 @@ internal class StandalonePlayback(
             if (refreshes.pending) { epoch++; refreshes.finish() }
             playToggle.clear()
             metadataLag = false
+            lastSnapshot = null
             if (state == null) return
             generation++
             artwork.detach()
@@ -763,8 +775,8 @@ internal class StandalonePlayback(
             val browser = modes.connectedBrowser() ?: return unavailable()
             val metadata = metadataForQueue(browser, next.track.queueId)
             if (metadata == null) {
-                // The two loopers may straddle one track change. Keep the last coherent frame for one tick.
-                if (metadataLag) return unavailable()
+                // Keep one coherent frame across the two loopers, including a pending toggle's confirmation window.
+                if (metadataLag && !playToggle.awaitingConfirmation(SystemClock.uptimeMillis())) return unavailable()
                 metadataLag = true
                 return
             }
@@ -772,10 +784,7 @@ internal class StandalonePlayback(
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             val wasVideo = state?.isVideo == true
-            if (changed) {
-                favorite = FavoriteState()
-                playToggle.clear()
-            }
+            if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
                 generation++
                 artwork.detach()
@@ -992,15 +1001,15 @@ internal class StandalonePlayback(
             val like = item?.let { call("getLikeState", it) as Int } ?: 0
             favorite.observe(like)
             val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
-            val buffering = call("getPlaybackState", browser) == 2
+            val buffering = call("getPlaybackState", browser) == 2 && call("playWhenReady", browser) == true
             val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
             val nativePlayer = player
             val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
-            update(PlaybackSnapshot(now.queue,
+            val snapshot = PlaybackSnapshot(now.queue,
                 item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
                 item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
                 item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
-                playing, buffering,
+                playing, buffering && !playToggle.pausing,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
                 favorite.confirmed, actions,
                 modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
@@ -1010,7 +1019,9 @@ internal class StandalonePlayback(
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
                 lyrics, artwork.pending,
                 canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
-                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor)))
+                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor))
+            lastSnapshot = snapshot
+            update(snapshot)
         }
 
         override fun moveQueueItem(id: Long, target: Long) {
@@ -1031,23 +1042,21 @@ internal class StandalonePlayback(
             if (!active) return
             runCatching {
                 val browser = modes.connectedBrowser() ?: return unavailable()
+                if (action == PlaybackAction.TOGGLE) {
+                    if (!modes.command(browser, 1)) return refresh()
+                    val buffering = call("getPlaybackState", browser) == 2
+                    val actual = call(if (buffering) "playWhenReady" else "isPlaying", browser) == true
+                    val optimistic = playToggle.submit(actual, buffering && actual, SystemClock.uptimeMillis(), lastSnapshot) {
+                        call(if (it) "resume" else "pause", browser)
+                    }
+                    main.removeCallbacks(tick)
+                    main.postDelayed(tick, 120)
+                    optimistic?.let(update)
+                    return
+                }
                 val now = state ?: return
                 if (metadataLag) return
                 when (action) {
-                    PlaybackAction.TOGGLE -> if (modes.command(browser, 1)) {
-                        val nowMs = SystemClock.uptimeMillis()
-                        val buffering = call("getPlaybackState", browser) == 2
-                        val target = !playToggle.resolve(call("isPlaying", browser) == true, buffering, nowMs)
-                        call(if (target) "resume" else "pause", browser)
-                        playToggle.submit(target, nowMs)
-                        val metadata = metadataForQueue(browser, now.track.queueId)
-                        if (metadata != null) {
-                            publish(now, browser, metadata)
-                        }
-                        main.removeCallbacks(tick)
-                        main.postDelayed(tick, 120)
-                        return
-                    }
                     PlaybackAction.SEEK -> if (modes.command(browser, 5)) call("seekTo", browser, value.coerceAtLeast(0))
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
@@ -1105,7 +1114,7 @@ internal class StandalonePlayback(
                 "getTitle", "getAlbumTitle", "getArtistName", "getArtworkUrl", "getArtworkBackgroundColor",
                 "getReportingAdamId", "getSubscriptionStoreId", "getPersistentId", "isFromContinuousPlayback",
                 "getMediaType", "isMediaKindVideo", "hasVideo",
-                "getDuration", "getCurrentPosition", "isPlaying", "getPlaybackState", "seekTo", "pause", "resume",
+                "getDuration", "getCurrentPosition", "isPlaying", "playWhenReady", "getPlaybackState", "seekTo", "pause", "resume",
                 "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
                 "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
                 "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "libraryArtwork", "back",

@@ -3562,6 +3562,13 @@
         "returns": "boolean",
         "static": false
       },
+      "playWhenReady": {
+        "owner": "J4.B",
+        "name": "getPlayWhenReady",
+        "parameters": [],
+        "returns": "boolean",
+        "static": false
+      },
       "getPlaybackState": {
         "owner": "J4.B",
         "name": "getPlaybackState",

@@ -82,6 +82,11 @@ internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
     var outputReady by mutableStateOf(false)
         private set
     var still by mutableStateOf<Bitmap?>(null)
+        private set
+
+    fun captureStill(capture: () -> Bitmap?) {
+        if (outputReady && still == null) still = capture()
+    }
 
     fun requestPrepare(allowed: Boolean, opening: Boolean = false, binding: Boolean = false): Boolean {
         if (!allowed || prepareRequested) return false
@@ -131,10 +136,8 @@ class EditorialArtworkPlayer(
     private val prepare = Runnable(::prepareSource)
     private val cacheFrame = Runnable {
         val view = texture ?: return@Runnable
-        val current = visitFor(view.source) ?: return@Runnable
         // The still is read back once at rest, never in the glass motion callback.
-        if (current.outputReady && current.still == null && view.canShow() && canPlay())
-            current.still = view.capture()
+        if (canPlay()) captureStill(view)
     }
     internal fun visitFor(source: EditorialArtworkSource): EditorialArtworkVisit? =
         visit?.takeIf { it.source == source && !it.failed }
@@ -266,9 +269,7 @@ class EditorialArtworkPlayer(
     }
 
     private fun captureStill(view: EditorialTextureView) {
-        val current = visitFor(view.source) ?: return
-        if (current.outputReady && view.canShow())
-            view.capture()?.let { current.still = it }
+        visitFor(view.source)?.captureStill { if (view.canShow()) view.capture() else null }
     }
 
     fun release() {

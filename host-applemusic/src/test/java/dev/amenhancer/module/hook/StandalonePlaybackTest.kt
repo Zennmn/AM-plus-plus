@@ -607,23 +607,41 @@ class StandalonePlaybackTest {
         assertEquals(1024, fresh.cover)
     }
 
-    @Test fun pendingPlaybackToggleHoldsUntilConfirmedBufferingOrTimeout() {
+    @Test fun togglePublishesFromLastSnapshotAndKeepsPauseThroughBuffering() {
         val toggle = PendingPlaybackToggle()
-        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 0L))
+        val snapshot = PlaybackSnapshot(
+            queue = PlaybackQueue(0, 1, 42L, emptyList(), false, false),
+            title = "Song", artist = "Artist", album = "Album", mediaId = "7",
+            playing = false, buffering = true, shuffle = null, repeat = null, favorite = null,
+            more = false, canToggle = true, canSeek = true, previous = false, next = false,
+            variant = null, bitDepth = null, sampleRate = null, codec = null, hiResAvailable = false,
+            artworkKey = "cover", generation = 6, bitmap = null, color = null, lyrics = PlaybackLyrics.Pending,
+        )
+        val commands = mutableListOf<Boolean>()
+        val pause = toggle.submit(actual = true, buffering = true, nowMs = 100L, snapshot) { commands += it }
+        assertEquals(snapshot.copy(playing = false, buffering = false), pause)
+        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 220L))
+        assertFalse(toggle.resolve(actual = true, buffering = true, nowMs = 720L))
+        assertTrue(toggle.pausing)
+        assertTrue(toggle.awaitingConfirmation(720L))
 
-        toggle.submit(desired = false, nowMs = 100L)
-        assertFalse(toggle.resolve(actual = true, buffering = false, nowMs = 200L))
-        // Rapid reversal before host catches up flips target cleanly.
-        toggle.submit(desired = true, nowMs = 250L)
-        assertTrue(toggle.resolve(actual = false, buffering = false, nowMs = 300L))
-        // Confirm clears pending state.
-        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 350L))
-        assertFalse(toggle.resolve(actual = false, buffering = false, nowMs = 400L))
+        val play = toggle.submit(actual = true, buffering = true, nowMs = 750L, snapshot) { commands += it }
+        assertEquals(listOf(false, true), commands)
+        assertEquals(snapshot.copy(playing = true, buffering = false), play)
+        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 870L))
+        assertFalse(toggle.awaitingConfirmation(870L))
+    }
 
-        // Timeout or buffering yields to real host state.
-        toggle.submit(desired = true, nowMs = 500L)
-        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 550L))
-        toggle.submit(desired = false, nowMs = 600L)
-        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 1_200L))
+    @Test fun toggleDispatchesWithoutASnapshotAndFallsBackWhenTheHostNeverConfirms() {
+        val toggle = PendingPlaybackToggle()
+        val commands = mutableListOf<Boolean>()
+        assertNull(toggle.submit(actual = true, buffering = false, nowMs = 100L, snapshot = null) { commands += it })
+        assertEquals(listOf(false), commands)
+        assertFalse(toggle.resolve(actual = true, buffering = false, nowMs = 1_299L))
+        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 1_300L))
+
+        toggle.submit(actual = true, buffering = false, nowMs = 1_400L, snapshot = null) { commands += it }
+        assertFalse(toggle.resolve(actual = false, buffering = false, nowMs = 1_520L))
+        assertFalse(toggle.awaitingConfirmation(1_520L))
     }
 }

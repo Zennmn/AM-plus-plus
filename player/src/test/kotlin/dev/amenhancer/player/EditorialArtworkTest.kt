@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
@@ -18,6 +19,26 @@ import dev.amenhancer.player.sheet.shellDrawBounds
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class EditorialArtworkCaptureTest {
+    @Test fun handoffAndDetailReuseTheStillAcrossOutputRebinds() {
+        val visit = EditorialArtworkVisit(EditorialArtworkSource(42L, "cover.m3u8", true))
+        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        visit.captureStill { error("Capture needs a rendered frame") }
+        visit.firstFrame()
+        visit.captureStill { bitmap }
+        visit.captureStill { error("Handoff already has a still") }
+        visit.detachOutput()
+        visit.firstFrame()
+        visit.captureStill { error("A rebind keeps the visit's still") }
+        assertSame(bitmap, visit.still)
+    }
+}
 
 class EditorialArtworkTest {
     @Test fun deniedPreparationCanRetryOnBindAndDecoderFailureOnlyOnOneExplicitOpen() {

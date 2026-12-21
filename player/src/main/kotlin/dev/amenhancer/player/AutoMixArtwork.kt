@@ -3,6 +3,7 @@ package dev.amenhancer.player
 import android.graphics.Bitmap
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
 import dev.amenhancer.module.automix.AutoMixCoverDissolve
@@ -43,7 +44,8 @@ internal class AutoMixArtworkScope(scene: Pair<PlayerLayout, PlayerDetail?>?) {
 @Composable
 internal fun SheetArtwork.rememberArtworkMix(
     live: PlayerAutoMix?, queueId: Long?, scene: Pair<PlayerLayout, PlayerDetail?>?,
-): PlayerAutoMix? {
+    present: @Composable (PlayerAutoMix?) -> AutoMixArtworkPresentation?,
+): AutoMixArtworkPresentation? {
     var previous by remember { mutableStateOf<PlayerAutoMix?>(null) }
     var lastSerial by remember { mutableStateOf<Long?>(null) }
     val mix = live ?: previous
@@ -52,17 +54,19 @@ internal fun SheetArtwork.rememberArtworkMix(
     val active by remember(mix, live, queueId, scene) { derivedStateOf {
         mix != null && (live != null || mix.sample.stamp.phase == Phase.Complete) && scope.accepts(mix, queueId, scene)
     } }
+    val artwork = present(mix.takeIf { active })
+    val retain = live != null || active && artwork?.finished != true
     SideEffect {
-        previous = mix.takeIf { live != null || active }
+        previous = mix.takeIf { retain }
         if (mix != null) {
             lastSerial = mix.serial
             scope.present(mix, queueId, scene, active)
         }
-        // Give the shared flight the new track's cover or placeholder when the mix is interrupted.
-        if (!active && handedOff && track?.first != queueId) requiredArtworkQueueId = queueId
+        // Use the follow cover or placeholder when the shared flight takes over.
+        if ((!active || !retain) && handedOff && track?.first != queueId) requiredArtworkQueueId = queueId
         else if (active || requiredArtworkQueueId != queueId || track?.first == queueId) requiredArtworkQueueId = null
     }
-    return mix.takeIf { active }
+    return artwork
 }
 
 private data class OutgoingArtwork(
@@ -85,6 +89,7 @@ internal class AutoMixPortraitBlend(
     val leadSquare: Bitmap?,
     val incomingSquare: Bitmap?,
     val keepDissolve: Boolean,
+    val target: AutoMixPortraitTarget,
 ) {
     fun squareAlpha() = (1f - incomingAlpha.value) * (if (leadPortrait) squareReveal.value else 1f)
 }
@@ -94,6 +99,7 @@ internal class AutoMixArtworkPresentation(
     val squareStill: Bitmap?,
     val squareStillAlpha: State<Float>,
     val portrait: AutoMixPortraitBlend?,
+    val finished: Boolean,
 )
 
 internal fun usePortraitMix(fullPortrait: Boolean, leadPortrait: Boolean, followPortrait: Boolean): Boolean =
@@ -102,11 +108,12 @@ internal fun usePortraitMix(fullPortrait: Boolean, leadPortrait: Boolean, follow
 internal enum class AutoMixPortraitTarget { Waiting, Portrait, Square }
 
 internal fun autoMixPortraitTarget(
-    followPortrait: Boolean, previewReady: Boolean, firstFrameReady: Boolean,
-    portraitFailed: Boolean, squareDelivered: Boolean, expired: Boolean,
+    followPortrait: Boolean, portraitReady: Boolean, portraitFailed: Boolean,
+    squareDelivered: Boolean, expired: Boolean, hasOutgoing: Boolean, revealSquare: Boolean,
 ): AutoMixPortraitTarget = when {
-    followPortrait && (previewReady || firstFrameReady) -> AutoMixPortraitTarget.Portrait
-    squareDelivered && (portraitFailed || !followPortrait && expired) -> AutoMixPortraitTarget.Square
+    revealSquare -> AutoMixPortraitTarget.Square
+    followPortrait && portraitReady -> AutoMixPortraitTarget.Portrait
+    squareDelivered && (!hasOutgoing || portraitFailed || !followPortrait && expired) -> AutoMixPortraitTarget.Square
     else -> AutoMixPortraitTarget.Waiting
 }
 
@@ -118,7 +125,7 @@ internal fun SheetArtwork.AutoMixArtwork(
     editorial: EditorialArtworkSource?, player: EditorialArtworkPlayer?, preview: Bitmap?, color: Int?,
 ): AutoMixArtworkPresentation? {
     if (mix == null) return null
-    val handoff by remember(mix) { derivedStateOf { mix.sample.handoffMs } }
+    val handoff = remember(mix) { derivedStateOf { mix.sample.handoffMs } }.value
     val promoted = handoff != null && queueId != null && queueId == mix.followId
     val square = bitmap.takeIf { track?.first == mix.leadId }
     val view = editorial?.let { player?.visitFor(it) }
@@ -160,41 +167,59 @@ internal fun SheetArtwork.AutoMixArtwork(
         squareStill != null && squareStillAlpha.value > 0f
     } }
 
+    val finished: Boolean
     val portrait = if (blendPortrait) {
         val followDelivered = track?.first == mix.followId
-        val expired by produceState(false, mix.serial) {
-            // A missing URL is provisional. Give follow metadata and pixels one cover interval to arrive.
-            delay(AutoMixCoverDissolve.holdMs + AutoMixCoverDissolve.dissolveMs)
-            value = true
+        val expired by key(mix.serial) {
+            produceState(false, handoff) {
+                // Match the square cover's hold from the audio handoff.
+                delay((handoff + AutoMixCoverDissolve.holdMs - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+                value = true
+            }
         }
+        val outgoingStill = outgoing?.still
         val portraitFailed = followPortrait && player?.unavailableForHandoff(editorial, expired) == true
-        val target = autoMixPortraitTarget(followPortrait, preview != null, view?.outputReady == true,
-            portraitFailed, followDelivered, expired)
-        val portraitReady = target == AutoMixPortraitTarget.Portrait
         var revealSquare by remember(mix.serial) { mutableStateOf(false) }
-        if (target == AutoMixPortraitTarget.Square) {
+        val target = autoMixPortraitTarget(followPortrait, preview != null || view?.outputReady == true,
+            portraitFailed, followDelivered, expired,
+            hasOutgoing = outgoingStill != null || !leadPortrait && (outgoing?.square != null || keepDissolve),
+            revealSquare = revealSquare)
+        if (!revealSquare && target == AutoMixPortraitTarget.Square) {
             SideEffect { revealSquare = true }
         }
         val incomingFade = remember(mix.serial) { Animatable(0f) }
         val squareFade = remember(mix.serial) { Animatable(0f) }
-        LaunchedEffect(portraitReady) { incomingFade.animateTo(if (portraitReady) 1f else 0f, duration) }
-        LaunchedEffect(revealSquare) { if (revealSquare) squareFade.animateTo(1f, duration) }
+        LaunchedEffect(target) {
+            when (target) {
+                AutoMixPortraitTarget.Waiting -> incomingFade.animateTo(0f, duration)
+                AutoMixPortraitTarget.Portrait -> incomingFade.animateTo(1f, duration)
+                AutoMixPortraitTarget.Square -> {
+                    incomingFade.snapTo(0f)
+                    squareFade.animateTo(1f, tween(600, easing = FastOutSlowInEasing))
+                }
+            }
+        }
         val incomingAlpha = incomingFade.asState()
         val squareReveal = squareFade.asState()
-        val finished by remember(incomingAlpha, squareReveal) { derivedStateOf {
-            incomingAlpha.value == 1f || squareReveal.value == 1f
-        } }
+        finished = remember(incomingAlpha, squareReveal, target) { derivedStateOf {
+            when (target) {
+                AutoMixPortraitTarget.Waiting -> false
+                AutoMixPortraitTarget.Portrait -> incomingAlpha.value == 1f
+                AutoMixPortraitTarget.Square -> squareReveal.value == 1f
+            }
+        } }.value
         if (finished && !leadRetired) {
             SideEffect {
                 leadRetired = true
                 lead = outgoing?.copy(visit = null, preview = null, square = null)
             }
         }
-        AutoMixPortraitBlend(outgoing?.still.takeIf { leadPortrait && !finished && !leadRetired }, outgoing?.color,
+        AutoMixPortraitBlend(outgoingStill.takeIf { leadPortrait && !finished && !leadRetired }, outgoing?.color,
             incomingAlpha, squareReveal, leadPortrait, !leadPortrait && !finished && !leadRetired && !keepDissolve,
-            outgoing?.still ?: outgoing?.square ?: square, bitmap.takeIf { followDelivered }, keepDissolve)
+            outgoingStill ?: outgoing?.square ?: square, bitmap.takeIf { followDelivered }, keepDissolve, target)
     } else {
-        if (!dissolving && !fadingSquare && !leadRetired) SideEffect {
+        finished = !dissolving && !fadingSquare
+        if (finished && !leadRetired) SideEffect {
             leadRetired = true
             lead = null
         }
@@ -204,5 +229,5 @@ internal fun SheetArtwork.AutoMixArtwork(
         leadPortrait && (portrait?.squareReveal?.value ?: 1f) < 1f
     } }
     val holdSquareVideo = dissolving || fadingSquare || waitingForSquare
-    return AutoMixArtworkPresentation(holdSquareVideo, squareStill.takeIf { fadingSquare }, squareStillAlpha, portrait)
+    return AutoMixArtworkPresentation(holdSquareVideo, squareStill.takeIf { fadingSquare }, squareStillAlpha, portrait, finished)
 }

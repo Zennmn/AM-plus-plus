@@ -163,9 +163,10 @@ fun StandalonePlayerRoot(
         portraitProgress == null || if (detail == null) portraitProgress.value <= 0f else portraitProgress.value >= 1f
     } }
     val scene = artworkMixScene(layout, detail, sheet.status, sheet.transitioning || !detailSettled, visible, focused, state.isVideo)
-    val artworkMix = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene)
-    val mixArtwork = artwork.AutoMixArtwork(artworkMix, state.currentQueueId,
-        layout == PlayerLayout.Portrait && detail == null, editorialSource, editorialPlayer, preview, portraitColor)
+    val mixArtwork = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene) { artworkMix ->
+        artwork.AutoMixArtwork(artworkMix, state.currentQueueId, layout == PlayerLayout.Portrait && detail == null,
+            editorialSource, editorialPlayer, preview, portraitColor)
+    }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
@@ -228,7 +229,7 @@ fun StandalonePlayerRoot(
                         opacity = { opacity() * (1f - blend.squareReveal.value) },
                         titleTop = titleTop, backgroundColor = blend.outgoingColor)
                 }
-                if (portraitSource != null && editorialPlayer != null) {
+                if (portraitSource != null && editorialPlayer != null && blend?.target != AutoMixPortraitTarget.Square) {
                     val poster = preview ?: artwork.bitmap.takeIf { blend == null && artwork.track?.first == portraitSource.queueId }
                     PortraitArtwork(poster, artwork, portraitProgress, opacity, titleTop, portraitColor,
                         playback = editorialPlayer, video = portraitSource, play = ui.playEditorialArtwork,

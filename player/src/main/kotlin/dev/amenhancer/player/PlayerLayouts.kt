@@ -135,9 +135,9 @@ private fun PlayerUi.Cover(
         }
     }
     val player = editorialPlayer
-    val portrait = editorialSource?.portrait == true
-    val squareSource = editorialSource?.takeUnless { it.portrait || mixArtwork?.holdSquareVideo == true }
     val blend = mixArtwork?.portrait
+    val portrait = editorialSource?.portrait == true && blend?.target != AutoMixPortraitTarget.Square
+    val squareSource = editorialSource?.takeUnless { it.portrait || mixArtwork?.holdSquareVideo == true }
     val still = mixArtwork?.squareStill
     artwork.full.Image(modifier, artwork,
         content = if (blend != null && !blend.keepDissolve) {
