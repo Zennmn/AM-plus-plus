@@ -412,6 +412,46 @@ class StandalonePlaybackTest {
         assertNull(cache.peek("d", 144))
     }
 
+    @Test fun diskCachePersistsHttpRecoversCorruptAndEvictsLru() {
+        val dir = java.nio.file.Files.createTempDirectory("am-artwork-disk-test").toFile()
+        try {
+            var now = 1_000L
+            val cache = ArtworkDiskCache<ByteArray>(
+                dir = dir,
+                limit = 20L,
+                read = { file -> file.readBytes().takeIf { it.size >= 4 && it[0] == 0x57.toByte() } },
+                write = { data, out, _ -> out.write(data); true },
+                clock = { now },
+            )
+            val validA = byteArrayOf(0x57, 1, 2, 3, 4, 5, 6, 7) // 8 bytes
+            val validB = byteArrayOf(0x57, 2, 2, 3, 4, 5, 6, 7) // 8 bytes
+            val validC = byteArrayOf(0x57, 3, 2, 3, 4, 5, 6, 7) // 8 bytes
+
+            cache.put("content://com.apple.android.music.provider.ArtworkProvider/library/1/2", 144, validA)
+            assertEquals(0, dir.listFiles()?.size ?: 0)
+
+            cache.put("https://example.com/a/144x144bb.jpg", 144, validA)
+            now += 100_000L
+            cache.put("https://example.com/b/144x144bb.jpg", 144, validB)
+            now += 100_000L
+            // Touch A so B becomes the oldest entry before inserting C (24 > 20 -> evicts B).
+            assertTrue(validA.contentEquals(cache.get("https://example.com/a/144x144bb.jpg", 144)))
+            now += 100_000L
+            cache.put("https://example.com/c/144x144bb.jpg", 144, validC)
+
+            assertNotNull(cache.get("https://example.com/a/144x144bb.jpg", 144))
+            assertNull(cache.get("https://example.com/b/144x144bb.jpg", 144))
+            assertNotNull(cache.get("https://example.com/c/144x144bb.jpg", 144))
+
+            // Corrupt remaining cached files and verify get() deletes and returns null.
+            dir.listFiles()?.forEach { it.writeBytes(byteArrayOf(0, 0)) }
+            assertNull(cache.get("https://example.com/a/144x144bb.jpg", 144))
+            assertTrue((dir.listFiles()?.size ?: 0) < 2)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun unknownRetainsConfirmationAndOnlyChangedWritebackUnlocks() {
         val favorite = FavoriteState()
         var sent = 0

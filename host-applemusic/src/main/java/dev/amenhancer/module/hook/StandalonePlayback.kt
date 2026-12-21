@@ -2,7 +2,9 @@ package dev.amenhancer.module.hook
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -15,6 +17,7 @@ import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.hook.ModernMethodHook.MethodHookParam
 import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
+import java.io.File
 import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import kotlinx.coroutines.*
@@ -439,6 +442,16 @@ internal class StandalonePlayback(
         }
         private val fullDecoder by lazy { decoder() }
         private val queueDecoder by lazy { decoder(QueueArtworkPixels) }
+        private val diskCache by lazy {
+            @Suppress("DEPRECATION")
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY
+                else Bitmap.CompressFormat.WEBP
+            ArtworkDiskCache(
+                dir = File(activity.applicationContext.cacheDir, "am_plus_standalone_artwork"),
+                read = { file -> BitmapFactory.decodeFile(file.path)?.takeIf { it.edge() > 2 } },
+                write = { bitmap, out, quality -> !bitmap.isRecycled && bitmap.compress(format, quality, out) },
+            )
+        }
         private var artwork = ArtworkRequest<Bitmap> { it.edge() }
         private var generation = 0L
         private var queueTicks = 0
@@ -652,9 +665,16 @@ internal class StandalonePlayback(
                 val future = call("load", decoder, source) as Future<*>
                 return (future.get() as? Bitmap)?.takeIf { it.edge() > 2 }
             }
-            if (uri.scheme != "content") return@runInterruptible read(Uri.parse(sizedArtwork(url, size)))
+            fun readHttp(rawUrl: String): Bitmap? {
+                val sized = sizedArtwork(rawUrl, size)
+                diskCache.get(sized, size)?.let { return it }
+                val decoded = read(Uri.parse(sized)) ?: return null
+                diskCache.put(sized, size, decoded)
+                return decoded
+            }
+            if (uri.scheme != "content") return@runInterruptible readHttp(url)
             val direct = try {
-                libraryArtwork(uri)?.takeIf { it.isNotBlank() }?.let { read(Uri.parse(sizedArtwork(it, size))) }
+                libraryArtwork(uri)?.takeIf { it.isNotBlank() }?.let(::readHttp)
             } catch (error: InterruptedException) {
                 throw error
             } catch (error: Exception) {

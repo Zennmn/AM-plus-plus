@@ -1,6 +1,12 @@
 package dev.amenhancer.module.hook
 
 import android.os.SystemClock
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -12,6 +18,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 
 internal const val QueueArtworkPixels = 144
+internal const val ArtworkDiskCacheLimitBytes = 48L * 1024L * 1024L
 
 private val artworkDimensions = Regex("(?<=/)[0-9]+x[0-9]+(?=[a-zA-Z.-])")
 
@@ -241,5 +248,109 @@ internal class QueueArtworkCache<T : Any>(
         cache.clear()
         failures.clear()
         used = 0
+    }
+}
+
+/** Bounded LRU disk cache in host cacheDir for HTTP(S) covers. Atomic temp-file writes prevent partial reads. */
+internal class ArtworkDiskCache<T : Any>(
+    private val dir: File,
+    private val limit: Long = ArtworkDiskCacheLimitBytes,
+    private val read: (File) -> T?,
+    private val write: (T, OutputStream, Int) -> Boolean,
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val trimLock = Any()
+    private val scanned = AtomicBoolean(false)
+    private val approxBytes = AtomicLong(0L)
+
+    fun get(url: String, pixels: Int): T? {
+        if (!isHttpUrl(url)) return null
+        val file = File(dir, "${cacheKey(url, pixels)}.webp")
+        if (!file.isFile) return null
+        val decoded = try { read(file) } catch (_: Exception) { null }
+        if (decoded == null) {
+            val size = file.length()
+            if (file.delete() && scanned.get()) approxBytes.addAndGet(-size)
+            return null
+        }
+        val now = clock()
+        if (now - file.lastModified() >= 60_000L) file.setLastModified(now)
+        return decoded
+    }
+
+    fun put(url: String, pixels: Int, value: T) {
+        if (!isHttpUrl(url) || Thread.currentThread().isInterrupted) return
+        if (!dir.exists() && !dir.mkdirs() && !dir.isDirectory) return
+        val key = cacheKey(url, pixels)
+        val target = File(dir, "$key.webp")
+        val temp = File(dir, "$key.${Thread.currentThread().id}.${System.nanoTime()}.tmp")
+        val quality = if (pixels <= QueueArtworkPixels) 82 else 90
+        var committed = false
+        try {
+            val ok = FileOutputStream(temp).use { out -> write(value, out, quality) }
+            if (!ok) return
+            val written = temp.length()
+            if (written <= 0L || written > limit) return
+            val replaced = if (target.isFile) target.length() else 0L
+            committed = temp.renameTo(target) || (target.delete() && temp.renameTo(target))
+            if (committed) {
+                target.setLastModified(clock())
+                if (scanned.get()) {
+                    val total = approxBytes.addAndGet(written - replaced)
+                    if (total > limit) trim()
+                } else {
+                    trim()
+                }
+            }
+        } catch (_: Exception) {
+            // Disk cache is opportunistic; caller already holds the decoded image.
+        } finally {
+            if (!committed) temp.delete()
+        }
+    }
+
+    private fun trim(): Unit = synchronized(trimLock) {
+        val now = clock()
+        val files = dir.listFiles() ?: return
+        val entries = ArrayList<File>(files.size)
+        var total = 0L
+        for (file in files) {
+            if (!file.isFile) continue
+            if (file.name.endsWith(".tmp")) {
+                if (now - file.lastModified() > 300_000L) file.delete()
+                continue
+            }
+            if (!file.name.endsWith(".webp")) continue
+            entries += file
+            total += file.length()
+        }
+        if (total > limit) {
+            val targetBytes = limit * 7L / 8L
+            entries.sortBy { it.lastModified() }
+            for (file in entries) {
+                if (total <= targetBytes) break
+                val size = file.length()
+                if (file.delete()) total -= size
+            }
+        }
+        approxBytes.set(total)
+        scanned.set(true)
+    }
+
+    private fun isHttpUrl(url: String) = url.startsWith("https://") || url.startsWith("http://")
+
+    private fun cacheKey(url: String, pixels: Int): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest("$pixels|$url".toByteArray())
+        val chars = CharArray(digest.size * 2)
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            chars[i * 2] = HexChars[v ushr 4]
+            chars[i * 2 + 1] = HexChars[v and 0x0F]
+        }
+        return String(chars)
+    }
+
+    private companion object {
+        val HexChars = "0123456789abcdef".toCharArray()
     }
 }
