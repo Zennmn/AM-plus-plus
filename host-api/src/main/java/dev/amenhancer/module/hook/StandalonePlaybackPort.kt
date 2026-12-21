@@ -54,6 +54,7 @@ data class PlaybackMoreAction(
     val iconResourceId: Int,
     val enabled: Boolean,
     val collapsesPlayer: Boolean,
+    val isAlbum: Boolean = false,
 )
 
 data class AutoMixVisualSample(

@@ -40,7 +40,6 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
     private val getContentType = itemType.getMethod("getContentType")
     private val getTitle = itemType.getMethod("getTitle")
     private val albumLabel = names.getJSONObject("resources").getString("albumLabel")
-    private val albumIcon = names.getJSONObject("resources").getString("albumIcon")
 
     private fun call(role: String, receiver: Any, vararg args: Any?) = members.method(role).invoke(receiver, *args)
     private fun read(role: String, receiver: Any) = members.field(role).get(receiver)
@@ -165,7 +164,7 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
                     val label = resource(albumLabel, "string")
                     items[0] = header
                     add(PlaybackMoreAction(0, if (label != 0) context.getString(label) else null,
-                        resource(albumIcon, "drawable"), enabled = true, collapsesPlayer = true))
+                        0, enabled = true, collapsesPlayer = true, isAlbum = true))
                 }
             }
             actions.forEachIndexed { index, entry ->

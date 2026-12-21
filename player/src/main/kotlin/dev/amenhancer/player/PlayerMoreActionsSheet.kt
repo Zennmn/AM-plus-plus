@@ -23,7 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -260,8 +263,8 @@ internal fun PlayerMoreActionsSheet(
 @Composable
 private fun MoreActionRow(row: PlaybackMoreAction, title: String, resources: Context, separator: Boolean,
                           selectable: Boolean, onClick: () -> Unit) {
-    val icon = remember(resources, row.iconResourceId) {
-        if (row.iconResourceId == 0) null else resources.getDrawable(row.iconResourceId)?.mutate()?.apply {
+    val icon = remember(resources, row.iconResourceId, row.isAlbum) {
+        if (row.isAlbum || row.iconResourceId == 0) null else resources.getDrawable(row.iconResourceId)?.mutate()?.apply {
             setTint(MoreActionAccentBlue.toArgb())
         }
     }
@@ -269,9 +272,13 @@ private fun MoreActionRow(row: PlaybackMoreAction, title: String, resources: Con
     Row(Modifier.fillMaxWidth().height(52.dp).playerClick(row.enabled && selectable, onClick)
         .padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
         Canvas(Modifier.size(23.dp).graphicsLayer { this.alpha = alpha }) {
-            icon?.let {
-                it.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
-                it.draw(drawContext.canvas.nativeCanvas)
+            if (row.isAlbum) {
+                drawAlbumDiscIcon(MoreActionAccentBlue)
+            } else {
+                icon?.let {
+                    it.setBounds(0, 0, size.width.roundToInt(), size.height.roundToInt())
+                    it.draw(drawContext.canvas.nativeCanvas)
+                }
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -317,6 +324,21 @@ private class MoreSheetDragInteractions : MutableInteractionSource {
         track(interaction)
         return delegate.tryEmit(interaction)
     }
+}
+
+private fun DrawScope.drawAlbumDiscIcon(color: Color) {
+    val unit = size.minDimension / 24f
+    val c = center
+    drawCircle(color, radius = 9.25f * unit, center = c, style = Stroke(width = 1.75f * unit))
+    drawCircle(color, radius = 2.85f * unit, center = c, style = Stroke(width = 1.65f * unit))
+    val grooveRadius = 6.1f * unit
+    val grooveSize = Size(grooveRadius * 2f, grooveRadius * 2f)
+    val grooveTopLeft = Offset(c.x - grooveRadius, c.y - grooveRadius)
+    val grooveStroke = Stroke(width = 1.45f * unit, cap = StrokeCap.Round)
+    drawArc(color, startAngle = 205f, sweepAngle = 40f, useCenter = false,
+        topLeft = grooveTopLeft, size = grooveSize, style = grooveStroke)
+    drawArc(color, startAngle = 25f, sweepAngle = 40f, useCenter = false,
+        topLeft = grooveTopLeft, size = grooveSize, style = grooveStroke)
 }
 
 private val MoreActionAccentBlue = Color(0xFF0A84FF)
