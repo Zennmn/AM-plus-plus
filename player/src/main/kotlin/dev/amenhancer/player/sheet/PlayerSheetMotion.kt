@@ -34,6 +34,29 @@ internal fun playerBackgroundActive(progress: Float) = playerBackgroundAlpha(pro
 internal fun playerMiniContentActive(progress: Float) = playerMiniContentAlpha(progress) > 0f
 internal fun playerFullContentActive(progress: Float) = playerContentAlpha(progress) > 0f
 
+/** Let the portrait page follow the finger at full width before shrinking toward the bar. */
+internal fun playerPortraitMotionFrame(source: Rect, host: Rect, progress: Float): PlayerSheetMotionFrame {
+    val p = progress.coerceIn(0f, 1f)
+    val morph = (p / 0.8f).coerceAtMost(1f)
+    val bounds = playerContainerRect(source, host, morph)
+    return PlayerSheetMotionFrame(bounds.translate(Offset(0f, mix(source.top, host.top, p) - bounds.top)), morph)
+}
+
+internal fun playerPortraitReveal(progress: Float): Float {
+    val t = ((progress - 0.02f) / 0.16f).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}
+
+internal fun playerPortraitCardTarget(portrait: Rect, card: Rect, opacity: Float, progress: Float): Rect {
+    val square = Rect(portrait.topLeft, Size(portrait.width, portrait.width))
+    return if (opacity <= 0f) square else playerContainerRect(square, card, playerPortraitReveal(progress))
+}
+
+internal fun playerPortraitCornerRadius(mini: Float, expanded: Float, progress: Float, distance: Float): Float {
+    val radius = mix(mini, expanded, progress.coerceIn(0f, 1f))
+    return minOf(radius, distance.coerceAtLeast(0f))
+}
+
 /** Keep the page rigid until the user releases the drag. */
 internal fun playerClosingDragFrame(host: Rect, progress: Float, travel: Float) = PlayerSheetMotionFrame(
     host.translate(Offset(0f, (1f - progress.coerceIn(0f, 1f)) * travel)), 1f,
@@ -144,3 +167,19 @@ internal fun playerArtworkRect(source: Rect, target: Rect, mini: Rect, host: Rec
     val offset = frame.bounds.topLeft - playerContainerRect(mini, host, p).topLeft
     return playerContainerRect(source, target, p).translate(offset)
 }
+
+/** Track the measured Mini insets, using the same width and origin for the card and portrait. */
+internal fun playerContainerAnchoredArtworkRect(
+    source: Rect, target: Rect, sourceContainer: Rect, targetContainer: Rect, progress: Float,
+): Rect {
+    val p = progress.coerceIn(0f, 1f)
+    val width = source.width * mix(1f, target.width / source.width.coerceAtLeast(1f), p)
+    val height = mix(source.height, target.height, p)
+    val container = playerContainerRect(sourceContainer, targetContainer, p)
+    val left = container.left + mix(source.left - sourceContainer.left, target.left - targetContainer.left, p)
+    val top = container.top + mix(source.top - sourceContainer.top, target.top - targetContainer.top, p)
+    return Rect(left, top, left + width, top + height)
+}
+
+internal fun playerArtworkOpacity(targetOpacity: Float, progress: Float): Float =
+    mix(1f, targetOpacity.coerceIn(0f, 1f), progress.coerceIn(0f, 1f))

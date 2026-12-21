@@ -12,7 +12,10 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 
-internal enum class PlayerLayout { Portrait, Narrow, Tablet }
+enum class PlayerLayout { Portrait, Narrow, Tablet }
+
+fun StandalonePlayerChromeGeometry.playerLayout(dualPane: Boolean): PlayerLayout? =
+    playerLayout(hostBounds.width / density, hostBounds.height / density, dualPane)
 
 internal fun playerLayout(widthDp: Float, heightDp: Float, dualPane: Boolean): PlayerLayout? = when {
     !widthDp.isFinite() || !heightDp.isFinite() || minOf(widthDp, heightDp) <= 0f -> null

@@ -3097,6 +3097,13 @@
           "returns": "java.lang.String",
           "static": false
         },
+        "previewImage": {
+          "owner": "com.apple.android.music.mediaapi.models.internals.EditorialVideo",
+          "name": "getPreviewFrameImageUrl",
+          "returns": "java.lang.String",
+          "static": false,
+          "parameters": []
+        },
         "previewColor": {
           "owner": "com.apple.android.music.mediaapi.models.internals.EditorialVideo",
           "name": "getPreviewFrameArtworkBGColor",

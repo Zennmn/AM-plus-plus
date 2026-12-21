@@ -44,6 +44,7 @@ class StandaloneEditorialVideoTest {
             assertTrue(methods.getJSONObject("mediaVideos").getBoolean("invocationOnly"))
             check("songVideos", song, "getEditorialVideos", "java.util.Map")
             check("videoUrl", video, "getVideo", "java.lang.String")
+            check("previewImage", video, "getPreviewFrameImageUrl", "java.lang.String")
             check("previewColor", video, "getPreviewFrameArtworkBGColor", "java.lang.String")
             check("flavorTitle", "$video\$Flavor", "getTitle", "java.lang.String")
             val field = section.getJSONObject("fields").getJSONObject("listenerRegistry")
@@ -59,14 +60,29 @@ class StandaloneEditorialVideoTest {
 
     @Test fun lateMetadataFillsMissingFlavorOnlyForTheExactQueueEntry() {
         val direct = PlaybackEditorialArtwork(null, "https://example.test/square.mp4", 1)
-        val late = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/late.mp4", 2)
+        val late = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/late.mp4", 2,
+            "https://example.test/900x1200bb.jpg")
         fun readLate(): PlaybackEditorialArtwork = error("Mismatched or redundant metadata was read")
         assertEquals(direct, editorialArtworkForQueue(20, direct, 19, ::readLate))
         assertNull(editorialArtworkForQueue(20, null, null, ::readLate))
-        val both = PlaybackEditorialArtwork(late.tallUrl, direct.squareUrl, late.bgColor)
+        val both = late.copy(squareUrl = direct.squareUrl)
         assertEquals(both, editorialArtworkForQueue(20, direct, 20) { late })
         assertEquals(both, editorialArtworkForQueue(20, both, 20, ::readLate))
         assertEquals(late, editorialArtworkForQueue(20, null, 20) { late })
+    }
+
+    @Test fun tallPreviewKeepsItsDimensionsAndCanArriveAfterBothVideoUrls() {
+        val preview = "https://example.test/900x1200bb.jpg?ref=cover"
+        assertEquals(preview, editorialPreviewUrl(" $preview "))
+        assertEquals("https://example.test/1080x1440bb.jpg?ref=cover",
+            editorialPreviewUrl("https://example.test/{w}x{h}{c}.{f}?ref=cover"))
+        assertNull(editorialPreviewUrl(" "))
+        assertNull(editorialPreviewUrl("file:///900x1200bb.jpg"))
+        val ready = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/square.mp4")
+        val late = ready.copy(tallPreviewUrl = preview)
+        assertEquals(late, editorialArtworkForQueue(20, ready, 20) { late })
+        assertEquals(ready, editorialArtworkForQueue(20, ready, 21) { late })
+        assertEquals(ready, editorialArtworkForQueue(20, ready, 20) { late.copy(tallUrl = "https://example.test/other.m3u8") })
     }
 
     @Test fun hostMotionSettingsAndNetworkMustAllPermitPlayback() {

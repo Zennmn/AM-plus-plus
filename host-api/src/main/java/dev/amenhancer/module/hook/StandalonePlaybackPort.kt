@@ -28,6 +28,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun setAutoMix(enabled: Boolean): Boolean
     fun cachedQueueArtwork(uri: String): Bitmap? = null
     suspend fun queueArtwork(uri: String): Bitmap?
+    suspend fun editorialPreviewArtwork(uri: String): Bitmap? = null
     val miniArtworkRadius: Float
     fun miniArtwork(content: View): View?
     fun onExpand(request: (lyrics: Boolean) -> Boolean)
@@ -94,7 +95,9 @@ sealed interface PlaybackLyrics {
     ) : PlaybackLyrics
 }
 
-data class PlaybackEditorialArtwork(val tallUrl: String?, val squareUrl: String?, val bgColor: Int? = null)
+data class PlaybackEditorialArtwork(
+    val tallUrl: String?, val squareUrl: String?, val bgColor: Int? = null, val tallPreviewUrl: String? = null,
+)
 
 data class PlaybackSnapshot(
     val queue: PlaybackQueue, val title: String, val artist: String, val album: String,

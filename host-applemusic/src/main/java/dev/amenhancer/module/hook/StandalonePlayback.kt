@@ -702,14 +702,14 @@ internal class StandalonePlayback(
             return call("libraryArtwork", null, type, id, track, uri.getQueryParameter("token")) as? String
         }
 
-        private suspend fun decode(url: String, size: Int, decoder: Any): Bitmap? = runInterruptible(Dispatchers.IO) {
+        private suspend fun decode(url: String, size: Int, decoder: Any, resize: Boolean = true): Bitmap? = runInterruptible(Dispatchers.IO) {
             val uri = Uri.parse(url)
             fun read(source: Uri): Bitmap? {
                 val future = call("load", decoder, source) as Future<*>
                 return (future.get() as? Bitmap)?.takeIf { it.edge() > 2 }
             }
             fun readHttp(rawUrl: String): Bitmap? {
-                val sized = sizedArtwork(rawUrl, size)
+                val sized = if (resize) sizedArtwork(rawUrl, size) else rawUrl
                 diskCache.get(sized, size)?.let { return it }
                 val decoded = read(Uri.parse(sized)) ?: return null
                 diskCache.put(sized, size, decoded)
@@ -754,6 +754,15 @@ internal class StandalonePlayback(
 
         override suspend fun queueArtwork(uri: String): Bitmap? =
             thumbnails.load(uri, QueueArtworkPixels) { decodeQueueArtwork(uri) }
+
+        override suspend fun editorialPreviewArtwork(uri: String): Bitmap? = try {
+            decode(uri, pixels, fullDecoder, resize = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ModernXposedRuntime.log("Standalone Editorial Video preview unavailable", error)
+            null
+        }
 
         private fun artwork(now: QueueState): Bitmap? {
             if (now.isVideo) return null

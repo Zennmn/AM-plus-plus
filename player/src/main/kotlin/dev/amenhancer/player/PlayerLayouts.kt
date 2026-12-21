@@ -42,7 +42,8 @@ private fun PlayerUi.Handle(modifier: Modifier, width: Dp = 60.dp, height: Dp = 
 }
 
 @Composable
-private fun PlayerUi.detailProgress() = animateFloatAsState(if (detail != null) 1f else 0f, spring(1.2f, 800f, visibilityThreshold = .0001f))
+internal fun detailProgress(detail: PlayerDetail?) =
+    animateFloatAsState(if (detail != null) 1f else 0f, spring(1.2f, 800f, visibilityThreshold = .0001f))
 
 private fun detailAlpha(progress: Float) = ((progress - .08f) / .82f).coerceIn(0f, 1f)
 
@@ -109,8 +110,6 @@ private fun PlayerUi.DetailPages(
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
-    squareSource: EditorialArtworkSource? = editorialSource?.takeUnless { it.portrait },
-    contentAlpha: () -> Float = { 1f },
 ) {
     val density = LocalDensity.current
     val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
@@ -130,18 +129,21 @@ private fun PlayerUi.Cover(
         }
     }
     val player = editorialPlayer
-    artwork.full.Image(modifier, artwork, contentAlpha, overlay = if (player != null && squareSource != null) {
+    val portrait = editorialSource?.portrait == true
+    val squareSource = editorialSource?.takeUnless { it.portrait }
+    artwork.full.Image(modifier, artwork, overlay = if (player != null && squareSource != null) {
         { EditorialSquareArtwork(player, squareSource, playEditorialArtwork && (entry?.value ?: 0f) <= 0f, Modifier.fillMaxSize()) }
     } else null) { base ->
         with(density) {
             val p = entry?.value ?: 0f
-            val playback = 1f - (1f - pausedScale) * (paused?.value ?: target)
+            val playback = if (portrait) 1f else 1f - (1f - pausedScale) * (paused?.value ?: target)
             val scale = mix(playback, 1f, p) * (.92f + .08f * change.value)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
+            val cardAlpha = if (portrait) portraitCardAlpha(p) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
-                18.dp.toPx() * (1f - p) * scale, change.value * mix(1f, queue?.opacity ?: 1f, p))
+                18.dp.toPx() * (1f - p) * scale, cardAlpha * change.value * mix(1f, queue?.opacity ?: 1f, p))
         }
     }
 }
@@ -170,23 +172,13 @@ internal class PortraitGeometry(screenWidth: Dp, height: Dp, bottomInset: Dp = 0
 }
 
 @Composable
-internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: Dp, rightInset: Dp) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+internal fun PlayerUi.PortraitPlayer(
+    geometry: PortraitGeometry, motion: State<Float>, topInset: Dp, leftInset: Dp, rightInset: Dp,
+) {
+    Box(Modifier.fillMaxSize()) {
         val safe = Modifier.fillMaxSize().absolutePadding(left = leftInset, top = topInset, right = rightInset)
-        val height = (maxHeight - topInset).coerceAtLeast(0.dp)
-        val availableWidth = (maxWidth - leftInset - rightInset).coerceAtLeast(0.dp)
-        with(PortraitGeometry(availableWidth, height, bottomInset)) {
-            val motion = detailProgress()
+        with(geometry) {
             val entry = motion.value
-            val player = editorialPlayer
-            val source = editorialSource?.takeIf { it.portrait }
-            if (source != null && player != null && entry < 1f) {
-                val still = player.visitFor(source)?.still ?: artwork.bitmap.takeIf { artwork.track?.first == source.queueId }
-                val titleTopPx = with(LocalDensity.current) { (titleTop + topInset).toPx() }
-                PortraitArtwork(player, source, still, playEditorialArtwork && entry <= 0f, artwork.sheet.transitioning, titleTopPx,
-                    state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor, motion,
-                    { artwork.full.frame })
-            }
             val queue = rememberQueuePosition(entry)
             val headerX = 28.5.dp
             val titleY = lerp(titleTop, headerTop + (header - title) / 2, entry)
@@ -199,8 +191,7 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: D
             Box(safe.wrapContentWidth().width(width).onPlaced { portrait = it }) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
-                    header = header, queue = queue,
-                    contentAlpha = { if (source != null) portraitCardAlpha(motion.value) else 1f })
+                    header = header, queue = queue)
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), { entry }, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
@@ -242,7 +233,7 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: D
 @Composable
 internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val entry by detailProgress()
+        val entry by detailProgress(detail)
         val available = (maxHeight - bottom).coerceAtLeast(1.dp)
         val side = minOf(available, (maxWidth - 32.dp).coerceAtLeast(0.dp) * .46f)
         val short = available < 228.dp
@@ -296,7 +287,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val g = TabletArtworkLayoutPolicy.songColumn(constraints.maxWidth, constraints.maxHeight,
             nativeProgressLabelHeightPx = 24.dp.roundToPx()) ?: return@BoxWithConstraints
-        val pane = detailProgress()
+        val pane = detailProgress(detail)
         val split = maxWidth * TabletArtworkLayoutPolicy.SONG_WIDTH_FRACTION
         val width = g.contentWidth.toDp()
         val centered = (maxWidth - width) / 2

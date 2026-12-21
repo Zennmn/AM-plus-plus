@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import android.graphics.Bitmap
 import android.os.Looper
 import android.os.MessageQueue
 import androidx.compose.foundation.layout.*
@@ -82,15 +83,16 @@ fun StandalonePlayerRoot(
     visible: Boolean = foreground,
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
     editorialPlayer: EditorialArtworkPlayer? = null,
+    loadEditorialPreview: suspend (String) -> Bitmap? = { null },
 ) {
     val chrome = sheet.geometry
     val host = chrome.hostBounds
-    val density = LocalDensity.current.density
-    val layout = playerLayout(host.width / density, host.height / density, dualPane) ?: return
+    val density = LocalDensity.current
+    val layout = chrome.playerLayout(dualPane) ?: return
     val tablet = layout == PlayerLayout.Tablet
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
     var lyricTouchActive by remember(sheet) { mutableStateOf(false) }
-    val artwork = remember(sheet) { SheetArtwork(sheet) }
+    val artwork = sheet.artwork
     var prepared by remember(sheet) { mutableStateOf(false) }
     LaunchedEffect(sheet, foreground) {
         if (!foreground || prepared) return@LaunchedEffect
@@ -124,11 +126,18 @@ fun StandalonePlayerRoot(
     }
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
     val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning, visible, focused, state.isVideo,
-        state.autoMix != null || artwork.cover?.showing == true, detail != null)
+        state.autoMix != null || artwork.cover?.showing == true, layout, detail)
     val editorialSource = state.currentQueueId
         ?.takeIf { editorialPlayer != null && editorialTarget != EditorialArtworkTarget.Released }
         ?.let { state.artwork.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
-        ?.takeUnless { it == editorialPlayer?.failed }
+    val portraitSource = editorialSource?.takeIf { it.portrait }
+    val portraitProgress = if (layout == PlayerLayout.Portrait) detailProgress(detail) else null
+    SideEffect { artwork.portraitProgress = portraitProgress.takeIf { portraitSource != null } }
+    DisposableEffect(artwork) { onDispose { artwork.portraitProgress = null } }
+    val previewUrl = state.artwork.editorialArtwork?.tallPreviewUrl.takeIf { portraitSource != null }
+    val preview by key(portraitSource, previewUrl) {
+        produceState<Bitmap?>(null) { if (previewUrl != null) value = loadEditorialPreview(previewUrl) }
+    }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { lyricTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing)
@@ -155,10 +164,28 @@ fun StandalonePlayerRoot(
     LaunchedEffect(qualityOpen, state.audioQuality.variant) {
         if (qualityOpen && state.audioQuality.variant == null) actions.closeOverlay()
     }
+    val bars = chrome.systemBars
+    val cutout = chrome.cutout
+    val bottom = with(density) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
+    val top = with(density) { maxOf(bars.top, cutout.top, 0).toDp() }
+    val left = with(density) { maxOf(bars.left, cutout.left, 0).toDp() }
+    val right = with(density) { maxOf(bars.right, cutout.right, 0).toDp() }
+    val portraitGeometry = if (portraitProgress != null) with(density) {
+        PortraitGeometry((host.width.toDp() - left - right).coerceAtLeast(0.dp),
+            (host.height.toDp() - top).coerceAtLeast(0.dp), bottom)
+    } else null
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
-        portraitHandoff = editorialSource?.portrait == true && detail == null,
+        portraitBackground = if (portraitSource != null && editorialPlayer != null && portraitProgress != null && portraitGeometry != null) {
+            {
+                val poster = preview ?: artwork.bitmap.takeIf { artwork.track?.first == portraitSource.queueId }
+                PortraitArtwork(editorialPlayer, portraitSource, poster, sheet, portraitProgress,
+                    play = ui.playEditorialArtwork,
+                    titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() },
+                    backgroundColor = state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor)
+            }
+        } else null,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
@@ -166,7 +193,7 @@ fun StandalonePlayerRoot(
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = { !lyricTouchActive && !qualityOpen },
         mini = {
-            if (layout != PlayerLayout.Portrait || host.width / density >= 600f) ui.LandscapeMiniPlayer()
+            if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
         },
         background = { opacity ->
@@ -175,13 +202,7 @@ fun StandalonePlayerRoot(
                 pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
         },
         full = {
-            val bars = chrome.systemBars
-            val cutout = chrome.cutout
-            val bottom = with(LocalDensity.current) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
-            val top = with(LocalDensity.current) { maxOf(bars.top, cutout.top, 0).toDp() }
-            val left = with(LocalDensity.current) { maxOf(bars.left, cutout.left, 0).toDp() }
-            val right = with(LocalDensity.current) { maxOf(bars.right, cutout.right, 0).toDp() }
-            val safe = with(LocalDensity.current) {
+            val safe = with(density) {
                 val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
                 val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp
                 Modifier.fillMaxSize().absolutePadding(
@@ -192,7 +213,7 @@ fun StandalonePlayerRoot(
                 )
             }
             when (layout) {
-                PlayerLayout.Portrait -> ui.PortraitPlayer(bottom, top, left, right)
+                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
                 PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
                 PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
             }

@@ -19,6 +19,7 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
     private val mediaVideos = members.method("mediaVideos")
     private val videoUrl = members.method("videoUrl")
     private val previewColor = members.method("previewColor")
+    private val previewImage = members.method("previewImage")
     private val registry = members.method("registry")
     private val listenerRegistry = members.field("listenerRegistry")
 
@@ -73,7 +74,10 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
             else -> return null
         }
         val bgColor = runCatching { editorialVideoColor(previewColor.invoke(preview) as? String) }.getOrNull()
-        return PlaybackEditorialArtwork(tallUrl, squareUrl, bgColor)
+        val tallPreviewUrl = if (tallUrl != null) runCatching {
+            editorialPreviewUrl(previewImage.invoke(tallVideo) as? String)
+        }.getOrNull() else null
+        return PlaybackEditorialArtwork(tallUrl, squareUrl, bgColor, tallPreviewUrl)
     }
 
     fun registry(coverModel: Any?): Any? = coverModel?.let { registry.invoke(it) }
@@ -94,7 +98,7 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
 
     companion object {
         val inventory = FragmentMemberRequirements(
-            methods = setOf("attach", "detach", "selectUrl", "songVideos", "mediaVideos", "videoUrl", "previewColor",
+            methods = setOf("attach", "detach", "selectUrl", "songVideos", "mediaVideos", "videoUrl", "previewColor", "previewImage",
                 "flavorTitle", "registry", "motionEnabled", "reduceMotion", "canLoadContent"),
             fields = setOf("listenerRegistry"),
             constructors = setOf("network"),
@@ -113,6 +117,14 @@ internal fun editorialVideoUrl(value: String?): String? {
     return url.takeIf { (uri.scheme.equals("https", true) || uri.scheme.equals("http", true)) && uri.host != null }
 }
 
+internal fun editorialPreviewUrl(value: String?): String? {
+    val preview = value?.trim() ?: return null
+    val path = preview.substringBefore('?')
+    // Keep the host's concrete dimensions. Fill templates with the tall flavor's aspect ratio.
+    val sized = path.replace("{w}", "1080").replace("{h}", "1440").replace("{c}", "bb").replace("{f}", "jpg")
+    return editorialVideoUrl(sized + preview.substring(path.length))
+}
+
 internal fun editorialVideoColor(value: String?): Int? {
     val hex = value?.removePrefix("#") ?: return null
     val color = hex.toUIntOrNull(16)?.toInt() ?: return null
@@ -129,9 +141,11 @@ internal fun editorialArtworkForQueue(
     metadataQueueId: Long?,
     fromMetadata: () -> PlaybackEditorialArtwork?,
 ): PlaybackEditorialArtwork? {
-    if (metadataQueueId != queueId || direct?.tallUrl != null && direct.squareUrl != null) return direct
+    if (metadataQueueId != queueId || direct?.tallPreviewUrl != null && direct.squareUrl != null) return direct
     val late = fromMetadata() ?: return direct
     if (direct == null) return late
     val preview = if (direct.tallUrl != null || late.tallUrl == null) direct else late
-    return PlaybackEditorialArtwork(direct.tallUrl ?: late.tallUrl, direct.squareUrl ?: late.squareUrl, preview.bgColor)
+    val tallPreviewUrl = preview.tallPreviewUrl ?: late.tallPreviewUrl.takeIf { late.tallUrl == preview.tallUrl }
+    return PlaybackEditorialArtwork(direct.tallUrl ?: late.tallUrl, direct.squareUrl ?: late.squareUrl,
+        preview.bgColor, tallPreviewUrl)
 }

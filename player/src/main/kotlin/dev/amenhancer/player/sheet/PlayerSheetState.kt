@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import dev.amenhancer.player.contract.PlayerMotionBridge
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -38,6 +39,7 @@ class PlayerSheetState(
 ) : PlayerMotionBridge {
     var geometry by mutableStateOf(initialGeometry)
         private set
+    internal val artwork = SheetArtwork(this)
     private val geometryUsable by derivedStateOf { geometry.isUsable() }
     override var p by mutableFloatStateOf(if (initiallyExpanded) 1f else 0f)
         private set
@@ -98,6 +100,7 @@ class PlayerSheetState(
 
     private fun motionFrame(): PlayerSheetMotionFrame {
         release?.frame?.let { return it }
+        if (portraitTransition) return playerPortraitMotionFrame(miniMaterial, geometry.hostBounds, p)
         val start = rigidStart
         if (start != null) {
             if (startP == 1f && start.bounds == geometry.hostBounds) {
@@ -109,7 +112,34 @@ class PlayerSheetState(
     }
 
     val morphProgress get() = frame.morphProgress
-    val needsGlass get() = playerBackgroundAlpha(morphProgress) < 1f
+    val needsGlass get() = if (portraitTransition) playerPortraitReveal(morphProgress) < 1f
+        else playerBackgroundAlpha(morphProgress) < 1f
+
+    internal val targetPortrait get() = artwork.portraitFrame?.portraitBounds?.translate(geometry.hostBounds.topLeft)
+    internal val portraitTransition by derivedStateOf { transitioning && targetPortrait != null }
+    internal val portraitFillsPage by derivedStateOf {
+        portraitTransition && targetPortrait == geometry.hostBounds && artwork.startFrame?.bounds?.isUsable() == true
+    }
+
+    internal val motionOffset get(): Offset {
+        val current = frame
+        val linear = playerContainerRect(miniMaterial, geometry.hostBounds, current.morphProgress)
+        return Offset(0f, current.bounds.top - linear.top)
+    }
+
+    internal fun movingArtwork(target: Rect, source: Rect): Rect = playerContainerAnchoredArtworkRect(
+        source, target, miniMaterial, geometry.hostBounds, morphProgress,
+    ).translate(-geometry.hostBounds.topLeft)
+
+    internal val pageBounds by derivedStateOf(structuralEqualityPolicy()) {
+        if (portraitFillsPage) movingArtwork(geometry.hostBounds, checkNotNull(artwork.startFrame).bounds)
+            .translate(geometry.hostBounds.topLeft + motionOffset)
+        else frame.bounds
+    }
+
+    internal val portraitBarTranslationY get() =
+        if (portraitTransition && (dragging && rigidStart != null || release?.isRunning == true))
+            frame.bounds.top - miniMaterial.top else 0f
 
     override fun updateGeometry(geometry: StandalonePlayerChromeGeometry) {
         val previous = this.geometry
@@ -119,6 +149,7 @@ class PlayerSheetState(
             previous.copy(miniMaterialBounds = miniMaterial, miniContentBounds = miniContent, nativeArtwork = miniArtwork)
         } else null
         this.geometry = geometry
+        if (previous.hostBounds != geometry.hostBounds) artwork.resetPortrait()
         if (!geometry.isUsable() || !geometry.miniVisible) {
             reset(targetOpen && geometry.miniVisible)
             return
@@ -136,6 +167,7 @@ class PlayerSheetState(
 
     /** Adopt a native endpoint before acquiring ownership, without starting a spring. */
     fun reset(expanded: Boolean) {
+        artwork.resetPortrait()
         pressMotion?.cancel()
         pressedMini = null
         motion?.cancel()
@@ -156,7 +188,10 @@ class PlayerSheetState(
 
     fun beginDrag() {
         if (status == PlayerSheetStatus.HIDDEN || dragging) return
-        if (!transitioning) closing = p == 1f
+        if (!transitioning) {
+            closing = p == 1f
+            artwork.freezePortrait()
+        }
         startP = p
         rigidStart = if (release != null || status == PlayerSheetStatus.EXPANDED) frame else null
         motion?.cancel()
@@ -203,7 +238,10 @@ class PlayerSheetState(
 
     private fun settle(open: Boolean, velocityY: Float = 0f, retarget: Boolean = false) {
         if (!geometry.isUsable() || (!dragging && targetOpen == open && !retarget)) return
-        if (!transitioning) closing = p == 1f
+        if (!transitioning) {
+            closing = p == 1f
+            artwork.freezePortrait()
+        }
         val start = if (rigidStart != null || release != null) frame else null
         val target = if (open) geometry.hostBounds else geometry.miniMaterialBounds
         val end = if (open) 1f else 0f
@@ -240,6 +278,7 @@ class PlayerSheetState(
             if (!open) pressMotion?.join()
             release = null
             settling = false
+            artwork.resetPortrait()
             onFrame(p, status)
         }
     }

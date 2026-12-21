@@ -40,6 +40,7 @@ data class StandalonePlayerChromeGeometry(
     val miniDarkFraction: Float? = null,
     /** Artwork-free native drawing commands for the Mini handoff. */
     val miniRecording: Picture? = null,
+    val miniArtworkRecording: Picture? = null,
 )
 
 enum class PlayerSheetStatus { DRAGGING, SETTLING, EXPANDED, COLLAPSED, HIDDEN }

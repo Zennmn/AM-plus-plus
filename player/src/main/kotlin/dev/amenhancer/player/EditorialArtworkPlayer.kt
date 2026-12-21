@@ -36,6 +36,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
+import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import kotlin.math.roundToInt
 
@@ -51,10 +52,11 @@ internal enum class EditorialArtworkTarget { Released, Paused, Playing }
 
 internal fun editorialArtworkTarget(
     status: PlayerSheetStatus, transitioning: Boolean, visible: Boolean, focused: Boolean, isVideo: Boolean,
-    mixing: Boolean, detailVisible: Boolean,
+    mixing: Boolean, layout: PlayerLayout, detail: PlayerDetail?,
 ) = when {
     !visible || isVideo || mixing -> EditorialArtworkTarget.Released
-    status == PlayerSheetStatus.EXPANDED && !transitioning && focused && !detailVisible -> EditorialArtworkTarget.Playing
+    status == PlayerSheetStatus.EXPANDED && !transitioning && focused &&
+        (layout != PlayerLayout.Portrait || detail == null) -> EditorialArtworkTarget.Playing
     else -> EditorialArtworkTarget.Paused
 }
 
@@ -109,8 +111,7 @@ class EditorialArtworkPlayer(
         if (current.outputReady && current.still == null && view.canShow() && canPlay())
             current.still = view.capture()
     }
-    internal var failed by mutableStateOf<EditorialArtworkSource?>(null)
-        private set
+    private var failed by mutableStateOf<EditorialArtworkSource?>(null)
 
     internal fun visitFor(source: EditorialArtworkSource): EditorialArtworkVisit? =
         visit?.takeIf { it.source == source && failed != source }
@@ -151,7 +152,7 @@ class EditorialArtworkPlayer(
                     val view = texture ?: return
                     if (decoder !== player) return
                     current.firstFrame()
-                    if (current.still == null) view.postOnAnimation(cacheFrame)
+                    cacheWhenPlaying(view, current)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -175,7 +176,8 @@ class EditorialArtworkPlayer(
     }
 
     internal fun bind(view: EditorialTextureView) {
-        if (!view.canShow() || !canPlay() || visitFor(view.source) == null) return
+        val current = visitFor(view.source) ?: return
+        if (!view.canShow()) return
         runCatching {
             if (texture !== view) {
                 texture?.let(::unbind)
@@ -183,8 +185,18 @@ class EditorialArtworkPlayer(
                 view.setVideoAspect(aspect)
                 decoder?.setVideoTextureView(view)
             }
-            if (decoder?.playWhenReady == false) decoder?.play()
+            if (view.wantsPlayback && canPlay()) {
+                if (decoder?.playWhenReady == false) decoder?.play()
+                cacheWhenPlaying(view, current)
+            } else pause()
         }.onFailure { fail(view.source) }
+    }
+
+    private fun cacheWhenPlaying(view: EditorialTextureView, current: EditorialArtworkVisit) {
+        if (view.wantsPlayback && canPlay() && current.outputReady && current.still == null) {
+            view.removeCallbacks(cacheFrame)
+            view.postOnAnimation(cacheFrame)
+        }
     }
 
     internal fun unbind(view: EditorialTextureView) {
@@ -243,17 +255,18 @@ internal class EditorialTextureView(
 ) : TextureView(context) {
     private val crop = Matrix()
     private var aspect = 0f
-    private var playing = false
+    var wantsPlayback = false
+        private set
 
     init { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
 
-    fun showPlayback(show: Boolean) {
-        playing = show
-        visibility = if (show) View.VISIBLE else View.INVISIBLE
-        if (show) playback.bind(this) else playback.pause(this)
+    fun showPlayback(present: Boolean, play: Boolean) {
+        wantsPlayback = play
+        visibility = if (present) View.VISIBLE else View.INVISIBLE
+        if (present) playback.bind(this) else playback.pause(this)
     }
 
-    fun canShow(): Boolean = playing && isAttachedToWindow && isHardwareAccelerated && isShown &&
+    fun canShow(): Boolean = isAttachedToWindow && isHardwareAccelerated && isShown &&
         hasWindowFocus() && windowVisibility == View.VISIBLE && width > 0 && height > 0
 
     override fun onAttachedToWindow() {
@@ -306,18 +319,18 @@ internal const val EditorialTextureMinAlpha = 1f / 255f
 @Composable
 internal fun EditorialArtworkTexture(
     playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
+    present: Boolean = play,
 ) {
     val current = playback.visitFor(source) ?: return
     key(playback, source) {
-        // Keep an already mounted surface parked during the glass motion. The first mount can wait for rest.
+        // Presentation can start on a paused frame. Playback follows the settled sheet independently.
         var mounted by remember { mutableStateOf(false) }
-        if (play && !mounted) SideEffect { mounted = true }
-        if (play || mounted) {
-            // On returning to the cover, a revealed source starts this animation at full opacity.
-            val fade = if (play) animateFloatAsState(if (current.revealed) 1f else 0f, tween(300)) else null
+        if (present && !mounted) SideEffect { mounted = true }
+        if (present || mounted) {
+            val fade = if (present) animateFloatAsState(if (current.revealed) 1f else 0f, tween(300)) else null
             AndroidView(
                 factory = { EditorialTextureView(it, playback, source) },
-                update = { it.showPlayback(play) },
+                update = { it.showPlayback(present, play) },
                 onRelease = playback::unbind,
                 modifier = modifier.graphicsLayer {
                     alpha = when {
@@ -336,7 +349,8 @@ internal fun EditorialSquareArtwork(
     playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
 ) {
     Box(modifier) {
-        val still = playback.visitFor(source)?.still
+        val current = playback.visitFor(source)
+        val still = current?.still.takeIf { !play || current?.outputReady != true }
         if (still != null) Image(still.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         EditorialArtworkTexture(playback, source, play, Modifier.fillMaxSize())
     }

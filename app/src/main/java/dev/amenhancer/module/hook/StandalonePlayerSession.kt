@@ -35,8 +35,10 @@ import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.EditorialArtworkPlayer
+import dev.amenhancer.player.PlayerLayout
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
+import dev.amenhancer.player.playerLayout
 import dev.amenhancer.player.playerMiniBounds
 import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.PlayerSheetState
@@ -242,14 +244,14 @@ internal class StandalonePlayerSession(
         syncedSheetTop = null
         motionEndpoints = IntOffset.Zero
         state = state.copy(autoMix = null)
-        layer.visibility = View.INVISIBLE
-        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
         surface.ownPredictiveBack(null)
         runCatching { playback.releaseMotion() }.onFailure {
             ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
         }
         surface.ownPlayer(null)
         syncGlass(false)
+        layer.visibility = View.INVISIBLE
+        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniArtworkRecording = null, miniDarkFraction = null))
         releaseTouch()
     }
     private var settings = config.settings()
@@ -261,6 +263,8 @@ internal class StandalonePlayerSession(
     private var failing = false
     private var last: PlaybackSnapshot? = null
     private val isVideo get() = last?.isVideo == true
+    private val portraitEditorial get() = sheet.geometry.playerLayout(dualPane) == PlayerLayout.Portrait &&
+        state.artwork.editorialArtwork?.tallUrl != null
     private var plainMaterial = false
     private val origin = IntArray(2)
     private val point = IntArray(2)
@@ -421,7 +425,7 @@ internal class StandalonePlayerSession(
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
                         visible = started && !isVideo, onBackHandlerChanged = { back = it },
-                        editorialPlayer = editorialPlayer)
+                        editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork)
                     // The Compose Mini fallback and native recording share the first-frame handoff.
                     ownership.handoff?.takeIf { it.pending }?.let { frame ->
                         SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
@@ -440,7 +444,7 @@ internal class StandalonePlayerSession(
     private fun onTargetChanged(open: Boolean) {
         if (open) refreshEditorialArtwork() else editorialPlayer.pause()
         // A track or window change can invalidate the opening pixels while the sheet is expanded.
-        if (!open && sheet.geometry.miniRecording == null) {
+        if (!open && (sheet.geometry.miniRecording == null || portraitEditorial && sheet.geometry.miniArtworkRecording == null)) {
             captureMini(surface.snapshot().miniContent, returning = true)
         }
     }
@@ -451,19 +455,21 @@ internal class StandalonePlayerSession(
         if (!content.isLaidOut || content.width <= 0 || content.height <= 0) return
         val artworkView = playback.miniArtwork(content) ?: return
         if (sheet.geometry.nativeArtwork == null) return
+        fun record(view: View) = Picture().apply {
+            val canvas = beginRecording(view.width, view.height)
+            try { view.draw(canvas) } finally { endRecording() }
+        }
+        val cover = if (portraitEditorial && artworkView.width > 0 && artworkView.height > 0) {
+            runCatching { record(artworkView) }.onFailure {
+                ModernXposedRuntime.log("Native mini artwork capture unavailable", it)
+            }.getOrNull()
+        } else null
         val visibility = artworkView.visibility
         val recording = runCatching {
             artworkView.visibility = View.INVISIBLE
-            try {
-                Picture().apply {
-                    val canvas = beginRecording(content.width, content.height)
-                    try { content.draw(canvas) } finally { endRecording() }
-                }
-            } finally {
-                artworkView.visibility = visibility
-            }
+            try { record(content) } finally { artworkView.visibility = visibility }
         }.onFailure { ModernXposedRuntime.log("Native mini capture unavailable", it) }.getOrNull()
-        sheet.updateGeometry(sheet.geometry.copy(miniRecording = recording))
+        sheet.updateGeometry(sheet.geometry.copy(miniRecording = recording, miniArtworkRecording = cover))
     }
 
     private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
@@ -649,12 +655,13 @@ internal class StandalonePlayerSession(
                 }
                 nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
             } ?: Rect.Zero
+        val miniRecording = previous.miniRecording?.takeIf {
+            !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
+                content != null && content.width == it.width && content.height == it.height
+        }
         sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
-            miniContentBounds = contentBounds ?: mini,
-            miniRecording = previous.miniRecording?.takeIf {
-                !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
-                    content != null && content.width == it.width && content.height == it.height
-            },
+            miniContentBounds = contentBounds ?: mini, miniRecording = miniRecording,
+            miniArtworkRecording = previous.miniArtworkRecording.takeIf { miniRecording != null },
             miniDarkFraction = if (frozen != null) frozen.miniDarkFraction else slot?.input?.darkFraction,
             topBarBounds = nav.takeIf { topNavigation }, bottomBarBounds = nav.takeUnless { topNavigation },
             systemBars = safe, cutout = cutout ?: PlayerInsets(), density = density, fontScale = configuration.fontScale,
@@ -690,12 +697,10 @@ internal class StandalonePlayerSession(
     }
 
     private fun refreshEditorialArtwork() {
-        val host = sheet.geometry.hostBounds
-        val width = host.width.takeIf { it > 0f } ?: layer.width.toFloat()
-        val height = host.height.takeIf { it > 0f } ?: layer.height.toFloat()
+        val layout = sheet.geometry.playerLayout(dualPane)
         val queueId = state.currentQueueId.takeIf { started && !closed && !failing && !isVideo && state.autoMix == null }
-        editorialPlayer.warm(queueId, state.artwork.editorialArtwork, height >= width,
-            prepareNow = active && width > 0f && height > 0f)
+        editorialPlayer.warm(queueId.takeIf { layout != null }, state.artwork.editorialArtwork,
+            portrait = layout == PlayerLayout.Portrait, prepareNow = active)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
@@ -757,7 +762,7 @@ internal class StandalonePlayerSession(
         if (sheet.geometry.miniRecording != null &&
             (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId ||
                 state.title != next.title || state.artist != next.artist || state.isPlaying != next.playing)) {
-            sheet.updateGeometry(sheet.geometry.copy(miniRecording = null))
+            sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniArtworkRecording = null))
         }
         state = StandalonePlayerState(next.mediaId, next.title, next.artist, next.album, queue,
             next.playing, next.buffering, next.shuffle == true,
@@ -820,12 +825,13 @@ internal class StandalonePlayerSession(
     override fun closeOverlay() { state = state.copy(page = state.page.copy(overlay = null)) }
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
-        val host = sheet.geometry.hostBounds
-        if (detail != null && (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
+        val layout = sheet.geometry.playerLayout(dualPane)
+        if (layout == PlayerLayout.Portrait && detail != null &&
+            (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
             if (sheet.status == PlayerSheetStatus.EXPANDED) editorialPlayer.pauseForDetail() else editorialPlayer.pause()
         }
         playback.showQueue(detail == PlayerDetail.Queue)
-        state = state.copy(page = state.page.selectDetail(detail, dualPane && host.width > host.height && host.height >= 600 * sheet.geometry.density))
+        state = state.copy(page = state.page.selectDetail(detail, layout == PlayerLayout.Tablet))
     }
 
     fun refreshSettings() = playback.refresh()
