@@ -229,25 +229,26 @@ class StandalonePlayerSessionTest {
         assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = false))
     }
 
-    @Test fun releaseForVideoKeepsNativeSheetExpandedBeforeClearingOwnership() {
+    @Test fun releaseForVideoStopsEditorialPlaybackBeforeReturningTheExpandedNativeSheet() {
         val events = mutableListOf<String>()
-        val ownership = PlayerOwnership { events += "release" }
+        val ownership = PlayerOwnership({ events += "stopEditorial" }) { events += "release" }
         // Pending-only release clears request without touching native sheet motion.
         ownership.request(true)
         ownership.releaseForVideo { events += "keepExpanded" }
         assertFalse(ownership.pending)
         assertFalse(ownership.owned)
         assertTrue(events.isEmpty())
-        // Owned release keeps expanded endpoint first, then clears ownership and pending lyrics request.
+        // Release the decoder before the native player can attach again.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "acquire" })
         ownership.request(true)
         ownership.releaseForVideo { events += "keepExpanded" }
         assertFalse(ownership.owned)
         assertFalse(ownership.pending)
-        assertEquals(listOf("acquire", "keepExpanded", "release"), events)
+        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release"), events)
         // Switching back to audio can re-acquire cleanly at EXPANDED.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
-        assertEquals(listOf("acquire", "keepExpanded", "release", "retake"), events)
+        ownership.clear()
+        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release", "retake", "stopEditorial", "release"), events)
     }
 
     @Test fun runtimeSplitsPlayerVisibilityOnStartStopFromFocusOnResumePause() {

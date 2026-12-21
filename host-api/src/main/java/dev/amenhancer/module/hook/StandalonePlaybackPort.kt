@@ -16,6 +16,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit)
     fun syncMotion(progress: Float, state: Int)
     fun releaseMotion()
+    fun prepareEditorialArtwork(): Boolean = false
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)
     fun refresh()
@@ -92,6 +93,8 @@ sealed interface PlaybackLyrics {
     ) : PlaybackLyrics
 }
 
+data class PlaybackEditorialArtwork(val tallUrl: String?, val squareUrl: String?, val bgColor: Int? = null)
+
 data class PlaybackSnapshot(
     val queue: PlaybackQueue, val title: String, val artist: String, val album: String,
     val mediaId: String?, val playing: Boolean, val buffering: Boolean,
@@ -103,4 +106,5 @@ data class PlaybackSnapshot(
     val canFavorite: Boolean = favorite != null,
     val autoplay: Boolean? = null,
     val isVideo: Boolean = false,
+    val editorialArtwork: PlaybackEditorialArtwork? = null,
 )

@@ -30,6 +30,8 @@ dependencies {
     implementation(project(":host-api"))
     api(project(":glass"))
     api(project(":lyrics"))
+    implementation("androidx.media3:media3-exoplayer:1.11.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     testImplementation("junit:junit:4.13.2")
 }

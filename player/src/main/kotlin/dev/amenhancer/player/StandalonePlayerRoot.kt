@@ -46,6 +46,8 @@ internal class PlayerUi(
     val artwork: SheetArtwork,
     val foreground: Boolean,
     val onLyricTouch: (Boolean) -> Unit,
+    val editorialPlayer: EditorialArtworkPlayer?,
+    val editorialSource: EditorialArtworkSource?,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -78,6 +80,7 @@ fun StandalonePlayerRoot(
     foreground: Boolean = true,
     visible: Boolean = foreground,
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
+    editorialPlayer: EditorialArtworkPlayer? = null,
 ) {
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -119,9 +122,13 @@ fun StandalonePlayerRoot(
         }
     }
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
+    val editorialSource = state.currentQueueId?.takeIf {
+        editorialPlayer != null && editorialArtworkActive(sheet.status, sheet.transitioning, visible, focused,
+            state.isVideo, state.autoMix != null || artwork.cover?.showing == true)
+    }?.let { state.artwork.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
-        { lyricTouchActive = it })
+        { lyricTouchActive = it }, editorialPlayer, editorialSource)
     val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {
         PlayerBackHandler({ page }, sheet, actions::closeOverlay)
@@ -167,22 +174,23 @@ fun StandalonePlayerRoot(
             val bars = chrome.systemBars
             val cutout = chrome.cutout
             val bottom = with(LocalDensity.current) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
+            val top = with(LocalDensity.current) { maxOf(bars.top, cutout.top, 0).toDp() }
+            val left = with(LocalDensity.current) { maxOf(bars.left, cutout.left, 0).toDp() }
+            val right = with(LocalDensity.current) { maxOf(bars.right, cutout.right, 0).toDp() }
             val safe = with(LocalDensity.current) {
                 val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
                 val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp
                 Modifier.fillMaxSize().absolutePadding(
-                    left = maxOf(maxOf(bars.left, cutout.left, 0).toDp(), horizontal),
-                    top = maxOf(maxOf(bars.top, cutout.top, 0).toDp(), vertical),
-                    right = maxOf(maxOf(bars.right, cutout.right, 0).toDp(), horizontal),
+                    left = maxOf(left, horizontal),
+                    top = maxOf(top, vertical),
+                    right = maxOf(right, horizontal),
                     bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
                 )
             }
-            Box(safe) {
-                when (layout) {
-                    PlayerLayout.Portrait -> ui.PortraitPlayer(bottom)
-                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, bottom))
-                    PlayerLayout.Tablet -> ui.TabletPlayerLayout()
-                }
+            when (layout) {
+                PlayerLayout.Portrait -> ui.PortraitPlayer(bottom, top, left, right)
+                PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
+                PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
             }
         },
         overlay = if (qualityOpen) {

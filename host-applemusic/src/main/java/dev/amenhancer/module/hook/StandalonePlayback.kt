@@ -97,6 +97,11 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
+        runCatching { StandaloneEditorialVideo(loader, editorial) }
+            .onFailure { ModernXposedRuntime.log("Standalone Editorial Video contract unavailable", it) }
+            .getOrNull()
+    }
     private val dolbyAudio = names.getBoolean("dolbyAudio")
     private val hiRes = members.method("capability").let { method ->
         method.invoke(checkNotNull(method.declaringClass.enumConstants).single { (it as Enum<*>).name == "HiResLossless" }) as Int
@@ -246,6 +251,14 @@ internal class StandalonePlayback(
                 val behavior = param.thisObject ?: return@before
                 if (motionSession(behavior) != null) param.result = null
             }
+            editorialVideo?.let { editorial ->
+                runCatching {
+                    check(editorial.install(scope) { registry -> sessions.any { it.ownsEditorialCover(editorial, registry) } })
+                }.onFailure {
+                    editorialVideo = null
+                    ModernXposedRuntime.log("Standalone Editorial Video attach hook unavailable", it)
+                }
+            }
             scope.activate()
         } catch (error: Throwable) {
             scope.close()
@@ -262,7 +275,7 @@ internal class StandalonePlayback(
     private data class QueueState(
         val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
         val url: String?, val color: Int?, val previous: Boolean, val next: Boolean, val autoplay: Boolean?,
-        val isVideo: Boolean,
+        val isVideo: Boolean, val editorialArtwork: PlaybackEditorialArtwork?,
     )
 
     private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
@@ -305,7 +318,7 @@ internal class StandalonePlayback(
             (call("getAlbumTitle", item) as? String).orEmpty(), if (isVideo) null else artworkUrl(item, pixels),
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
             call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean,
-            autoplay(controller), isVideo)
+            autoplay(controller), isVideo, if (isVideo) null else editorialVideo?.fromMedia(item))
     }
 
     inner class Session(
@@ -361,6 +374,23 @@ internal class StandalonePlayback(
         val motionWriteback get() = motionSync.writeback
         fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
         fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
+
+        private fun editorialRegistry(editorial: StandaloneEditorialVideo): Any? =
+            motionPlayer?.let { editorial.registry(field("coverModel", it)) }
+
+        fun ownsEditorialCover(editorial: StandaloneEditorialVideo, candidate: Any): Boolean =
+            ownsEditorialRegistry(editorialRegistry(editorial), candidate)
+
+        override fun prepareEditorialArtwork(): Boolean {
+            val editorial = editorialVideo ?: return false
+            if (isVideo || !editorial.allowed(activity)) return false
+            return runCatching {
+                val registry = editorialRegistry(editorial) ?: return false
+                editorial.detachNativeCover(sheet, registry)
+                true
+            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video native detach failed", it) }
+                .getOrDefault(false)
+        }
 
         override fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit) {
             val nativePlayer = checkNotNull(player)
@@ -768,11 +798,18 @@ internal class StandalonePlayback(
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
             // A restored sheet may already be collapsed without ever passing through releaseMotion.
             reconcileMini(0f)
-            val cached = cache.current()?.takeIf {
-                call("itemQueueId", it.item) == now.track.queueId &&
+            val identity = cache.current()
+            val metadataQueueId = identity?.let { call("itemQueueId", it.item) as Long }
+            val cached = identity?.takeIf {
+                metadataQueueId == now.track.queueId &&
                     (it.details.appleMusicId.toString() == now.track.mediaId ||
                         now.persistent != 0L && it.persistentId == now.persistent ||
                         now.track.mediaId == null && now.persistent == 0L)
+            }
+            val editorialArtwork = editorialVideo?.takeIf { !now.isVideo && it.allowed(activity) }?.let { editorial ->
+                editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, metadataQueueId.takeIf { cached != null }) {
+                    cached?.item?.let(editorial::fromSong)
+                }
             }
             val item = song(now)
             val native = if (now.isVideo) null else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
@@ -799,7 +836,7 @@ internal class StandalonePlayback(
                 format?.let { call("getCodecMimeType", it) as? String },
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
                 receiver.snapshot(player, cached, now.track.queueId, extras), !now.isVideo && artwork.pending,
-                canLike, now.autoplay, now.isVideo))
+                canLike, now.autoplay, now.isVideo, editorialArtwork))
         }
 
         override fun moveQueueItem(id: Long, target: Long) {

@@ -38,7 +38,10 @@ internal class ArtworkAnchor {
     fun slotModifier() = Modifier.onPlaced { slot = it }
 
     @Composable
-    fun Image(modifier: Modifier, artwork: SheetArtwork, placement: (Rect) -> ArtworkFrame) {
+    fun Image(
+        modifier: Modifier, artwork: SheetArtwork, contentAlpha: () -> Float = { 1f },
+        overlay: (@Composable () -> Unit)? = null, placement: (Rect) -> ArtworkFrame,
+    ) {
         SideEffect { transform = placement }
         DisposableEffect(this) {
             onDispose {
@@ -50,7 +53,7 @@ internal class ArtworkAnchor {
             // Measure before the endpoint transform, relative to the settled slot. Shell scale cancels.
             local = slot?.takeIf { it.isAttached }?.localBoundingBoxOf(image, clipBounds = false) ?: Rect.Zero
         }) {
-            ArtworkLayer(artwork, Modifier.fillMaxSize()) { size ->
+            ArtworkLayer(artwork, Modifier.fillMaxSize(), contentAlpha = contentAlpha, overlay = overlay) { size ->
                 if (artwork.sharing) null else placement(Rect(Offset.Zero, size))
             }
         }
@@ -156,6 +159,8 @@ private fun ArtworkLayer(
     nativeClip: Boolean = false,
     staticContinuousShape: RoundedRectangle? = null,
     staticContinuousRadiusPx: Float? = null,
+    contentAlpha: () -> Float = { 1f },
+    overlay: (@Composable () -> Unit)? = null,
     frame: (Size) -> ArtworkFrame?,
 ) {
     Box(modifier.graphicsLayer {
@@ -170,7 +175,7 @@ private fun ArtworkLayer(
         translationY = pose.bounds.top
         scaleX = pose.bounds.width / size.width
         scaleY = pose.bounds.height / size.height
-        alpha = pose.opacity
+        alpha = pose.opacity * contentAlpha()
         val localRadius = pose.radius / scaleX
         shape = RoundedCornerShape(localRadius.toDp())
         clip = if (staticContinuousShape != null && staticContinuousRadiusPx != null) {
@@ -195,10 +200,13 @@ private fun ArtworkLayer(
                 }
             }
         }
-        ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().then(continuousClip).drawWithContent {
-            drawContent()
-            artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
-                0f, 0f, size.width, size.height, 0f)
-        })
+        Box(Modifier.fillMaxSize().then(continuousClip)) {
+            ArtworkImage(artwork.bitmap, Modifier.fillMaxSize().drawWithContent {
+                drawContent()
+                artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
+                    0f, 0f, size.width, size.height, 0f)
+            })
+            overlay?.invoke()
+        }
     }
 }

@@ -109,6 +109,8 @@ private fun PlayerUi.DetailPages(
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
+    squareSource: EditorialArtworkSource? = editorialSource?.takeUnless { it.portrait },
+    contentAlpha: () -> Float = { 1f },
 ) {
     val density = LocalDensity.current
     val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
@@ -127,7 +129,10 @@ private fun PlayerUi.Cover(
             change.animateTo(1f, tween(400))
         }
     }
-    artwork.full.Image(modifier, artwork) { base ->
+    val player = editorialPlayer
+    artwork.full.Image(modifier, artwork, contentAlpha, overlay = if (player != null && squareSource != null) {
+        { EditorialSquareArtwork(player, squareSource, Modifier.fillMaxSize()) }
+    } else null) { base ->
         with(density) {
             val p = entry?.value ?: 0f
             val playback = 1f - (1f - pausedScale) * (paused?.value ?: target)
@@ -165,12 +170,28 @@ internal class PortraitGeometry(screenWidth: Dp, height: Dp, bottomInset: Dp = 0
 }
 
 @Composable
-internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
-    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        val height = maxHeight
-        with(PortraitGeometry(maxWidth, height, bottomInset)) {
+internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: Dp, rightInset: Dp) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val safe = Modifier.fillMaxSize().absolutePadding(left = leftInset, top = topInset, right = rightInset)
+        val height = (maxHeight - topInset).coerceAtLeast(0.dp)
+        val availableWidth = (maxWidth - leftInset - rightInset).coerceAtLeast(0.dp)
+        with(PortraitGeometry(availableWidth, height, bottomInset)) {
             val motion = detailProgress()
             val entry = motion.value
+            val player = editorialPlayer
+            val source = editorialSource?.takeIf { it.portrait && player?.failed != it }
+            val playEditorial = detail == null && entry <= 0f
+            val still = player?.frozen?.takeIf { it.source == source && entry < 1f }?.bitmap
+            val ready = still != null || playEditorial && source != null && player?.rendered == source
+            val reveal by animateFloatAsState(if (ready) 1f else 0f, tween(300))
+            val clearStill = source == null || entry >= 1f || playEditorial
+            LaunchedEffect(player, clearStill) { if (clearStill) player?.clearFrozen() }
+            if (source != null && player != null && (playEditorial || still != null)) {
+                val titleTopPx = with(LocalDensity.current) { (titleTop + topInset).toPx() }
+                PortraitArtwork(player, source, still, playEditorial, titleTopPx,
+                    state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor, motion,
+                    { if (ready) reveal else 0f }, { artwork.full.frame })
+            }
             val queue = rememberQueuePosition(entry)
             val headerX = 28.5.dp
             val titleY = lerp(titleTop, headerTop + (header - title) / 2, entry)
@@ -180,10 +201,12 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp) {
             var portrait by remember { mutableStateOf<LayoutCoordinates?>(null) }
             var trackTop by remember { mutableStateOf<Float?>(null) }
             val progressY = with(LocalDensity.current) { trackTop?.toDp() ?: progressTop }
-            Box(Modifier.width(width).fillMaxHeight().onPlaced { portrait = it }) {
+            Box(safe.wrapContentWidth().width(width).onPlaced { portrait = it }) {
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
-                    header = header, queue = queue)
+                    header = header, queue = queue,
+                    squareSource = editorialSource?.takeIf { playEditorial && !it.portrait },
+                    contentAlpha = { if (ready) 1f - reveal * (1f - portraitCardAlpha(motion.value)) else 1f })
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), { entry }, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),

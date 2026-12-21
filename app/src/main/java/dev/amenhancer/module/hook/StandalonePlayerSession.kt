@@ -34,6 +34,7 @@ import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
+import dev.amenhancer.player.EditorialArtworkPlayer
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.playerMiniBounds
@@ -84,7 +85,10 @@ internal fun PlayerQueueSnapshot.resolveMix(sample: AutoMixVisualSample, previou
 }
 
 /** A queue snapshot alone never takes ownership of the native player. */
-internal class PlayerOwnership(private val release: () -> Unit) {
+internal class PlayerOwnership(
+    private val stopEditorialArtwork: () -> Unit = {},
+    private val release: () -> Unit,
+) {
     var handoff by mutableStateOf<GlassFirstFrame?>(null)
         private set
     val owned get() = handoff != null
@@ -119,17 +123,19 @@ internal class PlayerOwnership(private val release: () -> Unit) {
         return lyrics.also { lyrics = false }
     }
 
-    fun clear() {
+    fun clear() = clear(null)
+
+    private fun clear(keepExpanded: (() -> Unit)?) {
         consumeRequest()
         if (!owned) return
-        handoff = null
-        release()
+        stopEditorialArtwork()
+        try { keepExpanded?.invoke() } finally {
+            handoff = null
+            release()
+        }
     }
 
-    fun releaseForVideo(keepExpanded: () -> Unit) {
-        if (owned) keepExpanded()
-        clear()
-    }
+    fun releaseForVideo(keepExpanded: () -> Unit) = clear(keepExpanded)
 }
 
 internal enum class VideoTransition { NONE, RELEASE_TO_VIDEO, RETAKE_EXPANDED }
@@ -213,6 +219,7 @@ internal class StandalonePlayerSession(
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
         playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
     private var state by mutableStateOf(StandalonePlayerState())
+    private val editorialPlayer = EditorialArtworkPlayer(::prepareEditorialArtwork)
     private var lyrics by mutableStateOf(PlayerLyricsState())
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
     private var back: PlayerBackHandler? = null
@@ -229,7 +236,7 @@ internal class StandalonePlayerSession(
     private var phoneMiniSlotRevision = 0
     private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { geometryDirty = true }
-    private val ownership = PlayerOwnership {
+    private val ownership = PlayerOwnership(editorialPlayer::release) {
         syncedSheetTop = null
         motionEndpoints = IntOffset.Zero
         state = state.copy(autoMix = null)
@@ -411,7 +418,8 @@ internal class StandalonePlayerSession(
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         dualPane = dualPane, lyrics = lyrics, foreground = active && !isVideo,
-                        visible = started && !isVideo, onBackHandlerChanged = { back = it })
+                        visible = started && !isVideo, onBackHandlerChanged = { back = it },
+                        editorialPlayer = editorialPlayer)
                     // The Compose Mini fallback and native recording share the first-frame handoff.
                     ownership.handoff?.takeIf { it.pending }?.let { frame ->
                         SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
@@ -479,6 +487,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
+        if (status != PlayerSheetStatus.EXPANDED) editorialPlayer.release()
         if (!ownership.owned || failing) return
         val code = when (status) {
             PlayerSheetStatus.DRAGGING -> 1
@@ -669,8 +678,17 @@ internal class StandalonePlayerSession(
         } else if (mix?.serial == sample.stamp.serial) {
             mix.sample = sample
         } else {
+            editorialPlayer.release()
             state = state.copy(autoMix = state.queue.resolveMix(sample, mix))
         }
+    }
+
+    private fun prepareEditorialArtwork(queueId: Long, url: String): Boolean {
+        val art = state.artwork.editorialArtwork ?: return false
+        return !closed && !failing && active && ownership.owned && !isVideo && state.autoMix == null &&
+            sheet.status == PlayerSheetStatus.EXPANDED && layer.isShown && layer.hasWindowFocus() &&
+            state.currentQueueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
+            playback.prepareEditorialArtwork()
     }
 
     private fun publish(next: PlaybackSnapshot) {
@@ -685,6 +703,8 @@ internal class StandalonePlayerSession(
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
+        if (!next.isVideo && (state.currentQueueId != queue.currentQueueId || next.editorialArtwork == null))
+            editorialPlayer.release()
         last = next
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
@@ -719,12 +739,13 @@ internal class StandalonePlayerSession(
             next.favorite, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
                 next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null),
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
-                pending = next.artworkPending),
+                pending = next.artworkPending, editorialArtwork = next.editorialArtwork),
             page = state.page.copy(lyrics = availability),
             autoMixEnabled = settings.autoMixEnabled.takeIf { playback.canSetAutoMix },
             autoplay = next.autoplay,
             autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
-            audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable))
+            audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
+            isVideo = next.isVideo)
         if (next.isVideo) releaseTouch()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
                 playback.expanded, queue.currentQueueId != null)) {
@@ -771,8 +792,12 @@ internal class StandalonePlayerSession(
     override fun closeOverlay() { state = state.copy(page = state.page.copy(overlay = null)) }
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
-        playback.showQueue(detail == PlayerDetail.Queue)
         val host = sheet.geometry.hostBounds
+        if (host.height >= host.width && detail != null &&
+            (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
+            editorialPlayer.pauseForDetail()
+        }
+        playback.showQueue(detail == PlayerDetail.Queue)
         state = state.copy(page = state.page.selectDetail(detail, dualPane && host.width > host.height && host.height >= 600 * sheet.geometry.density))
     }
 
@@ -817,6 +842,7 @@ internal class StandalonePlayerSession(
         if (active) started = true
         this.active = active
         if (!active) {
+            editorialPlayer.release()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
             releaseTouch()
             predictiveBack.cancel()
@@ -836,6 +862,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun detachLayer() {
+        editorialPlayer.release()
         layer.routeTouch = null
         layer.onRenderFailure = null
         layer.setOnApplyWindowInsetsListener(null)
@@ -845,6 +872,7 @@ internal class StandalonePlayerSession(
     override fun close() {
         if (closed) return
         closed = true
+        editorialPlayer.release()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
             it.removeOnPreDrawListener(preDraw)
             it.removeOnGlobalLayoutListener(layout)

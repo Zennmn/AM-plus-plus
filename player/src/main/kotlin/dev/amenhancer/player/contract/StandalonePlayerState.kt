@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.amenhancer.module.hook.AutoMixVisualSample
+import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 
 /** Publish a new snapshot on changes. Position ticks belong to StandalonePlayerClock. */
 data class StandalonePlayerState(
@@ -26,6 +27,7 @@ data class StandalonePlayerState(
     val autoMixEnabled: Boolean? = null,
     val autoplay: Boolean? = null,
     val autoMix: PlayerAutoMix? = null,
+    val isVideo: Boolean = false,
 ) {
     val currentQueueId get() = queue.currentQueueId
 }
@@ -99,6 +101,7 @@ data class PlayerArtworkState(
     val load: (suspend (sizePx: Int) -> Bitmap?)? = null,
     val pending: Boolean = false,
     val peek: (() -> Bitmap?)? = null,
+    val editorialArtwork: PlaybackEditorialArtwork? = null,
 ) {
     /** Drop stale local deliveries without cancelling shared host work. */
     fun matches(other: PlayerArtworkState) =
