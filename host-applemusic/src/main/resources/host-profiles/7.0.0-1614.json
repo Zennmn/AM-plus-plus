@@ -3055,6 +3055,254 @@
     }
   },
   "standalonePlayer": {
+    "actionSheet": {
+      "refreshError": "com.apple.android.music.common.l",
+      "containerResult": "com.apple.android.music.common.r",
+      "containerError": "com.apple.android.music.common.j",
+      "resources": {
+        "albumLabel": "player_go_to_album",
+        "albumIcon": "ic_library_link_icon_album"
+      },
+      "methods": {
+        "refresh": {
+          "owner": "com.apple.android.music.common.t",
+          "name": "U",
+          "parameters": [
+            "androidx.fragment.app.s",
+            "com.apple.android.music.model.CollectionItemView",
+            "com.apple.android.music.model.CollectionItemView",
+            "int",
+            "boolean",
+            "com.apple.android.music.common.actionsheet.J"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "refreshResult": {
+          "owner": "com.apple.android.music.common.i",
+          "name": "accept",
+          "parameters": [
+            "java.lang.Object"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "subscribe": {
+          "owner": "Ah.m",
+          "name": "j",
+          "parameters": [
+            "Eh.e",
+            "Eh.e"
+          ],
+          "returns": "Ih.f",
+          "static": false
+        },
+        "present": {
+          "owner": "com.apple.android.music.common.t",
+          "name": "r0",
+          "parameters": [
+            "androidx.fragment.app.s",
+            "com.apple.android.music.model.CollectionItemView",
+            "com.apple.android.music.model.CollectionItemView",
+            "int",
+            "boolean",
+            "boolean",
+            "boolean",
+            "com.apple.android.music.common.actionsheet.J"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "show": {
+          "owner": "androidx.fragment.app.DialogFragment",
+          "name": "show",
+          "parameters": [
+            "androidx.fragment.app.F",
+            "java.lang.String"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "stateSaved": {
+          "owner": "androidx.fragment.app.F",
+          "name": "Q",
+          "parameters": [],
+          "returns": "boolean",
+          "static": false
+        },
+        "add": {
+          "owner": "androidx.fragment.app.a",
+          "name": "d",
+          "parameters": [
+            "int",
+            "androidx.fragment.app.n",
+            "java.lang.String",
+            "int"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "maxLifecycle": {
+          "owner": "androidx.fragment.app.a",
+          "name": "n",
+          "parameters": [
+            "androidx.fragment.app.n",
+            "androidx.lifecycle.u$b"
+          ],
+          "returns": "androidx.fragment.app.a",
+          "static": false
+        },
+        "commitNow": {
+          "owner": "androidx.fragment.app.a",
+          "name": "i",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "buildMenu": {
+          "owner": "com.apple.android.music.common.actionsheet.u",
+          "name": "h",
+          "parameters": [
+            "android.content.Context",
+            "com.apple.android.music.model.CollectionItemView",
+            "com.apple.android.music.model.CollectionItemView",
+            "boolean",
+            "boolean",
+            "com.apple.android.music.common.U0$a",
+            "com.apple.android.music.common.actionsheet.J",
+            "boolean"
+          ],
+          "returns": "com.apple.android.music.common.actionsheet.t",
+          "static": true
+        },
+        "dataSource": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogViewModel",
+          "name": "getDataSource",
+          "parameters": [],
+          "returns": "com.apple.android.music.common.actionsheet.t",
+          "static": false
+        },
+        "count": {
+          "owner": "com.apple.android.music.common.actionsheet.t",
+          "name": "getItemCount",
+          "parameters": [],
+          "returns": "int",
+          "static": false
+        },
+        "item": {
+          "owner": "com.apple.android.music.common.actionsheet.t",
+          "name": "getItemAtIndex",
+          "parameters": [
+            "int"
+          ],
+          "returns": "com.apple.android.music.model.CollectionItemView",
+          "static": false
+        },
+        "click": {
+          "owner": "com.apple.android.music.common.actionsheet.e",
+          "name": "z",
+          "parameters": [
+            "int",
+            "android.view.View",
+            "com.apple.android.music.model.CollectionItemView"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "enabled": {
+          "owner": "com.apple.android.music.model.CommonHeaderCollectionItem",
+          "name": "isEnabled",
+          "parameters": [],
+          "returns": "boolean",
+          "static": false
+        },
+        "cancelSubscription": {
+          "owner": "Ih.f",
+          "name": "e",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "cancelTimerSubscription": {
+          "owner": "Kh.b",
+          "name": "e",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "initialState": {
+          "owner": "androidx.fragment.app.n",
+          "name": "setInitialSavedState",
+          "parameters": [
+            "androidx.fragment.app.n$n"
+          ],
+          "returns": "void",
+          "static": false
+        },
+        "createView": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
+          "name": "onCreateView",
+          "parameters": [
+            "android.view.LayoutInflater",
+            "android.view.ViewGroup",
+            "android.os.Bundle"
+          ],
+          "returns": "android.view.View",
+          "static": false
+        }
+      },
+      "fields": {
+        "viewModel": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
+          "name": "f",
+          "type": "com.apple.android.music.common.actionsheet.ActionSheetDialogViewModel"
+        },
+        "executor": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
+          "name": "a",
+          "type": "com.apple.android.music.common.actionsheet.e"
+        },
+        "actions": {
+          "owner": "com.apple.android.music.common.actionsheet.t",
+          "name": "c",
+          "type": "java.util.List"
+        },
+        "icon": {
+          "owner": "com.apple.android.music.common.actionsheet.A",
+          "name": "iconResourceId",
+          "type": "int"
+        },
+        "reorderingAllowed": {
+          "owner": "androidx.fragment.app.Q",
+          "name": "p",
+          "type": "boolean"
+        },
+        "timerSubscription": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
+          "name": "g",
+          "type": "Kh.b"
+        },
+        "owner": {
+          "owner": "com.apple.android.music.common.actionsheet.ActionSheetDialogFragment",
+          "name": "c",
+          "type": "com.apple.android.music.common.t"
+        }
+      },
+      "constructors": {
+        "transaction": {
+          "owner": "androidx.fragment.app.a",
+          "parameters": [
+            "androidx.fragment.app.F"
+          ]
+        },
+        "savedState": {
+          "owner": "androidx.fragment.app.n$n",
+          "parameters": [
+            "android.os.Bundle"
+          ]
+        }
+      }
+    },
     "musicVideo": {
       "fullScreenActivity": "com.apple.android.music.player2.FullScreenVideoActivity",
       "enterAnimation": 2130771980,

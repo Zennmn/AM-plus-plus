@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.amenhancer.module.hook.AutoMixVisualSample
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
+import dev.amenhancer.module.hook.PlaybackMoreAction
 import dev.amenhancer.module.hook.TabletTranslationAction
 import dev.amenhancer.module.hook.TabletTranslationMenu
 
@@ -33,6 +34,7 @@ data class StandalonePlayerState(
     val isVideo: Boolean = false,
     val videoAspectRatio: Float? = null,
     val lyricsMenu: TabletTranslationMenu? = null,
+    val moreActions: List<PlaybackMoreAction>? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
 
@@ -169,6 +171,7 @@ interface StandalonePlayerActions {
     fun toggleAutoplay()
     fun toggleFavorite()
     fun showMore()
+    fun selectMoreAction(position: Int)
     fun selectOutput()
     fun showQualityDetails()
     fun moveQueueItem(id: Long, target: Long)

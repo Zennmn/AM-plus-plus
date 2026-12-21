@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.player.background.PlayerFluidBackground
@@ -88,7 +89,7 @@ fun StandalonePlayerRoot(
     onBackHandlerChanged: ((PlayerBackHandler?) -> Unit)? = null,
     editorialPlayer: EditorialArtworkPlayer? = null,
     lyricsGlassEnabled: Boolean = false,
-    lyricsMenuResourceContext: Context = LocalContext.current,
+    hostResourceContext: Context = LocalContext.current,
     loadEditorialPreview: suspend (String) -> Bitmap? = { null },
 ) {
     val chrome = sheet.geometry
@@ -172,9 +173,14 @@ fun StandalonePlayerRoot(
         { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
         mixArtwork, menuState)
     val page by rememberUpdatedState(state.page)
+    val moreOpen = page.overlay == PlayerOverlay.More
+    var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
+    val dismissOverlay by rememberUpdatedState {
+        if (moreOpen && state.moreActions != null) dismissMore = true else actions.closeOverlay()
+    }
     val back = remember(sheet, actions, menuState) {
         PlayerBackHandler({ page }, sheet, lyricsMenuOpen = { menuState.expanded },
-            closeLyricsMenu = { menuState.expanded = false }, closeOverlay = actions::closeOverlay)
+            closeLyricsMenu = { menuState.expanded = false }, closeOverlay = { dismissOverlay() })
     }
     DisposableEffect(back, onBackHandlerChanged) {
         onBackHandlerChanged?.invoke(back)
@@ -212,7 +218,7 @@ fun StandalonePlayerRoot(
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
-        verticalDragEnabled = { !childTouchActive && !qualityOpen && !(menuActive && menuState.blocking) },
+        verticalDragEnabled = { !childTouchActive && !qualityOpen && !moreOpen && !(menuActive && menuState.blocking) },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
@@ -254,14 +260,29 @@ fun StandalonePlayerRoot(
                 PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
             }
         },
-        overlayGlassEnabled = if (qualityOpen) chrome.glassEnabled else lyricsGlassEnabled,
+        overlayGlassEnabled = when {
+            qualityOpen -> chrome.glassEnabled
+            moreOpen -> chrome.glassEnabled && state.moreActions != null
+            else -> lyricsGlassEnabled
+        },
         overlay = when {
             qualityOpen -> { modalBackdrop ->
                 AudioQualityDetailsDialog(state.audioQuality, locale, chrome.glassEnabled,
                     modalBackdrop ?: chrome.backdrop, onClose = actions::closeOverlay)
             }
+            moreOpen -> { backdrop ->
+                val rows = state.moreActions
+                if (rows == null) {
+                    Box(Modifier.fillMaxSize().playerClick(onClick = actions::closeOverlay).clearAndSetSemantics {})
+                } else {
+                    PlayerMoreActionsSheet(rows, locale, hostResourceContext, chrome, backdrop,
+                        dismissRequested = dismissMore, onDismissRequest = { dismissMore = true }, onClosed = { position ->
+                            if (position == null) actions.closeOverlay() else actions.selectMoreAction(position)
+                        })
+                }
+            }
             menuVisible && translationMenu != null -> { backdrop ->
-                PlayerLyricsMenu(menuState, translationMenu, layout, chrome, backdrop, lyricsMenuResourceContext,
+                PlayerLyricsMenu(menuState, translationMenu, layout, chrome, backdrop, hostResourceContext,
                     controlsActive = expanded && focused && (tablet || page.controlsVisible),
                     contentOpacity = { playerContentAlpha(sheet.morphProgress) }, onSelect = {
                         actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)

@@ -23,6 +23,8 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     PLAYER_REPEAT_ONE("Repeat one", "单曲循环"),
     PLAYER_FAVORITE("Favorite", "收藏"),
     PLAYER_MORE("More", "更多"),
+    PLAYER_MORE_ACTIONS("More Actions", "更多操作"),
+    PLAYER_GO_TO_ALBUM("Go to Album", "前往专辑"),
     PLAYER_OUTPUT("Audio output", "音频输出"),
     PLAYER_POSITION("Playback position", "播放进度"),
     PLAYER_VOLUME("Media volume", "媒体音量"),

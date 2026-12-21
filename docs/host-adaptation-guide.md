@@ -829,6 +829,16 @@ SONG 的 player_controls 在封面/标题的 ConstraintLayout，QUEUE 的同名 
 
 crossfade原生可能重显footer，快速路径对缓存View再施加隐藏/交互门禁，不重扫树或提前恢复。共享会话就绪后SONG/QUEUE共用音量/模式，停旧监听；失效恢复仍拥有参数和原降级。原生质量标识不改尺寸/padding/矩阵/字号/selector，仅布局准备时测固有高度；不能挤进文字行或侵入播放区。销毁/替换/失败释放布局写入、监听与叠加层，原生后续值按所有权保留。
 
+#### 独立播放器更多操作
+
+从原生播放页的更多按钮开始，追踪曲目和来源容器进入操作控制器、资料库异步刷新、成功与失败回调，直到 `ActionSheetDialogFragment` 的 `show`。同时检查刷新后继续查询来源容器的分支。`standalonePlayer.actionSheet` 登记实际订阅方法和回调类型、展示入口以及 Fragment 生命周期和模型的完整描述符。订阅回调继承本次独立播放器请求，`show` 按请求和控制器身份匹配。兼容组缺失或解析失败时记录诊断，沿原生更多按钮入口展示原弹窗。
+
+沿 `ActionSheetDialogFragment.onCreateView` 定位原生菜单 builder、`ActionSheetDialogViewModel.getDataSource` 和点击执行器。用当前构建的 FragmentManager 驱动视图生命周期，在初始保存状态设定 `android:showsDialog=false`，并将事务的最高生命周期设为 `STARTED`。检查对应的保存状态层级，以及原生 `onResume`、关闭方法、各点击分支对 Dialog Window、Activity、FragmentManager 和宿主 View 的读取。确认退出后原生生命周期释放执行器订阅，并单独核对菜单内睡眠定时器的订阅。
+
+按数据源顺序读取行的本地化标题、启用态、枚举语义和 `iconResourceId`。对第 0 位曲目头，从原生 binding 和位置分支核对 `getCollectionId()` 与对应的专辑导航资格，用同一个第 0 位点击执行器转发「前往专辑」。沿执行器确认站内页面、播放动作和二级弹窗的调用目标。抽屉退出完成后转发点击，并对可能被独立播放器遮住的宿主页调用收起。
+
+抽屉挂在 `PlayerOverlay.More`，使用 `PlayerSheetContainer` 的同层录制和玻璃材质。核对手机半展开和全展开的列表滚动交接、平板浮窗以及短窗口的全屏安全区。切歌、视频切换、播放器收起及会话离开时取消当前请求，检查在途刷新完成后原生弹窗仍受该请求的归属约束。
+
 #### 视频、封面与恢复
 
 封面位置/尺寸使用同一内容宽策略，scaleX/scaleY、暂停、sheet、队列与共享动画，以及圆角/阴影/裁切都由原生处理，不强制scale=1或追加自算outline。Fragment视图会话持有普通/视频共用外框与staticBaseline/targetSize，进入视频不释放外框；原生image/TextureView处理比例/渐变。

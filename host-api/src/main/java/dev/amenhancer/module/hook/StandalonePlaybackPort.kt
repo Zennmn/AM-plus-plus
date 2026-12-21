@@ -42,8 +42,19 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
+    fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit)
+    fun selectMoreAction(position: Int)
+    fun closeMoreActions()
     fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction)
 }
+
+data class PlaybackMoreAction(
+    val position: Int,
+    val title: String?,
+    val iconResourceId: Int,
+    val enabled: Boolean,
+    val collapsesPlayer: Boolean,
+)
 
 data class AutoMixVisualSample(
     val stamp: Stamp,
@@ -65,7 +76,7 @@ data class AutoMixVisualSample(
         (queueId == leadId || queueId == followId)
 }
 
-enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, MORE, OUTPUT, PLAY_QUEUE }
+enum class PlaybackAction { TOGGLE, PREVIOUS, NEXT, SEEK, SHUFFLE, REPEAT, AUTOPLAY, FAVORITE, OUTPUT, PLAY_QUEUE }
 enum class PlaybackVariant { LOSSLESS, HI_RES, ATMOS, DOLBY_AUDIO }
 
 data class PlaybackTrack(

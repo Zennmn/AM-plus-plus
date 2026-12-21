@@ -159,6 +159,7 @@ internal class StandalonePlayback(
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
     private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
     private var musicVideo: StandaloneMusicVideo? = null
+    private var actionSheet: StandaloneActionSheet? = null
     private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
         runCatching { StandaloneEditorialVideo(loader, editorial) }
             .onFailure { ModernXposedRuntime.log("Standalone Editorial Video contract unavailable", it) }
@@ -327,6 +328,11 @@ internal class StandalonePlayback(
                     .onFailure { ModernXposedRuntime.log("Standalone music video contract unavailable", it) }
                     .getOrNull()
             }
+            actionSheet = names.optJSONObject("actionSheet")?.let { sheet ->
+                runCatching { StandaloneActionSheet(loader, sheet, main).also { it.install() } }
+                    .onFailure { ModernXposedRuntime.log("Standalone ActionSheet contract unavailable", it) }
+                    .getOrNull()
+            }
             scope.activate()
         } catch (error: Throwable) {
             scope.close()
@@ -335,7 +341,12 @@ internal class StandalonePlayback(
     }
 
     fun close() {
-        sessions.forEach(Session::closeMusicVideo)
+        sessions.forEach {
+            it.closeMoreActions()
+            it.closeMusicVideo()
+        }
+        actionSheet?.close()
+        actionSheet = null
         scope.close()
         nativeCovers.clear()
         service = null
@@ -619,6 +630,7 @@ internal class StandalonePlayback(
         }
 
         private var metadataLag = false
+        private var moreRequest: StandaloneActionSheet.Request? = null
         private val refreshes = PlaybackRefresh()
         @Volatile private var epoch = 0L
         @Volatile private var active = false
@@ -651,6 +663,7 @@ internal class StandalonePlayback(
 
         override fun foreground(active: Boolean) {
             if (!active) {
+                closeMoreActions()
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
                 refreshes.finish()
@@ -1038,6 +1051,54 @@ internal class StandalonePlayback(
             }
         }
 
+        override fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit) {
+            closeMoreActions()
+            if (!active || metadataLag) return onReady(null)
+            if (modes.connectedBrowser() == null) {
+                onReady(null)
+                return unavailable()
+            }
+            val item = state?.let(::song) ?: return onReady(null)
+            val player = checkNotNull(player)
+            runCatching {
+                val actions = checkNotNull(field("actions", player))
+                val container = field("container", player)
+                val open: () -> Unit = { call("more", actions, activity, item, container) }
+                val bridge = actionSheet
+                if (bridge == null) {
+                    ModernXposedRuntime.log("Standalone ActionSheet unavailable. Opening the native menu")
+                    onReady(null)
+                    open()
+                } else {
+                    val request = bridge.Request(activity, actions, onReady)
+                    moreRequest = request
+                    request.start(open)
+                }
+            }.onFailure {
+                ModernXposedRuntime.log("Standalone ActionSheet request failed", it)
+                closeMoreActions()
+                onReady(null)
+            }
+        }
+
+        override fun selectMoreAction(position: Int) {
+            val request = moreRequest ?: return
+            moreRequest = null
+            runCatching {
+                try {
+                    if (active && !metadataLag) request.select(position, coordinator)
+                } finally {
+                    request.close()
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone ActionSheet click failed at position $position", it) }
+        }
+
+        override fun closeMoreActions() {
+            val request = moreRequest ?: return
+            moreRequest = null
+            runCatching(request::close).onFailure { ModernXposedRuntime.log("Standalone ActionSheet cleanup failed", it) }
+        }
+
         override fun perform(action: PlaybackAction, value: Long) {
             if (!active) return
             runCatching {
@@ -1061,12 +1122,11 @@ internal class StandalonePlayback(
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
                     PlaybackAction.OUTPUT -> PlatformAudioOutputSwitcher.open(activity)
-                    PlaybackAction.MORE, PlaybackAction.FAVORITE -> {
+                    PlaybackAction.FAVORITE -> {
                         val item = song(now) ?: return
                         val player = checkNotNull(player)
                         val actions = checkNotNull(field("actions", player))
-                        if (action == PlaybackAction.MORE) call("more", actions, activity, item, field("container", player))
-                        else if (canFavorite(item)) favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
+                        if (canFavorite(item)) favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
                             call("favorite", actions, activity, item)
                         }
                     }
@@ -1088,7 +1148,7 @@ internal class StandalonePlayback(
                     }
                 }
                 if (action != PlaybackAction.SEEK && action != PlaybackAction.OUTPUT &&
-                    action != PlaybackAction.MORE && action != PlaybackAction.FAVORITE) {
+                    action != PlaybackAction.FAVORITE) {
                     queueTicks = 0
                 }
                 refresh()

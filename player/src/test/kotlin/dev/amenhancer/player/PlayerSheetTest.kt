@@ -44,6 +44,44 @@ internal suspend fun awaitSettled(state: PlayerSheetState) {
 }
 
 class PlayerSheetTest {
+    @Test fun moreActionsDetentsRespectTheViewport() {
+        for (width in listOf(360f, 412f)) {
+            val phone = IosSheetLayout.page(width, 800f, 32f, 0f, 24f, 0f, 1f)
+            val anchors = phone.anchors()
+            val medium = checkNotNull(anchors.medium)
+            assertEquals(IosSheetPlacement.Bottom, phone.placement)
+            val half = phone.frame(medium, medium)
+            assertEquals(8f, half.visibleLeft, .001f)
+            assertEquals(792f, half.visibleTop + half.naturalHeight * half.scale, .001f)
+            assertEquals(32f, phone.frame(anchors.large, medium).visibleTop, .001f)
+            assertEquals(1f, phone.frame(anchors.large, medium).scale, .001f)
+        }
+        val tablet = IosSheetLayout.page(1024f, 800f, 32f, 0f, 24f, 0f, 1f)
+        val floating = tablet.frame(tablet.fullTop, tablet.fullTop)
+        assertEquals(IosSheetPlacement.Floating, tablet.placement)
+        assertNull(tablet.anchors().medium)
+        assertEquals(512f, floating.visibleLeft + tablet.naturalWidth / 2f, .001f)
+        assertEquals(400f, floating.visibleTop + floating.naturalHeight / 2f, .001f)
+        val landscape = IosSheetLayout.page(870f, 360f, 24f, 32f, 24f, 0f, 1f)
+        assertEquals(IosSheetPlacement.FullScreen, landscape.placement)
+        assertEquals(GlasmioSheetAnchors(360f, 0f), landscape.anchors())
+        assertEquals(360f, landscape.frame(0f, 0f).naturalHeight, .001f)
+    }
+
+    @Test fun moreActionsHandOffToTheListAtLargeAndCanDismissAfterRelease() = runBlocking(TestFrameClock()) {
+        val state = GlasmioSheetState()
+        state.updateAnchors(GlasmioSheetAnchors(hidden = 800f, large = 32f, medium = 360f))
+        state.show()
+        assertEquals(GlasmioSheetValue.Medium, state.currentValue)
+        assertEquals(-328f, state.dragBy(-500f, allowOverdrag = false), .001f)
+        state.endDrag(0f)
+        assertEquals(GlasmioSheetValue.Large, state.currentValue)
+        state.dragBy(510f)
+        state.endDrag(1650f)
+        assertEquals(GlasmioSheetValue.Hidden, state.currentValue)
+        assertFalse(state.isVisible)
+    }
+
     @Test fun tabletDragInvalidatesDrawBoundsWithoutInvalidatingLayoutOrRootPhase() = runBlocking(TestFrameClock()) {
         val host = Rect(10f, 20f, 2010f, 1220f)
         val mini = Rect(410f, 1085f, 1610f, 1185f)
