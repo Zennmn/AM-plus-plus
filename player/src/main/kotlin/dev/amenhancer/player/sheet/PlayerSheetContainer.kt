@@ -96,6 +96,7 @@ internal fun PlayerSheetContainer(
     background: @Composable (opacity: () -> Float) -> Unit,
     full: @Composable () -> Unit,
     overlay: (@Composable (Backdrop?) -> Unit)? = null,
+    overlayGlassEnabled: Boolean = state.geometry.glassEnabled,
     artwork: SheetArtwork? = null,
     musicVideo: Boolean = false,
     portraitHandoff: Boolean = false,
@@ -243,7 +244,7 @@ internal fun PlayerSheetContainer(
                                 scaleX = scale
                                 scaleY = scale
                             }) {
-                            val recordOverlayBackdrop = overlay != null && chrome.glassEnabled && Build.VERSION.SDK_INT >= 33
+                            val recordOverlayBackdrop = overlay != null && overlayGlassEnabled && Build.VERSION.SDK_INT >= 33
                             val overlayBackdrop = if (recordOverlayBackdrop) rememberLayerBackdrop() else null
                             Box(if (overlayBackdrop != null) Modifier.fillMaxSize().layerBackdrop(overlayBackdrop) else Modifier.fillMaxSize()) {
                                 if (keepPrepared || backgroundActive) background(backgroundOpacity)

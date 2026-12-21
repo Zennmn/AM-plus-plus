@@ -14,6 +14,9 @@ internal class LyricsComponentPresentation private constructor(
     private val menu: FragmentProfileMembers,
 ) {
     data class Annotations(val translation: Boolean, val pronunciation: Boolean) {
+        fun withPronunciationPolicy(hideChinese: Boolean, chinese: Boolean): Annotations =
+            if (hideChinese && chinese) copy(pronunciation = false) else this
+
         fun pronunciationAsPrimary(option: Enum<*>?): Boolean = pronunciation && when (option?.name) {
             "TRANSLITERATION", "PRONUNCIATION" -> true
             else -> false
@@ -43,8 +46,6 @@ internal class LyricsComponentPresentation private constructor(
     private val pronunciationAvailable = members.method("pronunciationAvailable")
     private val translationPreference = members.method("translationPreference")
     private val pronunciationPreference = members.method("pronunciationPreference")
-    private val setTranslationPreference = members.method("setTranslationPreference")
-    private val setPronunciationPreference = members.method("setPronunciationPreference")
     private var pronunciationLayoutGetter: Method? = null
 
     fun annotations(fragment: Any): Annotations? = displayed[fragment]?.annotations
@@ -74,12 +75,12 @@ internal class LyricsComponentPresentation private constructor(
 
     fun toggleTranslation(fragment: Any) {
         if (annotations(fragment)?.translation != true) return
-        setTranslationPreference.invoke(null, translationSelected(fragment) != true)
+        setAnnotationPreference(members, TabletTranslationAction.TRANSLATION, translationSelected(fragment) != true)
     }
 
     fun togglePronunciation(fragment: Any) {
         if (annotations(fragment)?.pronunciation != true) return
-        setPronunciationPreference.invoke(null, pronunciationSelected(fragment) != true)
+        setAnnotationPreference(members, TabletTranslationAction.PRONUNCIATION, pronunciationSelected(fragment) != true)
     }
 
     fun apply(fragment: Any, annotations: Annotations, direct: Boolean) {
@@ -223,6 +224,22 @@ internal class LyricsComponentPresentation private constructor(
 
     companion object {
         private const val SECTION = "lyricsComponentPresentation"
+        private val preferenceSetters = mapOf(
+            TabletTranslationAction.TRANSLATION to "setTranslationPreference",
+            TabletTranslationAction.PRONUNCIATION to "setPronunciationPreference",
+        )
+
+        fun preferenceMembers(profile: AppleMusicHostProfile, loader: ClassLoader): FragmentProfileMembers {
+            val declared = profile.document.getJSONObject(SECTION).getJSONObject("methods")
+            val roles = preferenceSetters.values.toSet()
+            val setters = JSONObject().apply { roles.forEach { put(it, declared.getJSONObject(it)) } }
+            return FragmentProfileMembers(loader, JSONObject().put("methods", setters), SECTION,
+                FragmentMemberRequirements(methods = roles))
+        }
+
+        fun setAnnotationPreference(members: FragmentProfileMembers, action: TabletTranslationAction, selected: Boolean) {
+            members.method(preferenceSetters.getValue(action)).invoke(null, selected)
+        }
 
         fun annotationsActive(
             translationAvailable: Boolean,
@@ -268,9 +285,8 @@ internal class LyricsComponentPresentation private constructor(
                     loader, names, SECTION, FragmentMemberRequirements(
                         methods = setOf(
                             "liveValue", "setLiveValue", "translationAvailable", "pronunciationAvailable",
-                            "translationPreference", "pronunciationPreference", "setTranslationPreference",
-                            "setPronunciationPreference", "setEmpty", "finishLoading", "showLoading",
-                        ),
+                            "translationPreference", "pronunciationPreference", "setEmpty", "finishLoading", "showLoading",
+                        ) + preferenceSetters.values,
                         fields = setOf("viewModel", "emptyLabel", "loadingFragment"),
                     ),
                 )

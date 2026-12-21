@@ -561,9 +561,7 @@ internal class AppleMusicLyricsComponentTarget(
             displayedDocument = document
             hideChinesePronunciation = TargetConfigClient.currentSettings().hideChinesePronunciation
             val fragment = fragmentRef.get() ?: return
-            val annotations = if (hideChinesePronunciation && document.chinesePronunciation) {
-                document.annotations.copy(pronunciation = false)
-            } else document.annotations
+            val annotations = document.annotations.withPronunciationPolicy(hideChinesePronunciation, document.chinesePronunciation)
             presentation?.apply(fragment, annotations, document.direct)
             syncNativeAnnotations()
             if (mounted) applyViewport(appliedViewport, document.plainText)

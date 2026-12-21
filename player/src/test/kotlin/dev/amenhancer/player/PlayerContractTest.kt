@@ -61,6 +61,24 @@ class PlayerContractTest {
         assertEquals(queue, page)
     }
 
+    @Test fun lyricsMenuUsesBackBeforeTheSheetAndPreventsPredictiveMotion() = runBlocking(TestFrameClock()) {
+        val motion = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        val page = PlayerPageState(PlayerDetail.Lyrics, detailVisible = true)
+        var menuOpen = true
+        val handler = PlayerBackHandler({ page }, motion, lyricsMenuOpen = { menuOpen }, closeLyricsMenu = { menuOpen = false }) {
+            error("No quality overlay is open")
+        }
+        assertFalse(handler.startPredictiveBack())
+        handler.updatePredictiveBack(.5f)
+        assertEquals(1f, motion.p, 0f)
+        assertTrue(handler.handleBack())
+        assertFalse(menuOpen)
+        assertEquals(PlayerSheetStatus.EXPANDED, motion.status)
+        assertTrue(handler.handleBack())
+        awaitSettled(motion)
+        assertEquals(PlayerSheetStatus.COLLAPSED, motion.status)
+    }
+
     @Test fun detailAndControlsCanShareAPaneOrReplaceEachOther() {
         val song = PlayerPageState(lyrics = LyricsAvailability.Missing)
         val queue = song.selectDetail(PlayerDetail.Queue, keepControls = false)

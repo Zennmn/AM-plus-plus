@@ -9,6 +9,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.zIndex
@@ -21,7 +22,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -210,12 +213,14 @@ internal fun PlayerUi.PortraitPlayer(
                 }
                 AnimatedVisibility(shown, Modifier.align(Alignment.BottomCenter),
                     enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-                    val opacity by transition.animateFloat(
+                    val opacity = transition.animateFloat(
                         transitionSpec = { spring(stiffness = Spring.StiffnessMediumLow) },
                     ) { if (it == EnterExitState.Visible) 1f else 0f }
                     DisposableEffect(Unit) { onDispose { trackTop = null } }
+                    DisposableEffect(lyricsMenu) { onDispose { lyricsMenu?.place(null) } }
+                    val gap = with(LocalDensity.current) { PortraitLyricsMenuRailGap.toPx() }
                     Column(Modifier.width(controls).padding(bottom = bottom).graphicsLayer {
-                        alpha = opacity
+                        alpha = opacity.value
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }) {
                         Progress(Modifier.fillMaxWidth().height(progress)) { track, inset ->
@@ -223,6 +228,7 @@ internal fun PlayerUi.PortraitPlayer(
                             portrait?.takeIf { it.isAttached }?.let {
                                 trackTop = it.localPositionOf(track, Offset.Zero).y + inset
                             }
+                            lyricsMenu?.place(track.localToRoot(Offset(0f, inset - gap)), opacity)
                         }
                         Transport(Modifier.fillMaxWidth().height(transport), 64.dp, 44.dp, 44.dp, modes = false)
                         PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
@@ -252,7 +258,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry)
             val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
-            val visibility by animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
+            val visibility = animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
             val body = Modifier.offset(y = bodyTop).height(bodyHeight).fillMaxWidth()
             if (entry < .9f) {
                 val width = maxWidth
@@ -269,7 +275,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 val child = measurable.measure(constraints.offset(horizontal = inset * 2))
                 layout(constraints.maxWidth, child.height) { child.placeRelative(-inset, 0) }
             }, { entry }, PlayerLayout.Narrow, titleHeight,
-                available - top - target, .6f * (1f - visibility), bodyHeight * (1f - entry),
+                available - top - target, .6f * (1f - visibility.value), bodyHeight * (1f - entry),
                 queuePosition = queue, controlsHeight = target + bottom)
             if (queue.opacity > 0f || entry < 1f) {
                 TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth().graphicsLayer {
@@ -277,12 +283,18 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                     alpha = mix(1f, queue.opacity, entry)
                 }, 18, 34.dp)
             }
-            if (visibility > 0f) Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target)
+            if (visibility.value > 0f) Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target)
                 .graphicsLayer {
-                    alpha = visibility
-                    translationY = size.height - (bottom.toPx() + size.height) * visibility
+                    alpha = visibility.value
+                    translationY = size.height - (bottom.toPx() + size.height) * visibility.value
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }, target)
+            if (lyricsMenu != null) {
+                DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
+                Spacer(Modifier.align(AbsoluteAlignment.BottomLeft)
+                    .absoluteOffset(y = -(bottom + target + 8.dp))
+                    .onGloballyPositioned { lyricsMenu.place(it.positionInRoot(), visibility) })
+            }
         }
     }
 }
@@ -327,6 +339,12 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         DetailPages(Modifier.absoluteOffset(x = split).width(rightWidth).fillMaxHeight()
             .graphicsLayer { translationX = size.width * .12f * (1f - pane.value) },
             { pane.value }, PlayerLayout.Tablet, coverCenter = (top + cover / 2).toPx())
+        if (lyricsMenu != null) {
+            DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
+            Spacer(Modifier.align(AbsoluteAlignment.TopRight)
+                .absoluteOffset(x = -TabletLyricsMenuMargin, y = TabletLyricsMenuMargin)
+                .onGloballyPositioned { lyricsMenu.place(it.positionInRoot()) })
+        }
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
         val offset = (g.outputSize.toDp() - outputSize) / 2
         Box(Modifier.absoluteOffset(g.outputLeft.toDp() + offset, g.outputTop.toDp() + offset)) {

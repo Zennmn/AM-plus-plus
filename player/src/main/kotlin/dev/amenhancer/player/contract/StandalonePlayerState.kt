@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.amenhancer.module.hook.AutoMixVisualSample
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
+import dev.amenhancer.module.hook.TabletTranslationAction
+import dev.amenhancer.module.hook.TabletTranslationMenu
 
 /** Publish a new snapshot on changes. Position ticks belong to StandalonePlayerClock. */
 data class StandalonePlayerState(
@@ -30,6 +32,7 @@ data class StandalonePlayerState(
     val autoMix: PlayerAutoMix? = null,
     val isVideo: Boolean = false,
     val videoAspectRatio: Float? = null,
+    val lyricsMenu: TabletTranslationMenu? = null,
 ) {
     val currentQueueId get() = queue.currentQueueId
 }
@@ -163,4 +166,5 @@ interface StandalonePlayerActions {
     fun requestExpand()
     fun requestCollapse()
     fun closeOverlay()
+    fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction)
 }

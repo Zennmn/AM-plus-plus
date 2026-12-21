@@ -142,10 +142,12 @@ internal class StandalonePlayback(
     private val typefaceSession: LyricsTypefaceSession,
     private val autoMix: AppleMusicAutoMixTarget,
     private val saveAutoMix: ((Boolean) -> Boolean)?,
+    private val lyricsMenu: AppleMusicLyricsMenuTarget,
 ) {
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
     private var musicVideo: StandaloneMusicVideo? = null
     private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
         runCatching { StandaloneEditorialVideo(loader, editorial) }
@@ -759,8 +761,8 @@ internal class StandalonePlayback(
         private fun accept(next: QueueState?, controller: Any) {
             if (next == null) return unavailable()
             val browser = modes.connectedBrowser() ?: return unavailable()
-            val metadata = call("metadata", browser)?.let { field("metadataExtras", it) as? Bundle }
-            if (metadata == null || !metadata.containsKey(QUEUE_ID) || metadata.getLong(QUEUE_ID) != next.track.queueId) {
+            val metadata = metadataForQueue(browser, next.track.queueId)
+            if (metadata == null) {
                 // The two loopers may straddle one track change. Keep the last coherent frame for one tick.
                 if (metadataLag) return unavailable()
                 metadataLag = true
@@ -800,6 +802,45 @@ internal class StandalonePlayback(
                     (now.persistent != 0L && call("persistentId", item) == now.persistent))
 
         private fun song(now: QueueState) = player?.let { field("song", it) }?.takeIf { matchesSong(now, it) }
+
+        private fun metadataForQueue(browser: Any, queueId: Long): Bundle? =
+            (call("metadata", browser)?.let { field("metadataExtras", it) } as? Bundle)?.takeIf {
+                it.containsKey(QUEUE_ID) && it.getLong(QUEUE_ID) == queueId
+            }
+
+        private fun currentLyricsSong(now: QueueState): TargetCurrentSong? = cache.current()?.takeIf {
+            call("itemQueueId", it.item) == now.track.queueId &&
+                (it.details.appleMusicId.toString() == now.track.mediaId ||
+                    now.persistent != 0L && it.persistentId == now.persistent ||
+                    now.track.mediaId == null && now.persistent == 0L)
+        }
+
+        private fun lyricsMenuFor(song: TargetCurrentSong): TabletTranslationMenu? = lyricsMenu.standaloneGlassMenu(
+            activity, song.details.appleMusicId,
+            receiver.availableAnnotations(TargetConfigClient.currentSettings().hideChinesePronunciation)
+                .takeIf { receiver.hasDocument },
+            receiver.selection,
+        )
+
+        override fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction) {
+            if (!active || metadataLag || motionPlayer == null) return
+            runCatching {
+                val now = state?.takeIf { it.track.queueId == queueId && !it.isVideo } ?: return
+                val browser = modes.connectedBrowser() ?: return
+                val metadata = metadataForQueue(browser, queueId) ?: return
+                val current = currentLyricsSong(now) ?: return
+                val menu = lyricsMenuFor(current) ?: return
+                if (menu.songId != songId || menu.rows.none { it.action == action }) return
+                if (action == TabletTranslationAction.LYRICS_MENU) {
+                    lyricsMenu.openStandalone(activity)
+                } else {
+                    receiver.toggleAnnotation(action) {
+                        LyricsComponentPresentation.setAnnotationPreference(lyricPreferences, action, it)
+                    }
+                    publish(now, browser, metadata)
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone lyrics menu action failed: $action", it) }
+        }
 
         private fun libraryArtwork(uri: Uri): String? {
             if (uri.authority != "com.apple.android.music.provider.ArtworkProvider") return null
@@ -930,17 +971,10 @@ internal class StandalonePlayback(
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
             // A restored sheet may already be collapsed without ever passing through releaseMotion.
             if (!now.isVideo) reconcileMini(0f)
-            val identity = cache.current()
-            val metadataQueueId = identity?.let { call("itemQueueId", it.item) as Long }
-            val cached = identity?.takeIf {
-                metadataQueueId == now.track.queueId &&
-                    (it.details.appleMusicId.toString() == now.track.mediaId ||
-                        now.persistent != 0L && it.persistentId == now.persistent ||
-                        now.track.mediaId == null && now.persistent == 0L)
-            }
+            val cached = currentLyricsSong(now)
             val editorialArtwork = editorialVideo?.takeIf { !now.isVideo && it.allowed(activity) }?.let { editorial ->
                 val song = cached?.item ?: cache.libraryItemWithoutAdamId(now.persistent)
-                val queueId = if (cached != null) metadataQueueId else song?.let { call("itemQueueId", it) as Long }
+                val queueId = if (cached != null) now.track.queueId else song?.let { call("itemQueueId", it) as Long }
                 editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, queueId) {
                     song?.let(editorial::fromSong)
                 }
@@ -960,6 +994,8 @@ internal class StandalonePlayback(
             val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
             val buffering = call("getPlaybackState", browser) == 2
             val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
+            val nativePlayer = player
+            val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
             update(PlaybackSnapshot(now.queue,
                 item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
                 item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
@@ -972,8 +1008,9 @@ internal class StandalonePlayback(
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
-                receiver.snapshot(player, cached, now.track.queueId, extras), artwork.pending,
-                canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio))
+                lyrics, artwork.pending,
+                canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
+                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor)))
         }
 
         override fun moveQueueItem(id: Long, target: Long) {
@@ -1003,9 +1040,8 @@ internal class StandalonePlayback(
                         val target = !playToggle.resolve(call("isPlaying", browser) == true, buffering, nowMs)
                         call(if (target) "resume" else "pause", browser)
                         playToggle.submit(target, nowMs)
-                        val metadata = call("metadata", browser)?.let { field("metadataExtras", it) as? Bundle }
-                        if (metadata != null && metadata.containsKey(QUEUE_ID) &&
-                            metadata.getLong(QUEUE_ID) == now.track.queueId) {
+                        val metadata = metadataForQueue(browser, now.track.queueId)
+                        if (metadata != null) {
                             publish(now, browser, metadata)
                         }
                         main.removeCallbacks(tick)

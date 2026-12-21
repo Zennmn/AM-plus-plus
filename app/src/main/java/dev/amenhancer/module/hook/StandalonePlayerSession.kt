@@ -258,7 +258,7 @@ internal class StandalonePlayerSession(
         sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
         releaseTouch()
     }
-    private var settings = config.settings()
+    private var settings by mutableStateOf(config.settings())
     private var lastPublishedSettings: ModuleSettings? = null
     private var dualPane by mutableStateOf(settings.dualPaneEnabled)
     private var closed = false
@@ -428,7 +428,9 @@ internal class StandalonePlayerSession(
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         dualPane = dualPane, lyrics = lyrics, foreground = active,
                         visible = started, onBackHandlerChanged = { back = it },
-                        editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork)
+                        editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork,
+                        lyricsGlassEnabled = settings.phoneLiquidGlassEnabled && !plainMaterial,
+                        lyricsMenuResourceContext = activity)
                     // The Compose Mini fallback and native recording share the first-frame handoff.
                     ownership.handoff?.takeIf { it.pending }?.let { frame ->
                         SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
@@ -785,7 +787,7 @@ internal class StandalonePlayerSession(
             autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo,
-            videoAspectRatio = next.videoAspectRatio)
+            videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu)
         if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
@@ -840,6 +842,8 @@ internal class StandalonePlayerSession(
     }
     override fun showQualityDetails() { state = state.copy(page = state.page.copy(overlay = PlayerOverlay.QualityDetails)) }
     override fun closeOverlay() { state = state.copy(page = state.page.copy(overlay = null)) }
+    override fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction) =
+        playback.performLyricsMenuAction(queueId, songId, action)
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
         val layout = sheet.geometry.playerLayout(dualPane)

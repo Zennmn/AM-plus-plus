@@ -23,12 +23,11 @@ internal class AppleMusicLyricsMenuTarget(
     private val profile: AppleMusicHostProfile,
     private val loader: ClassLoader,
     private val onOpen: (Activity) -> Unit,
-    private val presentation: LyricsComponentPresentation?,
     private val showCustomEntry: () -> Boolean = { true },
     private val songId: () -> Long? = { null },
 ) {
     private val rowTag = Any()
-    private val iconIds = HashMap<String, Int>()
+    private val resourceIds = HashMap<Pair<String, String>, Int>()
     private val rowResources = profile.document.optJSONObject("lyricsMenu")
         ?.optJSONObject("resources")
     private val layoutName: String = rowResources?.optString("rowLayout").orEmpty()
@@ -44,9 +43,10 @@ internal class AppleMusicLyricsMenuTarget(
     @Volatile
     private var enabled = false
     private var menuMembers: FragmentProfileMembers? = null
+    private var presentation: LyricsComponentPresentation? = null
 
     @Synchronized
-    fun install(registration: HookRegistrationScope): TargetCapabilityInstall {
+    fun install(registration: HookRegistrationScope, componentPresentation: LyricsComponentPresentation?): TargetCapabilityInstall {
         installedResult?.let { return it }
 
         val names = profile.document.optJSONObject("lyricsMenu")
@@ -151,6 +151,7 @@ internal class AppleMusicLyricsMenuTarget(
                 ),
             ) { "Native lyrics menu resume hook was rejected" }
 
+            presentation = componentPresentation
             menuMembers = members
             enabled = true
             TargetCapabilityInstall.Active(
@@ -191,26 +192,48 @@ internal class AppleMusicLyricsMenuTarget(
         val translation = state.translationAvailable(fragment)
         val pronunciation = state.pronunciationAvailable(fragment)
         val pronunciationSelected = state.pronunciationSelected(fragment) == true
+        val primary = pronunciation && if (component) state.pronunciationAsPrimary(fragment) else state.nativePronunciationAsPrimary()
+        return buildGlassMenu(anchor.context, songId(), LyricsComponentPresentation.Annotations(translation, pronunciation),
+            translationSelected, pronunciationSelected, primary, component || showCustomEntry(),
+            anchor.contentDescription?.toString() ?: ModuleText.LYRICS_MENU.text())
+    }
+
+    fun standaloneGlassMenu(
+        context: Context, songId: Long, annotations: LyricsComponentPresentation.Annotations?, selection: LyricSelection?,
+    ): TabletTranslationMenu? = buildGlassMenu(
+        context, songId, annotations.takeIf { selection != null }, selection?.translation == true,
+        selection?.pronunciation == true, annotations?.pronunciationAsPrimary(selection?.layout) == true,
+        annotations != null || showCustomEntry(), ModuleText.LYRICS_MENU.text(),
+    )
+
+    private fun buildGlassMenu(
+        context: Context, songId: Long?, annotations: LyricsComponentPresentation.Annotations?,
+        translationSelected: Boolean, pronunciationSelected: Boolean, primary: Boolean,
+        customEntry: Boolean, buttonLabel: String,
+    ): TabletTranslationMenu? {
+        val translation = annotations?.translation == true
+        val pronunciation = annotations?.pronunciation == true
         val rows = buildList {
             if (pronunciation) {
-                val primary = if (component) state.pronunciationAsPrimary(fragment) else state.nativePronunciationAsPrimary()
-                annotationLabel(anchor.context, if (primary) "original" else "pronunciation", pronunciationSelected)?.let {
-                    val icon = iconId(anchor.context, if (pronunciationSelected) "ic_hide_pronunciation" else "ic_pronunciation")
+                annotationLabel(context, if (primary) "original" else "pronunciation", pronunciationSelected)?.let {
+                    val icon = iconId(context, if (pronunciationSelected) "ic_hide_pronunciation" else "ic_pronunciation")
                     add(TabletTranslationMenu.Row(PRONUNCIATION, it, icon))
                 }
             }
-            if (translation) annotationLabel(anchor.context, "translation", translationSelected)?.let {
-                val icon = iconId(anchor.context, if (translationSelected) "ic_hide_translation" else "ic_translation")
+            if (translation) annotationLabel(context, "translation", translationSelected)?.let {
+                val icon = iconId(context, if (translationSelected) "ic_hide_translation" else "ic_translation")
                 add(TabletTranslationMenu.Row(TRANSLATION, it, icon))
             }
-            if (component || showCustomEntry()) {
-                val icon = endIconName.takeIf { it.isNotBlank() }?.let { iconId(anchor.context, it) } ?: 0
+            if (customEntry) {
+                val icon = endIconName.takeIf { it.isNotBlank() }?.let { iconId(context, it) } ?: 0
                 add(TabletTranslationMenu.Row(LYRICS_MENU, ModuleText.LYRICS_MENU.text(), icon))
             }
         }
         val active = LyricsComponentPresentation.annotationsActive(translation, translationSelected,
             pronunciation, pronunciationSelected)
-        return rows.takeIf { it.isNotEmpty() }?.let { TabletTranslationMenu(songId(), active, it) }
+        return rows.takeIf { it.isNotEmpty() }?.let {
+            TabletTranslationMenu(songId, active, it, iconId(context, "ic_navbar_translate_24x24"), buttonLabel)
+        }
     }
 
     fun performGlassAction(
@@ -277,9 +300,10 @@ internal class AppleMusicLyricsMenuTarget(
         if (container.orientation != LinearLayout.VERTICAL) return
         if (container.findViewWithTag<View>(rowTag) != null) return
 
-        val annotations = presentation?.annotations(fragment)
-        if (presentation != null && annotations != null) {
-            replaceAnnotationRows(container, nativePopup, fragment, presentation, annotations)
+        val state = presentation
+        val annotations = state?.annotations(fragment)
+        if (state != null && annotations != null) {
+            replaceAnnotationRows(container, nativePopup, fragment, state, annotations)
         }
         if (annotations == null && !showCustomEntry()) return
 
@@ -316,11 +340,17 @@ internal class AppleMusicLyricsMenuTarget(
         dismiss()
         activity.window.decorView.post {
             if (enabled && !activity.isFinishing && !activity.isDestroyed && stillCurrent()) {
-                runCatching { onOpen(activity) }.onFailure {
-                    ModernXposedRuntime.log("Lyrics menu open callback failed", it)
-                }
+                dispatchOpen(activity)
             }
         }
+    }
+
+    fun openStandalone(activity: Activity) {
+        if (!activity.isFinishing && !activity.isDestroyed) dispatchOpen(activity)
+    }
+
+    private fun dispatchOpen(activity: Activity) {
+        runCatching { onOpen(activity) }.onFailure { ModernXposedRuntime.log("Lyrics menu open callback failed", it) }
     }
 
     private fun ensureVisible(fragment: Any, members: FragmentProfileMembers) {
@@ -391,11 +421,18 @@ internal class AppleMusicLyricsMenuTarget(
     }
 
     private fun iconId(context: Context, name: String): Int =
-        iconIds.getOrPut(name) { context.resources.getIdentifier(name, "drawable", profile.packageName) }
+        resourceId(context, "drawable", name)
+
+    private fun resourceId(context: Context, type: String, name: String): Int =
+        resourceIds.getOrPut(type to name) {
+            context.resources.getIdentifier(name, type, profile.packageName).also {
+                if (it == 0) ModernXposedRuntime.log("Lyrics menu resource is missing for ${profile.id}: $type/$name")
+            }
+        }
 
     private fun annotationLabel(context: Context, track: String, selected: Boolean): String? {
         val action = if (selected) "hide" else "show"
-        val label = context.resources.getIdentifier("lyrics_" + action + "_" + track, "string", profile.packageName)
+        val label = resourceId(context, "string", "lyrics_" + action + "_" + track)
         return label.takeIf { it != 0 }?.let(context::getString)
     }
 

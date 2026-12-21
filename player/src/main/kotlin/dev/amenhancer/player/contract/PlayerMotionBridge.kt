@@ -63,12 +63,14 @@ interface PlayerMotionBridge {
 class PlayerBackHandler(
     private val page: () -> PlayerPageState,
     private val motion: PlayerMotionBridge,
+    private val lyricsMenuOpen: () -> Boolean = { false },
+    private val closeLyricsMenu: () -> Unit = {},
     private val closeOverlay: () -> Unit,
 ) {
     private var predicting = false
 
     fun startPredictiveBack(): Boolean {
-        if (page().overlay != null ||
+        if (lyricsMenuOpen() || page().overlay != null ||
             (motion.status != PlayerSheetStatus.EXPANDED && motion.status != PlayerSheetStatus.SETTLING)) return false
         predicting = true
         motion.startPredictiveBack()
@@ -88,7 +90,10 @@ class PlayerBackHandler(
 
     fun commitPredictiveBack(): Boolean {
         if (!predicting) return false
-        if (page().overlay != null) {
+        if (lyricsMenuOpen()) {
+            cancelPredictiveBack()
+            closeLyricsMenu()
+        } else if (page().overlay != null) {
             cancelPredictiveBack()
             closeOverlay()
         } else {
@@ -100,6 +105,10 @@ class PlayerBackHandler(
 
     fun handleBack(): Boolean {
         if (commitPredictiveBack()) return true
+        if (lyricsMenuOpen()) {
+            closeLyricsMenu()
+            return true
+        }
         if (motion.status == PlayerSheetStatus.COLLAPSED || motion.status == PlayerSheetStatus.HIDDEN) return false
         if (page().overlay != null) closeOverlay() else motion.interruptForBack()
         return true

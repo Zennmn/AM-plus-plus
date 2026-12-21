@@ -42,12 +42,13 @@ internal class StandaloneLyricsReceiver(
     val hasDocument get() = song != null
     private var chinese = false
     private var annotations = LyricsComponentPresentation.Annotations(false, false)
-    private var selection = LyricSelection(false, false, null)
+    var selection: LyricSelection? = null
+        private set
     private var selectionJob: Job? = null
 
-    fun refreshSelection() {
+    fun refreshSelection(): Job {
         selectionJob?.cancel()
-        selectionJob = scope.launch {
+        val job = scope.launch {
             val next = try {
                 withContext(Dispatchers.IO) { readSelection() }
             } catch (cancel: CancellationException) {
@@ -60,6 +61,30 @@ internal class StandaloneLyricsReceiver(
                 selection = next
                 changed()
             }
+        }
+        selectionJob = job
+        return job
+    }
+
+    fun availableAnnotations(hideChinese: Boolean): LyricsComponentPresentation.Annotations =
+        annotations.withPronunciationPolicy(hideChinese, chinese)
+
+    fun toggleAnnotation(action: TabletTranslationAction, write: (Boolean) -> Unit) {
+        val current = checkNotNull(selection)
+        // The read runs on IO. Cancel its main-thread delivery before changing the host preference.
+        selectionJob?.cancel()
+        selection = when (action) {
+            TabletTranslationAction.PRONUNCIATION -> {
+                val show = !current.pronunciation
+                write(show)
+                current.copy(pronunciation = show)
+            }
+            TabletTranslationAction.TRANSLATION -> {
+                val show = !current.translation
+                write(show)
+                current.copy(translation = show)
+            }
+            TabletTranslationAction.LYRICS_MENU -> error("Lyrics menu does not change an annotation preference")
         }
     }
 
@@ -88,10 +113,9 @@ internal class StandaloneLyricsReceiver(
             document.audioOffsets.values.lastOrNull() ?: 0L, settings.globalLyricsOffsetMs,
             settings.deviceLyricsOffsets[deviceKey]?.offsetMs)
         controls?.onEffectiveOffset(this, offset)
-        val pronunciation = annotations.pronunciation && selection.pronunciation &&
-            !(settings.hideChinesePronunciation && chinese)
-        return PlaybackLyrics.Available(document, offset, annotations.translation && selection.translation,
-            pronunciation, pronunciation && annotations.pronunciationAsPrimary(selection.layout))
+        val available = availableAnnotations(settings.hideChinesePronunciation)
+        return PlaybackLyrics.Available(document, offset, available.translation && selection?.translation == true,
+            available.pronunciation && selection?.pronunciation == true, available.pronunciationAsPrimary(selection?.layout))
     }
 
     fun accept(id: Long, selection: LyricsDocumentSelection, direct: OpaqueTtmlParser.Document?,

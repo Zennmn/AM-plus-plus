@@ -42,6 +42,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
+    fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction)
 }
 
 data class AutoMixVisualSample(
@@ -118,4 +119,5 @@ data class PlaybackSnapshot(
     val isVideo: Boolean = false,
     val editorialArtwork: PlaybackEditorialArtwork? = null,
     val videoAspectRatio: Float? = null,
+    val lyricsMenu: TabletTranslationMenu? = null,
 )

@@ -122,20 +122,15 @@ object AppleMusicHostFactory {
         val settings = config.settings()
         val legacyLyrics = profile.usesLegacyLyrics
         LyricsPronunciationMatching.install(profile, classLoader)
-        var lyricsMenuTarget: AppleMusicLyricsMenuTarget? = null
+        val lyricsMenuTarget = AppleMusicLyricsMenuTarget(
+            profile, classLoader, onOpenLyricsMenu,
+            { config.settings().customLyricsEnabled },
+            { currentSong.current()?.details?.appleMusicId },
+        )
         fun installLyricsMenu(
             registration: HookRegistrationScope,
             presentation: LyricsComponentPresentation?,
-        ): TargetCapabilityInstall {
-            val target = AppleMusicLyricsMenuTarget(
-                profile, classLoader, onOpenLyricsMenu, presentation,
-                { config.settings().customLyricsEnabled },
-                { currentSong.current()?.details?.appleMusicId },
-            )
-            return target.install(registration).also {
-                if (it is TargetCapabilityInstall.Active) lyricsMenuTarget = target
-            }
-        }
+        ): TargetCapabilityInstall = lyricsMenuTarget.install(registration, presentation)
         val lyricsComponent = if (profile.supportsLyricsComponent) {
             AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, autoLyricsRuntime?.playback, ::installLyricsMenu)
         } else null
@@ -179,7 +174,7 @@ object AppleMusicHostFactory {
             runCatching {
                 customLyrics.installStandalone()
                 FragmentChromeFactory.playback = StandalonePlayback(
-                    classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix,
+                    classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix, lyricsMenuTarget,
                 ).also { it.install() }
             }.onFailure { error ->
                 ModernXposedRuntime.log("Standalone player installation failed", error)

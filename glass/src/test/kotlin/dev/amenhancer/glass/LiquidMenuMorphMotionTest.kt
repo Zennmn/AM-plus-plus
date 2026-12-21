@@ -69,6 +69,34 @@ class LiquidMenuMorphMotionTest {
         assertEquals(menu, motion.frame.bounds)
     }
 
+    @Test fun bottomStartEjectsUpAndRightAndReturnsToTheSameCircle() {
+        val geometry = checkNotNull(LiquidTranslationBounds.place(IntRect(27, 300, 75, 348), IntRect(0, 249, 320, 350), 1f,
+            LiquidTranslationBounds.menuSize(1f, 3, LiquidTranslationBounds.Anchor.BottomStart),
+            LiquidTranslationBounds.Anchor.BottomStart, 37))
+        fun IntRect.toRect() = Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+        val source = geometry.circle.toRect()
+        val panel = geometry.menu.toRect()
+        val envelope = geometry.envelope.toRect()
+        val motion = LiquidMenuMorphMotion().apply { initialize(source, panel, 28f, opensAbove = true) }
+        motion.retarget(true)
+        motion.advanceBy(.08f)
+        assertTrue(motion.frame.bounds.center.x > source.center.x)
+        assertTrue(motion.frame.bounds.center.y < source.center.y)
+        assertTrue(motion.advanceBy(3f))
+        assertEquals(panel, motion.frame.bounds)
+        motion.retarget(false)
+        repeat(180) {
+            motion.advanceBy(1f / 120)
+            val frame = motion.frame
+            for (lobe in listOf(frame.bounds, frame.sourceLobe)) {
+                assertTrue("$lobe outside $envelope", lobe.left >= envelope.left && lobe.right <= envelope.right &&
+                    lobe.top >= envelope.top && lobe.bottom <= envelope.bottom)
+            }
+        }
+        assertFalse(motion.isRunning)
+        assertEquals(source, motion.frame.sourceLobe)
+    }
+
     @Test fun reservedLayerContainsLobesAndNeckAcrossViewportsAndReversals() {
         for (density in listOf(1f, 2.625f, 4f)) {
             fun px(dp: Int) = (dp * density).roundToInt()

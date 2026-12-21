@@ -305,10 +305,13 @@ internal fun PlayerUi.LyricsPage(
         val density = LocalDensity.current
         val context = androidx.compose.ui.platform.LocalContext.current
         val handset = remember(context, density) { HandsetLyricInsets(context) }
-        val viewport = remember(bounds, density, constraints, coverCenter) {
+        val rightClearance = with(density) {
+            if (tablet && state.lyricsMenu != null && state.lyricsMenu.buttonIconRes != 0) TabletLyricsMenuClearance.roundToPx() else 0
+        }
+        val viewport = remember(bounds, density, constraints, coverCenter, rightClearance) {
             if (coverCenter != null) {
                 val metrics = TabletTypographyMetrics(bounds.width.toInt(), bounds.height.toInt(),
-                    constraints.maxWidth, 0, density.density, density.fontScale)
+                    constraints.maxWidth, rightClearance, density.density, density.fontScale)
                 LyricViewport(lyricFocusCenter(coverCenter, constraints.maxHeight),
                     tabletTypography(metrics, context.resources.displayMetrics))
             } else handset.viewport(bounds.height.toInt())

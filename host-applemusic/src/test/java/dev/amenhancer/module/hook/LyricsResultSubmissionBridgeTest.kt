@@ -10,7 +10,11 @@ import android.os.Looper
 import dev.amenhancer.module.model.CustomLyricsSources
 import io.github.zennmn.lyrickt.LyricSong
 import java.util.ArrayDeque
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -28,6 +32,8 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [33], manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class LyricsResultSubmissionBridgeTest {
+    private enum class PronunciationLayout { PRONUNCIATION }
+
     @Test
     fun `device overrides global before source and local ec3 compensation`() {
         assertEquals(150L, componentOffsetMs(true, true, -250L, true, 400L, 300, 0))
@@ -178,6 +184,66 @@ class LyricsResultSubmissionBridgeTest {
                 main.idle()
                 assertSame(PlaybackLyrics.Missing, state())
                 assertTrue(fixture.fragment.installs.isEmpty())
+            }
+        }
+    }
+
+    @Test fun standaloneKeepsPrimaryPronunciationWhenHidingOriginalAndDiscardsTheOldPreferenceRead() {
+        val initial = LyricSelection(translation = true, pronunciation = true, layout = PronunciationLayout.PRONUNCIATION)
+        val persisted = AtomicReference(initial)
+        val delayRead = AtomicBoolean(false)
+        val readStarted = CountDownLatch(1)
+        val releaseRead = CountDownLatch(1)
+        fun awaitMain(ready: () -> Boolean) {
+            val deadline = System.nanoTime() + 3_000_000_000L
+            while (!ready() && System.nanoTime() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(5)
+            }
+            assertTrue(ready())
+        }
+        LookupFixture(allowNativeSubmission = false, attach = false) { _, native ->
+            LyricsDocumentSelection(native, false)
+        }.use { fixture ->
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            val document = fixture.directReplacement.let { base ->
+                val line = base.song.lines.single()
+                base.copy(song = base.song.copy(lines = listOf(line.copy(main = line.main.copy(pronunciation = "hello")))))
+            }
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, TtmlTimingObservationRegistry(), { false }, {}, {
+                val read = persisted.get()
+                if (delayRead.getAndSet(false)) {
+                    readStarted.countDown()
+                    check(releaseRead.await(3, TimeUnit.SECONDS))
+                }
+                read
+            }).use { receiver ->
+                fun show(songId: Long): PlaybackLyrics.Available {
+                    receiver.accept(songId, LyricsDocumentSelection(fixture.replacement, false, CustomLyricsSources.MANUAL),
+                        document, null, true)
+                    awaitMain { receiver.hasDocument }
+                    return receiver.state(songId, null) as PlaybackLyrics.Available
+                }
+                val loaded = receiver.refreshSelection()
+                awaitMain { loaded.isCompleted }
+                assertTrue(show(SONG_ID).pronunciation)
+                delayRead.set(true)
+                val old = receiver.refreshSelection()
+                try {
+                    assertTrue(readStarted.await(3, TimeUnit.SECONDS))
+                    receiver.toggleAnnotation(TabletTranslationAction.PRONUNCIATION) { persisted.set(initial.copy(pronunciation = it)) }
+                    val immediate = receiver.state(SONG_ID, null) as PlaybackLyrics.Available
+                    assertFalse(immediate.pronunciation)
+                    assertTrue(immediate.pronunciationAsPrimary)
+                    receiver.reset()
+                } finally {
+                    releaseRead.countDown()
+                }
+                awaitMain { old.isCompleted }
+                val next = show(SONG_ID + 1)
+                assertEquals(initial.copy(pronunciation = false), persisted.get())
+                assertFalse(next.pronunciation)
+                assertTrue(next.pronunciationAsPrimary)
             }
         }
     }

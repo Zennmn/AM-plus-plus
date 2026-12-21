@@ -147,9 +147,10 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(surface.contains("player.parent as? ViewGroup"))
         assertTrue(surface.contains("parent.addView(view, parent.indexOfChild(player) + 1"))
         assertTrue(surface.contains("ViewBackdrop(player, onFailure"))
-        assertTrue(surface.contains("regularGlassCaptureOutsetPx"))
+        assertTrue(surface.contains("geometry.captureBounds(parent.resources.displayMetrics.density, captureEnvelope)"))
         assertTrue(surface.contains("LiquidTranslationBounds.place(touch, viewport, density,"))
-        assertTrue(surface.contains("source.setCaptureStrip(strip)"))
+        assertTrue(surface.contains("checkNotNull(backdrop).setCaptureStrip(strip)"))
+        assertTrue(surface.contains("onEnvelopeChanged = ::setEnvelopeCapture"))
         assertTrue(surface.indexOf("source.ready") < surface.indexOf("alpha?.set(0f)"))
         assertTrue(surface.contains("clickable?.set(false)"))
         assertTrue(surface.contains("alpha?.close()"))
@@ -176,19 +177,22 @@ class RightLyricsPaneStructuralRegressionTest {
     }
 
     @Test
-    fun `draws one translation surface with a reserved expansion envelope`() {
+    fun `draws one translation surface and releases the expansion envelope after collapse`() {
         val fileName = "glass/src/main/kotlin/dev/amenhancer/glass/LiquidTranslationMenu.kt"
         val glass = sequenceOf(File(fileName), File("../" + fileName)).first(File::isFile).readText()
         assertTrue(Regex("""Modifier\.regularGlass\(""").findAll(glass).count() == 1)
-        assertTrue(glass.contains("minLayerSize = reservedSize"))
+        assertTrue(glass.contains("minLayerSize = if (useEnvelope) materialSize else IntSize.Zero"))
         assertTrue(glass.contains("lockCaptureScaleToMinLayerSize = true"))
-        assertTrue(glass.contains("IntOffset(bounds.envelope.left, bounds.envelope.top)"))
-        assertTrue(glass.contains("lobeUnion = {"))
+        assertTrue(glass.contains("val materialBounds = bounds.materialBounds(useEnvelope)"))
+        assertTrue(glass.contains("IntOffset(materialBounds.left, materialBounds.top)"))
+        assertTrue(glass.contains("key(useEnvelope)"))
+        assertTrue(glass.contains("lobeUnion = lobes"))
+        assertTrue(glass.contains("GlassLobeUnion(lobe, source, frame.smoothing"))
         assertTrue(glass.contains("motion.retarget(expanded)"))
         assertTrue(glass.contains("onSampleMaterial = contrast?.sampleMaterial"))
         assertTrue(glass.contains("motion.isRunning || press.isInteracting"))
         assertTrue(glass.contains("val circleSize = with(density) { bounds.circle.width.toDp() }"))
-        assertTrue(glass.contains("TRANSLATION_ICON_DP.dp.roundToPx()"))
+        assertTrue(glass.contains("TabletLyricVisualPolicy.TRANSLATION_ICON_DP).dp.roundToPx()"))
         assertTrue(glass.contains("translationButtonTint(active.value, frame.contentProgress)"))
         assertTrue(glass.contains("lerp(Color(0xFF202020), foreground, motion.frame.contentProgress)"))
         assertTrue(glass.contains("alpha = frame.sourceOpacity * (1f - frame.contentProgress)"))

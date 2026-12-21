@@ -18,7 +18,8 @@ class LyricsComponentPresentationTest {
         assertFalse(available.pronunciationAsPrimary(Layout.UNKNOWN))
         assertFalse(available.pronunciationAsPrimary(null))
 
-        val filtered = available.copy(pronunciation = false)
+        val filtered = available.withPronunciationPolicy(hideChinese = true, chinese = true)
+        assertEquals(available, available.withPronunciationPolicy(hideChinese = true, chinese = false))
         assertFalse(filtered.pronunciationAsPrimary(Layout.TRANSLITERATION))
         assertFalse(filtered.pronunciationAsPrimary(Layout.PRONUNCIATION))
         assertTrue(filtered.translation)
@@ -35,6 +36,7 @@ class LyricsComponentPresentationTest {
             Triple("7.0.3", 1626L, "com.apple.android.music.player.O"),
             Triple("7.1.0-beta", 1629L, "s6c"),
             Triple("7.1.0-beta", 1631L, "v7c"),
+            Triple("7.1.0", 1635L, "z6c"),
         )
         for ((version, code, enum) in builds) {
             val presentation = AppleMusicHostProfiles.find("com.apple.android.music", version, code)!!
@@ -44,6 +46,7 @@ class LyricsComponentPresentationTest {
             val methods = layout.getJSONObject("methods")
             val getter = methods.getJSONObject("getOption")
             val getterOwner = when (code) {
+                1635L -> "o7c"
                 1631L -> "k8c"
                 1629L -> "h7c"
                 else -> "ja.i0"
