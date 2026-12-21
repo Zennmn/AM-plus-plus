@@ -73,10 +73,10 @@ internal enum class TabletLyricsStage {
     }
 }
 
-internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus, frozen: Boolean = false): TabletLyricsStage? =
-    if (layout != PlayerLayout.Tablet) null else when {
-        sheet == PlayerSheetStatus.COLLAPSED -> TabletLyricsStage.Prepare
-        sheet == PlayerSheetStatus.EXPANDED && !frozen -> TabletLyricsStage.Live
+internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus): TabletLyricsStage? =
+    if (layout != PlayerLayout.Tablet) null else when (sheet) {
+        PlayerSheetStatus.COLLAPSED -> TabletLyricsStage.Prepare
+        PlayerSheetStatus.EXPANDED -> TabletLyricsStage.Live
         else -> TabletLyricsStage.Transition
     }
 
@@ -284,7 +284,7 @@ internal fun PlayerUi.LyricsPage(
 ) {
     val tablet = layout == PlayerLayout.Tablet
     val moreFrozen = state.page.overlay == PlayerOverlay.More
-    val stage = tabletLyricsStage(layout, artwork.sheet.status, frozen = moreFrozen)
+    val stage = tabletLyricsStage(layout, artwork.sheet.status)
     val playing = state.isPlaying
     val song = lyrics.song
     val prepared = key(song) {
@@ -353,7 +353,7 @@ internal fun PlayerUi.LyricsPage(
                     )
                 }
                 if (stage?.canInstall == false) return@AndroidView
-                if (stage == null) view.setMotionPaused(moreFrozen)
+                if (stage?.retained != true) view.setMotionPaused(moreFrozen)
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = clock::positionMs
