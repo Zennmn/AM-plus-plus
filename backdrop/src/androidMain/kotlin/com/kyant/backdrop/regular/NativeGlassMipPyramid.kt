@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
@@ -27,6 +28,7 @@ import com.kyant.backdrop.BackdropEffectScopeImpl
 import com.kyant.backdrop.asAndroidRuntimeShader
 import dev.amenhancer.backdrop.traceBackdrop
 import kotlin.math.ceil
+import kotlin.math.floor
 
 @RequiresApi(33)
 internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl) {
@@ -91,7 +93,7 @@ internal class NativeGlassMipPyramid(private val scope: BackdropEffectScopeImpl)
     }
 }
 
-/** Same-window mip production and the retained, half-resolution frost for a tablet transition. */
+/** Keep the original mip chain and the baked interior alive for the same transition. */
 @RequiresApi(33)
 internal class NativeGlassTransitionPyramid(
     private val context: GraphicsContext,
@@ -108,8 +110,10 @@ internal class NativeGlassTransitionPyramid(
     private val original = texture()
     private val filters = List(atlas.rectCount - 1) { texture() }
     private val levels = listOf(original) + List(filters.size) { texture() }
-    private val packed = if (filters.isEmpty()) original else context.createGraphicsLayer().apply { clip = true }
-    val blurred = texture()
+    private val packed = context.createGraphicsLayer().apply { clip = true }
+    private val blurred = texture()
+    val baseSize get() = atlas.base
+    val levelCount get() = levels.size
 
     fun record(scope: DrawScope, material: TransitionGlassMaterial, darkFraction: Float, source: DrawScope.() -> Unit) {
         traceBackdrop("AM++/glass/recordTransitionSource") {
@@ -131,13 +135,13 @@ internal class NativeGlassTransitionPyramid(
                     clipRect(0f, 0f, dst.width.toFloat(), dst.height.toFloat()) { drawLayer(filter) }
                 }
             }
+        }
+        traceBackdrop("AM++/glass/recordTransitionBlur") {
             packed.record(scope, scope.layoutDirection, atlas.size) {
                 atlas.rects.forEachIndexed { index, tile ->
                     translate(tile.left.toFloat(), tile.top.toFloat()) { drawLayer(levels[index]) }
                 }
             }
-        }
-        traceBackdrop("AM++/glass/recordTransitionBlur") {
             val blur = RuntimeShader(transitionGlassBlurProgram(atlas.samplingShader()))
             atlas.configure(blur, atlas.base)
             val optics = material.optics
@@ -152,14 +156,68 @@ internal class NativeGlassTransitionPyramid(
         }
     }
 
+    fun drawInput(scope: DrawScope, input: TransitionGlassInput) = with(scope) {
+        fun tile(layer: GraphicsLayer, source: IntRect, x: Int, y: Int) {
+            clipRect(x.toFloat(), y.toFloat(), (x + source.width).toFloat(), (y + source.height).toFloat()) {
+                translate((x - source.left).toFloat(), (y - source.top).toFloat()) { drawLayer(layer) }
+            }
+        }
+        tile(original, input.samples, 0, 0)
+        val blurredWidth = input.samples.width * .5f
+        clipRect(input.samples.width.toFloat(), 0f, input.samples.width + blurredWidth,
+            input.samples.height * .5f) {
+            translate(input.samples.width - input.samples.left * .5f, -input.samples.top * .5f) {
+                scale(.5f, .5f, Offset.Zero) { drawLayer(blurred) }
+            }
+        }
+        input.mips.forEachIndexed { index, rect ->
+            tile(levels[index + 1], rect, input.clamps[index * 4].toInt(), input.samples.height)
+        }
+    }
+
     fun release() {
         context.releaseGraphicsLayer(blurred)
         packed.renderEffect = null
-        if (packed !== original) context.releaseGraphicsLayer(packed)
+        context.releaseGraphicsLayer(packed)
         levels.asReversed().forEach(context::releaseGraphicsLayer)
         filters.asReversed().forEach {
             it.renderEffect = null
             context.releaseGraphicsLayer(it)
+        }
+    }
+}
+
+/** Crop each retained mip on its own grid. Odd base sizes make the ratios differ from powers of two. */
+internal class TransitionGlassInput(val samples: IntRect, base: IntSize, levelCount: Int) {
+    val transforms = FloatArray((levelCount - 1) * 4)
+    val clamps = FloatArray(transforms.size)
+    val mips: List<IntRect>
+
+    init {
+        var size = base
+        var x = 0
+        val y = samples.height
+        mips = List(levelCount - 1) { index ->
+            size = size.halfMipSize()
+            val sx = size.width.toFloat() / base.width
+            val sy = size.height.toFloat() / base.height
+            val crop = IntRect(
+                maxOf(0, floor(samples.left * sx - .5f).toInt()),
+                maxOf(0, floor(samples.top * sy - .5f).toInt()),
+                minOf(size.width, ceil(samples.right * sx + .5f).toInt()),
+                minOf(size.height, ceil(samples.bottom * sy + .5f).toInt()),
+            )
+            val i = index * 4
+            transforms[i] = sx
+            transforms[i + 1] = sy
+            transforms[i + 2] = x - crop.left + samples.left * sx
+            transforms[i + 3] = y - crop.top + samples.top * sy
+            clamps[i] = x + .5f
+            clamps[i + 1] = y + .5f
+            clamps[i + 2] = x + crop.width - .5f
+            clamps[i + 3] = y + crop.height - .5f
+            x += crop.width
+            crop
         }
     }
 }
@@ -337,7 +395,7 @@ private fun nativeAtlasHardwareLinearBilinear(reserved: Boolean) = """float4 nat
 }
 """
 
-private const val NativeAtlasHardwareLinearLodFunctions = """float4 nativeAtlasSample(float2 coordinate, float lod) {
+internal const val NativeAtlasHardwareLinearLodFunctions = """float4 nativeAtlasSample(float2 coordinate, float lod) {
     float bounded = clamp(lod, 0.0, nativeAtlasLastLevel);
     int lower = int(floor(bounded));
     int upper = int(min(float(lower + 1), nativeAtlasLastLevel));
@@ -348,7 +406,7 @@ private const val NativeAtlasHardwareLinearLodFunctions = """float4 nativeAtlasS
 }
 """
 
-private const val NativeAtlasLodFromRadius = """float nativeGlassLod(float radius) {
+internal const val NativeAtlasLodFromRadius = """float nativeGlassLod(float radius) {
     float packedRadius = max(radius, 0.0) * 1.6;
     return max(log2(packedRadius < 2.0 ? 1.0 + packedRadius * .5 : packedRadius), 0.0);
 }

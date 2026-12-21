@@ -8,24 +8,47 @@ half4 main(float2 p) {
 }
 """
 
-internal fun transitionGlassProgram(mixing: Boolean): String =
-    GlassSdfShader + NativeGlassRefractionFunctions + NativeGlassEdgeFunctions +
+private fun transitionAtlasSampler(levelCount: Int) = buildString {
+    appendLine("uniform shader content;")
+    appendLine("uniform float4 sampleClamp;")
+    appendLine("uniform float nativeAtlasLastLevel;")
+    if (levelCount > 1) {
+        appendLine("uniform float4 mipTransforms[${levelCount - 1}];")
+        appendLine("uniform float4 mipClamps[${levelCount - 1}];")
+    }
+    appendLine("float4 nativeAtlasBilinear(float2 coordinate, int level) {")
+    appendLine("    float4 bounds = sampleClamp;")
+    // AGSL requires literal uniform array indices on some devices.
+    for (level in 1 until levelCount) {
+        appendLine("    if (level == $level) {")
+        appendLine("        float4 t = mipTransforms[${level - 1}];")
+        appendLine("        coordinate = coordinate * t.xy + t.zw;")
+        appendLine("        bounds = mipClamps[${level - 1}];")
+        appendLine("    }")
+    }
+    appendLine("    return float4(content.eval(clamp(coordinate, bounds.xy, bounds.zw)));")
+    appendLine("}")
+    append(NativeAtlasHardwareLinearLodFunctions)
+    append(NativeAtlasLodFromRadius)
+}
+
+internal fun transitionGlassProgram(levelCount: Int, mixing: Boolean): String =
+    GlassSdfShader + transitionAtlasSampler(levelCount) + NativeAtlasMaterialFunctions + NativeGlassEdgeFunctions +
         NativeCasdfHighlightMaskFunctions + NativeVibrantColorMatrixFunctions + navigationMaterialShaderFunctions(mixing) + """
-uniform shader blurred;
 uniform float2 sampleOrigin;
-uniform float4 sampleClamp;
+uniform float2 blurOffset;
+uniform float blurScale;
+uniform float4 blurClamp;
 uniform float2 bodyOrigin;
 uniform float4 finish;
 uniform float edgeDensity;
 uniform float edgeDepth;
-uniform float4 lens;
-uniform float3 edgeFillWeights;
-uniform float outerOpacity;
+uniform float opticalDepth;
 uniform float nativeKeyThreshold;
 uniform float nativeClear;
 
 float4 readBlurred(float2 address) {
-    return float4(blurred.eval(clamp(address, sampleClamp.xy, sampleClamp.zw)));
+    return float4(content.eval(clamp(blurOffset + address * blurScale, blurClamp.xy, blurClamp.zw)));
 }
 
 half4 transitionInterior(float2 address) {
@@ -40,32 +63,11 @@ half4 transitionEdge(float2 p, float2 address, float3 field) {
     float key = coverage < 1.0 ? nativeGlassStrokeKeyFill(field, edgeDensity, 1.0, nativeKeyThreshold) : 0.0;
     if (coverage <= 0.0 && key <= .000001) return half4(0.0);
 
-    float4 local = float4(0.0);
-    bool hasLocal = false;
     float4 covered = float4(0.0);
     if (coverage > 0.0) {
-        float inner = field.x * lens.x > -1.0 ? nativeGlassDisplacement(field.x, lens.x, lens.y) : 0.0;
-        float4 filtered;
-        if (inner != 0.0) {
-            filtered = readBlurred(address + field.yz * inner);
-            if (edgeFillWeights.x > 0.0 || edgeFillWeights.y > 0.0 || edgeFillWeights.z > 0.0) {
-                local = readBlurred(address);
-                hasLocal = true;
-                float3 color = edgeFillWeights.x * min(filtered.rgb, local.rgb)
-                    + edgeFillWeights.y * max(filtered.rgb, local.rgb)
-                    + (1.0 - edgeFillWeights.x - edgeFillWeights.y) * filtered.rgb;
-                filtered = float4(mix(color, local.rgb, edgeFillWeights.z), 1.0);
-            }
-        } else {
-            local = readBlurred(address);
-            hasLocal = true;
-            filtered = local;
-        }
-        float exterior = nativeGlassRefractionWeight(field.x, -edgeDensity, 0.0, outerOpacity);
-        if (exterior > 0.0) {
-            float outer = nativeGlassDisplacement(field.x, lens.z, lens.w);
-            filtered = mix(filtered, readBlurred(address + field.yz * outer), exterior);
-        }
+        // Ring coverage can extend past the lens and variable blur. Reuse the bake there.
+        float3 rawField = float3(field.x * ${TransitionCaptureScale}, field.yz);
+        float4 filtered = field.x <= -opticalDepth ? readBlurred(address) : nativeAtlasFiltered(address, rawField);
         covered = nativeNavigationMaterialFace(filtered) * coverage;
         if (nativeClear < 1.0) {
             float shifted = glassField(p - float2(0.0, 8.0 * edgeDensity), 0.0).x;
@@ -75,8 +77,11 @@ half4 transitionEdge(float2 p, float2 address, float3 field) {
     }
     float highlight = -field.x < 8.0 * edgeDensity + 1.0
         ? nativeCasdfHighlightCoverage(field.x, field.yz, edgeDensity, 0.0, .75) : 0.0;
-    float3 original = covered.a < 1.0 && (highlight > 0.0 || key > .000001)
-        ? (hasLocal ? local.rgb : readBlurred(address).rgb) : float3(0.0);
+    float3 original = float3(0.0);
+    if (covered.a < 1.0 && (highlight > 0.0 || key > .000001)) {
+        float4 raw = nativeAtlasBilinear(address, 0);
+        original = nativeAtlasFlush(raw.rgb / max(raw.a, .000001));
+    }
     float3 originalFace = key > .000001 && covered.a < 1.0
         ? nativeNavigationMaterialFace(float4(original, 1.0)).rgb : float3(0.0);
     float4 completed = nativeGlassBackgroundCompletion(covered, original, originalFace, key, 1.0, -.3);
@@ -106,3 +111,5 @@ half4 main(float2 coordinate) {
     return transitionEdge(p, address, field);
 }
 """
+
+internal fun transitionGlassProgram(mixing: Boolean): String = transitionGlassProgram(5, mixing)

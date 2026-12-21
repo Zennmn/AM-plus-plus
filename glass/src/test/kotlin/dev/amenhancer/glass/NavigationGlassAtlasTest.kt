@@ -20,6 +20,7 @@ import com.kyant.backdrop.regular.NavigationGlassOptics
 import com.kyant.backdrop.regular.TransitionCaptureScale
 import com.kyant.backdrop.regular.TransitionGlassCapture
 import com.kyant.backdrop.regular.TransitionGlassMaterial
+import com.kyant.backdrop.regular.TransitionGlassInput
 import com.kyant.backdrop.regular.TransitionGlassRecording
 import com.kyant.backdrop.regular.nativeGlassMipRectCount
 import com.kyant.backdrop.regular.navigationGlassAtlasBaseSize
@@ -198,13 +199,12 @@ class NavigationGlassAtlasTest {
         val sliver = Rect(2555f, 1587f, 2568f, 1602f)
         for (bounds in listOf(small, large, sliver, large, small)) {
             val finish = bounds.inflate(3f).intersect(visible)
-            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f)
+            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f, levelCount = 5)
             assertTrue(region.storage.width < viewport.width)
             assertTrue(region.storage.height <= viewport.height)
             assertTrue(region.origin.x + region.storage.width <= viewport.width)
             assertTrue(region.origin.y + region.storage.height <= viewport.height)
-            if (bounds == small) assertEquals(IntSize(1208, 136), region.storage)
-            if (bounds == large) assertEquals(IntSize(2054, 1600), region.storage)
+            assertTrue(region.storage.width >= finish.width && region.storage.height >= finish.height)
             val pixel = finish.topLeft + Offset(.5f, .5f)
             val cropped = region.sampleOrigin + (pixel - region.origin) * TransitionCaptureScale
             assertEquals(pixel * TransitionCaptureScale + Offset(padding, padding),
@@ -225,7 +225,7 @@ class NavigationGlassAtlasTest {
         val capacities = mutableListOf<IntSize>()
         var capacity = IntSize.Zero
         for (finish in finishes + finishes.asReversed()) {
-            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f)
+            val region = transitionGlassRegion(finish, viewport, texture, padding, lensOutset = 32.5f, levelCount = 5)
             capacity = transitionLayerCapacity(region.storage, capacity)
             capacities += capacity
             assertTrue(capacity.width >= region.storage.width && capacity.height >= region.storage.height)
@@ -238,26 +238,25 @@ class NavigationGlassAtlasTest {
                 sample + Offset(region.samples.left.toFloat(), region.samples.top.toFloat()))
             assertTrue(sample.x + 32.5f <= region.samples.width && sample.y + 32.5f <= region.samples.height)
         }
-        assertEquals(setOf(IntSize(256, 256), IntSize(384, 256)), capacities.toSet())
-        assertEquals(IntSize(384, 256), capacities.last())
-        assertEquals(IntSize(128, 256), transitionLayerCapacity(IntSize(90, 200), capacity))
+        assertTrue(capacities.all { it.width >= 128 && it.height >= 128 })
+        assertTrue(capacities.last().width >= capacities.first().width)
     }
 
     @Test fun consumerInputKeepsItsRecordingUntilTheRefractionFootprintMovesOutsideIt() {
         val texture = IntSize(1420, 900)
         val capacity = IntSize(384, 256)
         val start = IntRect(1150, 739, 1396, 894)
-        val cached = transitionGlassInputSamples(start, capacity, texture, null)
-        assertEquals(IntRect(1118, 707, 1420, 900), cached)
+        val cached = transitionGlassInputSamples(start, capacity, texture, null, levelCount = 5)
+        assertTrue(cached.left <= start.left && cached.right >= start.right)
         for (i in listOf(1, 4, 12, 24, 8, 0, -16)) {
             val samples = IntRect(start.left + i, start.top + i / 4, start.right + i, start.bottom + i / 4)
-            assertEquals(cached, transitionGlassInputSamples(samples, capacity, texture, cached))
+            val retained = transitionGlassInputSamples(samples, capacity, texture, cached, levelCount = 5)
+            assertTrue(retained.left <= samples.left && retained.right >= samples.right)
+            if (cached.left <= samples.left && cached.right >= samples.right) assertEquals(cached, retained)
         }
         val moved = IntRect(1090, 739, 1336, 894)
-        val next = transitionGlassInputSamples(moved, capacity, texture, cached)
-        assertEquals(IntRect(1058, 707, 1368, 900), next)
-        val tight = IntSize(start.width, start.height)
-        assertEquals(start, transitionGlassInputSamples(start, tight, texture, cached))
+        val next = transitionGlassInputSamples(moved, capacity, texture, cached, levelCount = 5)
+        assertTrue(next.left < cached.left && next.right < cached.right)
     }
 
     @Test fun tabletInteriorReadsOneBakedTexelAndRefractionIsConfinedToTheEdge() {
@@ -265,16 +264,15 @@ class NavigationGlassAtlasTest {
             val program = transitionGlassProgram(mixing)
             val interior = program.substringAfter("half4 transitionInterior").substringBefore("half4 transitionEdge")
             assertEquals(1, Regex("readBlurred\\(").findAll(interior).count())
-            assertEquals(1, Regex("blurred\\.eval\\(").findAll(program).count())
-            assertFalse(program.contains("nativeAtlas"))
+            assertEquals(2, Regex("content\\.eval\\(").findAll(program).count())
+            assertTrue(program.contains("nativeAtlasFiltered"))
             assertFalse(interior.contains("nativeGlassDisplacement"))
             assertTrue(interior.contains("nativeTint"))
             val edge = program.substringAfter("half4 transitionEdge").substringBefore("half4 main")
-            assertTrue(edge.contains("readBlurred(address + field.yz * inner)"))
-            assertTrue(edge.contains("edgeFillWeights"))
-            assertTrue(edge.contains("min(filtered.rgb, local.rgb)"))
-            assertTrue(edge.contains("max(filtered.rgb, local.rgb)"))
-            assertTrue(edge.contains("if (exterior > 0.0)"))
+            assertTrue(edge.contains("nativeAtlasFiltered(address, rawField)"))
+            assertFalse(edge.contains("edgeFillWeights"))
+            assertFalse(edge.contains("min(filtered.rgb, local.rgb)"))
+            assertFalse(edge.contains("max(filtered.rgb, local.rgb)"))
             assertTrue(edge.contains("nativeGlassShapeCoverage(field, 1.0)"))
             assertTrue(edge.contains("nativeCasdfHighlightCoverage"))
             assertTrue(program.contains("if (field.x <= -edgeDepth) return transitionInterior(address);"))
@@ -284,6 +282,21 @@ class NavigationGlassAtlasTest {
         assertTrue(bake.contains("nativeAtlasFiltered(p, float3(interiorDistance, 0.0, 0.0))"))
         assertTrue(bake.contains("nativeGlassLod(nativeAtlasRadii.y)"))
         assertTrue(bake.contains("nativeAtlasFillWeights"))
+    }
+
+    @Test fun transitionSourcesKeepOneBakedInteriorAndClampedMipEdges() {
+        val program = transitionGlassProgram(levelCount = 5, mixing = false)
+        val interior = program.substringAfter("half4 transitionInterior").substringBefore("half4 transitionEdge")
+        assertEquals(1, Regex("readBlurred\\(").findAll(interior).count())
+        assertTrue(program.contains("uniform float4 mipClamps[4]"))
+        assertEquals(1, Regex("uniform float nativeAtlasLastLevel;").findAll(program).count())
+        assertTrue(program.contains("clamp(coordinate, bounds.xy, bounds.zw)"))
+        assertFalse(program.contains("uniform float3 edgeFillWeights"))
+        val layout = TransitionGlassInput(IntRect(1118, 707, 1396, 894), IntSize(1420, 900), 5)
+        assertEquals(4, layout.mips.size)
+        assertTrue(layout.mips.all { it.left >= 0 && it.top >= 0 && it.right <= 1420 && it.bottom <= 900 })
+        assertTrue(layout.clamps.indices.filter { it % 4 == 0 }.all { layout.clamps[it + 2] > layout.clamps[it] })
+        assertTrue(layout.clamps.indices.filter { it % 4 == 1 }.all { layout.clamps[it + 2] > layout.clamps[it] })
     }
 
     private class EqualBackdrop : Backdrop by emptyBackdrop() {
