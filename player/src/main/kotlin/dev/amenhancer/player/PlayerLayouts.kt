@@ -24,7 +24,6 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -228,7 +227,7 @@ internal fun PlayerUi.PortraitPlayer(
                             portrait?.takeIf { it.isAttached }?.let {
                                 trackTop = it.localPositionOf(track, Offset.Zero).y + inset
                             }
-                            lyricsMenu?.place(track.localToRoot(Offset(0f, inset - gap)), opacity)
+                            lyricsMenu?.place(track, Offset(0f, inset - gap), opacity)
                         }
                         Transport(Modifier.fillMaxWidth().height(transport), 64.dp, 44.dp, 44.dp, modes = false)
                         PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
@@ -293,7 +292,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
                 Spacer(Modifier.align(AbsoluteAlignment.BottomLeft)
                     .absoluteOffset(y = -(bottom + target + 8.dp))
-                    .onGloballyPositioned { lyricsMenu.place(it.positionInRoot(), visibility) })
+                    .onGloballyPositioned { lyricsMenu.place(it, visibility = visibility) })
             }
         }
     }
@@ -343,7 +342,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
             DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
             Spacer(Modifier.align(AbsoluteAlignment.TopRight)
                 .absoluteOffset(x = -TabletLyricsMenuEndInset, y = TabletLyricsMenuTopInset)
-                .onGloballyPositioned { lyricsMenu.place(it.positionInRoot()) })
+                .onGloballyPositioned { lyricsMenu.place(it, visibility = pane) })
         }
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
         val offset = (g.outputSize.toDp() - outputSize) / 2

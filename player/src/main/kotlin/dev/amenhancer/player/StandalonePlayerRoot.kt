@@ -19,6 +19,7 @@ import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.sheet.PlayerSheetContainer
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
+import dev.amenhancer.player.sheet.playerContentAlpha
 import dev.amenhancer.player.sheet.MixCover
 import java.util.Locale
 import kotlin.coroutines.resume
@@ -100,14 +101,14 @@ fun StandalonePlayerRoot(
     val bars = chrome.systemBars
     val cutout = chrome.cutout
     val track = state.currentQueueId to state.mediaId
-    val lyricsMenuStage = if (tablet) tabletLyricsStage(layout, sheet.status) == TabletLyricsStage.Live else expanded
+    val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
     val translationMenu = state.lyricsMenu?.takeIf {
-        it.buttonIconRes != 0 && track.first != null && foreground && visible && detail == PlayerDetail.Lyrics &&
-            state.page.overlay == null && lyricsMenuStage
+        it.buttonIconRes != 0 && track.first != null && visible && detail == PlayerDetail.Lyrics &&
+            state.page.overlay == null && sheetShown
     }
     val menuState = remember(sheet) { PlayerLyricsMenuState() }
     val menuActive = translationMenu != null
-    LaunchedEffect(menuState, menuActive, layout, track, translationMenu?.songId, host, bars, cutout, density.density) {
+    LaunchedEffect(menuState, menuActive, expanded, layout, track, translationMenu?.songId, host, bars, cutout, density.density) {
         menuState.expanded = false
         if (!menuActive) menuState.usesEnvelope = false
     }
@@ -243,7 +244,8 @@ fun StandalonePlayerRoot(
             }
             menuVisible && translationMenu != null -> { backdrop ->
                 PlayerLyricsMenu(menuState, translationMenu, layout, chrome, backdrop, lyricsMenuResourceContext,
-                    controlsActive = focused && (tablet || page.controlsVisible), onSelect = {
+                    controlsActive = expanded && focused && (tablet || page.controlsVisible),
+                    contentOpacity = { playerContentAlpha(sheet.morphProgress) }, onSelect = {
                         actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)
                     })
             }

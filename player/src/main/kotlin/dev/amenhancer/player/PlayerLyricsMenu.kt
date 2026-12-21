@@ -18,17 +18,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.LiquidTranslationBounds
 import dev.amenhancer.glass.LiquidTranslationBounds.Anchor
@@ -50,18 +48,37 @@ internal val TabletLyricsMenuClearance = (
 internal val PortraitLyricsMenuRailGap = 30.dp
 
 internal class PlayerLyricsMenuState {
+    private var container: LayoutCoordinates? = null
+    private var anchor by mutableStateOf<LayoutCoordinates?>(null)
+    private var anchorOffset = Offset.Zero
     var position by mutableStateOf<Offset?>(null)
+        private set
+    var containerSize by mutableStateOf<androidx.compose.ui.unit.IntSize?>(null)
         private set
     var visibility by mutableStateOf<State<Float>?>(null)
         private set
     var expanded by mutableStateOf(false)
     var usesEnvelope by mutableStateOf(false)
     val blocking get() = expanded || usesEnvelope
-    val visible get() = position != null && (blocking || visibility?.value != 0f)
+    val visible get() = anchor != null && (blocking || visibility?.value != 0f)
 
-    fun place(position: Offset?, visibility: State<Float>? = null) {
-        this.position = position
+    fun place(coordinates: LayoutCoordinates?, offset: Offset = Offset.Zero, visibility: State<Float>? = null) {
+        anchor = coordinates
+        anchorOffset = offset
         this.visibility = visibility
+        recompute()
+    }
+
+    fun placeContainer(coordinates: LayoutCoordinates?) {
+        container = coordinates
+        containerSize = coordinates?.takeIf { it.isAttached }?.size
+        recompute()
+    }
+
+    private fun recompute() {
+        val host = container?.takeIf { it.isAttached }
+        val target = anchor?.takeIf { it.isAttached }
+        position = if (host != null && target != null) host.localPositionOf(target, anchorOffset) else null
     }
 }
 
@@ -84,10 +101,12 @@ internal fun playerLyricsMenuBounds(
 internal fun PlayerLyricsMenu(
     state: PlayerLyricsMenuState, menu: TabletTranslationMenu, layout: PlayerLayout,
     chrome: StandalonePlayerChromeGeometry, backdrop: Backdrop?, resourceContext: Context, controlsActive: Boolean,
+    contentOpacity: () -> Float,
     onSelect: (TabletTranslationAction) -> Unit,
 ) {
     DisposableEffect(state) {
         onDispose {
+            state.placeContainer(null)
             state.expanded = false
             state.usesEnvelope = false
         }
@@ -97,16 +116,15 @@ internal fun PlayerLyricsMenu(
         menu.rows.map { LiquidTranslationRow(it.label, resourceContext.lyricMenuIcon(it.iconRes)) }
     }
     val density = LocalDensity.current.density
-    var frame by remember { mutableStateOf<Rect?>(null) }
-    Box(Modifier.fillMaxSize().onGloballyPositioned { frame = Rect(it.positionInRoot(), it.size.toSize()) }) {
-        val container = frame ?: return@Box
+    Box(Modifier.fillMaxSize().onGloballyPositioned { state.placeContainer(it) }) {
+        val size = state.containerSize ?: return@Box
         val corner = state.position ?: return@Box
         val bars = chrome.systemBars
         val cutout = chrome.cutout
         val viewport = IntRect(maxOf(bars.left, cutout.left), maxOf(bars.top, cutout.top),
-            container.width.roundToInt() - maxOf(bars.right, cutout.right),
-            container.height.roundToInt() - maxOf(bars.bottom, cutout.bottom))
-        val bounds = playerLyricsMenuBounds(corner - container.topLeft, viewport, density, layout, rows.size)
+            size.width - maxOf(bars.right, cutout.right),
+            size.height - maxOf(bars.bottom, cutout.bottom))
+        val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, rows.size)
         if (bounds == null) {
             SideEffect {
                 state.expanded = false
@@ -132,7 +150,7 @@ internal fun PlayerLyricsMenu(
                 }
             },
             modifier = Modifier.graphicsLayer {
-                alpha = if (state.blocking) 1f else state.visibility?.value ?: 1f
+                alpha = contentOpacity() * if (state.blocking) 1f else state.visibility?.value ?: 1f
                 compositingStrategy = CompositingStrategy.ModulateAlpha
             },
             enabled = controlsActive && (controlsSettled || state.blocking),
