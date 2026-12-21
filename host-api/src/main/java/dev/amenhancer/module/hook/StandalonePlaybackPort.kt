@@ -16,6 +16,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit)
     fun syncMotion(progress: Float, state: Int)
     fun releaseMotion()
+    fun ownEditorialArtwork(owned: Boolean) {}
     fun prepareEditorialArtwork(): Boolean = false
     fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit)
     fun foreground(active: Boolean)

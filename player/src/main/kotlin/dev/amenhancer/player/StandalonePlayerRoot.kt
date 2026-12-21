@@ -48,6 +48,7 @@ internal class PlayerUi(
     val onLyricTouch: (Boolean) -> Unit,
     val editorialPlayer: EditorialArtworkPlayer?,
     val editorialSource: EditorialArtworkSource?,
+    val playEditorialArtwork: Boolean,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -122,13 +123,15 @@ fun StandalonePlayerRoot(
         }
     }
     val uiState = if (mix === state.autoMix) state else state.copy(autoMix = null)
-    val editorialSource = state.currentQueueId?.takeIf {
-        editorialPlayer != null && editorialArtworkActive(sheet.status, sheet.transitioning, visible, focused,
-            state.isVideo, state.autoMix != null || artwork.cover?.showing == true)
-    }?.let { state.artwork.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
+    val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning, visible, focused, state.isVideo,
+        state.autoMix != null || artwork.cover?.showing == true, detail != null)
+    val editorialSource = state.currentQueueId
+        ?.takeIf { editorialPlayer != null && editorialTarget != EditorialArtworkTarget.Released }
+        ?.let { state.artwork.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
+        ?.takeUnless { it == editorialPlayer?.failed }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
-        { lyricTouchActive = it }, editorialPlayer, editorialSource)
+        { lyricTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing)
     val page by rememberUpdatedState(state.page)
     val back = remember(sheet, actions) {
         PlayerBackHandler({ page }, sheet, actions::closeOverlay)
@@ -155,6 +158,7 @@ fun StandalonePlayerRoot(
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
+        portraitHandoff = editorialSource?.portrait == true && detail == null,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,

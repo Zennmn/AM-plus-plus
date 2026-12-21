@@ -128,14 +128,16 @@ internal class PlayerOwnership(
     private fun clear(keepExpanded: (() -> Unit)?) {
         consumeRequest()
         if (!owned) return
-        stopEditorialArtwork()
         try { keepExpanded?.invoke() } finally {
             handoff = null
             release()
         }
     }
 
-    fun releaseForVideo(keepExpanded: () -> Unit) = clear(keepExpanded)
+    fun releaseForVideo(keepExpanded: () -> Unit) {
+        stopEditorialArtwork()
+        clear(keepExpanded)
+    }
 }
 
 internal enum class VideoTransition { NONE, RELEASE_TO_VIDEO, RETAKE_EXPANDED }
@@ -148,7 +150,7 @@ internal fun videoTransition(
     hostExpanded: Boolean,
     hasTrack: Boolean,
 ): VideoTransition = when {
-    isVideo && (owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
+    isVideo && (!wasVideo || owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
     wasVideo && !isVideo && !owned && hostExpanded && hasTrack -> VideoTransition.RETAKE_EXPANDED
     else -> VideoTransition.NONE
 }
@@ -219,7 +221,7 @@ internal class StandalonePlayerSession(
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
         playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
     private var state by mutableStateOf(StandalonePlayerState())
-    private val editorialPlayer = EditorialArtworkPlayer(::prepareEditorialArtwork)
+    private val editorialPlayer = EditorialArtworkPlayer(layer.context, ::prepareEditorialArtwork, ::canPlayEditorialArtwork)
     private var lyrics by mutableStateOf(PlayerLyricsState())
     private var configuration by mutableStateOf(Configuration(root.resources.configuration))
     private var back: PlayerBackHandler? = null
@@ -236,7 +238,7 @@ internal class StandalonePlayerSession(
     private var phoneMiniSlotRevision = 0
     private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { geometryDirty = true }
-    private val ownership = PlayerOwnership(editorialPlayer::release) {
+    private val ownership = PlayerOwnership(::handBackEditorialArtwork) {
         syncedSheetTop = null
         motionEndpoints = IntOffset.Zero
         state = state.copy(autoMix = null)
@@ -436,6 +438,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun onTargetChanged(open: Boolean) {
+        if (open) refreshEditorialArtwork() else editorialPlayer.pause()
         // A track or window change can invalidate the opening pixels while the sheet is expanded.
         if (!open && sheet.geometry.miniRecording == null) {
             captureMini(surface.snapshot().miniContent, returning = true)
@@ -466,6 +469,7 @@ internal class StandalonePlayerSession(
     private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
         if (closed) return
         runCatching {
+            refreshEditorialArtwork()
             if (sheet.p == 0f) captureMini(snapshot.miniContent)
             val pressed = sheet.geometry
             syncGlass(true)
@@ -487,7 +491,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
-        if (status != PlayerSheetStatus.EXPANDED) editorialPlayer.release()
+        if (status != PlayerSheetStatus.EXPANDED) editorialPlayer.pause()
         if (!ownership.owned || failing) return
         val code = when (status) {
             PlayerSheetStatus.DRAGGING -> 1
@@ -662,6 +666,7 @@ internal class StandalonePlayerSession(
             isDark = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
             regular = !settings.clearGlass, diffusion = settings.glassDiffusion,
             adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
+        refreshEditorialArtwork()
         updateLayerZ(sheet.status)
         if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN) ownership.clear()
         return endpoints
@@ -674,6 +679,7 @@ internal class StandalonePlayerSession(
             if (mix != null) {
                 if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) mix.sample = sample
                 state = state.copy(autoMix = null)
+                refreshEditorialArtwork()
             }
         } else if (mix?.serial == sample.stamp.serial) {
             mix.sample = sample
@@ -683,19 +689,41 @@ internal class StandalonePlayerSession(
         }
     }
 
+    private fun refreshEditorialArtwork() {
+        val host = sheet.geometry.hostBounds
+        val width = host.width.takeIf { it > 0f } ?: layer.width.toFloat()
+        val height = host.height.takeIf { it > 0f } ?: layer.height.toFloat()
+        val queueId = state.currentQueueId.takeIf { started && !closed && !failing && !isVideo && state.autoMix == null }
+        editorialPlayer.warm(queueId, state.artwork.editorialArtwork, height >= width,
+            prepareNow = active && width > 0f && height > 0f)
+    }
+
+    private fun canPlayEditorialArtwork(): Boolean =
+        started && active && ownership.owned && !closed && !failing && !isVideo && state.autoMix == null &&
+            sheet.status == PlayerSheetStatus.EXPANDED && layer.isShown
+
     private fun prepareEditorialArtwork(queueId: Long, url: String): Boolean {
         val art = state.artwork.editorialArtwork ?: return false
-        return !closed && !failing && active && ownership.owned && !isVideo && state.autoMix == null &&
-            sheet.status == PlayerSheetStatus.EXPANDED && layer.isShown && layer.hasWindowFocus() &&
+        return !closed && !failing && started && active && !isVideo && state.autoMix == null &&
+            root.isAttachedToWindow && root.windowVisibility == View.VISIBLE &&
             state.currentQueueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
             playback.prepareEditorialArtwork()
     }
 
+    private fun handBackEditorialArtwork() {
+        editorialPlayer.release()
+        playback.ownEditorialArtwork(false)
+    }
+
     private fun publish(next: PlaybackSnapshot) {
-        if (closed) return
+        if (closed || failing) return
         val settings = config.settings()
         if (!settings.standalonePlayerEnabled) return disable()
-        if (next == last && settings == lastPublishedSettings) return
+        if (!next.isVideo && next.queue.currentId != null) playback.ownEditorialArtwork(true)
+        if (next == last && settings == lastPublishedSettings) {
+            refreshEditorialArtwork()
+            return
+        }
         lastPublishedSettings = settings
         if (this.settings != settings) geometryDirty = true
         this.settings = settings
@@ -703,8 +731,6 @@ internal class StandalonePlayerSession(
         val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
-        if (!next.isVideo && (state.currentQueueId != queue.currentQueueId || next.editorialArtwork == null))
-            editorialPlayer.release()
         last = next
         val variant = when (next.variant) {
             PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
@@ -746,6 +772,7 @@ internal class StandalonePlayerSession(
             autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo)
+        if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (next.isVideo) releaseTouch()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
                 playback.expanded, queue.currentQueueId != null)) {
@@ -766,6 +793,7 @@ internal class StandalonePlayerSession(
                 }
             }
         }
+        refreshEditorialArtwork()
     }
 
     override fun positionMs() = playback.positionMs()
@@ -793,9 +821,8 @@ internal class StandalonePlayerSession(
     override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
     override fun selectDetail(detail: PlayerDetail?) {
         val host = sheet.geometry.hostBounds
-        if (host.height >= host.width && detail != null &&
-            (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
-            editorialPlayer.pauseForDetail()
+        if (detail != null && (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
+            if (sheet.status == PlayerSheetStatus.EXPANDED) editorialPlayer.pauseForDetail() else editorialPlayer.pause()
         }
         playback.showQueue(detail == PlayerDetail.Queue)
         state = state.copy(page = state.page.selectDetail(detail, dualPane && host.width > host.height && host.height >= 600 * sheet.geometry.density))
@@ -835,20 +862,22 @@ internal class StandalonePlayerSession(
         if (started) {
             geometryDirty = true
             root.invalidate()
-        }
+            refreshEditorialArtwork()
+        } else editorialPlayer.release()
     }
 
     fun foreground(active: Boolean) {
         if (active) started = true
         this.active = active
         if (!active) {
-            editorialPlayer.release()
+            editorialPlayer.pause()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
             releaseTouch()
             predictiveBack.cancel()
         } else {
             geometryDirty = true
             root.invalidate()
+            refreshEditorialArtwork()
         }
         layer.foreground(active)
         playback.foreground(active)
@@ -858,11 +887,12 @@ internal class StandalonePlayerSession(
     private fun fail(error: Throwable) {
         if (closed || failing) return
         failing = true
+        handBackEditorialArtwork()
         root.post { if (!closed) fallback(error) }
     }
 
     private fun detachLayer() {
-        editorialPlayer.release()
+        editorialPlayer.pause()
         layer.routeTouch = null
         layer.onRenderFailure = null
         layer.setOnApplyWindowInsetsListener(null)
@@ -872,7 +902,7 @@ internal class StandalonePlayerSession(
     override fun close() {
         if (closed) return
         closed = true
-        editorialPlayer.release()
+        handBackEditorialArtwork()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
             it.removeOnPreDrawListener(preDraw)
             it.removeOnGlobalLayoutListener(layout)

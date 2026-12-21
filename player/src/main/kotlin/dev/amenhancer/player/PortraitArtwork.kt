@@ -77,10 +77,10 @@ internal fun PortraitArtwork(
     video: EditorialArtworkSource,
     still: Bitmap?,
     play: Boolean,
+    sheetMoving: Boolean,
     titleTop: Float,
     backgroundColor: Int?,
     progress: State<Float>,
-    reveal: () -> Float,
     square: () -> ArtworkFrame?,
 ) {
     val source = rememberGraphicsLayer()
@@ -90,8 +90,7 @@ internal fun PortraitArtwork(
         .graphicsLayer {
             val p = progress.value.coerceIn(0f, 1f)
             val target = square()
-            val fade = reveal() * (1f - portraitCardAlpha(p))
-            alpha = if (play) fade.coerceAtLeast(EditorialTextureMinAlpha) else fade
+            alpha = 1f - portraitCardAlpha(p)
             if (target != null && p > 0f && !size.isEmpty()) {
                 val bounds = portraitArtworkBounds(size, target.bounds, p)
                 val scale = bounds.width / size.width
@@ -112,19 +111,20 @@ internal fun PortraitArtwork(
             val height = size.height - top
             val reflect = videoHeight < size.height
             val stretch = maxOf(2f, (size.height - videoHeight) / videoHeight.coerceAtLeast(1f))
-            // Limit the lower pass to a small texture. On older releases, bilinear upscaling softens it.
-            val sampleWidth = size.width.roundToInt().coerceIn(1, if (Build.VERSION.SDK_INT >= 31) 160 else 48)
+            // The moving glass shell uses the same lightweight reflection as pre-31 devices.
+            val blur = Build.VERSION.SDK_INT >= 31 && !sheetMoving
+            val sampleWidth = size.width.roundToInt().coerceIn(1, if (blur) 160 else 48)
             val sx = sampleWidth / size.width
             val sampleHeight = (height * sx).roundToInt().coerceAtLeast(1)
             val sy = sampleHeight / height
             val sampleSize = IntSize(sampleWidth, sampleHeight)
             reflected.clip = true
             reflected.compositingStrategy = CompositingStrategy.Offscreen
-            if (Build.VERSION.SDK_INT >= 31) {
+            reflected.renderEffect = if (blur) {
                 val radius = sampleWidth * .22f
-                reflected.renderEffect = RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+                RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
                     .asComposeRenderEffect()
-            }
+            } else null
             band.compositingStrategy = CompositingStrategy.Offscreen
             val mask = Brush.verticalGradient(listOf(Color.Transparent, Color.Black),
                 startY = 0f, endY = ((opaque - top) * sy).coerceAtLeast(1f))
@@ -164,7 +164,7 @@ internal fun PortraitArtwork(
         }) {
         Box(Modifier.fillMaxWidth().wrapContentHeight(Alignment.Top, unbounded = true).aspectRatio(PortraitArtworkRatio)) {
             if (still != null) Image(still.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-            if (play) EditorialArtworkTexture(playback, video, Modifier.fillMaxSize())
+            EditorialArtworkTexture(playback, video, play, Modifier.fillMaxSize())
         }
     }
 }

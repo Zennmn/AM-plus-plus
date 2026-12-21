@@ -131,7 +131,7 @@ private fun PlayerUi.Cover(
     }
     val player = editorialPlayer
     artwork.full.Image(modifier, artwork, contentAlpha, overlay = if (player != null && squareSource != null) {
-        { EditorialSquareArtwork(player, squareSource, Modifier.fillMaxSize()) }
+        { EditorialSquareArtwork(player, squareSource, playEditorialArtwork && (entry?.value ?: 0f) <= 0f, Modifier.fillMaxSize()) }
     } else null) { base ->
         with(density) {
             val p = entry?.value ?: 0f
@@ -179,18 +179,13 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: D
             val motion = detailProgress()
             val entry = motion.value
             val player = editorialPlayer
-            val source = editorialSource?.takeIf { it.portrait && player?.failed != it }
-            val playEditorial = detail == null && entry <= 0f
-            val still = player?.frozen?.takeIf { it.source == source && entry < 1f }?.bitmap
-            val ready = still != null || playEditorial && source != null && player?.rendered == source
-            val reveal by animateFloatAsState(if (ready) 1f else 0f, tween(300))
-            val clearStill = source == null || entry >= 1f || playEditorial
-            LaunchedEffect(player, clearStill) { if (clearStill) player?.clearFrozen() }
-            if (source != null && player != null && (playEditorial || still != null)) {
+            val source = editorialSource?.takeIf { it.portrait }
+            if (source != null && player != null && entry < 1f) {
+                val still = player.visitFor(source)?.still ?: artwork.bitmap.takeIf { artwork.track?.first == source.queueId }
                 val titleTopPx = with(LocalDensity.current) { (titleTop + topInset).toPx() }
-                PortraitArtwork(player, source, still, playEditorial, titleTopPx,
+                PortraitArtwork(player, source, still, playEditorialArtwork && entry <= 0f, artwork.sheet.transitioning, titleTopPx,
                     state.artwork.editorialArtwork?.bgColor ?: state.artwork.backgroundColor, motion,
-                    { if (ready) reveal else 0f }, { artwork.full.frame })
+                    { artwork.full.frame })
             }
             val queue = rememberQueuePosition(entry)
             val headerX = 28.5.dp
@@ -205,8 +200,7 @@ internal fun PlayerUi.PortraitPlayer(bottomInset: Dp, topInset: Dp, leftInset: D
                 Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
                     header = header, queue = queue,
-                    squareSource = editorialSource?.takeIf { playEditorial && !it.portrait },
-                    contentAlpha = { if (ready) 1f - reveal * (1f - portraitCardAlpha(motion.value)) else 1f })
+                    contentAlpha = { if (source != null) portraitCardAlpha(motion.value) else 1f })
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), { entry }, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),

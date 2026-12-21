@@ -121,8 +121,11 @@ internal fun playerArtworkContinuousCornerRadiusPx(end: ArtworkFrame?, overlaySi
     return (end.radius * overlaySidePx / end.bounds.width).takeIf { it.isFinite() && it > 0f }
 }
 
+internal fun playerSharedArtworkAlpha(progress: Float, portraitHandoff: Boolean): Float =
+    if (portraitHandoff) 1f - playerContentAlpha(progress) else 1f
+
 @Composable
-internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
+internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: Boolean) {
     val sheet = artwork.sheet
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -135,7 +138,8 @@ internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork) {
     }
     Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
         ArtworkLayer(artwork, Modifier.size(side), nativeClip = true,
-            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx) {
+            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx,
+            contentAlpha = { playerSharedArtworkAlpha(sheet.morphProgress, portraitHandoff) }) {
             val start = artwork.startFrame
             if (!artwork.sharing || start == null) return@ArtworkLayer null
             val frame = sheet.frame

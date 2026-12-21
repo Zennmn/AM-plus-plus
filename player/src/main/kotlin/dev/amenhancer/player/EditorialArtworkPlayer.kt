@@ -3,20 +3,29 @@ package dev.amenhancer.player
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.TextureView
 import android.view.View
 import androidx.annotation.OptIn
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -38,10 +47,16 @@ internal fun PlaybackEditorialArtwork.source(queueId: Long, portraitLayout: Bool
     return (squareUrl ?: tall)?.let { EditorialArtworkSource(queueId, it, portrait = false) }
 }
 
-internal fun editorialArtworkActive(
+internal enum class EditorialArtworkTarget { Released, Paused, Playing }
+
+internal fun editorialArtworkTarget(
     status: PlayerSheetStatus, transitioning: Boolean, visible: Boolean, focused: Boolean, isVideo: Boolean,
-    mixing: Boolean,
-) = status == PlayerSheetStatus.EXPANDED && !transitioning && visible && focused && !isVideo && !mixing
+    mixing: Boolean, detailVisible: Boolean,
+) = when {
+    !visible || isVideo || mixing -> EditorialArtworkTarget.Released
+    status == PlayerSheetStatus.EXPANDED && !transitioning && focused && !detailVisible -> EditorialArtworkTarget.Playing
+    else -> EditorialArtworkTarget.Paused
+}
 
 internal fun editorialCenterCrop(view: Size, videoAspect: Float): Size {
     if (view.isEmpty() || videoAspect <= 0f) return Size(1f, 1f)
@@ -49,33 +64,75 @@ internal fun editorialCenterCrop(view: Size, videoAspect: Float): Size {
     return Size(maxOf(1f, videoAspect / aspect), maxOf(1f, aspect / videoAspect))
 }
 
-internal data class FrozenPortraitArtwork(val source: EditorialArtworkSource, val bitmap: Bitmap)
+/** A new output needs a frame of its own. The reveal belongs to the source across rebinds. */
+internal class EditorialArtworkVisit(val source: EditorialArtworkSource) {
+    private var prepareRequested = false
+    var revealed by mutableStateOf(false)
+        private set
+    var outputReady by mutableStateOf(false)
+        private set
+    var still by mutableStateOf<Bitmap?>(null)
+
+    fun requestPrepare(allowed: Boolean): Boolean {
+        if (!allowed || prepareRequested) return false
+        prepareRequested = true
+        return true
+    }
+
+    fun beginPrepare() { prepareRequested = false }
+
+    fun firstFrame() {
+        revealed = true
+        outputReady = true
+    }
+
+    fun detachOutput() { outputReady = false }
+}
 
 /** Main-thread playback owned by the standalone session. Media3 and its surface stay inside :player. */
 @OptIn(UnstableApi::class)
-class EditorialArtworkPlayer(private val beforePrepare: (queueId: Long, url: String) -> Boolean) {
+class EditorialArtworkPlayer(
+    private val context: Context,
+    private val beforePrepare: (queueId: Long, url: String) -> Boolean,
+    private val canPlay: () -> Boolean,
+) {
+    private val main = Handler(Looper.getMainLooper())
     private var decoder: ExoPlayer? = null
     private var texture: EditorialTextureView? = null
+    private var aspect = 0f
+    private var visit by mutableStateOf<EditorialArtworkVisit?>(null)
+    private val prepare = Runnable(::prepareSource)
+    private val cacheFrame = Runnable {
+        val view = texture ?: return@Runnable
+        val current = visitFor(view.source) ?: return@Runnable
+        // The still is read back once at rest, never in the glass motion callback.
+        if (current.outputReady && current.still == null && view.canShow() && canPlay())
+            current.still = view.capture()
+    }
     internal var failed by mutableStateOf<EditorialArtworkSource?>(null)
         private set
-    internal var rendered by mutableStateOf<EditorialArtworkSource?>(null)
-        private set
-    internal var frozen by mutableStateOf<FrozenPortraitArtwork?>(null)
-        private set
 
-    internal fun bind(view: EditorialTextureView) {
-        val source = view.source
-        if (texture === view || failed == source || !view.isAttachedToWindow || !view.isHardwareAccelerated ||
-            !view.isShown || !view.hasWindowFocus() || view.windowVisibility != View.VISIBLE ||
-            view.width <= 0 || view.height <= 0) return
-        if (activeOwner != null && activeOwner !== this) return
-        releaseDecoder()
-        if (!beforePrepare(source.queueId, source.url)) return
+    internal fun visitFor(source: EditorialArtworkSource): EditorialArtworkVisit? =
+        visit?.takeIf { it.source == source && failed != source }
+
+    fun warm(queueId: Long?, artwork: PlaybackEditorialArtwork?, portrait: Boolean, prepareNow: Boolean) {
+        val source = queueId?.let { artwork?.source(it, portrait) }
+        if (visit?.source != source) {
+            release()
+            visit = source?.let(::EditorialArtworkVisit)
+        }
+        if (visit?.requestPrepare(prepareNow && decoder == null && failed != source) == true) main.post(prepare)
+    }
+
+    private fun prepareSource() {
+        val current = visit ?: return
+        current.beginPrepare()
+        val source = current.source
+        if (decoder != null || failed == source || activeOwner != null && activeOwner !== this ||
+            !beforePrepare(source.queueId, source.url)) return
         runCatching {
-            failed = null
-            texture = view
             activeOwner = this
-            val player = ExoPlayer.Builder(view.context).setLoadControl(
+            val player = ExoPlayer.Builder(context).setLoadControl(
                 DefaultLoadControl.Builder().setBufferDurationsMs(1_500, 4_000, 500, 1_000).build(),
             ).build().also { decoder = it }
             player.volume = 0f
@@ -85,57 +142,91 @@ class EditorialArtworkPlayer(private val beforePrepare: (queueId: Long, url: Str
                 .build()
             player.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
-                    if (decoder === player && videoSize.height > 0)
-                        view.setVideoAspect(videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height)
+                    if (decoder !== player || videoSize.height <= 0) return
+                    aspect = videoSize.width * videoSize.pixelWidthHeightRatio / videoSize.height
+                    texture?.setVideoAspect(aspect)
                 }
 
                 override fun onRenderedFirstFrame() {
-                    if (decoder === player) rendered = source
+                    val view = texture ?: return
+                    if (decoder !== player) return
+                    current.firstFrame()
+                    if (current.still == null) view.postOnAnimation(cacheFrame)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
                     if (decoder === player) fail(source)
                 }
             })
-            player.setVideoTextureView(view)
             // The default media source factory recognizes .m3u8 and uses progressive extraction for MP4.
             player.setMediaItem(MediaItem.fromUri(source.url))
-            player.playWhenReady = true
+            player.playWhenReady = false
             player.prepare()
+            val waiting = texture
+            texture = null
+            waiting?.let(::bind)
         }.onFailure { fail(source) }
     }
 
     private fun fail(source: EditorialArtworkSource) {
+        releaseDecoder()
+        visit?.still = null
         failed = source
-        release()
+    }
+
+    internal fun bind(view: EditorialTextureView) {
+        if (!view.canShow() || !canPlay() || visitFor(view.source) == null) return
+        runCatching {
+            if (texture !== view) {
+                texture?.let(::unbind)
+                texture = view
+                view.setVideoAspect(aspect)
+                decoder?.setVideoTextureView(view)
+            }
+            if (decoder?.playWhenReady == false) decoder?.play()
+        }.onFailure { fail(view.source) }
     }
 
     internal fun unbind(view: EditorialTextureView) {
-        if (texture === view) releaseDecoder()
+        if (texture !== view) return
+        pause()
+        view.removeCallbacks(cacheFrame)
+        texture = null
+        visit?.detachOutput()
+        runCatching { decoder?.clearVideoTextureView(view) }.onFailure { fail(view.source) }
     }
 
-    /** Keep one frame for the portrait shrink while releasing the decoder and its surface. */
+    internal fun pause(view: EditorialTextureView) {
+        if (texture === view) pause()
+    }
+
+    fun pause() {
+        if (decoder?.playWhenReady == true) decoder?.pause()
+    }
+
     fun pauseForDetail() {
+        pause()
         val view = texture ?: return
-        val source = view.source
-        val frame = if (source.portrait && rendered == source) view.capture() else null
-        releaseDecoder()
-        frozen = frame?.let { FrozenPortraitArtwork(source, it) }
+        val current = visitFor(view.source) ?: return
+        if (view.source.portrait && current.outputReady && view.canShow())
+            view.capture()?.let { current.still = it }
     }
-
-    internal fun clearFrozen() { frozen = null }
 
     fun release() {
+        main.removeCallbacks(prepare)
         releaseDecoder()
-        clearFrozen()
+        visit = null
+        failed = null
     }
 
     private fun releaseDecoder() {
         val player = decoder
         val view = texture
+        view?.removeCallbacks(cacheFrame)
         decoder = null
         texture = null
-        rendered = null
+        aspect = 0f
+        visit?.detachOutput()
         if (activeOwner === this) activeOwner = null
         if (player != null) runCatching {
             try { player.clearVideoTextureView(view) } finally { player.release() }
@@ -152,8 +243,18 @@ internal class EditorialTextureView(
 ) : TextureView(context) {
     private val crop = Matrix()
     private var aspect = 0f
+    private var playing = false
 
     init { importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+
+    fun showPlayback(show: Boolean) {
+        playing = show
+        visibility = if (show) View.VISIBLE else View.INVISIBLE
+        if (show) playback.bind(this) else playback.pause(this)
+    }
+
+    fun canShow(): Boolean = playing && isAttachedToWindow && isHardwareAccelerated && isShown &&
+        hasWindowFocus() && windowVisibility == View.VISIBLE && width > 0 && height > 0
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
@@ -162,12 +263,12 @@ internal class EditorialTextureView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
-        if (hasWindowFocus) playback.bind(this) else playback.unbind(this)
+        if (hasWindowFocus) playback.bind(this) else playback.pause(this)
     }
 
     override fun onVisibilityAggregated(isVisible: Boolean) {
         super.onVisibilityAggregated(isVisible)
-        if (isVisible) playback.bind(this) else playback.unbind(this)
+        if (isVisible) playback.bind(this) else playback.pause(this)
     }
 
     override fun onDetachedFromWindow() {
@@ -178,7 +279,7 @@ internal class EditorialTextureView(
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         applyCrop()
-        if (w > 0 && h > 0) playback.bind(this) else playback.unbind(this)
+        if (w > 0 && h > 0) playback.bind(this) else playback.pause(this)
     }
 
     fun setVideoAspect(aspect: Float) {
@@ -204,24 +305,39 @@ internal const val EditorialTextureMinAlpha = 1f / 255f
 
 @Composable
 internal fun EditorialArtworkTexture(
-    playback: EditorialArtworkPlayer, source: EditorialArtworkSource, modifier: Modifier,
+    playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
 ) {
-    if (playback.failed == source) return
+    val current = playback.visitFor(source) ?: return
     key(playback, source) {
-        AndroidView(
-            factory = { EditorialTextureView(it, playback, source) },
-            update = playback::bind,
-            onRelease = playback::unbind,
-            modifier = modifier,
-        )
+        // Keep an already mounted surface parked during the glass motion. The first mount can wait for rest.
+        var mounted by remember { mutableStateOf(false) }
+        if (play && !mounted) SideEffect { mounted = true }
+        if (play || mounted) {
+            // On returning to the cover, a revealed source starts this animation at full opacity.
+            val fade = if (play) animateFloatAsState(if (current.revealed) 1f else 0f, tween(300)) else null
+            AndroidView(
+                factory = { EditorialTextureView(it, playback, source) },
+                update = { it.showPlayback(play) },
+                onRelease = playback::unbind,
+                modifier = modifier.graphicsLayer {
+                    alpha = when {
+                        fade == null -> 0f
+                        current.outputReady -> fade.value.coerceAtLeast(EditorialTextureMinAlpha)
+                        else -> EditorialTextureMinAlpha
+                    }
+                },
+            )
+        }
     }
 }
 
 @Composable
-internal fun EditorialSquareArtwork(playback: EditorialArtworkPlayer, source: EditorialArtworkSource, modifier: Modifier) {
-    val ready = playback.rendered == source
-    val fade by animateFloatAsState(if (ready) 1f else 0f, tween(300))
-    EditorialArtworkTexture(playback, source, modifier.graphicsLayer {
-        alpha = if (playback.rendered == source) fade.coerceAtLeast(EditorialTextureMinAlpha) else EditorialTextureMinAlpha
-    })
+internal fun EditorialSquareArtwork(
+    playback: EditorialArtworkPlayer, source: EditorialArtworkSource, play: Boolean, modifier: Modifier,
+) {
+    Box(modifier) {
+        val still = playback.visitFor(source)?.still
+        if (still != null) Image(still.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+        EditorialArtworkTexture(playback, source, play, Modifier.fillMaxSize())
+    }
 }

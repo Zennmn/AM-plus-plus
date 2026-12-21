@@ -216,8 +216,9 @@ class StandalonePlayerSessionTest {
     }
 
     @Test fun videoTransitionsCoverCollapsedReleaseRetakeAndMiniReturn() {
-        // Collapsed MV stays released and never triggers takeover.
-        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        // The collapsed audio session can already have a warm decoder.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
         // Pending expand request on MV cancels without keeping expanded endpoint.
         assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = true, hostExpanded = false, hasTrack = true))
         // Expanded standalone player switching to MV releases while keeping native sheet expanded.
@@ -237,7 +238,8 @@ class StandalonePlayerSessionTest {
         ownership.releaseForVideo { events += "keepExpanded" }
         assertFalse(ownership.pending)
         assertFalse(ownership.owned)
-        assertTrue(events.isEmpty())
+        assertEquals(listOf("stopEditorial"), events)
+        events.clear()
         // Release the decoder before the native player can attach again.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "acquire" })
         ownership.request(true)
@@ -248,7 +250,7 @@ class StandalonePlayerSessionTest {
         // Switching back to audio can re-acquire cleanly at EXPANDED.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
         ownership.clear()
-        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release", "retake", "stopEditorial", "release"), events)
+        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release", "retake", "release"), events)
     }
 
     @Test fun runtimeSplitsPlayerVisibilityOnStartStopFromFocusOnResumePause() {
@@ -262,5 +264,11 @@ class StandalonePlayerSessionTest {
         assertTrue(paused.contains("it.foreground(false)"))
         assertFalse(paused.contains("it.visible(false)"))
         assertTrue(stopped.contains("it.visible(false)"))
+        val player = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
+        val visibility = player.substringAfter("fun visible(started: Boolean)").substringBefore("fun foreground(")
+        val foreground = player.substringAfter("fun foreground(active: Boolean)").substringBefore("fun disable(")
+        assertTrue(visibility.contains("else editorialPlayer.release()"))
+        assertTrue(foreground.contains("editorialPlayer.pause()"))
+        assertFalse(foreground.contains("editorialPlayer.release()"))
     }
 }

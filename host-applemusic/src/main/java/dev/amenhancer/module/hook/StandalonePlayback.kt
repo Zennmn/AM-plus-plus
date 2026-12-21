@@ -375,21 +375,33 @@ internal class StandalonePlayback(
         fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
         fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
 
+        private var editorialOwner: Any? = null
+
         private fun editorialRegistry(editorial: StandaloneEditorialVideo): Any? =
-            motionPlayer?.let { editorial.registry(field("coverModel", it)) }
+            player?.let { editorial.registry(field("coverModel", it)) }
 
         fun ownsEditorialCover(editorial: StandaloneEditorialVideo, candidate: Any): Boolean =
-            ownsEditorialRegistry(editorialRegistry(editorial), candidate)
+            ownsEditorialRegistry(editorialOwner, candidate) &&
+                ownsEditorialRegistry(editorialRegistry(editorial), candidate)
+
+        override fun ownEditorialArtwork(owned: Boolean) {
+            val editorial = editorialVideo
+            if (!owned || editorial == null || state?.isVideo != false) {
+                editorialOwner = null
+                return
+            }
+            editorialOwner = runCatching {
+                val registry = editorialRegistry(editorial)
+                if (registry != null && registry !== editorialOwner) editorial.detachNativeCover(sheet, registry)
+                registry
+            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video native detach failed", it) }.getOrNull()
+        }
 
         override fun prepareEditorialArtwork(): Boolean {
             val editorial = editorialVideo ?: return false
-            if (isVideo || !editorial.allowed(activity)) return false
-            return runCatching {
-                val registry = editorialRegistry(editorial) ?: return false
-                editorial.detachNativeCover(sheet, registry)
-                true
-            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video native detach failed", it) }
-                .getOrDefault(false)
+            if (!editorial.allowed(activity)) return false
+            ownEditorialArtwork(true)
+            return editorialOwner != null
         }
 
         override fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit) {
@@ -542,6 +554,7 @@ internal class StandalonePlayback(
         }
 
         override fun close() {
+            ownEditorialArtwork(false)
             foreground(false)
             thumbnails.close()
             fullCovers.close()

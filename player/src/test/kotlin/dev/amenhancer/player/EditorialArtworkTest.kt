@@ -4,6 +4,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.player.contract.PlayerSheetStatus
+import dev.amenhancer.player.sheet.playerContentAlpha
+import dev.amenhancer.player.sheet.playerSharedArtworkAlpha
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -19,19 +21,50 @@ class EditorialArtworkTest {
         assertNotEquals(covers.source(4, true), covers.source(5, true))
     }
 
-    @Test fun decodingRequiresAnExpandedSettledVisibleFocusedAudioSheetOutsideTheDissolve() {
-        fun active(
+    @Test fun collapsedAndMovingSheetsWarmWhileBackgroundVideoAndDissolveRelease() {
+        fun target(
             status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED, transitioning: Boolean = false,
             visible: Boolean = true, focused: Boolean = true, video: Boolean = false, mixing: Boolean = false,
-        ) = editorialArtworkActive(status, transitioning, visible, focused, video, mixing)
-        assertTrue(active())
-        for (status in PlayerSheetStatus.entries - PlayerSheetStatus.EXPANDED) assertFalse(status.name, active(status))
-        assertFalse(active(transitioning = true))
-        assertFalse(active(visible = false))
-        assertFalse(active(focused = false))
-        assertFalse(active(video = true))
-        assertFalse(active(mixing = true))
-        assertTrue(active())
+            detailVisible: Boolean = false,
+        ) = editorialArtworkTarget(status, transitioning, visible, focused, video, mixing, detailVisible)
+        val paused = EditorialArtworkTarget.Paused
+        val released = EditorialArtworkTarget.Released
+        assertEquals(paused, target(PlayerSheetStatus.COLLAPSED))
+        assertEquals(paused, target(PlayerSheetStatus.SETTLING, transitioning = true))
+        assertEquals(paused, target(transitioning = true))
+        assertEquals(paused, target(focused = false))
+        assertEquals(paused, target(detailVisible = true))
+        assertEquals(EditorialArtworkTarget.Playing, target())
+        assertEquals(released, target(visible = false))
+        assertEquals(released, target(PlayerSheetStatus.COLLAPSED, video = true))
+        assertEquals(released, target(mixing = true))
+    }
+
+    @Test fun onePreparationIsQueuedAndAnAlreadyRevealedSourceSurvivesOutputChanges() {
+        val source = EditorialArtworkSource(20, "cover.m3u8", true)
+        val visit = EditorialArtworkVisit(source)
+        assertFalse(visit.requestPrepare(allowed = false))
+        assertTrue(visit.requestPrepare(allowed = true))
+        assertFalse(visit.requestPrepare(allowed = true))
+        visit.beginPrepare()
+        assertFalse(visit.revealed)
+        visit.firstFrame()
+        assertTrue(visit.outputReady)
+        visit.detachOutput()
+        assertFalse(visit.outputReady)
+        assertTrue(visit.revealed)
+        visit.firstFrame()
+        assertTrue(visit.outputReady)
+        assertFalse(EditorialArtworkVisit(source.copy(queueId = 21)).revealed)
+    }
+
+    @Test fun portraitPreviewTakesOverFromTheSharedSquareBeforeTheSheetSettles() {
+        assertEquals(1f, playerSharedArtworkAlpha(0f, portraitHandoff = true), 0f)
+        val preview = playerContentAlpha(.75f)
+        assertTrue(preview > 0f)
+        assertEquals(1f - preview, playerSharedArtworkAlpha(.75f, portraitHandoff = true), .001f)
+        assertEquals(0f, playerSharedArtworkAlpha(.95f, portraitHandoff = true), 0f)
+        assertEquals(1f, playerSharedArtworkAlpha(.95f, portraitHandoff = false), 0f)
     }
 
     @Test fun portraitBandBlendsBeforeTheJoinAndFitsAboveTheTitle() {
