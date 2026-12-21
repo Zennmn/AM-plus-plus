@@ -102,9 +102,7 @@ internal class FragmentTabletGlassSession(
     private var collapsedMini: FragmentTabletGlassPolicy.Bounds? = null
     private var miniWasVisible = false
     private var standalone by mutableStateOf(false)
-    private var standaloneMotionSampling = false
-    private var standaloneMiniReturn: PlayerOwnership.MiniReturn? = null
-    private val standaloneSampling get() = standaloneMotionSampling || standaloneMiniReturn?.pending == true
+    private var standaloneSampling = false
     private var standaloneProgress: Float? = null
     private var standaloneFade = 1f
     private var nativeNavigationOpacity = 0f
@@ -177,7 +175,6 @@ internal class FragmentTabletGlassSession(
 
     override fun onPreDraw(): Boolean {
         if (closed || failurePending) return true
-        val miniReturn = standaloneMiniReturn?.takeIf { it.pending }
         var draw = true
         safely {
             val now = android.os.SystemClock.uptimeMillis()
@@ -238,7 +235,7 @@ internal class FragmentTabletGlassSession(
             val navigationStable = navigationReady() && navigationLaidOut()
             nativeNavigationOpacity = if (navigationStable) native.navigationOpacity() else 0f
             val navOpacity = nativeNavigationOpacity * transition.alpha
-            val visible = tabletNeedsCapture(active, navOpacity, miniOpacity, standaloneSampling)
+            val visible = tabletNeedsCapture(active, navOpacity, miniOpacity, standalone && standaloneSampling)
             val captureChanged = backdrop?.setCaptureEnabled(visible) == true
             if (!standalone && slide == 0f && visible) {
                 val background = backdrop
@@ -277,16 +274,6 @@ internal class FragmentTabletGlassSession(
             }
         }
         if (draw && !failurePending) backdrop?.syncLiveConsumerPositions()
-        if (miniReturn == null) return draw && !failurePending
-        safely {
-            val ready = draw && slide <= .001f && backdrop?.ready == true && mini?.glass?.let {
-                it.isShown && it.isLaidOut && !it.isLayoutRequested && it.width > 0 && it.height > 0 && it.contentAlpha > .001f
-            } == true
-            if (!miniReturn.allowDraw(ready, android.os.SystemClock.uptimeMillis())) {
-                root.postInvalidateOnAnimation()
-                draw = false
-            }
-        }
         return draw && !failurePending
     }
 
@@ -521,15 +508,10 @@ internal class FragmentTabletGlassSession(
 
     fun ownsSheet(sheet: View): Boolean = find(TabletChromeRegion.SHEET) === sheet
 
-    fun setStandaloneMotion(
-        progress: Float?,
-        sampling: Boolean,
-        transitioning: Boolean,
-        miniReturn: PlayerOwnership.MiniReturn? = null,
-    ) {
+    fun setStandaloneMotion(progress: Float?, sampling: Boolean, transitioning: Boolean) {
         val owned = progress != null
         val ownershipChanged = standalone != owned
-        val samplingChanged = standaloneMotionSampling != sampling
+        val samplingChanged = standaloneSampling != sampling
         val fade = if (progress == standaloneProgress) standaloneFade else tabletNavigationFade(1f, progress)
         val fadeChanged = standaloneFade != fade
         standaloneProgress = progress
@@ -540,7 +522,7 @@ internal class FragmentTabletGlassSession(
             standaloneTransitioning = moving
             backdrop?.deferWindowBackgroundInvalidation = moving
         }
-        if (!ownershipChanged && !samplingChanged && !motionChanged && miniReturn == null) {
+        if (!ownershipChanged && !samplingChanged && !motionChanged) {
             if (owned && fadeChanged && replacing) navigation?.let { nav ->
                 applyNavigationOpacity(nav, nativeNavigationOpacity * fade)
             }
@@ -551,9 +533,8 @@ internal class FragmentTabletGlassSession(
             backdrop?.setCaptureStrip(null)
         }
         standalone = owned
-        standaloneMotionSampling = sampling
-        standaloneMiniReturn = miniReturn?.takeIf { replacing && !closed && !failurePending && active }
-        if (standaloneSampling && (samplingChanged || miniReturn != null) && active) {
+        standaloneSampling = sampling
+        if (standaloneSampling && samplingChanged && active) {
             backdrop?.setCaptureEnabled(true)
         }
         if (ownershipChanged && !owned && replacing) safely {
@@ -567,9 +548,8 @@ internal class FragmentTabletGlassSession(
             updatePlayerLayers(transition)
             val navOpacity = nativeNavigationOpacity * transition.alpha
             navigation?.let { applyNavigationOpacity(it, navOpacity) }
-            backdrop?.setCaptureEnabled(tabletNeedsCapture(active, navOpacity, miniOpacity, standaloneSampling))
+            backdrop?.setCaptureEnabled(tabletNeedsCapture(active, navOpacity, miniOpacity, false))
         }
-        if (standaloneMiniReturn == null) miniReturn?.finish()
         root.invalidate()
     }
 
@@ -704,7 +684,6 @@ internal class FragmentTabletGlassSession(
     }
 
     private fun removeMaterials() {
-        standaloneMiniReturn?.finish()
         updateMiniForeground(false)
         captureWait.timedOut(0L, false)
         replacing = false; navGesture = null; navContentWidth = 0; navContentHeight = 0
@@ -721,7 +700,6 @@ internal class FragmentTabletGlassSession(
     private fun fail(error: Throwable) {
         if (failurePending || closed) return
         failurePending = true
-        standaloneMiniReturn?.finish()
         root.post {
             failurePending = false
             failed = true

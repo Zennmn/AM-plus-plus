@@ -106,10 +106,11 @@ internal class FragmentPhoneGlassSession(
         if (draw && !closed) {
             try { frame?.applyPendingLayout(); material?.applyPendingLayout() }
             catch (error: Throwable) { close(); failure(error); return true }
+            syncBackdropConsumers()
         }
         reconcileNativeMaterials()
         if (activated && !reported) { reported = true; ready() }
-        return finishStandaloneMiniDraw(draw)
+        return draw
     }
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         if (!standalone) observeTouch(event)

@@ -237,20 +237,12 @@ internal open class PhoneGlassSession(
     private fun dp(value: Int) = (value * density).roundToInt()
     protected val bottomInset get() = activity.window.decorView.rootWindowInsets?.getInsets(WindowInsets.Type.navigationBars())?.bottom ?: 0
     protected open val miniVisible get() = miniRoot?.isShown == true
-    private var standaloneMotionSampling = false
-    private var standaloneMiniReturn: PlayerOwnership.MiniReturn? = null
-    private val standaloneSampling get() = standaloneMotionSampling || standaloneMiniReturn?.pending == true
+    private var standaloneSampling = false
 
-    fun setStandaloneMotion(
-        owned: Boolean,
-        sampling: Boolean,
-        progress: Float,
-        miniReturn: PlayerOwnership.MiniReturn? = null,
-    ) {
+    fun setStandaloneMotion(owned: Boolean, sampling: Boolean, progress: Float) {
         val ownershipChanged = standalone != owned
         val progressChanged = (owned || standalone) && slide != progress
-        val samplingChanged = standaloneMotionSampling != sampling
-        standaloneMiniReturn = miniReturn?.takeIf { activated && !closed && !failureScheduled && foregroundActive }
+        val samplingChanged = standaloneSampling != sampling
         if (owned && ownershipChanged) {
             resetMiniPress()
             updateMiniHint(0f)
@@ -259,8 +251,8 @@ internal open class PhoneGlassSession(
             backdrop?.setCaptureStrip(null)
         }
         standalone = owned
-        standaloneMotionSampling = sampling
-        if (standaloneSampling && (samplingChanged || miniReturn != null) && foregroundActive) {
+        standaloneSampling = sampling
+        if (standaloneSampling && samplingChanged && foregroundActive) {
             backdrop?.setCaptureEnabled(true)
         }
         if (ownershipChanged) standaloneGeometryDirty = true
@@ -277,25 +269,11 @@ internal open class PhoneGlassSession(
                 } finally { states.forEach { (view, state) -> state.captureOwned(view) } }
             }.onFailure(::scheduleFailure)
         }
-        if (standaloneMiniReturn == null) miniReturn?.finish()
         if (owned && (progressChanged || ownershipChanged)) driveNavFrameExit(slide)
-        if (ownershipChanged || samplingChanged || miniReturn != null) activity.window.decorView.invalidate()
+        if (ownershipChanged || samplingChanged) activity.window.decorView.invalidate()
     }
 
-    protected fun finishStandaloneMiniDraw(draw: Boolean): Boolean {
-        val miniReturn = standaloneMiniReturn?.takeIf { it.pending } ?: return draw
-        val ready = draw && isCollapsed && backdrop?.ready == true && miniGlass?.let {
-            it.isShown && it.isLaidOut && !it.isLayoutRequested && it.width > 0 && it.height > 0 && it.contentAlpha > 0f
-        } == true
-        return try {
-            val allowDraw = miniReturn.allowDraw(ready, android.os.SystemClock.uptimeMillis())
-            if (!allowDraw) activity.window.decorView.postInvalidateOnAnimation()
-            draw && allowDraw
-        } catch (error: Throwable) {
-            scheduleFailure(error)
-            false
-        }
-    }
+    protected fun syncBackdropConsumers() { backdrop?.syncLiveConsumerPositions() }
 
     private fun resetMiniPress() {
         observingPress = false
@@ -696,7 +674,6 @@ internal open class PhoneGlassSession(
 
     override fun onPreDraw(): Boolean {
         if (closed || failureScheduled) return true
-        val returningMini = standaloneMiniReturn?.pending == true
         var updateChrome = false
         try {
             val now = android.os.SystemClock.uptimeMillis()
@@ -746,7 +723,7 @@ internal open class PhoneGlassSession(
                 if (captureWait.timedOut(now, waitingForCapture)) {
                     val message = "Glass backdrop resume timed out; restoring native drawing"
                     scheduleFailure(if (firstFrame) PhoneGlassStartupTimeout(message) else IllegalStateException(message))
-                    return !returningMini
+                    return true
                 }
                 // Insets can be reapplied when the native player finishes collapsing.
                 // setLayoutParams only schedules layout: do not expose the old, shorter
@@ -776,7 +753,7 @@ internal open class PhoneGlassSession(
             }
         } catch (error: Throwable) { scheduleFailure(error) }
         finally { if (updateChrome) states.forEach { (view, state) -> state.captureOwned(view) } }
-        return !returningMini || !failureScheduled
+        return true
     }
 
     private fun activate() {
@@ -1154,7 +1131,7 @@ internal open class PhoneGlassSession(
         // On the way back, capture the source while native player content still
         // covers the screen. The mini glass stays GONE until the original 60% boundary.
         val prewarmCapture = !consumerVisible && returningToMini && progress in 0.6f..0.85f
-        val captureResumed = backdrop?.setCaptureEnabled(consumerVisible || prewarmCapture || standaloneSampling) == true
+        val captureResumed = backdrop?.setCaptureEnabled(consumerVisible || prewarmCapture) == true
         return revivedMiniGlass || (consumerVisible && captureResumed)
     }
 
@@ -1412,7 +1389,6 @@ internal open class PhoneGlassSession(
     private fun scheduleFailure(error: Throwable) {
         if (failureScheduled || closed) return
         failureScheduled = true
-        standaloneMiniReturn?.finish()
         releaseGlassOwnership(hostRoot)
         activity.window.decorView.post { if (!closed) failure(error) }
     }
@@ -1420,7 +1396,6 @@ internal open class PhoneGlassSession(
     override fun close() {
         if (closed) return
         closed = true
-        standaloneMiniReturn?.finish()
         updateMiniHint(0f)
         updateMiniForeground(false)
         activated = false
