@@ -14,10 +14,16 @@ import android.os.Looper
 import android.os.MessageQueue
 import android.util.Log
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -138,6 +144,7 @@ internal class PlayerUi(
     val playEditorialArtwork: Boolean,
     val mixArtwork: AutoMixArtworkPresentation?,
     val lyricsMenu: PlayerLyricsMenuState?,
+    val onProgressTrackPositioned: (LayoutCoordinates?, Float) -> Unit,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -178,13 +185,36 @@ fun StandalonePlayerRoot(
     val chrome = sheet.geometry
     val host = chrome.hostBounds
     val density = LocalDensity.current
-    val layout = chrome.playerLayout(dualPane) ?: return
+    val layout = chrome.playerLayout(dualPane)
+    val expanded = sheet.status == PlayerSheetStatus.EXPANDED
+    val track = state.currentQueueId to state.mediaId
+    val qualityOpen = state.page.overlay == PlayerOverlay.QualityDetails
+    val qualityTrack = remember(sheet, qualityOpen) { track }
+    val qualityReveal = remember(sheet, qualityOpen) { Animatable(0f) }
+    var dismissQuality by remember(sheet, qualityOpen) { mutableStateOf(false) }
+    val qualityClosing = dismissQuality || qualityTrack != track || state.audioQuality.variant == null ||
+        !expanded || !visible || layout == null
+    var lastQuality by remember(sheet, qualityOpen) { mutableStateOf(state.audioQuality) }
+    if (qualityOpen && !qualityClosing) SideEffect { lastQuality = state.audioQuality }
+    val closeQuality by rememberUpdatedState(actions::closeOverlay)
+    // The animation outlives the full-content slot if the player itself collapses.
+    LaunchedEffect(qualityReveal, qualityOpen, qualityClosing) {
+        if (!qualityOpen) return@LaunchedEffect
+        if (qualityClosing) {
+            dismissQuality = true
+            if (qualityReveal.value > 0f) {
+                qualityReveal.animateTo(0f, tween(220, easing = CubicBezierEasing(.45f, 0f, .78f, .65f)))
+            }
+            closeQuality()
+        } else {
+            qualityReveal.animateTo(1f, tween(260, easing = CubicBezierEasing(.2f, .7f, .3f, 1f)))
+        }
+    }
+    layout ?: return
     val tablet = layout == PlayerLayout.Tablet
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
-    val expanded = sheet.status == PlayerSheetStatus.EXPANDED
     val bars = chrome.systemBars
     val cutout = chrome.cutout
-    val track = state.currentQueueId to state.mediaId
     val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
     val translationMenu = state.lyricsMenu?.takeIf {
         it.buttonIconRes != 0 && track.first != null && visible && detail == PlayerDetail.Lyrics && sheetShown
@@ -261,17 +291,33 @@ fun StandalonePlayerRoot(
         artwork.AutoMixArtwork(artworkMix, state.currentQueueId, layout == PlayerLayout.Portrait && detail == null,
             editorialSource, editorialPlayer, preview, portraitColor)
     }
+    var contentCoordinates by remember(sheet) { mutableStateOf<LayoutCoordinates?>(null) }
+    var qualityAnchor by remember(sheet, layout) { mutableStateOf<Offset?>(null) }
+    val onProgressTrackPositioned = remember(sheet, layout) {
+        { rail: LayoutCoordinates?, inset: Float ->
+            val content = contentCoordinates
+            // The full page and overlay are measured in the same sheet-local viewport.
+            qualityAnchor = if (content?.isAttached == true && rail?.isAttached == true && rail.size.width > 0) {
+                content.localPositionOf(rail, Offset(rail.size.width / 2f, inset))
+            } else null
+        }
+    }
     val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
-        mixArtwork, menuState)
+        mixArtwork, menuState, onProgressTrackPositioned)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
-        if (moreOpen && state.moreActions != null) dismissMore = true else actions.closeOverlay()
+        when {
+            qualityOpen -> dismissQuality = true
+            moreOpen && state.moreActions != null -> dismissMore = true
+            else -> actions.closeOverlay()
+        }
     }
     val back = remember(sheet, actions, menuState) {
-        PlayerBackHandler({ page }, sheet, lyricsMenuOpen = { menuState.expanded },
+        PlayerBackHandler({ page }, sheet,
+            lyricsMenuOpen = { menuState.expanded && page.overlay != PlayerOverlay.QualityDetails },
             closeLyricsMenu = { menuState.expanded = false }, closeOverlay = { dismissOverlay() })
     }
     DisposableEffect(back, onBackHandlerChanged) {
@@ -287,10 +333,6 @@ fun StandalonePlayerRoot(
             delay(LyricsHideDelayMs)
             if (!(menuActive && menuState.blocking)) actions.setControlsVisible(false)
         }
-    }
-    val qualityOpen = page.overlay == PlayerOverlay.QualityDetails
-    LaunchedEffect(qualityOpen, state.audioQuality.variant) {
-        if (qualityOpen && state.audioQuality.variant == null) actions.closeOverlay()
     }
     val bottom = with(density) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
     val top = with(density) { maxOf(bars.top, cutout.top, 0).toDp() }
@@ -346,10 +388,12 @@ fun StandalonePlayerRoot(
                     bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
                 )
             }
-            when (layout) {
-                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
-                PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
-                PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
+            Box(Modifier.fillMaxSize().onPlaced { contentCoordinates = it }) {
+                when (layout) {
+                    PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
+                    PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
+                    PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
+                }
             }
         },
         overlayGlassEnabled = when {
@@ -367,8 +411,11 @@ fun StandalonePlayerRoot(
                     })
             }
             if (qualityOpen) {
-                AudioQualityDetailsDialog(state.audioQuality, locale, chrome.glassEnabled,
-                    (if (chrome.glassEnabled) backdrop else null) ?: chrome.backdrop, onClose = actions::closeOverlay)
+                AudioQualityDetailsDialog(
+                    if (qualityClosing) lastQuality else state.audioQuality,
+                    locale, chrome, if (chrome.glassEnabled) backdrop else null, qualityAnchor,
+                    reveal = { qualityReveal.value }, closing = qualityClosing, onDismissRequest = dismissOverlay,
+                )
             } else if (moreOpen) {
                 val rows = state.moreActions
                 if (rows == null) {

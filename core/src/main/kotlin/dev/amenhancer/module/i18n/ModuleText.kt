@@ -117,6 +117,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     PLUGINS("Plugins", "插件"),
     IMPORT_ZIP("Import ZIP", "导入 ZIP"),
     CLOSE("Close", "关闭"),
+    OK("OK", "好"),
     SAVED_RESTART("Saved. Restart Apple Music to apply.", "已保存，重启 Apple Music 后生效"),
     PLUGIN_RESTART_NOTICE("Enabling, disabling, updating and deleting plugins take effect after restarting Apple Music.", "启用、停用、更新和删除均在重启 Apple Music 后生效。"),
     PLUGIN_NATIVE_NOTICE("Contains native code (%1\$s). A native crash can close Apple Music.", "包含原生代码（%1\$s）。原生代码崩溃可能导致 Apple Music 退出。"),
