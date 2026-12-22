@@ -454,7 +454,7 @@ internal class LyricInkView(
             backingMotionEnd = 0L
             mainInk.set(active = false, now = 0L, snap = true)
             backingInk.set(active = false, now = 0L, snap = true)
-            lineScale.set(LyricMotion.normalScale)
+            lineScale.set(if (isStatic) 1f else LyricMotion.normalScale)
             backingLineScale.set(if (isStatic) 1f else .75f)
             backgroundSlide.set(if (backgroundVisible) 0f else hiddenBackgroundSlide())
         }
@@ -632,7 +632,7 @@ internal class LyricInkView(
         val foregroundActive = emphasized || (mainTail && this.emphasized)
         // A finished row within the active group range keeps its ink and scale.
         val mainRenderActive = foregroundActive || inActiveRange
-        val shouldSnap = snap || reduceMotion || motionPaused
+        val shouldSnap = snap || isStatic || reduceMotion || motionPaused
         val backingActive = hasBackground && (isStatic || backgroundExpanded)
         val presentationChanged = !scaleInitialized || foregroundActive != this.emphasized ||
             playing != wasPlaying ||
@@ -662,7 +662,7 @@ internal class LyricInkView(
         this.emphasized = foregroundActive
         setBackingVisibility(
             show = backingActive,
-            snap = isStatic || shouldSnap,
+            snap = shouldSnap,
             now = now,
             animationDelayMs = animationDelayMs,
             deferSlide = deferBackingSlide,
