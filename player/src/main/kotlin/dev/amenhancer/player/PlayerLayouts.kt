@@ -185,44 +185,28 @@ private fun PlayerUi.Cover(
     val target = if (state.isPlaying) 0f else 1f
     val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)) else null
     val staticSwap = visible && !artwork.sharing && state.autoMix == null && mixArtwork == null &&
-        artwork.cover == null && editorialSource == null && portraitRecovery == null
-    val player = editorialPlayer
-    val blend = mixArtwork?.portrait
-    val portrait = editorialSource?.portrait == true && blend?.target != AutoMixPortraitTarget.Square
-    val squareSource = editorialSource?.takeUnless { it.portrait || mixArtwork?.holdSquareVideo == true }
-    val still = mixArtwork?.squareStill
+        artwork.cover == null && editorialSource == null
+    val portrait = portraitArtworkVisible
+    val outgoing = mixArtwork?.outgoing
     artwork.full.Image(modifier, artwork,
         content = when {
-            blend != null && !blend.keepDissolve -> {
-                {
-                    ArtworkImage(blend.incomingSquare, Modifier.fillMaxSize())
-                    if (blend.showLeadSquare) {
-                        ArtworkImage(blend.leadSquare, Modifier.fillMaxSize().graphicsLayer { alpha = 1f - blend.squareReveal.value })
-                    }
-                }
+            outgoing != null && !outgoing.portrait && portrait -> {
+                { ArtworkImage(outgoing.image, Modifier.fillMaxSize()) }
             }
             staticSwap -> { { StaticCoverDissolve(artwork.track, artwork.displayedBitmap) } }
             else -> null
         },
-        overlay = if (player != null && squareSource != null) {
-            {
-                val atCover by remember(entry) { derivedStateOf { (entry?.value ?: 0f) <= 0f } }
-                EditorialSquareArtwork(player, squareSource, playEditorialArtwork && atCover, Modifier.fillMaxSize())
-            }
-        } else if (still != null) {
-            { ArtworkImage(still, Modifier.fillMaxSize().graphicsLayer { alpha = mixArtwork.squareStillAlpha.value }) }
-        } else null,
     ) { base ->
         with(density) {
             val p = entry?.value ?: 0f
             val normalPlayback = 1f - (1f - pausedScale) * (paused?.value ?: target)
-            val recovery = portraitRecovery?.value ?: 1f
-            val playback = if (portrait) mix(normalPlayback, 1f, recovery) else normalPlayback
+            val playback = if (portrait) 1f else normalPlayback
             val scale = mix(playback, 1f, p)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
-            val cardAlpha = blend?.squareAlpha() ?: if (portrait) mix(1f, portraitCardAlpha(p), recovery) else 1f
+            val cardAlpha = if (outgoing != null) mixArtwork.cardAlpha(portrait)
+                else if (portrait) portraitCardAlpha(p) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
                 18.dp.toPx() * (1f - p) * scale,
                 cardAlpha * if (artwork.sheet.transitioning) mix(1f, queue?.opacity ?: 1f, p) else 1f)
@@ -282,7 +266,7 @@ internal fun PlayerUi.PortraitPlayer(
         val atCover by remember(motion) { derivedStateOf { motion.value == 0f } }
         val atHeader by remember(motion) { derivedStateOf { motion.value == 1f } }
         val openLyrics = coverGesturesEnabled && detail == null && atCover && lyricsEnabled && !state.isVideo
-        val tall = portraitArtworkVisible || mixArtwork?.portrait?.outgoing != null
+        val tall = portraitArtworkVisible || mixArtwork?.outgoing?.portrait == true
         val lyricsLabel = text(COMPACT_LYRICS)
         val openLyricsClick = Modifier.semantics { contentDescription = lyricsLabel }
             .playerClick { actions.selectDetail(PlayerDetail.Lyrics) }

@@ -113,6 +113,11 @@ internal class FavoriteState {
     }
 }
 
+internal fun matchesEditorialPublication(
+    epoch: Long, expectedEpoch: Long, queueId: Long, publishedQueueId: Long, id: String?, publishedId: String?,
+): Boolean = epoch == expectedEpoch && queueId == publishedQueueId &&
+    (id == null || publishedId == null || id == publishedId)
+
 /** Main-thread requests arriving during a queue read share one immediate follow-up. */
 internal class PlaybackRefresh {
     var pending = false
@@ -614,33 +619,51 @@ internal class StandalonePlayback(
         fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
         fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
 
+        private var editorialClaimed = false
         private var editorialOwner: Any? = null
+        private val coverLayout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (editorialClaimed) syncEditorialOwner(treeChanged = true)
+        }
 
         private fun editorialRegistry(editorial: StandaloneEditorialVideo): Any? =
             player?.let { editorial.registry(field("coverModel", it)) }
 
         fun ownsEditorialCover(editorial: StandaloneEditorialVideo, candidate: Any): Boolean =
-            ownsEditorialRegistry(editorialOwner, candidate) &&
-                ownsEditorialRegistry(editorialRegistry(editorial), candidate)
+            editorialClaimed && ownsEditorialRegistry(editorialRegistry(editorial), candidate)
 
         override fun ownEditorialArtwork(owned: Boolean) {
+            if (editorialVideo == null || !owned && !editorialClaimed) return
+            if (owned != editorialClaimed) {
+                editorialClaimed = owned
+                if (owned) sheet.addOnLayoutChangeListener(coverLayout)
+                else sheet.removeOnLayoutChangeListener(coverLayout)
+            }
+            syncEditorialOwner()
+        }
+
+        private fun syncEditorialOwner(treeChanged: Boolean = false) {
             val editorial = editorialVideo ?: return
             val previous = editorialOwner
-            if (!owned) editorialOwner = null
             runCatching {
                 val current = editorialRegistry(editorial)
-                val next = current.takeIf { owned && state?.isVideo == false }
-                if (previous === next) return
-                editorialOwner = next
-                if (previous != null && previous === current) editorial.restoreNativeCover(sheet, previous)
-                if (next != null) editorial.detachNativeCover(sheet, next)
+                val next = current.takeIf { editorialClaimed }
+                if (editorialClaimed && !treeChanged && previous === next) return
+                editorialOwner = null
+                if (previous != null && previous !== current) editorial.detachNativeCover(sheet, previous)
+                if (next != null) {
+                    editorial.detachNativeCover(sheet, next)
+                    editorialOwner = next
+                } else if (!editorialClaimed && current != null) {
+                    editorial.restoreNativeCover(sheet, current)
+                }
             }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video ownership change failed", it) }
         }
 
         override fun prepareEditorialArtwork(): Boolean {
             val editorial = editorialVideo ?: return false
             if (!editorial.allowed(activity)) return false
-            ownEditorialArtwork(true)
+            if (!editorialClaimed) return false
+            syncEditorialOwner()
             return editorialOwner != null
         }
 
@@ -799,6 +822,46 @@ internal class StandalonePlayback(
             }
         }
         private var identity: HostSubscription? = null
+        private var publishedItem: Any? = null
+        private var publishedArtwork: PlaybackEditorialArtwork? = null
+
+        private fun readPublishedArtwork(now: QueueState, item: Any, expected: Long): PlaybackEditorialArtwork? {
+            val editorial = editorialVideo ?: return null
+            if (now.isVideo || !members.method("storeId").declaringClass.isInstance(item)) return null
+            val queueId = call("itemQueueId", item) as Long
+            val id = (call("storeId", item) as? String)?.takeUnless { it.isBlank() || it == "0" }
+                ?: cache.current()?.takeIf { it.item === item }?.details?.appleMusicId?.toString()
+            if (!matchesEditorialPublication(epoch, expected, now.track.queueId, queueId, now.track.mediaId, id))
+                return null
+            return editorial.fromSong(item)
+        }
+
+        private fun editorialFor(now: QueueState): PlaybackEditorialArtwork? {
+            val editorial = editorialVideo ?: return null
+            if (now.isVideo || !editorial.allowed(activity)) return null
+            return mergeEditorialArtwork(now.editorialArtwork, publishedArtwork)
+        }
+
+        private fun onPlaybackItem(item: Any?) {
+            val expected = epoch
+            main.post {
+                if (!active || expected != epoch) return@post
+                publishedItem = item
+                val now = state
+                val snapshot = lastSnapshot
+                if (now != null && snapshot != null && item != null) runCatching {
+                    publishedArtwork = readPublishedArtwork(now, item, expected) ?: return@runCatching
+                    val art = editorialFor(now)
+                    if (art != snapshot.editorialArtwork) {
+                        val next = snapshot.copy(editorialArtwork = art)
+                        lastSnapshot = next
+                        update(next)
+                    }
+                }.onFailure { ModernXposedRuntime.log("Editorial metadata unavailable", it) }
+                refresh()
+            }
+        }
+
         private var catalogMetadata: HostSubscription? = null
         private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
 
@@ -806,7 +869,6 @@ internal class StandalonePlayback(
             this.update = update
             this.failure = failure
             sessions += this
-            identity = cache.addListener { main.post(tick) }
             catalogMetadata = PlaybackManager.observeCatalogMetadata(
                 post = { callback -> main.post { callback() } },
                 matches = { active && it in catalogIds },
@@ -823,6 +885,10 @@ internal class StandalonePlayback(
 
         override fun foreground(active: Boolean) {
             if (!active) {
+                identity?.close()
+                identity = null
+                publishedItem = null
+                publishedArtwork = null
                 localPosition?.reset()
                 closeMoreActions()
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
@@ -839,6 +905,7 @@ internal class StandalonePlayback(
             this.active = active
             main.removeCallbacks(tick)
             if (active) {
+                if (identity == null) identity = cache.observePlaybackItem(::onPlaybackItem)
                 receiver.refreshSelection()
                 refresh()
             }
@@ -855,7 +922,6 @@ internal class StandalonePlayback(
             artScope.cancel()
             try { releaseMotion() } finally {
                 sessions -= this
-                identity?.close()
                 receiver.close()
             }
         }
@@ -944,7 +1010,12 @@ internal class StandalonePlayback(
 
         private fun unavailable() {
             localPosition?.reset()
-            if (refreshes.pending) { epoch++; refreshes.finish() }
+            if (refreshes.pending) {
+                epoch++
+                refreshes.finish()
+            }
+            publishedItem = null
+            publishedArtwork = null
             playToggle.clear()
             if (active && refreshes.waiting) scheduleTick(500)
             refreshes.resetGrace()
@@ -996,7 +1067,11 @@ internal class StandalonePlayback(
                         ?.let { artwork.offerCached(it, size) }
                 }
             }
+            if (changed || next.isVideo != wasVideo) {
+                publishedArtwork = publishedItem?.let { readPublishedArtwork(next, it, epoch) }
+            }
             state = next
+            if (editorialClaimed && !next.isVideo) syncEditorialOwner()
             if (next.isVideo) {
                 videoSurface?.controllerChanged(videoBridge?.localController(controller))
                 preloadedQueue = null
@@ -1194,13 +1269,7 @@ internal class StandalonePlayback(
             // A restored sheet may already be collapsed without ever passing through releaseMotion.
             if (!now.isVideo) reconcileMini(0f)
             val cached = currentLyricsSong(now)
-            val editorialArtwork = editorialVideo?.takeIf { !now.isVideo && it.allowed(activity) }?.let { editorial ->
-                val song = cached?.item ?: cache.libraryItemWithoutAdamId(now.persistent)
-                val queueId = if (cached != null) now.track.queueId else song?.let { call("itemQueueId", it) as Long }
-                editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, queueId) {
-                    song?.let(editorial::fromSong)
-                }
-            }
+            val editorialArtwork = editorialFor(now)
             val item = song(now)
             val native = if (now.isVideo && !supportsMusicVideo) null
                 else player?.let { field("coverModel", it) }?.let(nativeCovers::get)

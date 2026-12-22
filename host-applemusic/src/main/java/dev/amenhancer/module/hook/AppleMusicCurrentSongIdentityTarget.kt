@@ -1,9 +1,6 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.CurrentSongDetails
-import java.util.ArrayDeque
-import java.util.concurrent.CopyOnWriteArraySet
-import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Publishes the verified current-item identity for custom-lyrics hooks and
@@ -21,14 +18,13 @@ internal class AppleMusicCurrentSongIdentityTarget(
         return try {
             installOnce().also { result ->
                 if (result is TargetCapabilityInstall.Active) registration.activate()
-                else if (false) registration.activate()
                 else registration.close()
                 installedResult = result
             }
         } catch (error: Throwable) { registration.close(); throw error }
     }
     private fun hook(method: java.lang.reflect.Executable, callback: ModernMethodHook): Boolean =
-        ModernXposedRuntime.hookMethod(method,callback,registration)
+        ModernXposedRuntime.hookMethod(method, callback, registration)
     private fun installOnce(): TargetCapabilityInstall {
         val installMethodResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
         val installMethod = installMethodResolution.valueOrNull()
@@ -66,7 +62,7 @@ internal class AppleMusicCurrentSongIdentityTarget(
                     }
                 }
             })
-        }.isSuccess
+        }.getOrDefault(false)
         if (!hooked) {
             return TargetCapabilityInstall.Degraded(
                 "Player metadata publish method could not be hooked; ${metadataPublishResolution.summary}",

@@ -555,7 +555,11 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 #### 视频、封面与恢复
 
-从 `standalonePlayer.musicVideo` 核对视频输出 Surface、宽高与像素比例、控制线程、全屏 Activity、请求码、动画和停止回调。按 Mini、独立视频卡、全屏和返回顺序确认同一时刻只有当前所有者持有输出。检查切歌、回后台、全屏启动失败和关闭后恢复。动态专辑封面走 `editorialVideo`，按队列身份验证动图地址、预览图、动效限制和监听注册释放。
+从 `standalonePlayer.musicVideo` 核对视频输出 Surface、宽高与像素比例、控制线程、全屏 Activity、请求码、动画和停止回调。按 Mini、独立视频卡、全屏和返回顺序确认同一时刻只有当前所有者持有输出。检查切歌、回后台、全屏启动失败和关闭后恢复。
+
+独立播放器接管展开页时立即认领 `standalonePlayer.editorialVideo`，无需等待 URL。检查方卡和 `motion_switcher` 两格的 listener 与当前 registry 的关系。替换内容树或 registry 后重新摘除匹配的绑定，拦截后续 attach。交还时只重放当前 registry 上仍在窗口内且没有新 listener 的绑定。核实原生解码与 42 ms 模糊回调同时停止。
+
+沿 `player-metadata-publish-method` 和播放项转换方法核对 `ALBUM_EDITORIAL_VIDEOS` 的异步回填。按会话代次、队列 ID 及双方可用的目录 ID 对齐，补齐规格和预览图。保留同规格新地址供直读失败时切换。遵守宿主动效、减弱动态效果和网络限制。HLS 清单直连，分片和初始化段可缓存。元数据、registry 和输出晚到均应允许重新评估。
 
 <a id="metadata"></a>
 
@@ -670,7 +674,8 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 - 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。`audio/alac` 无损曲目禁用 Sonic 变速并保持原速，只保留 EQ 与音量/进度过渡；仅双侧均非无损且 sink 支持 Tempo 时写速率（连续步进需节流）和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。
 - 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。分析不足时可使用固定交叠。拖动已越过计划起点时，用实际 A/B 位置和剩余媒体预算缩短过渡，同时保留已经确认的入点；剩余不足即放行宿主。
 - 从音频过渡追到 `AutoMixVisualSample`，确认交叠进度、队列身份、封面与音质随同一次交接更新。进度和视觉过渡由独立播放器绘制，退出交叠或切歌时清除过期样本。
-- 独立播放器按 `AutoMixVisualSample.handoffMs` 与 `followId` 对齐音频交接和队列提升。交接前维持 lead 动态封面，选中 follow 后由单一 `EditorialArtworkPlayer` 接管。核对 `standalonePlayer.editorialVideo` 提供带同一队列身份的静态图、动态 URL 和竖版预览图，`standalonePlayer` 方法需包含 `playWhenReady` 供缓冲态判断播放意图。平板、窄横屏和手机静态方卡沿用 `AutoMixCoverLayer`。手机全屏出现竖版封面时复用 `PortraitArtwork`，退场层复用首次捕获的缓存帧或预览图，入场层等本曲预览图或首帧。缺少竖版 URL 时自 `handoffMs` 起保留与方卡一致的短等待窗口（`holdMs`），到时或无退场帧即锁定并平滑淡入已交付的本曲方卡。宿主封面 registry 的接管独立于混音进度，混音完成后继续收尾视觉交接，视觉与音频均结束或被打断时立即释放混音封面的临时引用。
+- 独立播放器按 `AutoMixVisualSample.handoffMs` 与 `followId` 对齐音频交接和队列提升。核对 `playWhenReady` 的缓冲态播放意图。对齐前保留 lead，对齐后立即用 follow 的预览、普通封面或占位色接住画面。方卡间沿用 `AutoMixCoverLayer`，手机竖屏优先 3:4 全幅，同构图淡变，跨构图同步切换。只允许一份静态退场画面，最晚在交接后 `holdMs + dissolveMs` 撤下，不能依赖首帧或图片交付。
+- 每次展开复用单一 `ExoPlayer` 和 `TextureView`，按输出尺寸限流，视频首帧须匹配媒体代次和输出。竖版完全遮挡背景时暂停网格时钟，开始收起或进入详情时恢复。平板和窄横屏优先方版，竖版居中裁入方卡。
 
 <a id="installation"></a>
 

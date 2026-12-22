@@ -112,6 +112,12 @@ class StandalonePlayerSessionTest {
         assertNull(handedOff.autoMix?.leadArtwork)
         assertSame(follow, handedOff.editorialPlaybackArtwork)
 
+        val late = follow.copy(editorialArtwork = null, pending = true)
+        val promotedWithoutImage = handedOff.copy(artwork = late)
+        assertSame(late, promotedWithoutImage.editorialPlaybackArtwork)
+        assertNull(promotedWithoutImage.editorialPlaybackArtwork?.editorialArtwork)
+        assertSame(follow, promotedWithoutImage.copy(artwork = follow).editorialPlaybackArtwork)
+
         val earlyMarker = live.copy(autoMix = queue.resolveMix(handoff, null, lead))
         assertSame(lead, earlyMarker.editorialPlaybackArtwork)
         assertNull(earlyMarker.copy(queue = promoted).editorialPlaybackArtwork)

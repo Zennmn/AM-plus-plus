@@ -287,6 +287,27 @@ class StandaloneTitleNavigationTest {
 }
 
 class StandalonePlaybackTest {
+    @Test fun editorialMetadataMatchesTheSessionQueueAndAvailableCatalogIds() {
+        assertTrue(matchesEditorialPublication(2, 2, 4, 4, "33", "33"))
+        assertTrue(matchesEditorialPublication(2, 2, 4, 4, null, "33"))
+        assertTrue(matchesEditorialPublication(2, 2, 4, 4, "33", null))
+        assertFalse(matchesEditorialPublication(2, 1, 4, 4, "33", "33"))
+        assertFalse(matchesEditorialPublication(2, 2, 4, 5, "33", "33"))
+        assertFalse(matchesEditorialPublication(2, 2, 4, 4, "33", "34"))
+    }
+
+    @Test fun playbackItemsPublishEvenWithoutALyricsIdentity() {
+        val cache = CurrentSongIdentityCache()
+        val seen = mutableListOf<Any?>()
+        val subscription = cache.observePlaybackItem { seen += it }
+        cache.publish("first", null)
+        cache.publish("refilled", null)
+        subscription.close()
+        cache.publish("closed", null)
+        assertEquals(listOf("first", "refilled"), seen)
+        assertNull(cache.current())
+    }
+
     private enum class Pane { SONG, LYRICS }
 
     @Test fun nativeLyricsSelectionIsOnlyConsumedByAnAcceptingSession() {

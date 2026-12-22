@@ -124,7 +124,10 @@ sealed interface PlaybackLyrics {
 
 data class PlaybackEditorialArtwork(
     val tallUrl: String?, val squareUrl: String?, val bgColor: Int? = null, val tallPreviewUrl: String? = null,
-)
+    val updatedTallUrl: String? = null, val updatedSquareUrl: String? = null,
+) {
+    fun containsUrl(url: String) = url == tallUrl || url == squareUrl || url == updatedTallUrl || url == updatedSquareUrl
+}
 
 /** A null snapshot field means the host has no Sing control for the current playback. */
 data class PlaybackVocalAttenuation(val enabled: Boolean, val level: Float) {

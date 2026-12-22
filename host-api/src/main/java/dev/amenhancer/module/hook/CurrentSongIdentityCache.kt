@@ -16,6 +16,8 @@ class CurrentSongIdentityCache {
     private val current = AtomicReference<TargetCurrentSong?>(null)
     // A library item can carry a signed persistent ID instead of a usable Adam ID.
     @Volatile private var libraryItem: Pair<Long, Any>? = null
+    private val playbackListeners = CopyOnWriteArraySet<(Any?) -> Unit>()
+    @Volatile private var playbackItem: Any? = null
     private val listeners = CopyOnWriteArraySet<(TargetCurrentSong?) -> Unit>()
     private val recentIds = ArrayDeque<Long>()
     private val recentIdsLock = Any()
@@ -31,6 +33,8 @@ class CurrentSongIdentityCache {
             persistentId to item
         } else null
         current.set(published)
+        playbackItem = item
+        playbackListeners.forEach { listener -> runCatching { listener(item) } }
         synchronized(recentIdsLock) {
             if (published == null) {
                 recentIds.clear()
@@ -43,6 +47,13 @@ class CurrentSongIdentityCache {
         listeners.forEach { listener ->
             runCatching { listener(published) }
         }
+    }
+
+    // Editorial metadata can arrive on a queue item without a usable lyrics identity.
+    fun observePlaybackItem(listener: (Any?) -> Unit): HostSubscription {
+        playbackListeners += listener
+        playbackItem?.let(listener)
+        return HostSubscription { playbackListeners -= listener }
     }
 
     fun addListener(listener: (TargetCurrentSong?) -> Unit): HostSubscription {

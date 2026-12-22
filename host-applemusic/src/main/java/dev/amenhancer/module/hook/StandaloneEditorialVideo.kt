@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import org.json.JSONObject
 import java.lang.reflect.Array as ReflectArray
+import java.lang.reflect.Field
 import java.net.URI
 import java.util.WeakHashMap
 
@@ -96,16 +97,9 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
 
     /** The native cover can already have a listener when the standalone sheet takes over. */
     fun detachNativeCover(view: View, owner: Any) {
-        when (view) {
-            is TextureView -> {
-                val listener = view.surfaceTextureListener ?: return
-                if (listenerRegistry.declaringClass.isInstance(listener) &&
-                    ownsEditorialRegistry(owner, listenerRegistry.get(listener)) && nativeAttachments[view]?.get(2) === owner) {
-                    detaching = view
-                    try { detach.invoke(null, view) } finally { detaching = null }
-                }
-            }
-            is ViewGroup -> for (index in 0 until view.childCount) detachNativeCover(view.getChildAt(index), owner)
+        forEachOwnedCover(view, owner, listenerRegistry) { texture ->
+            detaching = texture
+            try { detach.invoke(null, texture) } finally { detaching = null }
         }
     }
 
@@ -128,6 +122,20 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
             fields = setOf("listenerRegistry"),
             constructors = setOf("network"),
         )
+    }
+}
+
+internal fun forEachOwnedCover(view: View, owner: Any, registry: Field, detach: (TextureView) -> Unit) {
+    when (view) {
+        is TextureView -> {
+            val listener = view.surfaceTextureListener ?: return
+            if (registry.declaringClass.isInstance(listener) && ownsEditorialRegistry(owner, registry.get(listener))) {
+                detach(view)
+            }
+        }
+        is ViewGroup -> for (index in 0 until view.childCount) {
+            forEachOwnedCover(view.getChildAt(index), owner, registry, detach)
+        }
     }
 }
 
@@ -160,17 +168,15 @@ internal fun editorialVideoColor(value: String?): Int? {
     }
 }
 
-internal fun editorialArtworkForQueue(
-    queueId: Long,
-    direct: PlaybackEditorialArtwork?,
-    metadataQueueId: Long?,
-    fromMetadata: () -> PlaybackEditorialArtwork?,
+internal fun mergeEditorialArtwork(
+    direct: PlaybackEditorialArtwork?, late: PlaybackEditorialArtwork?,
 ): PlaybackEditorialArtwork? {
-    if (metadataQueueId != queueId || direct?.tallPreviewUrl != null && direct.squareUrl != null) return direct
-    val late = fromMetadata() ?: return direct
+    if (late == null) return direct
     if (direct == null) return late
     val preview = if (direct.tallUrl != null || late.tallUrl == null) direct else late
     val tallPreviewUrl = preview.tallPreviewUrl ?: late.tallPreviewUrl.takeIf { late.tallUrl == preview.tallUrl }
     return PlaybackEditorialArtwork(direct.tallUrl ?: late.tallUrl, direct.squareUrl ?: late.squareUrl,
-        preview.bgColor, tallPreviewUrl)
+        preview.bgColor, tallPreviewUrl,
+        late.tallUrl?.takeIf { direct.tallUrl != null && it != direct.tallUrl },
+        late.squareUrl?.takeIf { direct.squareUrl != null && it != direct.squareUrl })
 }

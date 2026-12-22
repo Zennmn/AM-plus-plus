@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import dev.amenhancer.player.contract.PlayerDetail
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -164,10 +165,16 @@ class PlayerRenderingTest {
         assertFalse(playerBackgroundVisible(hostVisible = true, status = PlayerSheetStatus.COLLAPSED))
         assertFalse(playerBackgroundVisible(hostVisible = true, status = PlayerSheetStatus.HIDDEN))
 
-        assertFalse(playerBackgroundPauseMotion(transitioning = false, focused = true))
-        assertTrue(playerBackgroundPauseMotion(transitioning = false, focused = false))
-        assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = true))
-        assertTrue(playerBackgroundPauseMotion(transitioning = true, focused = false))
+        fun paused(transitioning: Boolean, focused: Boolean) =
+            playerBackgroundPauseMotion(transitioning, focused, false, true, null, true)
+        assertTrue(playerBackgroundPauseMotion(false, true, true, true, null, true))
+        assertFalse(playerBackgroundPauseMotion(true, true, true, false, null, true))
+        assertFalse(playerBackgroundPauseMotion(false, true, true, true, null, false))
+        for (detail in PlayerDetail.entries) assertFalse(playerBackgroundPauseMotion(false, true, true, true, detail, true))
+        assertFalse(paused(transitioning = false, focused = true))
+        assertTrue(paused(transitioning = false, focused = false))
+        assertTrue(paused(transitioning = true, focused = true))
+        assertTrue(paused(transitioning = true, focused = false))
     }
 
     @Test fun sharedArtworkOverlayMatchesFullAnchorBaseSizeAndStaticContinuousRadius() {

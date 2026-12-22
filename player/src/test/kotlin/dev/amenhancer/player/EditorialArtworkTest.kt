@@ -1,6 +1,5 @@
 package dev.amenhancer.player
 
-import android.graphics.Bitmap
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
@@ -19,46 +18,42 @@ import dev.amenhancer.player.sheet.shellDrawBounds
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
-import org.junit.runner.RunWith
-import org.robolectric.RobolectricTestRunner
-import org.robolectric.annotation.Config
-
-@RunWith(RobolectricTestRunner::class)
-@Config(sdk = [33], manifest = Config.NONE)
-class EditorialArtworkCaptureTest {
-    @Test fun handoffAndDetailReuseTheStillAcrossOutputRebinds() {
-        val visit = EditorialArtworkVisit(EditorialArtworkSource(42L, "cover.m3u8", true))
-        val bitmap = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-        visit.captureStill { error("Capture needs a rendered frame") }
-        visit.firstFrame()
-        visit.captureStill { bitmap }
-        visit.captureStill { error("Handoff already has a still") }
-        visit.detachOutput()
-        visit.firstFrame()
-        visit.captureStill { error("A rebind keeps the visit's still") }
-        assertSame(bitmap, visit.still)
-    }
-}
 
 class EditorialArtworkTest {
-    @Test fun deniedPreparationCanRetryOnBindAndDecoderFailureOnlyOnOneExplicitOpen() {
-        val visit = EditorialArtworkVisit(EditorialArtworkSource(42, "cover.m3u8", true))
-        assertTrue(visit.requestPrepare(true))
-        visit.beginPrepare()
-        visit.prepareDenied = true
-        assertTrue(visit.requestPrepare(true, binding = true))
-        assertFalse(visit.prepareDenied)
-        visit.beginPrepare()
-        assertFalse(visit.requestPrepare(true, binding = true))
-        visit.fail()
-        assertFalse(visit.requestPrepare(true))
-        assertTrue(visit.requestPrepare(true, opening = true))
-        assertFalse(visit.failed)
-        visit.beginPrepare()
-        visit.fail()
-        assertFalse(visit.requestPrepare(true, opening = true))
-        assertFalse(visit.requestPrepare(true, binding = true))
-        assertTrue(visit.failed)
+    @Test fun staleFramesCannotRevealTheNextMediaItemOrReboundOutput() {
+        val output = Any()
+        assertTrue(acceptsEditorialFrame("1", "1", output, output))
+        assertFalse(acceptsEditorialFrame("2", "1", output, output))
+        assertFalse(acceptsEditorialFrame("2", "2", Any(), output))
+        assertFalse(acceptsEditorialFrame(null, null, output, output))
+    }
+
+    @Test fun temporaryErrorsBackOffAndRefilledUrlsRecoverExhaustedPlayback() {
+        val art = PlaybackEditorialArtwork("old", null)
+        val choice = EditorialSelection(art.source(42, true)!!, true)
+        val newer = art.copy(updatedTallUrl = "new")
+        assertFalse(choice.refresh(newer))
+        assertEquals(500L, choice.retry(art, false))
+        assertEquals(1000L, choice.retry(art, false))
+        assertNull(choice.retry(art, false))
+        assertTrue(choice.exhausted)
+        assertTrue(choice.refresh(newer))
+        assertFalse(choice.exhausted)
+        assertEquals("new", choice.current.url)
+        assertEquals(500L, choice.retry(newer, false))
+        assertFalse(choice.refresh(newer))
+    }
+
+    @Test fun freshPreferredUrlCanRecoverAfterTheAlternateAlsoFailed() {
+        val art = PlaybackEditorialArtwork("old", "square")
+        val choice = EditorialSelection(art.source(42, true)!!, true)
+        assertEquals(0L, choice.retry(art, true))
+        assertNull(choice.retry(art, true))
+        val update = art.copy(updatedTallUrl = "new")
+        assertTrue(choice.refresh(update))
+        assertEquals(EditorialArtworkSource(42, "new", true), choice.current)
+        assertNull(choice.retry(update, true))
+        assertFalse(choice.refresh(update))
     }
 
     @Test fun orientationChoosesTheAvailableVariantAndKeepsQueueIdentity() {
@@ -106,26 +101,16 @@ class EditorialArtworkTest {
         }
     }
 
-    @Test fun onePreparationIsQueuedAndAnAlreadyRevealedSourceSurvivesOutputChanges() {
-        val source = EditorialArtworkSource(20, "cover.m3u8", true)
-        val visit = EditorialArtworkVisit(source)
-        assertFalse(visit.requestPrepare(allowed = false))
-        assertTrue(visit.requestPrepare(allowed = true))
-        assertFalse(visit.requestPrepare(allowed = true))
-        visit.beginPrepare()
-        assertFalse(visit.revealed)
-        assertFalse(visit.canPresent(mounted = false, deferColdMount = true))
-        assertTrue(visit.canPresent(mounted = false, deferColdMount = false))
-        assertTrue(visit.canPresent(mounted = true, deferColdMount = true))
-        visit.firstFrame()
-        assertTrue(visit.outputReady)
-        visit.detachOutput()
-        assertFalse(visit.outputReady)
-        assertTrue(visit.revealed)
-        assertTrue(visit.canPresent(mounted = false, deferColdMount = true))
-        visit.firstFrame()
-        assertTrue(visit.outputReady)
-        assertFalse(EditorialArtworkVisit(source.copy(queueId = 21)).canPresent(mounted = false, deferColdMount = true))
+    @Test fun incompatibleVideoOnlyTriesOneOtherFlavor() {
+        val art = PlaybackEditorialArtwork("tall", "square")
+        for (phone in listOf(true, false)) {
+            val choice = EditorialSelection(art.source(42, phone)!!, phone)
+            assertEquals(0L, choice.retry(art, true))
+            assertEquals(if (phone) "square" else "tall", choice.current.url)
+            assertFalse(choice.current.portrait)
+            assertNull(choice.retry(art, true))
+            assertTrue(choice.exhausted)
+        }
     }
 
     @Test fun portraitSharedCoverFollowsTheOriginalFlightAndComplementsTheBackground() {
@@ -190,10 +175,10 @@ class EditorialArtworkTest {
         for (height in listOf(500f, 1_000f, 1_600f)) {
             val band = portraitArtworkBand(375f, height, 305f)
             assertEquals(500f, band.videoHeight, 0f)
-            assertTrue(band.blurTop in 0f..band.opaqueTop)
+            assertTrue(band.shadeTop in 0f..band.opaqueTop)
             assertTrue(band.opaqueTop < band.videoHeight)
             assertTrue(band.opaqueTop <= 305f)
-            assertTrue(band.blurEnd in band.opaqueTop..height)
+            assertTrue(band.opaqueTop <= height)
         }
     }
 

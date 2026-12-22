@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.graphics.SurfaceTexture
 import android.net.Uri
 import android.os.Looper
 import androidx.annotation.OptIn
@@ -14,6 +15,9 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import java.io.File
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -29,6 +33,15 @@ import org.robolectric.util.ReflectionHelpers
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class EditorialVideoCacheTest {
+    private fun awaitFactory(): DataSource.Factory {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (System.nanoTime() < deadline) {
+            ReflectionHelpers.getStaticField<DataSource.Factory?>(EditorialVideoCache::class.java, "shared")?.let { return it }
+            Thread.sleep(5)
+        }
+        error("Cache did not finish opening")
+    }
+
     // Robolectric replaces cacheDir between tests while retaining Kotlin objects.
     @After fun endProcess() {
         val type = EditorialVideoCache::class.java
@@ -39,7 +52,8 @@ class EditorialVideoCacheTest {
 
     @Test fun recreatedActivitiesShareTheProcessCache() {
         val first = Robolectric.buildActivity(Activity::class.java).setup()
-        val factory = EditorialVideoCache.factory(first.get())
+        EditorialVideoCache.factory(first.get())
+        val factory = awaitFactory()
         assertTrue(factory is CacheDataSource.Factory)
         val segment = File.createTempFile("segment", ".ts", first.get().cacheDir)
         val bytes = ByteArray(8192) { it.toByte() }
@@ -55,10 +69,13 @@ class EditorialVideoCacheTest {
         assertTrue(segment.delete())
         first.pause().stop().destroy()
         val next = Robolectric.buildActivity(Activity::class.java).setup().get()
-        assertSame(factory, EditorialVideoCache.factory(next))
+        EditorialVideoCache.factory(next)
+        assertSame(factory, awaitFactory())
         assertTrue(File(next.cacheDir, "am_plus_editorial_video").isDirectory)
         assertArrayEquals(bytes, readSegment(next))
         endProcess()
+        EditorialVideoCache.factory(next)
+        awaitFactory()
         assertArrayEquals(bytes, readSegment(next))
     }
 
@@ -69,25 +86,51 @@ class EditorialVideoCacheTest {
             override fun getApplicationContext() = this
             override fun getCacheDir() = file
         }
-        val fallback = EditorialVideoCache.factory(blocked)
+        EditorialVideoCache.factory(blocked)
+        val fallback = awaitFactory()
         assertTrue(fallback is DefaultDataSource.Factory)
-        assertSame(fallback, EditorialVideoCache.factory(app))
+        EditorialVideoCache.factory(app)
+        assertSame(fallback, awaitFactory())
     }
 
-    @Test
-    fun lateArtworkBindsAndStartsWhenTheNativeRegistryBecomesReady() {
+    @Test fun firstReadDoesNotWaitForIndexAndManifestNeverUsesCachedBytes() {
+        val app = RuntimeEnvironment.getApplication()
+        val gate = CountDownLatch(1)
+        val blocked = object : ContextWrapper(app) {
+            override fun getApplicationContext() = this
+            override fun getCacheDir(): File {
+                check(gate.await(5, TimeUnit.SECONDS))
+                return app.cacheDir
+            }
+        }
+        val file = File.createTempFile("manifest", ".m3u8", app.cacheDir)
+        val source = EditorialVideoCache.factory(blocked).createDataSource()
+        fun read(text: String) {
+            file.writeText(text)
+            try {
+                source.open(DataSpec(Uri.fromFile(file)))
+                assertEquals(text, String(DataSourceUtil.readToEnd(source)))
+            } finally { source.close() }
+        }
+        try { read("initial") } finally { gate.countDown() }
+        assertTrue(awaitFactory() is CacheDataSource.Factory)
+        read("variant")
+        read("refreshed")
+        assertFalse(cacheEditorialSegment("playlist.M3U8"))
+        assertFalse(cacheEditorialSegment("key.bin"))
+        assertTrue(cacheEditorialSegment("init.mp4"))
+        assertTrue(cacheEditorialSegment("part.m4s"))
+    }
+
+    @Test fun lateArtworkBindsAndStartsWhenTheNativeRegistryBecomesReady() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
         val art = PlaybackEditorialArtwork("data:video/mp4;base64,AAAA", null)
         var attempts = 0
         val player = EditorialArtworkPlayer(activity, { _, _ -> ++attempts > 1 }, { true })
         try {
-            player.warm(41, null, portrait = true, prepareNow = true)
-            player.warm(41, art, portrait = true, prepareNow = true)
             val main = shadowOf(Looper.getMainLooper())
-            main.idle()
-            assertEquals(1, attempts)
-            val view = EditorialTextureView(activity, player, art.source(41, true)!!)
+            val view = EditorialTextureView(activity, player)
             activity.setContentView(view)
             main.idle()
             view.layout(0, 0, 300, 400)
@@ -95,43 +138,52 @@ class EditorialVideoCacheTest {
             ReflectionHelpers.setField(info, "mHasWindowFocus", true)
             ReflectionHelpers.setField(info, "mHardwareAccelerated", true)
             ReflectionHelpers.setField(info, "mWindowVisibility", 0)
-            view.showPlayback(present = true, play = true)
+            view.setSurfaceTexture(SurfaceTexture(0))
+            view.showPlayback(true)
             assertTrue(view.canShow())
-            // Stop at prepare, before the loader reports the deliberately empty local stream.
-            while (attempts < 2 && !main.isIdle) main.runOneTask()
+            player.warm(41, null, portrait = true)
+            assertEquals(0, attempts)
+            player.warm(41, art, portrait = true)
+            assertEquals(1, attempts)
+            main.idleFor(Duration.ofMillis(350))
             assertEquals(2, attempts)
             val decoder = ReflectionHelpers.getField<ExoPlayer>(player, "decoder")
             assertTrue(decoder.playWhenReady)
-            view.showPlayback(present = false, play = false)
+            assertEquals(300, decoder.trackSelectionParameters.maxVideoWidth)
+            assertEquals(400, decoder.trackSelectionParameters.maxVideoHeight)
+            val first = decoder.currentMediaItem!!.mediaId
+            player.warm(42, art, portrait = true)
+            assertSame(decoder, ReflectionHelpers.getField<ExoPlayer>(player, "decoder"))
+            assertNotEquals(first, decoder.currentMediaItem!!.mediaId)
+            assertFalse(player.ready)
+            player.warm(43, null, portrait = true)
+            assertNull(decoder.currentMediaItem)
+            player.warm(44, art, portrait = false)
+            assertSame(decoder, ReflectionHelpers.getField<ExoPlayer>(player, "decoder"))
+            view.showPlayback(false)
             assertFalse(decoder.playWhenReady)
-        } finally { player.release() }
+            player.unbind(view)
+            view.showPlayback(true)
+            assertFalse(player.ready)
+            assertTrue(decoder.playWhenReady)
+        } finally {
+            player.release()
+            controller.pause().stop().destroy()
+            awaitFactory()
+        }
     }
 
-    @Test fun lateArtworkPreparesWhileAlreadyOpenAndOnlyRetriesFailureOnce() {
+    @Test fun missingOutputNeverSpendsRetriesAndCloseCancelsPreparation() {
         val art = PlaybackEditorialArtwork("https://example.test/tall.m3u8", null)
-        val source = art.source(41, true)!!
-        val attempts = mutableListOf<Long>()
-        val player = EditorialArtworkPlayer(RuntimeEnvironment.getApplication(), { id, _ ->
-            attempts += id
-            error("Transient preparation failure")
-        }, { true })
-        fun publish(opening: Boolean = false) {
-            player.warm(41, art, portrait = true, prepareNow = true, opening = opening)
-            shadowOf(Looper.getMainLooper()).idle()
-        }
-        player.warm(41, null, portrait = true, prepareNow = true)
-        assertNull(player.visitFor(source))
-        publish()
-        assertEquals(listOf(41L), attempts)
-        repeat(3) { publish() }
-        assertNull(player.visitFor(source))
-        repeat(3) { publish(opening = true) }
-        assertEquals(listOf(41L, 41L), attempts)
-        player.warm(42, art, portrait = true, prepareNow = true)
-        assertNotNull(player.visitFor(source.copy(queueId = 42)))
-        assertNull(player.visitFor(source))
+        var attempts = 0
+        val player = EditorialArtworkPlayer(RuntimeEnvironment.getApplication(), { _, _ -> attempts++; false }, { true })
+        player.warm(41, art, portrait = true)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(20))
+        assertEquals(0, attempts)
+        assertEquals(art.source(41, true), player.source)
         player.release()
+        assertNull(player.source)
         shadowOf(Looper.getMainLooper()).idle()
-        assertEquals(2, attempts.size)
+        assertEquals(0, attempts)
     }
 }

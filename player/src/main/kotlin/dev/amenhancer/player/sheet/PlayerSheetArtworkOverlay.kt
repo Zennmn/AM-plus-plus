@@ -40,7 +40,7 @@ internal class ArtworkAnchor {
     @Composable
     fun Image(
         modifier: Modifier, artwork: SheetArtwork,
-        overlay: (@Composable () -> Unit)? = null, content: (@Composable () -> Unit)? = null,
+        content: (@Composable () -> Unit)? = null,
         placement: (Rect) -> ArtworkFrame,
     ) {
         SideEffect { transform = placement }
@@ -54,7 +54,7 @@ internal class ArtworkAnchor {
             // Measure before the endpoint transform, relative to the settled slot. Shell scale cancels.
             local = slot?.takeIf { it.isAttached }?.localBoundingBoxOf(image, clipBounds = false) ?: Rect.Zero
         }) {
-            ArtworkLayer(artwork, Modifier.fillMaxSize(), overlay = overlay, content = content) { size ->
+            ArtworkLayer(artwork, Modifier.fillMaxSize(), content = content) { size ->
                 if (artwork.sharing) null else placement(Rect(Offset.Zero, size))
             }
         }
@@ -188,7 +188,6 @@ private fun ArtworkLayer(
     nativeClip: Boolean = false,
     staticContinuousShape: RoundedRectangle? = null,
     staticContinuousRadiusPx: Float? = null,
-    overlay: (@Composable () -> Unit)? = null,
     content: (@Composable () -> Unit)? = null,
     frame: (Size) -> ArtworkFrame?,
 ) {
@@ -239,7 +238,6 @@ private fun ArtworkLayer(
                         0f, 0f, size.width, size.height, 0f)
                 })
             }
-            overlay?.invoke()
         }
     }
 }

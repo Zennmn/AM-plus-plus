@@ -15,8 +15,6 @@ import android.os.MessageQueue
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -28,7 +26,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.IntRect
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.regular.recordTransitionGlassWarmup
 import dev.amenhancer.module.i18n.ModuleText
@@ -62,15 +59,13 @@ private suspend fun awaitPlayerIdle() = suspendCancellableCoroutine { continuati
     continuation.invokeOnCancellation { queue.removeIdleHandler(idle) }
 }
 
-private val portraitBlurWarmed = AtomicBoolean()
 private val transitionGlassWarmed = AtomicBoolean()
 
 @RequiresApi(33)
 private fun warmUpPlayerShaders(chrome: StandalonePlayerChromeGeometry, density: Float) {
     val warmGlass = chrome.glassEnabled && chrome.backdrop != null && !chrome.miniMaterialBounds.isEmpty &&
         transitionGlassWarmed.compareAndSet(false, true)
-    val warmPortrait = portraitBlurWarmed.compareAndSet(false, true)
-    if (!warmGlass && !warmPortrait) return
+    if (!warmGlass) return
     try {
         ImageReader.newInstance(8, 8, PixelFormat.RGBA_8888, 1).use { target ->
             val root = RenderNode("AM++ player shader warmup").apply { setPosition(0, 0, 8, 8) }
@@ -96,14 +91,9 @@ private fun warmUpPlayerShaders(chrome: StandalonePlayerChromeGeometry, density:
                         }
                         canvas.drawRenderNode(tile)
                     }
-                    if (warmGlass) {
-                        recordTransitionGlassWarmup(chrome.hostBounds.size, chrome.miniMaterialBounds.size,
-                            chrome.diffusion, !chrome.regular, density, chrome.adaptiveForeground,
-                            drawEffect = { recordTile(effect = it) }, drawShadow = { recordTile(shadow = it) })
-                    }
-                    if (warmPortrait) {
-                        recordTile(effect = progressivePortraitBlur(IntSize(2, 2), radius = 2f, end = 2f))
-                    }
+                    recordTransitionGlassWarmup(chrome.hostBounds.size, chrome.miniMaterialBounds.size,
+                        chrome.diffusion, !chrome.regular, density, chrome.adaptiveForeground,
+                        drawEffect = { recordTile(effect = it) }, drawShadow = { recordTile(shadow = it) })
                 } finally {
                     root.endRecording()
                 }
@@ -141,25 +131,22 @@ internal class PlayerUi(
     val foreground: Boolean,
     val onChildTouch: (Boolean) -> Unit,
     val onProgressPress: (Boolean) -> Unit,
-    val editorialPlayer: EditorialArtworkPlayer?,
     val editorialSource: EditorialArtworkSource?,
-    val playEditorialArtwork: Boolean,
     val mixArtwork: AutoMixArtworkPresentation?,
-    val portraitRecovery: State<Float>?,
     val lyricsMenu: PlayerLyricsMenuState?,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
-    val portraitArtworkVisible get() = editorialSource?.portrait == true &&
-        mixArtwork?.portrait?.target != AutoMixPortraitTarget.Square && (portraitRecovery?.value ?: 1f) > 0f
+    val portraitArtworkVisible get() = editorialSource?.portrait == true
     fun text(key: ModuleText) = key.text(locale = locale)
 }
 
 internal fun playerBackgroundVisible(hostVisible: Boolean, status: PlayerSheetStatus): Boolean =
     hostVisible && status != PlayerSheetStatus.COLLAPSED && status != PlayerSheetStatus.HIDDEN
 
-internal fun playerBackgroundPauseMotion(transitioning: Boolean, focused: Boolean): Boolean =
-    transitioning || !focused
+internal fun playerBackgroundPauseMotion(
+    transitioning: Boolean, focused: Boolean, portrait: Boolean, expanded: Boolean, detail: PlayerDetail?, settled: Boolean,
+): Boolean = !focused || if (portrait) expanded && !transitioning && detail == null && settled else transitioning
 
 /**
  * Mount in the same fixed coordinate space as sheet.geometry. The owner publishes page
@@ -275,6 +262,10 @@ fun StandalonePlayerRoot(
     val awaitingHandoff by remember(state) { derivedStateOf { state.awaitingArtworkHandoff } }
     LaunchedEffect(art, pixels, artwork, track, awaitingHandoff) {
         if (awaitingHandoff || art.queueId != track.first) return@LaunchedEffect
+        if (track.first != null && artwork.requiredArtworkQueueId == track.first && artwork.track != track) {
+            artwork.bitmap = art.bitmap
+            artwork.track = track
+        }
         val image = art.readBitmap(pixels)
         // Keep the previous image while the host resolves the next track. Animate only on delivery.
         if (image != null || !art.pending) {
@@ -287,9 +278,9 @@ fun StandalonePlayerRoot(
     val editorialTarget = editorialArtworkTarget(sheet.status, sheet.transitioning, visible, focused, state.isVideo,
         layout, detail)
     val editorialArt by remember(state) { derivedStateOf { state.editorialPlaybackArtwork } }
-    val editorialSource = editorialArt?.queueId
-        ?.takeIf { editorialPlayer != null && editorialTarget != EditorialArtworkTarget.Released }
-        ?.let { editorialArt?.editorialArtwork?.source(it, layout == PlayerLayout.Portrait) }
+    val editorialSource = editorialPlayer?.source?.takeIf {
+        editorialTarget != EditorialArtworkTarget.Released && it.queueId == editorialArt?.queueId
+    }
     val portraitSource = editorialSource?.takeIf { it.portrait }
     val portraitProgress = if (layout == PlayerLayout.Portrait) detailProgress(detail) else null
     val previewUrl = editorialArt?.editorialArtwork?.tallPreviewUrl.takeIf { portraitSource != null }
@@ -303,27 +294,17 @@ fun StandalonePlayerRoot(
         portraitProgress == null || if (detail == null) portraitProgress.value <= 0f else portraitProgress.value >= 1f
     } }
     val scene = artworkMixScene(layout, detail, sheet.status, sheet.transitioning || !detailSettled, visible, focused, state.isVideo)
-    var squareFallback by remember(sheet, queueId) { mutableStateOf(false) }
+    val fullPortrait = portraitSource != null && detail == null
     val mixArtwork = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene) { artworkMix ->
-        artwork.AutoMixArtwork(artworkMix, state.currentQueueId, layout == PlayerLayout.Portrait && detail == null,
-            squareFallback, editorialSource, editorialPlayer, preview, portraitColor)
+        artwork.autoMixArtwork(artworkMix, state.currentQueueId, fullPortrait, preview, portraitColor)
     }
-    val mixingToSquare = mixArtwork?.portrait?.target == AutoMixPortraitTarget.Square
-    if (mixingToSquare && !squareFallback) SideEffect { squareFallback = true }
-    val portraitRecovery = if (mixingToSquare || squareFallback) key(queueId) {
-        val ready = portraitSource != null &&
-            (preview != null || editorialPlayer?.visitFor(portraitSource)?.outputReady == true)
-        animateFloatAsState(if (mixArtwork == null && ready) 1f else 0f, tween(ArtworkFadeMs),
-            finishedListener = { if (it == 1f) squareFallback = false })
-    } else null
     val lyricsAvailable = state.page.lyrics == LyricsAvailability.Available
     var lastLyrics by remember(sheet, state.lyricsPlaybackId) { mutableStateOf(lyrics) }
     if (lyricsAvailable) SideEffect { lastLyrics = lyrics }
     val ui = PlayerUi(uiState, actions, clock, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, { progressPressed = it },
-        editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
-        mixArtwork, portraitRecovery, menuState)
+        editorialSource, mixArtwork, menuState)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
@@ -365,6 +346,8 @@ fun StandalonePlayerRoot(
                 (host.height.toDp() - top).coerceAtLeast(0.dp), bottom, measured.titlePx.toDp(), measured.headerPx.toDp())
         }
     }
+    val titleTop = with(density) { portraitGeometry?.let { (it.titleTop + top).toPx() } ?: 0f }
+    val shade = if (portraitSource != null) rememberPortraitShade(host.size, titleTop, portraitColor) else null
     val toolsVisible = menuVisible || singVisible
     val toolsGlass = toolsVisible && lyricsGlassEnabled
     PlayerSheetContainer(
@@ -387,27 +370,29 @@ fun StandalonePlayerRoot(
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity, motion = backgroundMotion)
-            if (portraitProgress != null && portraitGeometry != null) {
-                val blend = mixArtwork?.portrait
-                val titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() }
-                if (blend?.outgoing != null) {
-                    PortraitArtwork(blend.outgoing, artwork, portraitProgress,
-                        opacity = { opacity() * (1f - blend.squareReveal.value) },
-                        titleTop = titleTop, backgroundColor = blend.outgoingColor)
-                }
-                if (portraitSource != null && editorialPlayer != null) {
-                    // Keep the tall output attached at its minimum alpha while the real frame loads.
-                    val poster = preview ?: artwork.bitmap.takeIf {
-                        blend == null && portraitRecovery == null && artwork.track?.first == portraitSource.queueId
+                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused, portraitSource != null,
+                    expanded, detail, detailSettled), opacity = opacity, motion = backgroundMotion)
+            if (portraitProgress != null) {
+                if (portraitSource != null) {
+                    val poster = preview ?: editorialArt?.bitmap ?: artwork.bitmap.takeIf {
+                        artwork.track?.first == portraitSource.queueId
                     }
-                    PortraitArtwork(poster, artwork, portraitProgress, opacity, titleTop, portraitColor,
-                        playback = editorialPlayer, video = portraitSource, play = ui.playEditorialArtwork,
-                        reveal = portraitRecovery ?: blend?.incomingAlpha)
+                    PortraitArtwork(poster, artwork, portraitProgress, opacity, shade)
+                }
+                val outgoing = mixArtwork?.outgoing
+                if (outgoing?.portrait == true) {
+                    PortraitArtwork(outgoing.image, artwork, portraitProgress,
+                        opacity = { opacity() * (1f - mixArtwork.progress.value) },
+                        shade = rememberPortraitShade(host.size, titleTop, outgoing.color))
                 }
             }
         },
         full = {
+            if (editorialPlayer != null && !state.isVideo && sheetShown) {
+                EditorialOverlay(editorialPlayer, editorialSource,
+                    editorialTarget == EditorialArtworkTarget.Playing && detailSettled, artwork,
+                    shade, portraitProgress)
+            }
             val safe = with(density) {
                 val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
                 val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp

@@ -1,6 +1,8 @@
 package dev.amenhancer.player
 
 import android.graphics.Canvas
+import android.os.Looper
+import android.os.SystemClock
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.Composition
 import androidx.compose.runtime.Recomposer
@@ -22,17 +24,61 @@ import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
+import java.time.Duration
 import kotlin.coroutines.EmptyCoroutineContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class AutoMixArtworkLifecycleTest {
+    private fun applier() = object : AbstractApplier<Unit>(Unit) {
+        override fun insertTopDown(index: Int, instance: Unit) = Unit
+        override fun insertBottomUp(index: Int, instance: Unit) = Unit
+        override fun remove(index: Int, count: Int) = Unit
+        override fun move(from: Int, to: Int, count: Int) = Unit
+        override fun onClear() = Unit
+    }
+
+    @Test fun completeRetiresEvenWhenNoImageOrAnimationFrameArrives() {
+        val main = shadowOf(Looper.getMainLooper())
+        val sheet = PlayerSheetState(CoroutineScope(EmptyCoroutineContext),
+            StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f), initiallyExpanded = true)
+        val artwork = SheetArtwork(sheet)
+        val recomposer = Recomposer(Dispatchers.Main)
+        val composition = Composition(applier(), recomposer)
+        val mix = PlayerAutoMix(AutoMixVisualSample(Stamp(5, Phase.Active, 10), leadId = 11, followId = 33),
+            null, null)
+        fun render(live: PlayerAutoMix?, queue: Long): AutoMixArtworkPresentation? {
+            var result: AutoMixArtworkPresentation? = null
+            composition.setContent {
+                val presentation = artwork.rememberArtworkMix(live, queue, PlayerLayout.Portrait to null) {
+                    artwork.autoMixArtwork(it, queue, true, null, null)
+                }
+                SideEffect { result = presentation }
+            }
+            return result
+        }
+        try {
+            assertNotNull(render(mix, 11))
+            mix.sample = mix.sample.copy(stamp = Stamp(5, Phase.Complete, 20), handoffMs = SystemClock.uptimeMillis())
+            assertNotNull(render(null, 33)?.outgoing)
+            main.idleFor(Duration.ofMillis(ArtworkDeadlineMs + 1))
+            assertNull(render(null, 33)?.outgoing)
+            assertNull(render(null, 33))
+            assertEquals(33L, artwork.requiredArtworkQueueId)
+        } finally {
+            composition.dispose()
+            recomposer.cancel()
+        }
+    }
+
     @Test fun artworkRetiresAfterAudioAndVisualCompletionInEitherOrder() {
         for (visualFinishesFirst in listOf(false, true)) {
             val mix = PlayerAutoMix(AutoMixVisualSample(Stamp(1, Phase.Active, 100), leadId = 11, followId = 33),
@@ -40,22 +86,15 @@ class AutoMixArtworkLifecycleTest {
             val sheet = PlayerSheetState(CoroutineScope(EmptyCoroutineContext),
                 StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f), initiallyExpanded = true)
             val artwork = SheetArtwork(sheet)
-            val applier = object : AbstractApplier<Unit>(Unit) {
-                override fun insertTopDown(index: Int, instance: Unit) = Unit
-                override fun insertBottomUp(index: Int, instance: Unit) = Unit
-                override fun remove(index: Int, count: Int) = Unit
-                override fun move(from: Int, to: Int, count: Int) = Unit
-                override fun onClear() = Unit
-            }
             val recomposer = Recomposer(EmptyCoroutineContext)
-            val composition = Composition(applier, recomposer)
+            val composition = Composition(applier(), recomposer)
             val alpha = mutableFloatStateOf(1f)
             val scene = PlayerLayout.Portrait to null
             fun render(live: PlayerAutoMix?, queueId: Long, finished: Boolean): AutoMixArtworkPresentation? {
                 var result: AutoMixArtworkPresentation? = null
                 composition.setContent {
                     val presentation = artwork.rememberArtworkMix(live, queueId, scene) { active ->
-                        active?.let { AutoMixArtworkPresentation(false, null, alpha, null, finished) }
+                        active?.let { AutoMixArtworkPresentation(null, alpha, finished) }
                     }
                     SideEffect { result = presentation }
                 }
@@ -81,50 +120,17 @@ class PlayerAutoMixTest {
     private val sample = AutoMixVisualSample(Stamp(1, Phase.Active, 100), lead = .875f, follow = .125f,
         durationMs = 8_000, leadDurationMs = 240_000, followDurationMs = 160_000)
 
-    @Test fun artworkRoutesAllFourPortraitPairsAndKeepsWideCardsOnTheDissolve() {
-        for (leadPortrait in listOf(false, true)) for (followPortrait in listOf(false, true)) {
-            assertEquals(leadPortrait || followPortrait, usePortraitMix(true, leadPortrait, followPortrait))
-            assertFalse(usePortraitMix(false, leadPortrait, followPortrait))
+    @Test fun allFourCompositionsUseOneTimedStaticExitWithoutWaitingForAnImage() {
+        val progress = mutableFloatStateOf(0f)
+        for (lead in listOf(false, true)) for (follow in listOf(false, true)) {
+            val blend = AutoMixArtworkPresentation(OutgoingArtwork(lead, null, null), progress, false)
+            progress.floatValue = 0f
+            assertEquals(if (lead) 0f else 1f, blend.cardAlpha(follow), 0f)
+            progress.floatValue = .5f
+            assertEquals(if (lead != follow) .5f else if (lead) 0f else 1f, blend.cardAlpha(follow), 0f)
+            progress.floatValue = 1f
+            assertEquals(if (follow) 0f else 1f, blend.cardAlpha(follow), 0f)
         }
-        val portraitIn = mutableFloatStateOf(0f)
-        val squareIn = mutableFloatStateOf(0f)
-        fun blend(leadPortrait: Boolean) = AutoMixPortraitBlend(null, null, portraitIn, squareIn, leadPortrait,
-            showLeadSquare = !leadPortrait, leadSquare = null, incomingSquare = null, keepDissolve = false,
-            target = AutoMixPortraitTarget.Waiting)
-        val fromPortrait = blend(true)
-        val fromSquare = blend(false)
-        assertEquals(0f, fromPortrait.squareAlpha(), 0f)
-        assertEquals(1f, fromSquare.squareAlpha(), 0f)
-        portraitIn.floatValue = .5f
-        assertEquals(0f, fromPortrait.squareAlpha(), 0f)
-        assertEquals(.5f, fromSquare.squareAlpha(), 0f)
-        portraitIn.floatValue = 1f
-        assertEquals(0f, fromSquare.squareAlpha(), 0f)
-        portraitIn.floatValue = 0f
-        squareIn.floatValue = .5f
-        assertEquals(.5f, fromPortrait.squareAlpha(), 0f)
-        squareIn.floatValue = 1f
-        assertEquals(1f, fromPortrait.squareAlpha(), 0f)
-    }
-
-    @Test fun squareWaitsForFollowDeliveryAndLocksOutLatePortraitReadiness() {
-        fun target(portrait: Boolean, ready: Boolean = false, square: Boolean = false,
-                   failed: Boolean = false, expired: Boolean = false, outgoing: Boolean = true,
-                   timedOut: Boolean = false, revealSquare: Boolean = false) =
-            autoMixPortraitTarget(portrait, ready, failed, square, expired, timedOut, outgoing, revealSquare)
-        assertEquals(AutoMixPortraitTarget.Waiting, target(false, square = true))
-        assertEquals(AutoMixPortraitTarget.Waiting, target(false, expired = true))
-        assertEquals(AutoMixPortraitTarget.Square, target(false, square = true, expired = true))
-        assertEquals(AutoMixPortraitTarget.Waiting, target(false, outgoing = false))
-        assertEquals(AutoMixPortraitTarget.Square, target(false, outgoing = false, square = true))
-        assertEquals(AutoMixPortraitTarget.Square, target(true, outgoing = false, square = true))
-        assertEquals(AutoMixPortraitTarget.Waiting, target(true, square = true, expired = true))
-        assertEquals(AutoMixPortraitTarget.Waiting, target(true, timedOut = true))
-        assertEquals(AutoMixPortraitTarget.Square, target(true, square = true, expired = true, timedOut = true))
-        assertEquals(AutoMixPortraitTarget.Portrait, target(true, square = true, ready = true, timedOut = true))
-        assertEquals(AutoMixPortraitTarget.Square, target(true, square = true, failed = true))
-        assertEquals(AutoMixPortraitTarget.Portrait, target(true, expired = true, ready = true))
-        assertEquals(AutoMixPortraitTarget.Square, target(true, ready = true, square = true, revealSquare = true))
     }
 
     @Test fun interruptedArtworkScopeDoesNotResumeOnReturnToThePlayer() {

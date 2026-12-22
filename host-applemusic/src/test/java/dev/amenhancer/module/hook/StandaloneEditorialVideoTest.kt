@@ -1,8 +1,16 @@
 package dev.amenhancer.module.hook
 
+import android.graphics.SurfaceTexture
+import android.view.TextureView
+import android.widget.FrameLayout
+import android.widget.ViewSwitcher
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 class StandaloneEditorialVideoTest {
     @Test fun allCompletePlayerProfilesDeclareTheExactEditorialVideoContract() {
@@ -76,17 +84,16 @@ class StandaloneEditorialVideoTest {
         }
     }
 
-    @Test fun lateMetadataFillsMissingFlavorOnlyForTheExactQueueEntry() {
+    @Test fun lateMetadataFillsMissingFlavorAndKeepsSameFlavorReplacements() {
         val direct = PlaybackEditorialArtwork(null, "https://example.test/square.mp4", 1)
         val late = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/late.mp4", 2,
             "https://example.test/900x1200bb.jpg")
-        fun readLate(): PlaybackEditorialArtwork = error("Mismatched or redundant metadata was read")
-        assertEquals(direct, editorialArtworkForQueue(20, direct, 19, ::readLate))
-        assertNull(editorialArtworkForQueue(20, null, null, ::readLate))
-        val both = late.copy(squareUrl = direct.squareUrl)
-        assertEquals(both, editorialArtworkForQueue(20, direct, 20) { late })
-        assertEquals(both, editorialArtworkForQueue(20, both, 20, ::readLate))
-        assertEquals(late, editorialArtworkForQueue(20, null, 20) { late })
+        assertSame(direct, mergeEditorialArtwork(direct, null))
+        assertNull(mergeEditorialArtwork(null, null))
+        val both = late.copy(squareUrl = direct.squareUrl, updatedSquareUrl = late.squareUrl)
+        assertEquals(both, mergeEditorialArtwork(direct, late))
+        assertEquals(both, mergeEditorialArtwork(both, late))
+        assertEquals(late, mergeEditorialArtwork(null, late))
     }
 
     @Test fun tallPreviewKeepsItsDimensionsAndCanArriveAfterBothVideoUrls() {
@@ -98,9 +105,13 @@ class StandaloneEditorialVideoTest {
         assertNull(editorialPreviewUrl("file:///900x1200bb.jpg"))
         val ready = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/square.mp4")
         val late = ready.copy(tallPreviewUrl = preview)
-        assertEquals(late, editorialArtworkForQueue(20, ready, 20) { late })
-        assertEquals(ready, editorialArtworkForQueue(20, ready, 21) { late })
-        assertEquals(ready, editorialArtworkForQueue(20, ready, 20) { late.copy(tallUrl = "https://example.test/other.m3u8") })
+        assertEquals(late, mergeEditorialArtwork(ready, late))
+        assertSame(ready, mergeEditorialArtwork(ready, null))
+        val replacement = late.copy(tallUrl = "https://example.test/other.m3u8")
+        assertEquals(ready.copy(updatedTallUrl = replacement.tallUrl),
+            mergeEditorialArtwork(ready, replacement))
+        assertEquals(late.copy(updatedTallUrl = replacement.tallUrl),
+            mergeEditorialArtwork(late, replacement))
     }
 
     @Test fun hostMotionSettingsAndNetworkMustAllPermitPlayback() {
@@ -129,5 +140,45 @@ class StandaloneEditorialVideoTest {
         assertFalse(ownsEditorialRegistry(player, Registry("cover")))
         assertFalse(ownsEditorialRegistry(null, player))
         assertFalse(ownsEditorialRegistry(null, null))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class NativeEditorialCoverTest {
+    class Listener(@JvmField val registry: Any) : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) = Unit
+        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) = Unit
+        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture) = true
+        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+    }
+
+    @Test fun unrecordedSquareAndBothSwitcherSlotsDetachOnceAndRespectRegistryChanges() {
+        val app = RuntimeEnvironment.getApplication()
+        val sheet = FrameLayout(app)
+        val switcher = ViewSwitcher(app)
+        val first = Any()
+        val next = Any()
+        fun texture(owner: Any) = TextureView(app).apply { surfaceTextureListener = Listener(owner) }
+        val square = texture(first)
+        val front = texture(first)
+        val back = texture(first)
+        val other = texture(next)
+        sheet.addView(square)
+        sheet.addView(switcher)
+        switcher.addView(front)
+        switcher.addView(back)
+        sheet.addView(other)
+        val detached = mutableListOf<TextureView>()
+        fun claim(owner: Any) = forEachOwnedCover(sheet, owner, Listener::class.java.getField("registry")) {
+            detached += it
+            it.surfaceTextureListener = null
+        }
+        repeat(2) { claim(first) }
+        assertEquals(listOf(square, front, back), detached)
+        assertNotNull(other.surfaceTextureListener)
+        back.surfaceTextureListener = Listener(next)
+        claim(next)
+        assertEquals(listOf(square, front, back, back, other), detached)
     }
 }

@@ -32,7 +32,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
-import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
@@ -503,7 +502,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun onTargetChanged(open: Boolean) {
-        if (open) refreshEditorialArtwork(opening = true) else {
+        if (open) refreshEditorialArtwork() else {
             replayOpenOnFailure = false
             closeMoreOverlay()
             editorialPlayer.pause()
@@ -538,6 +537,7 @@ internal class StandalonePlayerSession(
     }
 
     private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
+        if (!isVideo) playback.ownEditorialArtwork(true)
         val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
         if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
         val pressed = sheet.geometry
@@ -556,7 +556,7 @@ internal class StandalonePlayerSession(
         surface.ownPlayer { back?.handleBack() == true }
         surface.ownPredictiveBack(predictiveBack)
         layer.visibility = View.VISIBLE
-        refreshEditorialArtwork(opening = true)
+        refreshEditorialArtwork()
         if (!reported) { reported = true; ready() }
     }
 
@@ -575,7 +575,7 @@ internal class StandalonePlayerSession(
             playback.syncMotion(progress, code)
             if (status == PlayerSheetStatus.EXPANDED) {
                 syncedSheetTop = nativeSheet.top
-                refreshEditorialArtwork(opening = true)
+                refreshEditorialArtwork()
             }
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
@@ -783,11 +783,7 @@ internal class StandalonePlayerSession(
         if (!sample.appliesTo(state.currentQueueId)) {
             if (mix != null) {
                 if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) {
-                    // A completed audio overlap can leave an artwork fade still in flight.
-                    if (sample.stamp.phase == Phase.Complete && mix.sample.handoffMs != null) {
-                        editorialPlayer.captureForHandoff(mix.leadId)
-                    }
-                    mix.sample = sample.copy(handoffMs = mix.sample.handoffMs)
+                    mix.sample = sample.copy(handoffMs = mix.sample.handoffMs ?: sample.handoffMs)
                 }
                 mix.leadArtwork = null
                 state = state.copy(autoMix = null)
@@ -804,15 +800,12 @@ internal class StandalonePlayerSession(
         }
     }
 
-    private fun refreshEditorialArtwork(opening: Boolean = false) {
+    private fun refreshEditorialArtwork() {
         val layout = sheet.geometry.playerLayout()
         val artwork = state.editorialPlaybackArtwork
         val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
-        state.autoMix?.let { mix ->
-            if (mix.sample.handoffMs != null && queueId == mix.followId) editorialPlayer.captureForHandoff(mix.leadId)
-        }
-        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait,
-            prepareNow = canPlayEditorialArtwork(), opening = opening)
+        if (ownership.owned && !isVideo) playback.ownEditorialArtwork(true)
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
@@ -824,7 +817,7 @@ internal class StandalonePlayerSession(
         val art = artwork.editorialArtwork ?: return false
         return canPlayEditorialArtwork() &&
             root.isAttachedToWindow && root.windowVisibility == View.VISIBLE &&
-            artwork.queueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
+            artwork.queueId == queueId && art.containsUrl(url) &&
             playback.prepareEditorialArtwork()
     }
 
@@ -894,7 +887,6 @@ internal class StandalonePlayerSession(
             isVideo = next.isVideo,
             videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
             explicit = next.explicit, vocalAttenuation = next.vocalAttenuation)
-        if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned,
@@ -1011,7 +1003,7 @@ internal class StandalonePlayerSession(
         val layout = sheet.geometry.playerLayout()
         if (layout == PlayerLayout.Portrait && detail != null &&
             (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
-            if (sheet.status == PlayerSheetStatus.EXPANDED) editorialPlayer.pauseForDetail() else editorialPlayer.pause()
+            editorialPlayer.pause()
         }
         playback.showQueue(detail == PlayerDetail.Queue)
         state = state.copy(page = state.page.selectDetail(detail, layout == PlayerLayout.Tablet))

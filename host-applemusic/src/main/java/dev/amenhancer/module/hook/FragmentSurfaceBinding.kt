@@ -48,6 +48,7 @@ internal class FragmentSurfaceBinding(
     private var materialParent: ViewGroup? = null
     private var playerContent: View? = null
     private var playerBackground: View? = null
+    private var playerMotion: View? = null
     private val accentId = root.resources.getIdentifier(contract.names.getString("accentColor"), "color", ModuleConstants.TARGET_PACKAGE)
     private val observers = LinkedHashSet<(FragmentPlayerSurfaceSnapshot) -> Unit>()
     private val chrome = contract as? FragmentChromeContract
@@ -110,6 +111,7 @@ internal class FragmentSurfaceBinding(
         val anchor = checkNotNull(root.findViewById<View>(resource("coordinator")))
         check(anchor.parent === root)
         coordinator = anchor
+        playerMotion = find("playerMotion")
         ids["nativeMini"] = resource("mini")
         nativeMini = find("nativeMini")
         return playback.Session(owner, activity, anchor, sheet, contract,
@@ -140,6 +142,14 @@ internal class FragmentSurfaceBinding(
 
     fun blocksPlayerTouch(view: View) = back != null && view === coordinator
 
+    private fun hidePlayerBackground(view: View?) {
+        if (view?.visibility == View.VISIBLE) {
+            hiddenBackgrounds.getOrPut(view) {
+                OwnedHostProperty({ view.visibility }, { view.visibility = it })
+            }.set(View.INVISIBLE)
+        }
+    }
+
     private fun updatePlayerOwnership() {
         if (back != null) {
             // The coordinator already contains both the mini and full player. Leave descendant
@@ -155,14 +165,9 @@ internal class FragmentSurfaceBinding(
                     access.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             }
             if (hasTabletChrome) tabletChrome?.setMiniHidden(true)
-            // Pause native LyricsBackgroundLayerView frame callbacks while the standalone player owns the sheet.
-            playerBackground?.let { view ->
-                if (view.visibility == View.VISIBLE) {
-                    hiddenBackgrounds.getOrPut(view) {
-                        OwnedHostProperty({ view.visibility }, { view.visibility = it })
-                    }.set(View.INVISIBLE)
-                }
-            }
+            // The 42 ms blur task tests the switcher's own visibility, not its ancestor alpha.
+            hidePlayerBackground(playerBackground)
+            hidePlayerBackground(playerMotion)
         } else {
             if (hidden.isNotEmpty()) {
                 hidden.forEach { (view, access) -> alphas[view]?.hide(false); access.close() }
@@ -199,6 +204,7 @@ internal class FragmentSurfaceBinding(
         materialParent = find("playerRoot") as? ViewGroup
         playerContent = find("playerContent")
         playerBackground = find("playerBackground")
+        if (coordinator != null) playerMotion = find("playerMotion")
     }
 
     override fun regions() = PlayerRegions(nav, placement, mini, sheet, true)
