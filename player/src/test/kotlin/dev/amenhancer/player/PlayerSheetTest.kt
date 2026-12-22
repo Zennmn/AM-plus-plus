@@ -7,9 +7,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -82,6 +84,51 @@ class PlayerSheetTest {
         state.endDrag(1650f)
         assertEquals(GlasmioSheetValue.Hidden, state.currentValue)
         assertFalse(state.isVisible)
+    }
+
+    @Test fun moreActionsKeepsAListDragAtTheTopUntilReleaseThenGivesTheNextPullToTheSheet() =
+        runBlocking(TestFrameClock()) {
+            val anchors = GlasmioSheetAnchors(hidden = 800f, large = 32f, medium = 360f)
+            val state = GlasmioSheetState()
+            state.updateAnchors(anchors)
+            state.show()
+            var position = 0
+            val scroll = MoreSheetScrollConnection(state, this, { anchors.large }, { position }, { true })
+            val user = NestedScrollSource.UserInput
+
+            assertEquals(Offset(0f, -328f), scroll.onPreScroll(Offset(0f, -400f), user))
+            assertEquals(Velocity.Zero, scroll.onPreFling(Velocity(0f, -700f)))
+            repeat(120) { if (state.isAnimationRunning) yield() }
+            assertEquals(GlasmioSheetValue.Large, state.currentValue)
+
+            position = 60
+            assertEquals(Offset.Zero, scroll.onPreScroll(Offset(0f, 95f), user))
+            position = 0
+            assertEquals(Offset.Zero, scroll.onPostScroll(Offset(0f, 60f), Offset(0f, 35f), user))
+            assertEquals(Offset.Zero, scroll.onPreScroll(Offset(0f, 50f), user))
+            assertEquals(Velocity.Zero, scroll.onPreFling(Velocity(0f, 1_200f)))
+            assertFalse(state.isDragging)
+            assertEquals(anchors.large, state.offset, .001f)
+
+            assertEquals(Offset(0f, 120f), scroll.onPreScroll(Offset(0f, 120f), user))
+            assertTrue(state.isDragging)
+            assertEquals(anchors.large + 120f, state.offset, .001f)
+            assertEquals(Velocity(0f, 500f), scroll.onPreFling(Velocity(0f, 500f)))
+        }
+
+    @Test fun moreActionsMaterialUsesTheSameRoundedPhysicalOriginAndSizeAsContent() {
+        for (width in listOf(393f, 1027f)) {
+            val layout = IosSheetLayout.page(width, 841f, 32f, 12f, 27f, 20f, 1f)
+            val medium = checkNotNull(layout.anchors().medium)
+            val frame = layout.frame(medium, medium)
+            val translation = 21.4f
+            val naturalWidth = layout.naturalWidth.toInt()
+            val bounds = frame.materialBounds(naturalWidth, translation)
+            val origin = frame.contentOrigin(translation)
+            assertEquals(if (width > 900f) 46 else 8, origin.x)
+            assertEquals(Offset(origin.x.toFloat(), origin.y.toFloat()), bounds.topLeft)
+            assertEquals(naturalWidth * frame.scale, bounds.width, .001f)
+        }
     }
 
     @Test fun tabletDragInvalidatesDrawBoundsWithoutInvalidatingLayoutOrRootPhase() = runBlocking(TestFrameClock()) {

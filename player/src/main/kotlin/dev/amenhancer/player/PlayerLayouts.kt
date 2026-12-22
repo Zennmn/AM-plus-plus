@@ -6,6 +6,9 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -20,20 +23,32 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
 import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
+import dev.amenhancer.module.i18n.ModuleText.COMPACT_LYRICS
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_COLLAPSE
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.miniPlayerSwipeDirection
 import dev.amenhancer.player.sheet.mix
+import kotlin.math.abs
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 private fun PlayerUi.Handle(modifier: Modifier, width: Dp = 60.dp, height: Dp = 4.dp) {
@@ -50,6 +65,9 @@ internal fun detailProgress(detail: PlayerDetail?) =
 private fun detailAlpha(progress: Float) = ((progress - .08f) / .82f).coerceIn(0f, 1f)
 
 private fun controlsSpring(shown: Boolean) = spring<Float>(1f, if (shown) 405f else 105f)
+
+internal val PlayerUi.coverGesturesEnabled get() =
+    artwork.sheet.status == PlayerSheetStatus.EXPANDED && controlsActive && state.page.overlay == null
 
 internal fun keepTabletLyricsPrepared(layout: PlayerLayout, detail: PlayerDetail?) =
     layout == PlayerLayout.Tablet && detail == PlayerDetail.Lyrics
@@ -156,12 +174,14 @@ private fun PlayerUi.Cover(
     ) { base ->
         with(density) {
             val p = entry?.value ?: 0f
-            val playback = if (portrait) 1f else 1f - (1f - pausedScale) * (paused?.value ?: target)
+            val normalPlayback = 1f - (1f - pausedScale) * (paused?.value ?: target)
+            val recovery = portraitRecovery?.value ?: 1f
+            val playback = if (portrait) mix(normalPlayback, 1f, recovery) else normalPlayback
             val scale = mix(playback, 1f, p) * (.92f + .08f * change.value)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
-            val cardAlpha = blend?.squareAlpha() ?: if (portrait) portraitCardAlpha(p) else 1f
+            val cardAlpha = blend?.squareAlpha() ?: if (portrait) mix(1f, portraitCardAlpha(p), recovery) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
                 18.dp.toPx() * (1f - p) * scale, cardAlpha * change.value * mix(1f, queue?.opacity ?: 1f, p))
         }
@@ -196,10 +216,24 @@ internal fun PlayerUi.PortraitPlayer(
     geometry: PortraitGeometry, motion: State<Float>, topInset: Dp, leftInset: Dp, rightInset: Dp,
 ) {
     Box(Modifier.fillMaxSize()) {
+        val openLyrics = coverGesturesEnabled && detail == null && motion.value == 0f && lyricsEnabled && !state.isVideo
+        val tall = portraitArtworkVisible || mixArtwork?.portrait?.outgoing != null
+        val lyricsLabel = text(COMPACT_LYRICS)
+        val openLyricsClick = Modifier.semantics { contentDescription = lyricsLabel }
+            .playerClick { actions.selectDetail(PlayerDetail.Lyrics) }
+        if (openLyrics && tall) {
+            val height = with(LocalDensity.current) {
+                val title = (geometry.titleTop + topInset).toPx()
+                val host = artwork.sheet.geometry.hostBounds
+                minOf(title, portraitArtworkBand(host.width, host.height, title).videoHeight).coerceAtLeast(0f).toDp()
+            }
+            Box(Modifier.fillMaxWidth().height(height).then(openLyricsClick))
+        }
         val safe = Modifier.fillMaxSize().absolutePadding(left = leftInset, top = topInset, right = rightInset)
         with(geometry) {
             val entry = motion.value
             val queue = rememberQueuePosition(entry)
+            val inlineHeaderVisible = detail == PlayerDetail.Queue && entry == 1f && queue.settled
             val headerX = 28.5.dp
             val titleY = lerp(titleTop, headerTop + (header - title) / 2, entry)
             val titleX = lerp(inset, headerX + header + 12.dp, entry)
@@ -209,14 +243,21 @@ internal fun PlayerUi.PortraitPlayer(
             var trackTop by remember { mutableStateOf<Float?>(null) }
             val progressY = with(LocalDensity.current) { trackTop?.toDp() ?: progressTop }
             Box(safe.wrapContentWidth().width(width).onPlaced { portrait = it }) {
-                Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size), entry = motion,
+                val coverTap = if (openLyrics && !tall) openLyricsClick else Modifier
+                Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size).then(coverTap), entry = motion,
                     shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
                     header = header, queue = queue)
                 Handle(Modifier.align(Alignment.TopCenter).size(96.dp, handle))
                 DetailPages(Modifier.fillMaxSize().padding(top = headerTop), { entry }, PlayerLayout.Portrait, header,
                     progressY - headerTop, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
                     queuePosition = queue, controlsHeight = footer)
-                if (entry < 1f || detail != PlayerDetail.Queue || !queue.settled) {
+                if (coverGesturesEnabled && detail != null && entry == 1f && !inlineHeaderVisible && queue.opacity > 0f) {
+                    Box(Modifier.absoluteOffset(headerX, headerTop).size(header)
+                        .graphicsLayer { translationY = queue.offset }
+                        .semantics { contentDescription = state.title }
+                        .playerClick { actions.selectDetail(null) })
+                }
+                if (!inlineHeaderVisible) {
                     TitleRow(Modifier.absoluteOffset(titleX, titleY).width((width - lerp(inset, headerX, entry) - titleX).coerceAtLeast(0.dp))
                         .height(title).graphicsLayer {
                             translationY = queue.offset * entry
@@ -253,6 +294,82 @@ internal fun PlayerUi.PortraitPlayer(
     }
 }
 
+internal fun coverSwipeAxis(delta: Offset, slop: Float): SliderAxis =
+    if (maxOf(abs(delta.x), abs(delta.y)) <= slop) SliderAxis.Waiting else sliderAxis(delta, slop)
+
+@Composable
+private fun PlayerUi.NarrowCover(modifier: Modifier) {
+    val previous = caps.canPrevious
+    val next = caps.canNext
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    var offset by remember { mutableFloatStateOf(0f) }
+    var rebound by remember { mutableStateOf<Job?>(null) }
+    val video = state.isVideo
+    val ratio = state.videoAspectRatio
+    val swipe = if (!coverGesturesEnabled || !previous && !next) Modifier else
+        Modifier.pointerInput(actions, previous, next, video, ratio) {
+            awaitEachGesture {
+                // The MV button is a child and consumes its down before this handler sees it.
+                val down = awaitFirstDown()
+                val card = if (video) musicVideoCardSize(Size(size.width.toFloat(), size.height.toFloat()), ratio)
+                    else Size(size.width.toFloat(), size.height.toFloat())
+                val origin = Offset((size.width - card.width) / 2f + offset, (size.height - card.height) / 2f)
+                if (!Rect(origin, card).contains(down.position)) return@awaitEachGesture
+                val tracker = VelocityTracker()
+                tracker.addPointerInputChange(down)
+                var dragging = false
+                var distance = 0f
+                val travelLimit = minOf(24.dp.toPx(), card.width / 5f)
+                fun allowed(delta: Float) = if (delta < 0f) next else previous
+                fun move() {
+                    offset = if (allowed(distance)) (distance * .35f).coerceIn(-travelLimit, travelLimit) else 0f
+                }
+                try {
+                    while (!dragging) {
+                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
+                        if (!change.pressed || change.isConsumed) return@awaitEachGesture
+                        tracker.addPointerInputChange(change)
+                        val travel = change.position - down.position
+                        when (coverSwipeAxis(travel, viewConfiguration.touchSlop)) {
+                            SliderAxis.Waiting -> continue
+                            SliderAxis.Vertical -> return@awaitEachGesture
+                            SliderAxis.Horizontal -> {
+                                if (!allowed(travel.x)) return@awaitEachGesture
+                                rebound?.cancel()
+                                dragging = true
+                                distance = travel.x
+                                change.consume()
+                                move()
+                            }
+                        }
+                    }
+                    val released = horizontalDrag(down.id) { change ->
+                        tracker.addPointerInputChange(change)
+                        distance += change.positionChange().x
+                        change.consume()
+                        move()
+                    }
+                    if (released) {
+                        currentEvent.changes.firstOrNull { it.id == down.id }?.let(tracker::addPointerInputChange)
+                        val direction = miniPlayerSwipeDirection(distance, card.width.roundToInt(), tracker.calculateVelocity().x)
+                        if (direction == 1 && next || direction == -1 && previous) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            if (direction == 1) actions.next() else actions.previous()
+                        }
+                    }
+                } finally {
+                    if (dragging) rebound = scope.launch {
+                        animate(offset, 0f, animationSpec = spring(dampingRatio = .75f, stiffness = 550f)) { value, _ ->
+                            offset = value
+                        }
+                    }
+                }
+            }
+        }
+    Cover(modifier.then(swipe).graphicsLayer { translationX = offset }, pausedScale = .95f)
+}
+
 @Composable
 internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -266,7 +383,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
         val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
         val coverTop = if (state.isVideo) (available - side) / 2 else 0.dp
-        Cover(Modifier.offset(y = coverTop).size(side), pausedScale = .95f)
+        NarrowCover(Modifier.offset(y = coverTop).size(side))
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry)

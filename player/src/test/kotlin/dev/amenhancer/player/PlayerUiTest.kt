@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText.*
@@ -10,6 +11,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerUiTest {
+    @Test fun coverSwipeLeavesVerticalAndDiagonalTiesForTheSheet() {
+        assertEquals(SliderAxis.Waiting, coverSwipeAxis(Offset(-8f, 2f), 8f))
+        assertEquals(SliderAxis.Vertical, coverSwipeAxis(Offset(16f, 25f), 8f))
+        assertEquals(SliderAxis.Vertical, coverSwipeAxis(Offset(-15f, 15f), 8f))
+        assertEquals(SliderAxis.Horizontal, coverSwipeAxis(Offset(-16f, 15f), 8f))
+    }
+
     @Test fun portraitInsetsMoveOnlyTheFooterAndHiddenFadeReachesPhysicalBottom() {
         for (height in listOf(540.dp, 840.dp)) {
             val base = PortraitGeometry(390.dp, height)

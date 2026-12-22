@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Density
@@ -10,6 +11,7 @@ import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
 import dev.amenhancer.player.contract.*
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PlayerLayout { Portrait, Narrow, Tablet }
@@ -105,8 +107,33 @@ internal fun canHideLyricsControls(
     layout: PlayerLayout, detail: PlayerDetail?, expanded: Boolean, playing: Boolean, blocked: Boolean,
 ) = layout != PlayerLayout.Tablet && detail == PlayerDetail.Lyrics && expanded && playing && !blocked
 
-internal fun lyricSwipe(delta: Float, slop: Int): Boolean? =
-    if (kotlin.math.abs(delta) > slop) delta > 0f else null
+internal val StandalonePlayerState.lyricsPlaybackId: Any? get() = currentQueueId ?: mediaId
+
+internal class LyricSwipe(private val slop: Int) {
+    private var origin = Offset.Zero
+    private var axis = SliderAxis.Waiting
+
+    fun begin(position: Offset) {
+        origin = position
+        reset()
+    }
+
+    fun move(position: Offset): Boolean? {
+        val delta = position - origin
+        if (axis == SliderAxis.Waiting) {
+            axis = when {
+                abs(delta.x) > slop && abs(delta.x) >= abs(delta.y) -> SliderAxis.Horizontal
+                abs(delta.y) > slop -> SliderAxis.Vertical
+                else -> SliderAxis.Waiting
+            }
+        }
+        if (axis != SliderAxis.Vertical || abs(delta.y) <= slop) return null
+        origin = position
+        return delta.y > 0f
+    }
+
+    fun reset() { axis = SliderAxis.Waiting }
+}
 
 internal fun Density.inLyricsControlsArea(y: Float, height: Int, controlsHeightPx: Float) =
     y >= height - controlsHeightPx - 60.dp.toPx()

@@ -100,10 +100,12 @@ internal fun PlayerQueueSnapEffect(
     active: Boolean,
     canSnap: () -> Boolean,
     coverTop: () -> Float,
+    onUserDrag: () -> Unit,
     snapTarget: (top: Float, travel: Float) -> Float?,
 ) {
     val currentCanSnap by rememberUpdatedState(canSnap)
     val currentCoverTop by rememberUpdatedState(coverTop)
+    val currentOnUserDrag by rememberUpdatedState(onUserDrag)
     val currentSnapTarget by rememberUpdatedState(snapTarget)
     // Track changes must not restart gesture observation or discard a deferred snap.
     LaunchedEffect(listState, active) {
@@ -117,6 +119,7 @@ internal fun PlayerQueueSnapEffect(
             listState.interactionSource.interactions.collect { interaction ->
                 when (interaction) {
                     is DragInteraction.Start -> {
+                        currentOnUserDrag()
                         snapJob?.cancel()
                         gestureRevision++
                         gestureStartCoverTop = currentCoverTop()

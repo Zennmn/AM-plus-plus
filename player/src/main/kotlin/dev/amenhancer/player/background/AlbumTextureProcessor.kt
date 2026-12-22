@@ -5,6 +5,7 @@ import android.graphics.Color
 import androidx.core.graphics.ColorUtils
 
 internal object AlbumTextureProcessor {
+    const val Side = 32
     private const val MAX_RED_SATURATION = 0.6f
     private const val MAX_RED_LUMINANCE = 0.16
 
@@ -26,8 +27,8 @@ internal object AlbumTextureProcessor {
     }
 
     private fun prepareTexture(bitmap: Bitmap): Bitmap? {
-        val w = 32
-        val h = 32
+        val w = Side
+        val h = Side
         val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
         // Scaling a hardware bitmap can still return hardware storage (or the input itself).
         val readable = if (scaled.config == Bitmap.Config.HARDWARE) {

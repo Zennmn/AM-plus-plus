@@ -34,20 +34,23 @@ class PlayerVisualTest {
             override fun discardLayer() { releases++ }
             override fun draw(canvas: android.graphics.Canvas, size: IntSize, nanos: Long, pinch: Float,
                 opacity: Float, retainFrame: Boolean) = Unit
+            override fun snapshotFade(
+                current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+            ) = error("Unexpected interrupted fade")
         }
         val frames = BackgroundFrames()
         val first = Renderer()
         val second = Renderer()
         val third = Renderer()
-        frames.install(first, false, 1f)
-        frames.install(first, true, 1f)
+        frames.install(first, false)
+        frames.install(first, true)
         assertSame(first, frames.current)
         assertNull(frames.outgoing)
         assertEquals(0, first.releases)
-        frames.install(second, false, 1f)
+        frames.install(second, false)
         assertNull(frames.outgoing)
         assertEquals(1, first.releases)
-        frames.install(third, true, 1f)
+        frames.install(third, true)
         assertSame(second, frames.outgoing)
         frames.clear()
         frames.clear()

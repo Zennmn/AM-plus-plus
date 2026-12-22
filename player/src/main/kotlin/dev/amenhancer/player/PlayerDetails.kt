@@ -22,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
@@ -33,6 +34,7 @@ import dev.amenhancer.module.hook.*
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
 import io.github.zennmn.lyrickt.LyricInkTheme
+import io.github.zennmn.lyrickt.LyricSong
 import io.github.zennmn.lyrickt.NativeLyricsView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -82,19 +84,22 @@ internal fun tabletLyricsStage(layout: PlayerLayout, sheet: PlayerSheetStatus): 
         else -> TabletLyricsStage.Transition
     }
 
-private class LyricHost(context: Context, theme: LyricInkTheme) :
+internal class LyricHost(context: Context, theme: LyricInkTheme) :
     NativeLyricsView(context, theme, applyViewportFade = false) {
     init { wordLeadMs = 50L }
 
     var touch: ((Boolean) -> Unit)? = null
     var swipe: ((Boolean) -> Unit)? = null
     var installed: PreparedSong? = null
+        private set
+    private var installedPlaybackId: Any? = null
+    var acceptsInput = false
+        private set
     var tabletStage: TabletLyricsStage? = null
         private set
     var typefaceRefreshPending = false
     private var touching = false
-    private var origin = 0f
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private val gesture = LyricSwipe(ViewConfiguration.get(context).scaledTouchSlop)
     private var fadeHeight = 0
     private val retainedFade by lazy {
         AndroidPaint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
@@ -105,17 +110,7 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
         tabletStage = stage
         if (wasRetained == stage.retained) return
         setMotionPaused(stage.retained)
-        if (stage.retained && touching) {
-            val now = SystemClock.uptimeMillis()
-            val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
-            try {
-                super.dispatchTouchEvent(cancel)
-            } finally {
-                cancel.recycle()
-                touching = false
-                touch?.invoke(false)
-            }
-        }
+        if (stage.retained) updateInput(false, null)
         importantForAccessibility = if (stage.retained) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         if (stage.retained) setWillNotDraw(false)
@@ -145,17 +140,16 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-        if (tabletStage?.retained == true) return false
+        if (!acceptsInput) return false
         val action = event.actionMasked
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                origin = event.y
+                gesture.begin(Offset(event.x, event.y))
                 touching = true
                 touch?.invoke(true)
             }
-            MotionEvent.ACTION_MOVE -> lyricSwipe(event.y - origin, slop)?.let {
-                swipe?.invoke(it)
-                origin = event.y
+            MotionEvent.ACTION_MOVE -> if (touching) {
+                gesture.move(Offset(event.x, event.y))?.let { swipe?.invoke(it) }
             }
         }
         var handled = false
@@ -164,20 +158,54 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
             return handled
         } finally {
             if (!handled || action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-                touching = false
-                touch?.invoke(false)
+                endTouch()
             }
         }
     }
 
-    override fun onDetachedFromWindow() {
+    private fun endTouch() {
+        gesture.reset()
+        if (!touching) return
         touching = false
         touch?.invoke(false)
+    }
+
+    fun hasInstalledSong(playbackId: Any?): Boolean = installed != null && installedPlaybackId == playbackId
+
+    fun updateInput(enabled: Boolean, playbackId: Any?) {
+        acceptsInput = enabled && playbackId != null && hasInstalledSong(playbackId) && tabletStage?.retained != true
+        if (acceptsInput || !touching) return
+        val now = SystemClock.uptimeMillis()
+        val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
+        try {
+            super.dispatchTouchEvent(cancel)
+        } finally {
+            cancel.recycle()
+            endTouch()
+        }
+    }
+
+    fun install(prepared: PreparedSong?, playbackId: Any?, positionMs: () -> Long, playing: Boolean): Boolean {
+        if (installed === prepared && installedPlaybackId == playbackId) return false
+        val sameTrack = hasInstalledSong(playbackId)
+        if (!sameTrack || prepared == null) updateInput(false, null)
+        when {
+            prepared == null -> setSong(null)
+            sameTrack -> replacePreparedSong(prepared)
+            else -> setPreparedSong(prepared, positionMs(), playing)
+        }
+        installed = prepared
+        installedPlaybackId = playbackId
+        return true
+    }
+
+    override fun onDetachedFromWindow() {
+        endTouch()
         super.onDetachedFromWindow()
     }
 
     fun release() {
-        touch?.invoke(false)
+        updateInput(false, null)
         touch = null
         swipe = null
         onSeek = null
@@ -185,6 +213,8 @@ private class LyricHost(context: Context, theme: LyricInkTheme) :
         playbackPositionReader = null
         setLayerType(LAYER_TYPE_NONE, null)
         setSong(null)
+        installed = null
+        installedPlaybackId = null
     }
 }
 
@@ -287,21 +317,28 @@ internal fun PlayerUi.LyricsPage(
     val tablet = layout == PlayerLayout.Tablet
     val stage = tabletLyricsStage(layout, artwork.sheet.status)
     val playing = state.isPlaying
-    val song = lyrics.song
-    val prepared = key(song) {
-        produceState<NativeLyricsView.PreparedSong?>(null) {
-            if (song != null) value = withContext(Dispatchers.Default) { NativeLyricsView.prepareSong(song) }
+    val playbackId = state.lyricsPlaybackId
+    val available = state.page.lyrics == LyricsAvailability.Available
+    val song = lyrics.song.takeIf { available }
+    val prepared = key(playbackId) {
+        produceState<Pair<LyricSong, NativeLyricsView.PreparedSong>?>(null, song) {
+            if (song != null) {
+                value = withContext(Dispatchers.Default) { song to NativeLyricsView.prepareSong(song) }
+            }
         }.value
     }
-    val gestures = !tablet && detail == PlayerDetail.Lyrics
+    val pageInput = controlsActive && artwork.sheet.status == PlayerSheetStatus.EXPANDED &&
+        detail == PlayerDetail.Lyrics && state.page.overlay == null && lyricsMenu?.blocking != true
+    val gestures = !tablet && pageInput && available && playbackId != null && prepared != null
     val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
     BoxWithConstraints(modifier.then(controls), contentAlignment = Alignment.Center) {
         var host by remember { mutableStateOf<LyricHost?>(null) }
-        val waitingForInstall = stage?.canInstall == false && host?.installed !== prepared
-        if (prepared == null || song == null || waitingForInstall) {
+        val waitingForInstall = stage?.canInstall == false && host?.hasInstalledSong(playbackId) != true
+        val document = prepared?.first ?: song
+        if (prepared == null || waitingForInstall) {
             BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
                 PLAYER_NO_LYRICS else FETCHING_LYRICS), style = TextStyle(Color.White.copy(alpha = .7f), 16.sp))
-            if (!tablet || song == null) return@BoxWithConstraints
+            if (!tablet || document == null) return@BoxWithConstraints
         }
         val bounds = artwork.sheet.geometry.hostBounds
         val density = LocalDensity.current
@@ -318,9 +355,9 @@ internal fun PlayerUi.LyricsPage(
                     tabletTypography(metrics, context.resources.displayMetrics))
             } else handset.viewport(bounds.height.toInt())
         }
-        val plain = song.timing == "None"
+        val plain = document?.timing == "None"
         val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
-        val seek = remember(prepared, actions) { LyricSeek(actions::seekTo) }
+        val seek = remember(playbackId, actions) { LyricSeek(actions::seekTo) }
         val fadeModifier = if (stage?.retained == true) Modifier else
             Modifier.viewportFade(if (layout == PlayerLayout.Narrow) 20.dp else 60.dp, tablet, fade)
         AndroidView(
@@ -346,22 +383,24 @@ internal fun PlayerUi.LyricsPage(
                     stage.enter(
                         apply = { view.applyTabletStage(stage) },
                         syncPosition = {
-                            if (prepared != null && view.installed === prepared) {
+                            if (prepared != null && view.installed === prepared.second && view.hasInstalledSong(playbackId)) {
                                 seek.clear()
                                 view.confirmSeek(clock.positionMs(), playing)
                             }
                         },
                     )
                 }
+                val touchEnabled = pageInput && available
+                view.updateInput(touchEnabled, playbackId)
                 if (stage?.canInstall == false) return@AndroidView
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = { seek.framePosition(clock::positionMs) }
                 view.lyricOffsetMs = lyrics.offsetMs
                 view.onSeek = if (caps.canSeek) { target ->
-                    seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
+                    if (view.acceptsInput) seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
                 } else null
-                view.onLyricLongPress = lyrics.onLyricLongPress
+                view.onLyricLongPress = lyrics.onLyricLongPress?.let { press -> { view.acceptsInput && press(it) } }
                 view.setViewport(viewport.focusCenter, style, viewport.topInset(plain, 0, handset.staticMargin))
                 view.setFontWeight(lyrics.typography.fontWeight)
                 view.setLightweightMode(lyrics.lightweight)
@@ -372,12 +411,8 @@ internal fun PlayerUi.LyricsPage(
                     view.refreshTypeface()
                 }
                 // A cold open or a song change can miss preparation. Install it at the endpoint.
-                val installChanged = view.installed !== prepared
-                if (installChanged) {
-                    view.installed = prepared
-                    if (prepared == null) view.setSong(null)
-                    else view.setPreparedSong(prepared, clock.positionMs(), playing)
-                }
+                val installChanged = view.install(prepared?.second, playbackId, clock::positionMs, playing)
+                view.updateInput(touchEnabled, playbackId)
                 if (container is TabletLyricViewport && stage == TabletLyricsStage.Prepare) {
                     container.prepare(constraints.maxWidth, constraints.maxHeight, refreshLayer = stageChanged || installChanged)
                 }
@@ -404,11 +439,13 @@ internal fun PlayerUi.LyricsPage(
             if (stage?.retained == true) return@LaunchedEffect
             val view = host ?: return@LaunchedEffect
             while (true) {
-                val position = clock.positionMs().coerceAtLeast(0)
-                val target = seek.receipt?.targetMs
-                if (target != null && !seek.pending(position, SystemClock.uptimeMillis())) {
-                    view.confirmSeek(position, playing, target)
-                } else view.syncPlayback(position, playing)
+                if (view.hasInstalledSong(playbackId)) {
+                    val position = clock.positionMs().coerceAtLeast(0)
+                    val target = seek.receipt?.targetMs
+                    if (target != null && !seek.pending(position, SystemClock.uptimeMillis())) {
+                        view.confirmSeek(position, playing, target)
+                    } else view.syncPlayback(position, playing)
+                }
                 delay(if (seek.receipt != null) 50 else 500)
             }
         }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,6 +54,8 @@ import dev.amenhancer.player.sheet.IosSheetPlacement
 import dev.amenhancer.player.sheet.IosSheetPresentationMotion
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
@@ -85,12 +88,13 @@ internal fun PlayerMoreActionsSheet(
     val title = ModuleText.PLAYER_MORE_ACTIONS.text(locale = locale)
     val goToAlbum = ModuleText.PLAYER_GO_TO_ALBUM.text(locale = locale)
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
         val layout = IosSheetLayout.page(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(),
             top, left, bottom, right, density.density)
         val anchors = layout.anchors()
         val fullScreen = layout.placement == IosSheetPlacement.FullScreen
         val floating = layout.placement == IosSheetPlacement.Floating
+        val width = layout.naturalWidth.roundToInt()
         SideEffect { sheet.updateAnchors(anchors, density.density, top) }
         LaunchedEffect(sheet) { sheet.show() }
         LaunchedEffect(sheet, closing) {
@@ -104,40 +108,9 @@ internal fun PlayerMoreActionsSheet(
         }
 
         val large by rememberUpdatedState(anchors.large)
-        // Glasmio's scroll handoff. Expansion consumes upward scroll until Large; downward
-        // overdrag starts only after the child has reached its top edge.
-        val nestedScroll = remember(sheet) {
-            object : NestedScrollConnection {
-                private var contentAtTop = true
-
-                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                    if (!acceptsGestures || source != NestedScrollSource.UserInput || available.y >= 0f ||
-                        sheet.offset <= large) return Offset.Zero
-                    return Offset(0f, sheet.dragBy(available.y, allowOverdrag = false))
-                }
-
-                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    if (!acceptsGestures || source != NestedScrollSource.UserInput) return Offset.Zero
-                    if (consumed.y != 0f && available.y == 0f) contentAtTop = false
-                    if (available.y > 0f) contentAtTop = true
-                    if (available.y == 0f || available.y < 0f && sheet.offset <= large) return Offset.Zero
-                    val travel = sheet.dragBy(available.y, allowOverdrag = available.y > 0f)
-                    return Offset(0f, if (available.y > 0f && sheet.isDragging) available.y else travel)
-                }
-
-                override suspend fun onPreFling(available: Velocity): Velocity {
-                    if (!sheet.isDragging) return Velocity.Zero
-                    val passesIntoContent = sheet.offset <= large && (available.y < 0f || !contentAtTop)
-                    sheet.endDrag(if (passesIntoContent) 0f else available.y)
-                    return if (passesIntoContent) Velocity.Zero else available
-                }
-
-                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                    if (!sheet.isDragging) return Velocity.Zero
-                    sheet.endDrag(available.y)
-                    return available
-                }
-            }
+        val scroll = rememberScrollState()
+        val nestedScroll = remember(sheet, scroll, scope) {
+            MoreSheetScrollConnection(sheet, scope, { large }, { scroll.value }, { acceptsGestures })
         }
         val interactions = remember { MoreSheetDragInteractions() }
         val drag = Modifier.draggable(
@@ -214,13 +187,7 @@ internal fun PlayerMoreActionsSheet(
                     else {
                         val geometry = frame.value
                         val translation = sheet.presentationDetent?.let { sheet.offset - anchors.offsetOf(it) } ?: 0f
-                        val topY = geometry.visibleTop + translation
-                        Rect(
-                            geometry.visibleLeft,
-                            topY,
-                            geometry.visibleLeft + layout.naturalWidth * geometry.scale,
-                            topY + geometry.naturalHeight * geometry.scale,
-                        )
+                        geometry.materialBounds(width, translation)
                     }
                 },
                 cornerRadius = { cornerPx * frame.value.scale },
@@ -230,8 +197,8 @@ internal fun PlayerMoreActionsSheet(
             Modifier.absoluteOffset {
                 val geometry = frame.value
                 val translation = sheet.presentationDetent?.let { sheet.offset - anchors.offsetOf(it) } ?: 0f
-                IntOffset(geometry.visibleLeft.roundToInt(), (geometry.visibleTop + translation).roundToInt())
-            }.width(with(density) { layout.naturalWidth.toDp() }).height(with(density) { height.toDp() })
+                geometry.contentOrigin(translation)
+            }.width(with(density) { width.toDp() }).height(with(density) { height.toDp() })
                 .graphicsLayer {
                     alpha = if (sheet.hasAnchors) 1f else 0f
                     scaleX = frame.value.scale
@@ -244,7 +211,6 @@ internal fun PlayerMoreActionsSheet(
                     val solid = if (useTransitionGlass) 1f - glass.value else 1f
                     if (solid > 0.001f) drawRect(MoreSheetSystemBackground.copy(alpha = solid))
                 }
-                .then(if (fullScreen) Modifier else drag.nestedScroll(nestedScroll))
                 .pointerInput(Unit) { detectTapGestures {} }
                 .semantics {
                     dialog()
@@ -256,7 +222,7 @@ internal fun PlayerMoreActionsSheet(
                     }
                 },
         ) {
-            Column(Modifier.fillMaxWidth().then(if (fullScreen) drag else Modifier)
+            Column(Modifier.fillMaxWidth().then(drag)
                 .padding(top = if (fullScreen) with(density) { top.toDp() } else 0.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.height(20.dp).padding(top = 6.dp)) {
@@ -267,7 +233,8 @@ internal fun PlayerMoreActionsSheet(
                 }
             }
             val sidePadding = if (floating) 16.dp else with(density) { maxOf(left, right).toDp() } + 16.dp
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+            val handoff = if (fullScreen) Modifier else Modifier.nestedScroll(nestedScroll)
+            Column(Modifier.weight(1f).fillMaxWidth().then(handoff).verticalScroll(scroll)
                 .padding(start = sidePadding, end = sidePadding, top = 8.dp,
                     bottom = 16.dp + with(density) { layout.safeBottom.toDp() })) {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).drawBehind {
@@ -283,6 +250,58 @@ internal fun PlayerMoreActionsSheet(
                 }
             }
         }
+    }
+}
+
+/** Keep Glasmio's scroll ownership until release, including the delta that reaches the top. */
+internal class MoreSheetScrollConnection(
+    private val sheet: GlasmioSheetState,
+    private val scope: CoroutineScope,
+    private val large: () -> Float,
+    private val scrollPosition: () -> Int,
+    private val enabled: () -> Boolean,
+) : NestedScrollConnection {
+    private var contentScrolledDuringDrag = false
+    private var sheetOwnsScrollDrag = false
+    private val contentOwnsDrag get() = contentScrolledDuringDrag && !sheetOwnsScrollDrag
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        val y = available.y
+        if (!enabled() || source != NestedScrollSource.UserInput || y == 0f || contentOwnsDrag) return Offset.Zero
+        if (y > 0f) {
+            if (contentScrolledDuringDrag) return Offset.Zero
+            if (!sheetOwnsScrollDrag && scrollPosition() > 0) {
+                contentScrolledDuringDrag = true
+                return Offset.Zero
+            }
+        } else if (sheet.offset <= large()) return Offset.Zero
+        return drag(y)
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (!enabled() || source != NestedScrollSource.UserInput) return Offset.Zero
+        if (consumed.y != 0f) contentScrolledDuringDrag = true
+        val y = available.y
+        if (contentOwnsDrag || y == 0f || y < 0f && sheet.offset <= large()) return Offset.Zero
+        return drag(y)
+    }
+
+    private fun drag(y: Float): Offset {
+        val travel = sheet.dragBy(y, allowOverdrag = y > 0f)
+        sheetOwnsScrollDrag = sheet.isDragging
+        return Offset(0f, if (y > 0f && sheetOwnsScrollDrag) y else travel)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        val owned = sheetOwnsScrollDrag
+        contentScrolledDuringDrag = false
+        sheetOwnsScrollDrag = false
+        if (!owned || !enabled() || !sheet.isDragging) return Velocity.Zero
+        val passesIntoContent = sheet.offset <= large() && (available.y < 0f || scrollPosition() > 0)
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            sheet.endDrag(if (passesIntoContent) 0f else available.y)
+        }
+        return if (passesIntoContent) Velocity.Zero else Velocity(0f, available.y)
     }
 }
 

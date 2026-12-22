@@ -2,6 +2,10 @@
 package dev.amenhancer.player.sheet
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.unit.IntOffset
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -73,4 +77,14 @@ internal data class IosSheetFrame(
     val sideInset: Float,
     val visibleLeft: Float,
     val visibleTop: Float,
-)
+) {
+    fun contentOrigin(translation: Float) = IntOffset(visibleLeft.roundToInt(), (visibleTop + translation).roundToInt())
+
+    fun materialBounds(naturalWidth: Int, translation: Float): Rect {
+        val origin = contentOrigin(translation)
+        return Rect(
+            Offset(origin.x.toFloat(), origin.y.toFloat()),
+            Size(naturalWidth * scale, naturalHeight.roundToInt() * scale),
+        )
+    }
+}

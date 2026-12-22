@@ -1,5 +1,7 @@
 package dev.amenhancer.player
 
+import android.view.MotionEvent
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
@@ -9,8 +11,17 @@ import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.player.contract.*
 import io.github.zennmn.lyrickt.InlinePronunciationLayout
+import io.github.zennmn.lyrickt.DefaultLyricInkTheme
+import io.github.zennmn.lyrickt.LyricLine
+import io.github.zennmn.lyrickt.LyricSong
+import io.github.zennmn.lyrickt.LyricVoice
+import io.github.zennmn.lyrickt.NativeLyricsView
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
 class PlayerDetailTest {
     @Test fun tabletLyricsFadeUsesMirroredLinearStopsAtBothEdges() {
@@ -113,9 +124,19 @@ class PlayerDetailTest {
             assertFalse(hide(blocked = true))
             assertFalse(canHideLyricsControls(layout, PlayerDetail.Queue, true, true, false))
         }
-        assertNull(lyricSwipe(8f, 8))
-        assertEquals(false, lyricSwipe(-9f, 8))
-        assertEquals(true, lyricSwipe(9f, 8))
+    }
+
+    @Test fun lyricSwipeLocksItsInitialAxisUntilTheNextGesture() {
+        val swipe = LyricSwipe(8)
+        swipe.begin(Offset.Zero)
+        assertNull(swipe.move(Offset(8f, 8f)))
+        assertNull(swipe.move(Offset(9f, 9f)))
+        assertNull(swipe.move(Offset(10f, -50f)))
+        swipe.reset()
+        swipe.begin(Offset(10f, 50f))
+        assertEquals(false, swipe.move(Offset(13f, 40f)))
+        assertEquals(true, swipe.move(Offset(75f, 55f)))
+        assertNull(swipe.move(Offset(90f, 60f)))
     }
 
     @Test fun gradientFollowsRailAndSubtractsEntryTravel() {
@@ -134,5 +155,65 @@ class PlayerDetailTest {
         assertEquals(-84f, playerQueueSnapTarget(-50f, 84f, 400f, 1, true, true))
         assertEquals(0f, playerQueueSnapTarget(-50f, 84f, 400f, 1, true, false))
         assertEquals(220f, playerQueueTailHeight(400f, 180f, 56f, 60f, 84f))
+    }
+
+    @Test fun queueDropCrossesMeasuredAutoplayGapAndClampsToMovableSongRows() {
+        data class Row(
+            override val key: Any, override val index: Int, override val offset: Int, override val size: Int,
+        ) : LazyListItemInfo {
+            override val contentType: Any? = null
+        }
+        val visible = listOf(
+            Row(9L, 0, 0, 56), Row(10L, 3, 80, 56), Row("autoplay", 4, 136, 72),
+            Row(11L, 5, 208, 56), Row(12L, 6, 264, 56), Row("tail", 7, 320, 100),
+        )
+        val movable = setOf(10L, 11L, 12L)
+        assertEquals(10L, queueDropTarget(visible, movable, 10L, -300f))
+        assertEquals(10L, queueDropTarget(visible, movable, 10L, 50f))
+        assertEquals(11L, queueDropTarget(visible, movable, 10L, 128f))
+        assertEquals(12L, queueDropTarget(visible, movable, 10L, 300f))
+        assertEquals(10L, queueDropTarget(visible, movable, 11L, -130f))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class LyricHostLifecycleTest {
+    @Test fun onlyTheInstalledPlaybackItemAcceptsTouchAndRefreshesInPlace() {
+        val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
+        val track = StandalonePlayerState(mediaId = "song", queue = PlayerQueueSnapshot(currentQueueId = 21L))
+        val line = LyricLine(0, 2_000, LyricVoice("line"))
+        val first = NativeLyricsView.prepareSong(LyricSong(timing = "Line", lines = listOf(line)))
+        val translated = NativeLyricsView.prepareSong(LyricSong(timing = "Line",
+            lines = listOf(line.copy(main = line.main.copy(translation = "translation")))))
+        var installs = 0
+        val position: () -> Long = { installs++; 1_000L }
+        val touched = mutableListOf<Boolean>()
+        view.touch = { touched.add(it) }
+
+        assertEquals("song", track.copy(queue = PlayerQueueSnapshot()).lyricsPlaybackId)
+        assertEquals(track.lyricsPlaybackId, track.copy(mediaId = "corrected").lyricsPlaybackId)
+        assertTrue(view.install(first, track.lyricsPlaybackId, position, playing = false))
+        view.updateInput(true, track.lyricsPlaybackId)
+        assertTrue(view.acceptsInput)
+        assertTrue(view.install(translated, track.lyricsPlaybackId, position, playing = false))
+        assertSame(translated, view.installed)
+        assertEquals(1, installs)
+
+        val repeated = track.copy(queue = PlayerQueueSnapshot(currentQueueId = 22L)).lyricsPlaybackId
+        view.updateInput(true, repeated)
+        assertFalse(view.acceptsInput)
+        val down = MotionEvent.obtain(0, 0, MotionEvent.ACTION_DOWN, 4f, 4f, 0)
+        try {
+            assertFalse(view.dispatchTouchEvent(down))
+            assertTrue(view.install(translated, repeated, position, playing = false))
+            assertEquals(2, installs)
+            view.updateInput(false, repeated)
+            assertFalse(view.dispatchTouchEvent(down))
+            assertTrue(touched.isEmpty())
+        } finally {
+            down.recycle()
+            view.release()
+        }
     }
 }

@@ -20,6 +20,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -124,6 +125,18 @@ private fun PlayerUi.QueueSongRow(
 internal fun PlayerQueueSnapshot.upcoming() =
     (queued + upNext + autoplay).filter { it.queueId == null || it.queueId != currentQueueId }
 
+internal fun queueDropTarget(
+    visible: List<LazyListItemInfo>, movable: Set<Long>, draggedId: Long, delta: Float,
+): Long? {
+    val source = visible.firstOrNull { it.key == draggedId } ?: return null
+    val center = source.offset + source.size / 2f + delta
+    return visible.asSequence()
+        .filter { (it.key as? Long) in movable }
+        // In a section gap, use the closest song edge. Headers never become drop targets.
+        .minByOrNull { maxOf(it.offset - center, center - (it.offset + it.size), 0f) }
+        ?.key as? Long
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayerUi.PlayerQueuePage(
@@ -134,6 +147,7 @@ internal fun PlayerUi.PlayerQueuePage(
     val active = detail == PlayerDetail.Queue
     val queue = state.queue
     val upcoming = remember(queue) { queue.upcoming() }
+    val movable = remember(upcoming) { upcoming.mapNotNull { it.queueId }.toSet() }
     val history = queue.history
     val currentIndex = if (history.isEmpty()) 0 else history.size + 3
     val list = rememberLazyListState(currentIndex)
@@ -171,11 +185,13 @@ internal fun PlayerUi.PlayerQueuePage(
         keepCollapsed = visible(Controls)?.offset == 0
         actions.playQueueItem(id)
     }
-    LaunchedEffect(queue.currentQueueId, currentIndex, active) {
-        if (!active || requested == null || requested != queue.currentQueueId) return@LaunchedEffect
+    LaunchedEffect(requested, queue.currentQueueId, currentIndex, active) {
+        val id = requested ?: return@LaunchedEffect
+        if (!active || id != queue.currentQueueId) return@LaunchedEffect
         snapshotFlow { controlsHeight > 0 && !list.isScrollInProgress }.first { it }
+        if (requested != id) return@LaunchedEffect
         list.animateScrollToItem(currentIndex, if (keepCollapsed) slotPx.roundToInt() else 0)
-        requested = null
+        if (requested == id) requested = null
     }
     val sticky = {
         list.layoutInfo.visibleItemsInfo.firstOrNull {
@@ -187,9 +203,9 @@ internal fun PlayerUi.PlayerQueuePage(
         controlsFadeRange = { fade }, contentTop = sticky)
     var dragging by remember(queue) { mutableStateOf<Long?>(null) }
     var delta by remember(queue) { mutableFloatStateOf(0f) }
-    val from = if (dragging == null) -1 else upcoming.indexOfFirst { it.queueId == dragging }
-    val to = if (from < 0) -1 else (from + (delta / row).roundToInt()).coerceIn(0, upcoming.lastIndex)
-    val destination by rememberUpdatedState(upcoming.getOrNull(to)?.queueId)
+    fun destination(id: Long) = queueDropTarget(list.layoutInfo.visibleItemsInfo, movable, id, delta)
+    val from = dragging?.let { id -> upcoming.indexOfFirst { it.queueId == id } } ?: -1
+    val to = dragging?.let(::destination)?.let { id -> upcoming.indexOfFirst { it.queueId == id } } ?: from
     val tabletPadding = if (tablet) Modifier.fillMaxSize().padding(top = 32.dp, bottom = 72.dp) else Modifier
     BoxWithConstraints(modifier.then(tabletPadding)) {
         val viewportHeight = constraints.maxHeight.toFloat()
@@ -211,7 +227,7 @@ internal fun PlayerUi.PlayerQueuePage(
                 position.visible = ((minOf(top + coverPx, height) - maxOf(top, 0f)) / coverPx).coerceIn(0f, 1f)
             }
         }
-        PlayerQueueSnapEffect(list, active, { dragging == null }, ::headerTop) { top, travel ->
+        PlayerQueueSnapEffect(list, active, { dragging == null }, ::headerTop, onUserDrag = { requested = null }) { top, travel ->
             playerQueueSnapTarget(top, slotPx, height,
                 when { travel >= threshold -> 1; travel <= -threshold -> -1; else -> 0 },
                 history.isNotEmpty(), content + tail >= height + slotPx - .5f, historyHeight,
@@ -245,11 +261,20 @@ internal fun PlayerUi.PlayerQueuePage(
                 item(Current) {
                     Box(Modifier.height(slot).fillMaxWidth().padding(horizontal = 5.dp)) {
                         if (layout == PlayerLayout.Portrait && ownsTitle) {
-                            Row(Modifier.height(header), verticalAlignment = Alignment.CenterVertically) {
-                                Spacer(Modifier.size(header).playerClick { actions.selectDetail(null) })
-                                Spacer(Modifier.width(12.dp))
-                                TitleRow(Modifier.weight(1f).then(Modifier.queueViewportFade(viewport, list,
-                                    additive = true, controlsFadeRange = { fade })), 16, 34.dp)
+                            val titleDirection = LocalLayoutDirection.current
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row(Modifier.height(header), verticalAlignment = Alignment.CenterVertically) {
+                                    val coverTap = if (coverGesturesEnabled && active) {
+                                        Modifier.semantics { contentDescription = state.title }
+                                            .playerClick { actions.selectDetail(null) }
+                                    } else Modifier
+                                    Spacer(Modifier.size(header).then(coverTap))
+                                    Spacer(Modifier.width(12.dp))
+                                    CompositionLocalProvider(LocalLayoutDirection provides titleDirection) {
+                                        TitleRow(Modifier.weight(1f).then(Modifier.queueViewportFade(viewport, list,
+                                            additive = true, controlsFadeRange = { fade })), 16, 34.dp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -273,12 +298,13 @@ internal fun PlayerUi.PlayerQueuePage(
                         val handle = if (!queue.canMove || id == null) null else Modifier.pointerInput(queue, id) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = {
+                                    requested = null
                                     dragging = id
                                     haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                                 },
                                 onDragCancel = { dragging = null; delta = 0f },
                                 onDragEnd = {
-                                    destination?.takeIf { it != id }?.let { actions.moveQueueItem(id, it) }
+                                    destination(id)?.takeIf { it != id }?.let { actions.moveQueueItem(id, it) }
                                     dragging = null
                                     delta = 0f
                                     haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)

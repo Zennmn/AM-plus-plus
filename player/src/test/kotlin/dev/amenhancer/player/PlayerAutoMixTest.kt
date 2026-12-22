@@ -110,8 +110,8 @@ class PlayerAutoMixTest {
     @Test fun squareWaitsForFollowDeliveryAndLocksOutLatePortraitReadiness() {
         fun target(portrait: Boolean, ready: Boolean = false, square: Boolean = false,
                    failed: Boolean = false, expired: Boolean = false, outgoing: Boolean = true,
-                   revealSquare: Boolean = false) =
-            autoMixPortraitTarget(portrait, ready, failed, square, expired, outgoing, revealSquare)
+                   timedOut: Boolean = false, revealSquare: Boolean = false) =
+            autoMixPortraitTarget(portrait, ready, failed, square, expired, timedOut, outgoing, revealSquare)
         assertEquals(AutoMixPortraitTarget.Waiting, target(false, square = true))
         assertEquals(AutoMixPortraitTarget.Waiting, target(false, expired = true))
         assertEquals(AutoMixPortraitTarget.Square, target(false, square = true, expired = true))
@@ -119,6 +119,9 @@ class PlayerAutoMixTest {
         assertEquals(AutoMixPortraitTarget.Square, target(false, outgoing = false, square = true))
         assertEquals(AutoMixPortraitTarget.Square, target(true, outgoing = false, square = true))
         assertEquals(AutoMixPortraitTarget.Waiting, target(true, square = true, expired = true))
+        assertEquals(AutoMixPortraitTarget.Waiting, target(true, timedOut = true))
+        assertEquals(AutoMixPortraitTarget.Square, target(true, square = true, expired = true, timedOut = true))
+        assertEquals(AutoMixPortraitTarget.Portrait, target(true, square = true, ready = true, timedOut = true))
         assertEquals(AutoMixPortraitTarget.Square, target(true, square = true, failed = true))
         assertEquals(AutoMixPortraitTarget.Portrait, target(true, expired = true, ready = true))
         assertEquals(AutoMixPortraitTarget.Square, target(true, ready = true, square = true, revealSquare = true))
@@ -209,12 +212,15 @@ class PlayerAutoMixTest {
             override fun discardLayer() { releases++ }
             override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
                 retainFrame: Boolean) = Unit
+            override fun snapshotFade(
+                current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+            ) = error("Unexpected interrupted fade")
         }
         val frames = BackgroundFrames()
         val first = Layer()
         val cancelled = Layer()
         val promoted = Layer()
-        frames.install(first, false, 1f)
+        frames.install(first, false)
         frames.stage(cancelled)
         first.setAutoMix(cancelled, .4f)
         frames.finishMix(false)
@@ -263,6 +269,9 @@ class PlayerAutoMixTest {
                 mixInput = next
                 mixWeight = progress
             }
+            override fun snapshotFade(
+                current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+            ) = error("Unexpected interrupted fade")
             override fun discardLayer() { releases++ }
             override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
                 retainFrame: Boolean) {
@@ -280,7 +289,7 @@ class PlayerAutoMixTest {
             val thumb = RecordingLayer()
             val full = RecordingLayer()
             val nextTrack = RecordingLayer()
-            frames.install(prev, false, 1f)
+            frames.install(prev, false)
             frames.stage(thumb)
 
             // Active AutoMix near completion.
@@ -309,16 +318,16 @@ class PlayerAutoMixTest {
 
             // Settled missing source never overwrites the promoted thumbnail; real full cover upgrades without fade.
             val miss = RecordingLayer()
-            frames.applyArtwork(miss, queueId = 33L, hasSource = false, activeMixFollowId = null, visible = true, mix = 1f)
+            frames.applyArtwork(miss, queueId = 33L, hasSource = false, activeMixFollowId = null, visible = true)
             assertSame(thumb, frames.current)
             assertEquals(1, miss.releases)
-            frames.applyArtwork(full, queueId = 33L, hasSource = true, activeMixFollowId = null, visible = true, mix = 1f)
+            frames.applyArtwork(full, queueId = 33L, hasSource = true, activeMixFollowId = null, visible = true)
             assertSame(full, frames.current)
             assertNull(frames.outgoing)
             assertEquals(1, thumb.releases)
 
             // A subsequent track change resumes normal visible crossfading.
-            frames.applyArtwork(nextTrack, queueId = 44L, hasSource = true, activeMixFollowId = null, visible = true, mix = 1f)
+            frames.applyArtwork(nextTrack, queueId = 44L, hasSource = true, activeMixFollowId = null, visible = true)
             assertSame(nextTrack, frames.current)
             assertSame(full, frames.outgoing)
         }

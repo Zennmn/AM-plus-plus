@@ -73,8 +73,9 @@ internal fun Modifier.playerSlider(
             if (span <= 0f) return@awaitEachGesture
             val volume = dragThreshold > 0f
             val slop = if (volume) dragThreshold else viewConfiguration.touchSlop
-            pressed(true)
+            val reportPress = pressed
             try {
+                reportPress(true)
                 var dragging = false
                 while (true) {
                     val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
@@ -97,7 +98,7 @@ internal fun Modifier.playerSlider(
                     update(raw)
                 }
             } finally {
-                pressed(false)
+                reportPress(false)
                 update(null)
             }
         }
@@ -157,6 +158,10 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackPositioned: ((LayoutCo
     }
     var preview by remember(session) { mutableStateOf<Float?>(null) }
     var pressed by remember(session) { mutableStateOf(false) }
+    val reportPress by rememberUpdatedState(onProgressPress)
+    DisposableEffect(session) {
+        onDispose { reportPress(false) }
+    }
     val allowMix = showMixRail(pressed, preview, pending?.target)
     val rail = mix?.takeIf { allowMix }?.sample?.railTime()
     val total = rail?.second ?: duration?.coerceAtLeast(0) ?: 0L
@@ -178,7 +183,10 @@ internal fun PlayerUi.Progress(modifier: Modifier, onTrackPositioned: ((LayoutCo
             alpha = trackOpacity
             outsets = if (allowMix && glow.value > 0f) LayerOutsets(8.dp, 8.dp, 8.dp, 8.dp) else LayerOutsets.Zero
         }.playerSlider(text(PLAYER_POSITION),
-            canSeek && total > 0, fraction, session = session, press = { pressed = it }, preview = {
+            active && canSeek && total > 0, fraction, session = session, press = {
+                pressed = it
+                reportPress(it)
+            }, preview = {
                 if (it != null) pending = null
                 preview = it?.let(::unitFraction)
             }) {

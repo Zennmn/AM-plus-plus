@@ -51,6 +51,9 @@ internal fun backgroundTier(sdk: Int) = when {
 
 internal interface BackgroundRenderer {
     fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean = false)
+    fun snapshotFade(
+        current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+    ): BackgroundRenderer
     fun setAutoMix(next: BackgroundRenderer?, progress: Float) = Unit
     fun discardLayer() = Unit
 }
@@ -58,8 +61,16 @@ internal interface BackgroundRenderer {
 internal fun shouldPromoteAutoMix(pair: PlayerAutoMix?, currentQueueId: Long?): Boolean =
     pair != null && (currentQueueId == pair.followId || pair.sample.stamp.phase == Phase.Complete)
 
-/** One prepared album per player. A second renderer only lives through a visible crossfade. */
+/** Keep one outgoing surface through a crossfade, even when several fades are interrupted. */
 internal class BackgroundFrames {
+    private data class PresentedFade(
+        val currentWeight: Float, val incoming: BackgroundRenderer?, val incomingWeight: Float,
+    )
+
+    private var presented: PresentedFade? = null
+    var outgoingIncludesMix = false
+        private set
+
     var current by mutableStateOf<BackgroundRenderer?>(null)
         private set
     var outgoing by mutableStateOf<BackgroundRenderer?>(null)
@@ -83,7 +94,7 @@ internal class BackgroundFrames {
         current?.setAutoMix(null, 0f)
         incoming = null
         if (promote) {
-            install(next, false, 1f)
+            install(next, false)
             promotedQueueId = followId
         } else {
             next.discardLayer()
@@ -96,35 +107,55 @@ internal class BackgroundFrames {
         hasSource: Boolean,
         activeMixFollowId: Long?,
         visible: Boolean,
-        mix: Float,
     ) {
         if (activeMixFollowId != null && activeMixFollowId == queueId && current != null) {
             // Upgrade the queue thumbnail in place. Keep the promoted texture without a second normal fade.
             if (hasSource || incoming == null) stage(prepared) else prepared.discardLayer()
         } else if (queueId != null && promotedQueueId == queueId && current != null) {
-            if (hasSource) install(prepared, false, mix) else prepared.discardLayer()
+            if (hasSource) install(prepared, false) else prepared.discardLayer()
         } else {
-            install(prepared, visible, mix)
+            install(prepared, visible)
         }
     }
 
-    fun install(next: BackgroundRenderer, visible: Boolean, mix: Float) {
+    fun install(next: BackgroundRenderer, visible: Boolean) {
         if (next === current) return
         promotedQueueId = null
-        if (incoming != null) current?.setAutoMix(null, 0f)
-        if (visible && (outgoing == null || mix >= .5f)) {
-            finishFade()
-            outgoing = current
-        } else {
-            current?.discardLayer()
-            if (!visible) finishFade()
+        val previous = current
+        val old = outgoing
+        val frame = presented
+        var includesMix = false
+        val start = when {
+            !visible || previous == null -> null
+            old == null || frame?.currentWeight == 1f -> previous
+            frame == null || (frame.currentWeight == 0f && frame.incomingWeight == 0f) ->
+                old.also { includesMix = outgoingIncludesMix }
+            else -> old.snapshotFade(previous, frame.currentWeight, frame.incoming, frame.incomingWeight).also {
+                includesMix = outgoingIncludesMix || frame.incomingWeight > 0f
+            }
         }
+        if (incoming != null) previous?.setAutoMix(null, 0f)
+        if (old !== start) old?.discardLayer()
+        if (previous !== start) previous?.discardLayer()
+        presented = null
+        outgoing = start
+        outgoingIncludesMix = includesMix
         current = next
+    }
+
+    internal fun recordFade(tier: BackgroundTier, fade: Float, mixWeight: Float) {
+        if (outgoing == null) return
+        val follow = incoming.takeIf { mixWeight > 0f }
+        val weight = if (follow == null) 0f else mixWeight
+        val mixesIntoCurrent = tier == BackgroundTier.Mesh || outgoingIncludesMix
+        presented = PresentedFade(fade * (1f - weight), follow, if (mixesIntoCurrent) fade * weight else weight)
     }
 
     fun finishFade() {
         outgoing?.discardLayer()
         outgoing = null
+        outgoingIncludesMix = false
+        presented = null
     }
 
     fun clear() {
@@ -160,10 +191,15 @@ internal fun drawBackgroundFrame(
     }
     val weight = if (next == null) 0f else mixWeight
     if (tier == BackgroundTier.Mesh && next != null) current?.setAutoMix(next, weight)
-    if (currentAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, currentAlpha, retainFrame)
-    if (tier != BackgroundTier.Mesh && weight > 0f) {
-        next?.draw(canvas, viewport, nanos, pinchMix, weight)
+    // A snapshot already contains the prior follow deck. Blend the live follow into the new side only.
+    val liveMixOnCurrent = tier != BackgroundTier.Mesh && frames.outgoingIncludesMix
+    val followAlpha = if (liveMixOnCurrent) currentAlpha * weight else weight
+    val albumAlpha = if (liveMixOnCurrent) meshUnderlayOpacity(currentAlpha, followAlpha) else currentAlpha
+    if (albumAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, albumAlpha, retainFrame)
+    if (tier != BackgroundTier.Mesh && followAlpha > 0f) {
+        next?.draw(canvas, viewport, nanos, pinchMix, followAlpha)
     }
+    frames.recordFade(tier, fadeMix, weight)
 }
 
 internal suspend fun PlayerArtworkState.readBitmap(size: Int): Bitmap? = try {
@@ -184,17 +220,19 @@ private suspend fun prepareBackground(
         android.util.Log.w("PlayerBackground", "Artwork processing failed", error)
         null
     }
+    val side = AlbumTextureProcessor.Side
     val (regular, lyrics) = texture ?: AlbumTextureProcessor.processVariants(
-        Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF808080.toInt()) }
+        Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF808080.toInt()) }
     ) ?: return@withContext null
+    val sources = BackgroundTextures(regular, lyrics)
     if (tier == BackgroundTier.Mesh && Build.VERSION.SDK_INT >= 33) {
         val seed = (artwork.artworkKey ?: artwork.mediaId).hashCode() and Int.MAX_VALUE
-        MeshGradientRenderer(regular, lyrics, PlayerMeshGeometry(
+        MeshGradientRenderer(sources, PlayerMeshGeometry(
             subdivision = 50,
             compactVariant = compactMeshVariantForDraw(seed % CompactMeshDrawCount),
             wideVariant = seed % WideMeshVariantCount,
         )).also { if (warm) it.warmUp() }
-    } else BitmapBackground(regular, lyrics)
+    } else BitmapBackground(sources)
 }
 
 @Composable
@@ -214,17 +252,16 @@ fun PlayerFluidBackground(
     // Keep the previous valid texture on screen while the next track prepares to avoid black flashes.
     val frames = remember { BackgroundFrames() }
     DisposableEffect(frames) { onDispose { frames.clear() } }
-    val mix = remember { Animatable(1f) }
     val current = frames.current
+    val mix = remember(current) { Animatable(if (frames.outgoing == null) 1f else 0f) }
     LaunchedEffect(current, active) {
         if (!active) {
             current?.discardLayer()
             frames.finishFade()
             mix.snapTo(1f)
         } else if (frames.outgoing != null) {
-            mix.snapTo(0f)
             mix.animateTo(1f, tween(667))
-            frames.finishFade()
+            if (frames.current === current) frames.finishFade()
         } else if (mix.value != 1f) {
             mix.snapTo(1f)
         }
@@ -257,8 +294,10 @@ fun PlayerFluidBackground(
         // Only a settled miss replaces the previous album with a neutral texture.
         if (source == null && artwork.pending && (frames.current != null || !visible)) return@LaunchedEffect
         val prepared = prepareBackground(artwork, source, tier, !visible)
-        if (prepared == null || !latest.matches(artwork)) return@LaunchedEffect
-        frames.applyArtwork(prepared, artwork.queueId, source != null, latestMix?.followId, visible, mix.value)
+        if (prepared == null) return@LaunchedEffect
+        if (latest.matches(artwork)) {
+            frames.applyArtwork(prepared, artwork.queueId, source != null, latestMix?.followId, visible)
+        } else prepared.discardLayer()
     }
 
     if (!active) return
@@ -297,7 +336,7 @@ fun PlayerFluidBackground(
             viewport = IntSize(size.width.toInt(), size.height.toInt()),
             nanos = elapsed.longValue,
             pinchMix = frozenPinch ?: pinch,
-            fadeMix = mix.value,
+            fadeMix = if (frames.current === current) mix.value else 0f,
             sheetOpacity = sheetOpacity,
             retainFrame = retainFrame,
             mixWeight = frozenWeight ?: pair?.sample?.backgroundProgress() ?: 0f,
@@ -307,9 +346,15 @@ fun PlayerFluidBackground(
 }
 
 /** A rotating, overscanned 32px texture covers both orientations without exposed corners. */
-private class BitmapBackground(private val regular: Bitmap, private val lyrics: Bitmap) : BackgroundRenderer {
+internal class BitmapBackground(val textures: BackgroundTextures) : BackgroundRenderer {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
+
+    override fun snapshotFade(
+        current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+    ) = BitmapBackground(textures.blend(
+        (current as BitmapBackground).textures, currentWeight, (incoming as BitmapBackground?)?.textures, incomingWeight,
+    ))
 
     override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean) {
         val angle = meshArtworkOrbitAngle(meshMotionSeconds(nanos, DefaultMeshFlowSpeed), PrimaryArtworkOrbitBaseSeconds)
@@ -319,10 +364,10 @@ private class BitmapBackground(private val regular: Bitmap, private val lyrics: 
         canvas.translate(size.width / 2f, size.height / 2f)
         canvas.rotate(Math.toDegrees(angle.toDouble()).toFloat())
         paint.alpha = 255
-        canvas.drawBitmap(regular, null, bounds, paint)
+        canvas.drawBitmap(textures.regular, null, bounds, paint)
         if (pinch > 0f) {
             paint.alpha = (255 * pinch).toInt()
-            canvas.drawBitmap(lyrics, null, bounds, paint)
+            canvas.drawBitmap(textures.lyrics, null, bounds, paint)
         }
         canvas.restoreToCount(save)
     }

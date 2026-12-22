@@ -15,6 +15,8 @@ import android.os.MessageQueue
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.AbsoluteAlignment
@@ -137,14 +139,18 @@ internal class PlayerUi(
     val artwork: SheetArtwork,
     val foreground: Boolean,
     val onChildTouch: (Boolean) -> Unit,
+    val onProgressPress: (Boolean) -> Unit,
     val editorialPlayer: EditorialArtworkPlayer?,
     val editorialSource: EditorialArtworkSource?,
     val playEditorialArtwork: Boolean,
     val mixArtwork: AutoMixArtworkPresentation?,
+    val portraitRecovery: State<Float>?,
     val lyricsMenu: PlayerLyricsMenuState?,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
+    val portraitArtworkVisible get() = editorialSource?.portrait == true &&
+        mixArtwork?.portrait?.target != AutoMixPortraitTarget.Square && (portraitRecovery?.value ?: 1f) > 0f
     fun text(key: ModuleText) = key.text(locale = locale)
 }
 
@@ -226,6 +232,7 @@ fun StandalonePlayerRoot(
     }
     val menuVisible by remember(menuState, menuActive) { derivedStateOf { menuActive && menuState.visible } }
     var childTouchActive by remember(sheet) { mutableStateOf(false) }
+    var progressPressed by remember(sheet) { mutableStateOf(false) }
     val artwork = remember(sheet) { SheetArtwork(sheet) }
     var prepared by remember(sheet) { mutableStateOf(false) }
     LaunchedEffect(sheet, foreground) {
@@ -295,14 +302,27 @@ fun StandalonePlayerRoot(
         portraitProgress == null || if (detail == null) portraitProgress.value <= 0f else portraitProgress.value >= 1f
     } }
     val scene = artworkMixScene(layout, detail, sheet.status, sheet.transitioning || !detailSettled, visible, focused, state.isVideo)
+    var squareFallback by remember(sheet, queueId) { mutableStateOf(false) }
     val mixArtwork = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene) { artworkMix ->
         artwork.AutoMixArtwork(artworkMix, state.currentQueueId, layout == PlayerLayout.Portrait && detail == null,
-            editorialSource, editorialPlayer, preview, portraitColor)
+            squareFallback, editorialSource, editorialPlayer, preview, portraitColor)
     }
-    val ui = PlayerUi(uiState, actions, clock, locale, lyrics,
+    val mixingToSquare = mixArtwork?.portrait?.target == AutoMixPortraitTarget.Square
+    if (mixingToSquare && !squareFallback) SideEffect { squareFallback = true }
+    val portraitRecovery = if (mixingToSquare || squareFallback) key(queueId) {
+        val ready = portraitSource != null &&
+            (preview != null || editorialPlayer?.visitFor(portraitSource)?.outputReady == true)
+        animateFloatAsState(if (mixArtwork == null && ready) 1f else 0f, tween(ArtworkFadeMs),
+            finishedListener = { if (it == 1f) squareFallback = false })
+    } else null
+    val lyricsAvailable = state.page.lyrics == LyricsAvailability.Available
+    var lastLyrics by remember(sheet, state.lyricsPlaybackId) { mutableStateOf(lyrics) }
+    if (lyricsAvailable) SideEffect { lastLyrics = lyrics }
+    val ui = PlayerUi(uiState, actions, clock, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
-        { childTouchActive = it }, editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
-        mixArtwork, menuState)
+        { childTouchActive = it }, { progressPressed = it },
+        editorialPlayer, editorialSource, editorialTarget == EditorialArtworkTarget.Playing,
+        mixArtwork, portraitRecovery, menuState)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
@@ -321,14 +341,14 @@ fun StandalonePlayerRoot(
         onBackHandlerChanged?.invoke(back)
         onDispose { onBackHandlerChanged?.invoke(null) }
     }
-    val blocked = page.overlay != null || !focused || (menuActive && menuState.blocking) || sing?.pressed == true
+    val blocked = page.overlay != null || !focused || progressPressed || (menuActive && menuState.blocking) || sing?.pressed == true
     val autoHide = canHideLyricsControls(layout, detail, expanded, state.isPlaying, blocked)
     LaunchedEffect(layout, detail, expanded, state.isPlaying, blocked, page.controlsVisible) {
         if (!expanded || detail != PlayerDetail.Lyrics || layout == PlayerLayout.Tablet) {
             if (!page.controlsVisible) actions.setControlsVisible(true)
         } else if (autoHide && page.controlsVisible) {
             delay(LyricsHideDelayMs)
-            if (!(menuActive && menuState.blocking) && sing?.pressed != true) actions.setControlsVisible(false)
+            if (!progressPressed && !(menuActive && menuState.blocking) && sing?.pressed != true) actions.setControlsVisible(false)
         }
     }
     val bottom = with(density) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
@@ -345,7 +365,7 @@ fun StandalonePlayerRoot(
         state = sheet,
         artwork = artwork,
         musicVideo = state.isVideo,
-        portraitHandoff = portraitSource != null && detail == null,
+        portraitHandoff = ui.portraitArtworkVisible && detail == null,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
@@ -370,11 +390,14 @@ fun StandalonePlayerRoot(
                         opacity = { opacity() * (1f - blend.squareReveal.value) },
                         titleTop = titleTop, backgroundColor = blend.outgoingColor)
                 }
-                if (portraitSource != null && editorialPlayer != null && blend?.target != AutoMixPortraitTarget.Square) {
-                    val poster = preview ?: artwork.bitmap.takeIf { blend == null && artwork.track?.first == portraitSource.queueId }
+                if (portraitSource != null && editorialPlayer != null) {
+                    // Keep the tall output attached at its minimum alpha while the real frame loads.
+                    val poster = preview ?: artwork.bitmap.takeIf {
+                        blend == null && portraitRecovery == null && artwork.track?.first == portraitSource.queueId
+                    }
                     PortraitArtwork(poster, artwork, portraitProgress, opacity, titleTop, portraitColor,
                         playback = editorialPlayer, video = portraitSource, play = ui.playEditorialArtwork,
-                        reveal = blend?.incomingAlpha)
+                        reveal = portraitRecovery ?: blend?.incomingAlpha)
                 }
             }
         },

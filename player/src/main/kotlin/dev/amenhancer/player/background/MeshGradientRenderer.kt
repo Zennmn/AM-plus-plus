@@ -28,8 +28,7 @@ internal fun meshWorkingSize(size: IntSize): IntSize {
 /** Compiled and bound on the artwork worker, then owned by the drawing thread. */
 @RequiresApi(33)
 internal class MeshGradientRenderer(
-    regular: Bitmap,
-    lyrics: Bitmap,
+    val textures: BackgroundTextures,
     private val geometry: PlayerMeshGeometry,
 ) : BackgroundRenderer {
     private fun sampler(bitmap: Bitmap) =
@@ -37,8 +36,8 @@ internal class MeshGradientRenderer(
             setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
         }
 
-    private val album = sampler(regular)
-    private val behindLyrics = sampler(lyrics)
+    private val album = sampler(textures.regular)
+    private val behindLyrics = sampler(textures.lyrics)
     private var incoming: MeshGradientRenderer? = null
     private var incomingMix = 0f
     private val shader = RuntimeShader(ShaderSource.MESH_SHADER).apply {
@@ -47,7 +46,7 @@ internal class MeshGradientRenderer(
         setInputShader("incomingTexture", album)
         setInputShader("incomingLyrics", behindLyrics)
         setFloatUniform("incomingMix", 0f)
-        setFloatUniform("textureSize", regular.width.toFloat(), regular.height.toFloat())
+        setFloatUniform("textureSize", textures.regular.width.toFloat(), textures.regular.height.toFloat())
     }
     private val paint = Paint().also { it.shader = shader }
     private var resting: RestingMeshQuad? = null
@@ -84,6 +83,15 @@ internal class MeshGradientRenderer(
         if (incoming != null) setAutoMix(null, 0f)
         if (layerDelegate.isInitialized()) layer.discardDisplayList()
         recordedFrame = null
+    }
+
+    override fun snapshotFade(
+        current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
+    ): MeshGradientRenderer {
+        val target = current as MeshGradientRenderer
+        val mixed = textures.blend(target.textures, currentWeight, (incoming as MeshGradientRenderer?)?.textures, incomingWeight)
+        val field = if (currentWeight + incomingWeight >= .5f) target.geometry else geometry
+        return MeshGradientRenderer(mixed, field)
     }
 
     // RuntimeShader compiles AGSL on construction. Submit the same vertices once to also
