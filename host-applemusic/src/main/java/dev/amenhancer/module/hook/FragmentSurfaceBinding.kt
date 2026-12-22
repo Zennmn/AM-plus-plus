@@ -99,6 +99,7 @@ internal class FragmentSurfaceBinding(
     private var playerTransitioning = false
     private var motionStateChanged = false
     private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
+    private val hiddenBackgrounds = IdentityHashMap<View, OwnedHostProperty<Int>>()
 
     override fun standalonePlayback(): StandalonePlaybackPort {
         val playback = checkNotNull(FragmentChromeFactory.playback)
@@ -146,9 +147,23 @@ internal class FragmentSurfaceBinding(
                 if (view.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
                     access.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             }
-        } else if (hidden.isNotEmpty()) {
-            hidden.forEach { (view, access) -> alphas.getValue(view).hide(false); access.close() }
-            hidden.clear()
+            // Pause native LyricsBackgroundLayerView frame callbacks while the standalone player owns the sheet.
+            playerBackground?.let { view ->
+                if (view.visibility == View.VISIBLE) {
+                    hiddenBackgrounds.getOrPut(view) {
+                        OwnedHostProperty({ view.visibility }, { view.visibility = it })
+                    }.set(View.INVISIBLE)
+                }
+            }
+        } else {
+            if (hidden.isNotEmpty()) {
+                hidden.forEach { (view, access) -> alphas.getValue(view).hide(false); access.close() }
+                hidden.clear()
+            }
+            if (hiddenBackgrounds.isNotEmpty()) {
+                hiddenBackgrounds.values.forEach { it.close() }
+                hiddenBackgrounds.clear()
+            }
         }
     }
 
