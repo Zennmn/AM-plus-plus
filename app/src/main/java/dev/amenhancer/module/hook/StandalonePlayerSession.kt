@@ -550,20 +550,21 @@ internal class StandalonePlayerSession(
 
     private fun playerGlass() = if (Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) glass() else null
 
-    private fun FragmentGlassSessionLifecycle?.playerBackdrop() = if (plainMaterial) null else when (this) {
-        is FragmentPhoneGlassSession -> playerBackdrop
-        is FragmentTabletGlassSession -> playerBackdrop
-        else -> null
-    }
+    private fun FragmentGlassSessionLifecycle?.playerBackdrop() =
+        if (plainMaterial || Build.VERSION.SDK_INT < 33) null else when (this) {
+            is FragmentPhoneGlassSession -> playerBackdrop
+            is FragmentTabletGlassSession -> playerBackdrop
+            else -> null
+        }
 
     private fun refreshOwnedGeometry() {
         val status = sheet.status
         updateLayerZ(status)
         val movedAtRest = playerMotionNeedsResync(status, syncedSheetTop, nativeSheet.top)
         val chrome = playerGlass()
-        val phone = chrome as? FragmentPhoneGlassSession
+        val slotRevision = if (Build.VERSION.SDK_INT >= 33) (chrome as? FragmentPhoneGlassSession)?.miniSlotRevision ?: 0 else 0
         if (!geometryDirty && !movedAtRest && configuration == root.resources.configuration &&
-            chrome.playerBackdrop() === geometryBackdrop && (phone?.miniSlotRevision ?: 0) == phoneMiniSlotRevision) return
+            chrome.playerBackdrop() === geometryBackdrop && slotRevision == phoneMiniSlotRevision) return
 
         val endpoints = updateGeometry(surface.snapshot())
         if (!ownership.owned) return
@@ -638,12 +639,21 @@ internal class StandalonePlayerSession(
         val nav = Rect((navigation.left - layer.left).toFloat(), (navigation.top - layer.top).toFloat(),
             (navigation.right - layer.left).toFloat(), (navigation.bottom - layer.top).toFloat())
         val chrome = playerGlass()
-        val phone = chrome as? FragmentPhoneGlassSession
-        val tablet = chrome as? FragmentTabletGlassSession
         geometryBackdrop = chrome.playerBackdrop()
-        phoneMiniSlotRevision = phone?.miniSlotRevision ?: 0
-        val slot = phone?.playerMiniSlot() ?: tablet?.playerMiniSlot(maxOf(bars.bottom, cutout?.bottom ?: 0))
-        val phoneSlotBounds = if (phone != null) slot?.bounds else null
+        val slot: PlayerMiniSlot?
+        val isPhone: Boolean
+        if (Build.VERSION.SDK_INT >= 33) {
+            val phone = chrome as? FragmentPhoneGlassSession
+            val tablet = chrome as? FragmentTabletGlassSession
+            isPhone = phone != null
+            phoneMiniSlotRevision = phone?.miniSlotRevision ?: 0
+            slot = phone?.playerMiniSlot() ?: tablet?.playerMiniSlot(maxOf(bars.bottom, cutout?.bottom ?: 0))
+        } else {
+            isPhone = false
+            phoneMiniSlotRevision = 0
+            slot = null
+        }
+        val phoneSlotBounds = if (isPhone) slot?.bounds else null
         val phoneSlotMoved = phoneMiniSlotBounds != phoneSlotBounds
         phoneMiniSlotBounds = phoneSlotBounds
         val backdrop = geometryBackdrop.takeIf { slot != null }
@@ -665,7 +675,7 @@ internal class StandalonePlayerSession(
         }
         // The phone's peek remains parked while the coordinator is hidden. Project its Mini
         // content and cover from the native panel into the live collapse slot for the return.
-        val phoneMini = if (!resting && frozen == null && phone != null && slotBounds != null)
+        val phoneMini = if (!resting && frozen == null && isPhone && slotBounds != null)
             snapshot.miniTouchPanel?.let { localBounds(it) }?.takeUnless { it.isEmpty } else null
         val offset = nativeMiniReturnOffset(resting, endpoints.x, snapshot.playerSheet.top, slotBounds, phoneMini)
         val content = snapshot.miniContent

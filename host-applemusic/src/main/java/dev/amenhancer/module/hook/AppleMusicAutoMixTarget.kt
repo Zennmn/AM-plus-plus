@@ -43,10 +43,6 @@ internal class AppleMusicAutoMixTarget(
         val scope = HookRegistrationScope()
         return runCatching {
             val standalone = profile.document.optJSONObject("standalonePlayer")?.takeIf { it.has("musicVideo") }
-            if (standalone != null) {
-                contract.getJSONObject("methods").put("isMediaKindVideo",
-                    standalone.getJSONObject("methods").getJSONObject("isMediaKindVideo"))
-            }
             val members = FragmentProfileMembers(loader, contract, "autoMix", FragmentMemberRequirements())
             val visual = AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"))
             val videoKind = standalone?.let { members.method("isMediaKindVideo") }

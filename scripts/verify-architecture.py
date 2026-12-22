@@ -5,11 +5,11 @@ import re
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = {
-    'app': {'core','host-api','hook-runtime','host-applemusic','glass','plugin-api','plugin-runtime'},
+    'app': {'core','host-api','hook-runtime','host-applemusic','glass','player','plugin-api','plugin-runtime'},
     'plugin-api': set(), 'plugin-runtime': {'plugin-api','hook-runtime'},
-    'core': set(), 'host-api': {'core'}, 'hook-runtime': {'core'},
+    'core': set(), 'host-api': {'core','lyrics'}, 'hook-runtime': {'core'},
     'host-applemusic': {'core','host-api','hook-runtime','lyrics'}, 'lyrics': set(),
-    'glass': {'core','backdrop'}, 'backdrop': set(),
+    'glass': {'core','backdrop'}, 'player': {'core','host-api','glass','lyrics'}, 'backdrop': set(),
 }
 
 def check():
