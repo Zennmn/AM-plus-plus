@@ -30,7 +30,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -128,20 +127,19 @@ private fun PlayerUi.DetailPages(
                     }
                 }.graphicsLayer {
                     translationY = travel.toPx()
-                    val progress = entry().coerceIn(0f, 1f)
-                    scaleX = detailScale(progress)
+                    val pageAlpha = opacity.value
+                    // Scale follows page-to-page opacity, matching MeiloX's Lyrics <-> Queue switch.
+                    scaleX = detailScale(pageAlpha)
                     scaleY = scaleX
-                    transformOrigin = TransformOrigin(.5f, 0f)
-                    alpha = detailAlpha(progress) * opacity.value
+                    alpha = detailAlpha(entry()) * pageAlpha
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }
             if (type == PlayerDetail.Lyrics) {
                 key(lyrics.theme) {
                     LyricsPage(layer.padding(top = inset), layout, coverCenter, with(density) { controlsHeight.toPx() },
                         interactive = interactive, prepare = prepareLyrics, lyricInset = lyricInset) { h ->
-                        val scale = detailScale(entry())
                         with(density) {
-                            controlsFadeRange(h, shift, travel.toPx() / scale, controlsTop().toPx() / scale - inset.toPx())
+                            controlsFadeRange(h, shift, travel.toPx(), (controlsTop() - inset).toPx())
                         }
                     }
                 }
