@@ -7,5 +7,6 @@ android {
 }
 dependencies {
     api(project(":core"))
+    compileOnly(project(":lyrics")) { isTransitive = false }
     testImplementation("junit:junit:4.13.2")
 }

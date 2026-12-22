@@ -1,9 +1,20 @@
 package dev.amenhancer.module.hook
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class InitialGlassSlideTest {
+    @Test fun onlyAttachedStandaloneStartupTimeoutCanRemountOnce() {
+        val timeout = PhoneGlassStartupTimeout("waiting for behavior or first capture")
+        assertTrue(retryPhoneGlass(timeout, attached = true, standalonePlayer = true, retried = false))
+        assertFalse(retryPhoneGlass(timeout, attached = true, standalonePlayer = true, retried = true))
+        assertFalse(retryPhoneGlass(timeout, attached = false, standalonePlayer = true, retried = false))
+        assertFalse(retryPhoneGlass(timeout, attached = true, standalonePlayer = false, retried = false))
+        assertFalse(retryPhoneGlass(IllegalStateException("shader"), attached = true, standalonePlayer = true, retried = false))
+    }
+
     @Test fun `restored expanded state does not start collapsed`() {
         assertEquals(1f, InitialGlassSlide.resolve(3, 0, 0, 0), 0f)
     }

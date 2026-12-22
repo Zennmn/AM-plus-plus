@@ -9,11 +9,14 @@ import androidx.annotation.RequiresApi
 import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.config.TargetConfigClient
 
+internal fun standaloneNavigationExit(progress: Float, extent: Int) = progress * extent
+
 /** Reference BetaPhoneGlassSession presentation, with native contracts behind a semantic port. */
 @RequiresApi(33)
 internal class FragmentPhoneGlassSession(
     private val surface: FragmentPlayerSurfacePort,
     config: TargetConfigClient,
+    private val standalonePlayer: Boolean,
     private val ready: () -> Unit,
     private val failure: (Throwable) -> Unit,
 ) : PhoneGlassSession(surface.activity, config, checkNotNull(surface.phoneChrome), failure), FragmentGlassSessionLifecycle {
@@ -22,7 +25,6 @@ internal class FragmentPhoneGlassSession(
     private var frame: FragmentPhoneMaterialIsland? = null
     private var material: FragmentPhoneMaterialIsland? = null
     private var closed = false
-    private var progress = 0f
     private var visibleMini = false
     private var reported = false
     private val hooks = native.observeGlass(object : FragmentPhoneGlassCallbacks {
@@ -30,15 +32,15 @@ internal class FragmentPhoneGlassSession(
         override fun alpha(view: View, value: Float) = redirectedLayerAlpha(view, value)
         override fun padding(view: View) = redirectedPadding(view)
         override fun desiredPeek(owner: Any): Int? =
-            if (owner === playerBehavior && activated && !closed) peekHeight() else null
+            if (!standalone && owner === playerBehavior && activated && !closed) peekHeight() else null
         override fun peek(owner: Any, value: Int): Int? {
-            if (owner !== playerBehavior || closed) return null
+            if (standalone || owner !== playerBehavior || closed) return null
             observeNativePeek(value)
             return desiredPeek(owner)
         }
     })
     private val subscription = surface.observe { snapshot ->
-        if (!closed && snapshot.expansion != progress) onSlide(snapshot.expansion)
+        if (!closed && !standalone && snapshot.expansion != slide) onSlide(snapshot.expansion)
     }
 
     init { try { attachAvailableViews() } catch (error: Throwable) { close(); throw error } }
@@ -51,14 +53,16 @@ internal class FragmentPhoneGlassSession(
         ChromeResource.BOTTOM_NAVIGATION_TABS_FRAME -> navigationFrame()
         else -> native.find(role)
     }
-    override fun initialSlide(sheet: View, behavior: Any): Float = super.initialSlide(sheet, behavior).also { progress = it }
     override fun nativePeekBaseline(): Int = findPlayerBehavior()?.let(native::nativePeekBaseline) ?: super.nativePeekBaseline()
     override fun reconcileCollapsedPlayer(): Boolean =
-        playerBehavior?.let(native::reconcileCollapsedSheet) == true
+        !standalone && playerBehavior?.let(native::reconcileCollapsedSheet) == true
     override val miniVisible: Boolean get() {
-        if (progress <= .001f) visibleMini = miniRoot?.isShown == true
+        if (standalone) return true
+        if (slide <= .001f) visibleMini = miniRoot?.isShown == true &&
+            (!standalonePlayer || miniContent?.isShown == true)
         return visibleMini
     }
+    fun playerMiniSlot(): PlayerMiniSlot? = phonePlayerMiniSlot(root)
     private fun navigationFrame(): FrameLayout = frame ?: FragmentPhoneMaterialIsland(activity).apply {
         clipChildren = false; clipToPadding = false
         z = checkNotNull(native.find(ChromeResource.BOTTOM_NAVIGATION)).z
@@ -75,35 +79,26 @@ internal class FragmentPhoneGlassSession(
             material = this
         }
     }
-    /**
-     * Where the row goes while the full player opens: straight down, by the bar's own occupied
-     * height, on the host's own `1 - exp(-20t)` curve.
-     *
-     * The exit distance follows the collapse, so the collapsed row slides by the collapsed height
-     * rather than the expanded one — otherwise the capsule would overshoot off the screen.
-     *
-     * This deliberately **slides even when collapsed**. An earlier revision crossfaded it to a
-     * fade-in-place at full collapse, on the reading that a withdrawn strip should not dive further
-     * down. The user asked for that to be reverted: the slide is the established behaviour in both
-     * states, and the fade made the collapsed row linger over the player page.
-     */
+    // Only the navigation row moves down when the standalone sheet takes the Mini with it.
     override fun driveNavFrameExit(progress: Float) {
-        val extent = GlassPolicy.occupiedHeight(density, bottomInset, miniVisible, bottomGapDp, geometry,
+        val extent = GlassPolicy.occupiedHeight(density, bottomInset, !standalone && miniVisible, bottomGapDp, geometry,
             collapse = collapseVerticalProgress)
-        navFrame?.translationY = FragmentPhoneGlassPolicy.navigationExit(progress, extent)
+        navFrame?.translationY = if (standalone) standaloneNavigationExit(progress, extent)
+            else FragmentPhoneGlassPolicy.navigationExit(progress, extent)
+        navFrame?.alpha = if (standalone) 1f - progress else 1f
     }
     override fun onSlide(progress: Float) {
         if (!progress.isFinite()) return
-        this.progress = progress.coerceIn(0f, 1f)
         super.onSlide(progress)
-        root.invalidate()
+        if (!standalone) root.invalidate()
     }
     override fun suppressNativeChromeSeams() {
         super.suppressNativeChromeSeams()
         clearNativeBackground(native.find(ChromeResource.MINI_PLAYER_CONTENT))
         hideSeam(native.find(ChromeResource.NAVIGATION_TABS_DIVIDER))
-        native.syncMiniPresentation(miniRoot, miniDropPx())
+        if (!native.supportsPeekReconciliation) syncMiniPresentation()
     }
+    override fun syncMiniPresentation() = native.syncMiniPresentation(miniRoot, miniDropPx())
     override fun onPreDraw(): Boolean {
         val draw = super.onPreDraw()
         // Flush after the shared renderer changes the material bounds, even when the
@@ -111,13 +106,14 @@ internal class FragmentPhoneGlassSession(
         if (draw && !closed) {
             try { frame?.applyPendingLayout(); material?.applyPendingLayout() }
             catch (error: Throwable) { close(); failure(error); return true }
+            syncBackdropConsumers()
         }
         reconcileNativeMaterials()
         if (activated && !reported) { reported = true; ready() }
         return draw
     }
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
-        observeTouch(event)
+        if (!standalone) observeTouch(event)
         return null
     }
 

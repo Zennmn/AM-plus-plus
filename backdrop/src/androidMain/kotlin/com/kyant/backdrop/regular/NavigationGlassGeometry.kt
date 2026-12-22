@@ -9,6 +9,7 @@ package com.kyant.backdrop.regular
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -28,6 +29,11 @@ internal data class NavigationGlassGeometry(
     val mainBlurAlpha0: Float,
     val mainBlurAlpha1: Float,
 )
+
+internal fun navigationMaterialExtent(size: Size, density: Float, materialReferenceSize: Size?) =
+    (materialReferenceSize ?: size).minDimension / density
+
+internal const val TransitionCaptureScale = .5f
 
 internal fun navigationGlassGeometry(extent: Float, clear: Boolean): NavigationGlassGeometry {
     if (clear) return NavigationGlassGeometry(ClearGlassFrostDp, 18f, 32.5f, 6.25f, 10f, -extent * .5f, 1f, .5f)

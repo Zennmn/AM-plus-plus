@@ -14,6 +14,8 @@ data class TargetCurrentSong @JvmOverloads constructor(
 /** Shared target-process state from Apple's player-level metadata funnel. */
 class CurrentSongIdentityCache {
     private val current = AtomicReference<TargetCurrentSong?>(null)
+    // A library item can carry a signed persistent ID instead of a usable Adam ID.
+    @Volatile private var libraryItem: Pair<Long, Any>? = null
     private val listeners = CopyOnWriteArraySet<(TargetCurrentSong?) -> Unit>()
     private val recentIds = ArrayDeque<Long>()
     private val recentIdsLock = Any()
@@ -25,6 +27,9 @@ class CurrentSongIdentityCache {
         } else {
             null
         }
+        libraryItem = if (published == null && item != null && persistentId != null && persistentId != 0L) {
+            persistentId to item
+        } else null
         current.set(published)
         synchronized(recentIdsLock) {
             if (published == null) {
@@ -49,6 +54,8 @@ class CurrentSongIdentityCache {
     }
 
     fun current(): TargetCurrentSong? = current.get()
+
+    fun libraryItemWithoutAdamId(persistentId: Long): Any? = libraryItem?.takeIf { it.first == persistentId }?.second
 
     /** Allows a stale fragment ID only when it was recently observed as current. */
     fun canRebind(fragmentAdamId: Long?, publishedAdamId: Long?): Boolean {

@@ -7,6 +7,7 @@
     "queueItem": {"owner":"com.apple.android.music.playback.model.PlayerQueueItem","name":"getItem","parameters":[],"returns":"com.apple.android.music.playback.model.PlayerMediaItem","static":false,"invocationOnly":true},
     "itemId": {"owner":"com.apple.android.music.playback.model.PlayerMediaItem","name":"getSubscriptionStoreId","parameters":[],"returns":"java.lang.String","static":false,"invocationOnly":true},
     "itemType": {"owner":"com.apple.android.music.playback.model.PlayerMediaItem","name":"getType","parameters":[],"returns":"int","static":false,"invocationOnly":true},
+    "isMediaKindVideo": {"owner":"com.apple.android.music.playback.model.PlayerMediaItem","name":"isMediaKindVideo","parameters":[],"returns":"boolean","static":false,"invocationOnly":true},
     "artworkBackground": {"owner":"com.apple.android.music.playback.model.PlayerMediaItem","name":"getArtworkBackgroundColor","parameters":[],"returns":"int","static":false,"invocationOnly":true},
     "analysis": {"owner":"com.apple.android.music.playback.player.PlayerAudioFadeControl","name":"getAudioAnalysis","parameters":["com.apple.android.music.playback.model.PlayerMediaItem"],"returns":"com.apple.android.music.mediaapi.models.AudioAnalysis","static":false},
     "prefetch": {"owner":"com.apple.android.music.playback.player.mediasource.BaseAssetRequest","name":"fetchAudioAnalysisIfAvailable","parameters":["com.apple.android.music.playback.model.PlayerMediaItem"],"returns":"void","static":false},

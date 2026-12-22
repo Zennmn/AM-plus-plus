@@ -309,11 +309,12 @@ internal class LyricInkView(
     private var backingAlphaTarget = 0f
     private var backingAlphaAt = 0L
     private var backingAlphaDuration = 0L
+    private val invalidateInkFrame = Runnable { if (!reduceMotion && !motionPaused) invalidate() }
     private val finishBackingExit = object : Runnable {
         override fun run() {
             updateBackingMotion(SystemClock.uptimeMillis())
             // A clipped row can stop receiving draw callbacks before its upper slot has settled.
-            if (backgroundVisible && !backingTargetVisible) postDelayed(this, BACKGROUND_EXIT_CHECK_MS)
+            if (!motionPaused && backgroundVisible && !backingTargetVisible) postDelayed(this, BACKGROUND_EXIT_CHECK_MS)
         }
     }
     private val backgroundSlide = ScalarSpring(-80f)
@@ -378,7 +379,17 @@ internal class LyricInkView(
         set(value) {
             if (field == value) return
             field = value
+            if (value) removeCallbacks(invalidateInkFrame)
             invalidate()
+        }
+    var motionPaused = false
+        set(value) {
+            if (field == value) return
+            field = value
+            if (value) {
+                removeCallbacks(invalidateInkFrame)
+                removeCallbacks(finishBackingExit)
+            }
         }
 
     var onContentLayoutChanged: () -> Unit = {}
@@ -621,7 +632,7 @@ internal class LyricInkView(
         val foregroundActive = emphasized || (mainTail && this.emphasized)
         // A finished row within the active group range keeps its ink and scale.
         val mainRenderActive = foregroundActive || inActiveRange
-        val shouldSnap = snap || reduceMotion
+        val shouldSnap = snap || reduceMotion || motionPaused
         val backingActive = hasBackground && (isStatic || backgroundExpanded)
         val presentationChanged = !scaleInitialized || foregroundActive != this.emphasized ||
             playing != wasPlaying ||
@@ -726,9 +737,9 @@ internal class LyricInkView(
             onContentLayoutChanged()
             requestLayout()
         }
-        if (!show) scheduleBackingExit()
+        if (!motionPaused && !show) scheduleBackingExit()
         invalidate()
-        postInvalidateOnAnimation()
+        if (!motionPaused) postOnAnimation(invalidateInkFrame)
     }
 
     private fun currentBackingAlpha(now: Long): Float {
@@ -789,10 +800,11 @@ internal class LyricInkView(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         if (effectLayer != null) invalidate()
-        if (!backingTargetVisible && backgroundVisible) scheduleBackingExit()
+        if (!motionPaused && !backingTargetVisible && backgroundVisible) scheduleBackingExit()
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(invalidateInkFrame)
         removeCallbacks(finishBackingExit)
         keepGlyphTextures = false
         releaseGlyphTextures()
@@ -2110,10 +2122,10 @@ internal class LyricInkView(
         }
         if (activeVoiceBacking != null) canvas.restoreToCount(activeVoiceSaved)
         canvas.restoreToCount(saved)
-        if (!reduceMotion && (hasRetiringMotion || expandingBacking ||
+        if (!reduceMotion && !motionPaused && (hasRetiringMotion || expandingBacking ||
                 lineScale.moving() || (backgroundVisible && backingLineScale.moving()) ||
                 mainInk.moving(now) || backingInk.moving(now) ||
-                backingMotionActive)) postInvalidateOnAnimation()
+                backingMotionActive)) postOnAnimation(invalidateInkFrame)
     }
 
     private fun paintBand(

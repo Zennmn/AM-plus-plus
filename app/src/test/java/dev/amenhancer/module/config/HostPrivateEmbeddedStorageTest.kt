@@ -1,6 +1,7 @@
 package dev.amenhancer.module.config
 
 import android.content.SharedPreferences
+import dev.amenhancer.module.settings.saveWithAutoMix
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertArrayEquals
@@ -11,6 +12,27 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class HostPrivateEmbeddedStorageTest {
+    @Test
+    fun queueAndSettingsShareAutoMixAndOnlyNotifyAfterSuccessfulChanges() {
+        val storage = HostPrivateEmbeddedStorage(preferences(mutableMapOf()), temporaryFolder.newFolder())
+        val queue = EmbeddedConfigurationSession(storage)
+        val settings = EmbeddedConfigurationSession(storage)
+        val calls = mutableListOf<Boolean>()
+        fun change(session: EmbeddedConfigurationSession, enabled: Boolean): Boolean {
+            val before = session.settings()
+            return session.saveWithAutoMix(before, before.copy(autoMixEnabled = enabled)) { calls.add(it) }
+        }
+        assertTrue(queue.saveSettings(ModuleSettings(autoMixEnabled = false, dualPaneEnabled = false)))
+        assertTrue(change(queue, true))
+        assertTrue(settings.settings().autoMixEnabled)
+        assertFalse(settings.settings().dualPaneEnabled)
+        assertTrue(change(settings, true))
+        assertTrue(change(settings, false))
+        assertFalse(queue.settings().autoMixEnabled)
+        assertFalse(change(EmbeddedConfigurationSession(storage, writable = false), true))
+        assertTrue(calls == listOf(true, false))
+    }
+
     @get:Rule
     val temporaryFolder = TemporaryFolder()
 

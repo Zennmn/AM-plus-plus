@@ -50,6 +50,7 @@ internal class GlassBarCollapseController(
     private val activity: Activity,
     private val host: ChromeHostBinding,
     private val inputActive: () -> Boolean,
+    private val onSettled: () -> Unit,
     private val failure: (Throwable) -> Unit,
 ) : AutoCloseable {
     private val animation = Animatable(0f)
@@ -87,6 +88,7 @@ internal class GlassBarCollapseController(
     val progress: Float get() = animation.value
     val miniHorizontalProgress: Float get() = miniHorizontal.value
     val verticalProgress: Float get() = miniVertical.value
+    val contentProgress: Float get() = GlassBarCollapsePolicy.progress(progress)
     val hintProgress: Float get() = if (enabled) collapseHintProgress.coerceIn(0f, 1f) else 0f
     val isHinting: Boolean get() = hintRequested || collapseHintProgress != 0f
     var isRunning by mutableStateOf(false)
@@ -166,6 +168,7 @@ internal class GlassBarCollapseController(
             miniHorizontal.snapTo(target)
             miniVertical.snapTo(target)
             isRunning = false
+            onSettled()
             invalidateFrame()
         }
     }
@@ -242,6 +245,7 @@ internal class GlassBarCollapseController(
             } finally {
                 if (motionJob === coroutineContext[Job]) {
                     isRunning = false
+                    onSettled()
                     invalidateFrame()
                 }
             }

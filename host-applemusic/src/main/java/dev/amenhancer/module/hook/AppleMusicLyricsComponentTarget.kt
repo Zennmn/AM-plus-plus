@@ -8,7 +8,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.os.Trace
-import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -21,10 +20,8 @@ import dev.amenhancer.module.hook.tabletmedia.LyricsAudioOutput
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.model.CustomLyricsSources
-import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import io.github.zennmn.lyrickt.DefaultLyricInkTheme
-import io.github.zennmn.lyrickt.InlinePronunciationLayout
 import io.github.zennmn.lyrickt.LyricInkTheme
 import io.github.zennmn.lyrickt.LyricTypography
 import io.github.zennmn.lyrickt.NativeLyricsView
@@ -41,7 +38,6 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.WeakHashMap
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 /**
  * Hosts the extracted Fantastic lyric view inside the exact Apple Music
@@ -66,6 +62,7 @@ internal class AppleMusicLyricsComponentTarget(
         val onFallback: (() -> Unit)? = null,
     )
     private data class Prepared(
+        val source: io.github.zennmn.lyrickt.LyricSong,
         val song: NativeLyricsView.PreparedSong,
         val annotations: LyricsComponentPresentation.Annotations,
         val chinesePronunciation: Boolean,
@@ -74,21 +71,6 @@ internal class AppleMusicLyricsComponentTarget(
         val audioOffsetMs: Long,
     )
     private data class Sample(val player: Any, val positionMs: Long, val playing: Boolean)
-    private data class PendingSeek(val targetMs: Long, val originMs: Long, val requestedAt: Long)
-    private data class LyricViewport(
-        val focusCenter: Float?,
-        val typography: LyricTypography,
-        val handsetScrollOffsetPx: Int? = null,
-    )
-    private data class TabletTypographyMetrics(
-        val playerWidth: Int,
-        val playerHeight: Int,
-        val lyricWidth: Int,
-        val rightClearance: Int,
-        val density: Float,
-        val fontScale: Float,
-    )
-
     private val main = Handler(Looper.getMainLooper())
     private val parserScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var presentation: LyricsComponentPresentation? = null
@@ -126,7 +108,7 @@ internal class AppleMusicLyricsComponentTarget(
                     "lyricsComponent",
                     FragmentMemberRequirements(
                         methods = setOf(
-                            "mediaBrowser", "mediaPosition", "isPlaying", "playWhenReady", "seek", "play",
+                            "mediaBrowser", "mediaPosition", "isPlaying", "seek",
                             "playerEvents", "hasPlayerEvent",
                             "addChromeScrollListener", "removeChromeScrollListener", "chromeScrollState", "chromeScrolled",
                         ),
@@ -346,9 +328,7 @@ internal class AppleMusicLyricsComponentTarget(
         val mediaBrowser = members.method("mediaBrowser")
         val mediaPosition = members.method("mediaPosition")
         val isPlaying = members.method("isPlaying")
-        val playWhenReady = members.method("playWhenReady")
         val seek = members.method("seek")
-        val play = members.method("play")
         val playerEvents = members.method("playerEvents")
         val hasPlayerEvent = members.method("hasPlayerEvent")
         val listenerFragment = members.field("listenerFragment")
@@ -374,8 +354,7 @@ internal class AppleMusicLyricsComponentTarget(
             root.context, AppleMusicLyricsTypefaceTheme(root.context, typefaceSession), applyViewportFade = false,
         ).apply { wordLeadMs = 50L }
         private val listLayout = nativeList.layoutParams as FrameLayout.LayoutParams
-        private val nativeRowTopPadding = lyricDimension("lyrics_text_padding_top", 2)
-        private val nativeStaticTopMargin = lyricDimension("lyrics_static_top_margin", 30)
+        private val handset = HandsetLyricInsets(root.context)
         private val handler = Handler(Looper.getMainLooper())
         private var typefaceObservation: AutoCloseable? = null
         private var nativeVisibility = View.VISIBLE
@@ -407,7 +386,7 @@ internal class AppleMusicLyricsComponentTarget(
         private var lastPlaying = false
         private var nativePositionSupplier: Any? = null
         private var forceDiscontinuity = false
-        private var pendingSeek: PendingSeek? = null
+        private var pendingSeek: PendingLyricSeek? = null
         private var queuedSeek: Long? = null
         private val dispatchQueuedSeek = Runnable {
             val target = queuedSeek ?: return@Runnable
@@ -582,9 +561,7 @@ internal class AppleMusicLyricsComponentTarget(
             displayedDocument = document
             hideChinesePronunciation = TargetConfigClient.currentSettings().hideChinesePronunciation
             val fragment = fragmentRef.get() ?: return
-            val annotations = if (hideChinesePronunciation && document.chinesePronunciation) {
-                document.annotations.copy(pronunciation = false)
-            } else document.annotations
+            val annotations = document.annotations.withPronunciationPolicy(hideChinesePronunciation, document.chinesePronunciation)
             presentation?.apply(fragment, annotations, document.direct)
             syncNativeAnnotations()
             if (mounted) applyViewport(appliedViewport, document.plainText)
@@ -606,20 +583,11 @@ internal class AppleMusicLyricsComponentTarget(
                 val document = runCatching {
                     val song = next.direct?.song ?: TtmlLyricsParser.parse(xml, Locale.getDefault().toLanguageTag())
                     if (song.lines.isEmpty()) null else {
-                        var translation = false
-                        var pronunciation = false
-                        for (line in song.lines) {
-                            translation = translation || line.main.translation.isNotBlank() || line.background.translation.isNotBlank()
-                            pronunciation = pronunciation || line.main.pronunciation.isNotBlank() ||
-                                line.background.pronunciation.isNotBlank() ||
-                                line.main.tokens.any { it.pronunciation.isNotBlank() } ||
-                                line.background.tokens.any { it.pronunciation.isNotBlank() }
-                            if (translation && pronunciation) break
-                        }
+                        val annotations = song.annotations()
                         Prepared(
-                            NativeLyricsView.prepareSong(song),
-                            LyricsComponentPresentation.Annotations(translation, pronunciation),
-                            chinesePronunciation = pronunciation && ChineseLyricsPronunciation.shouldHide(xml),
+                            song, NativeLyricsView.prepareSong(song),
+                            annotations,
+                            chinesePronunciation = annotations.pronunciation && ChineseLyricsPronunciation.shouldHide(xml),
                             direct = next.direct != null,
                             plainText = song.timing == "None",
                             // SongInfoParser stores one lyricOffset, overwritten by each audio element.
@@ -711,8 +679,8 @@ internal class AppleMusicLyricsComponentTarget(
             val pending = pendingSeek
             if (pending != null) {
                 val now = SystemClock.uptimeMillis()
-                val confirmed = landed(sample, pending, now)
-                if (confirmed || now - pending.requestedAt >= SEEK_TIMEOUT_MS) {
+                val confirmed = pending.landed(sample.positionMs, sample.playing, forceDiscontinuity, now)
+                if (confirmed || pending.expired(now)) {
                     pendingSeek = null
                     // Confirmation consumes this discontinuity. The following sample can
                     // advance the same visual timeline without rebuilding the seek.
@@ -813,7 +781,7 @@ internal class AppleMusicLyricsComponentTarget(
             // controller before using it for this document.
             if (supplier !== nativePositionSupplier) {
                 nativePositionSupplier = supplier?.takeIf {
-                    position != null && abs(position - sample.positionMs) <= MAX_LOCAL_CLOCK_SKEW_MS
+                    position != null && abs(position - sample.positionMs) <= AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS
                 }
             }
             return if (nativePositionSupplier != null && position != null) position else sample.positionMs
@@ -873,14 +841,10 @@ internal class AppleMusicLyricsComponentTarget(
         private fun performSeek(targetMs: Long) = trace("AM++/lyrics/native-seek") {
             val sample = readSample() ?: return@trace
             nativePositionSupplier = null
-            val playWhenReady = runCatching {
-                playback.playWhenReady.invoke(sample.player) as Boolean
-            }.getOrDefault(false)
-            pendingSeek = PendingSeek(targetMs, sample.positionMs, SystemClock.uptimeMillis())
+            pendingSeek = PendingLyricSeek(targetMs, sample.positionMs, SystemClock.uptimeMillis())
             forceDiscontinuity = false
             runCatching {
                 playback.seek.invoke(sample.player, targetMs)
-                if (!playWhenReady) playback.play.invoke(sample.player)
             }.onFailure {
                 pendingSeek = null
                 confirmSeek(sample)
@@ -922,15 +886,6 @@ internal class AppleMusicLyricsComponentTarget(
             val forward = sample.playing && lastPlaying &&
                 sample.positionMs > lastPosition + elapsed + FORWARD_JUMP_MS
             return backward || forward
-        }
-
-        private fun landed(sample: Sample, pending: PendingSeek, now: Long): Boolean {
-            val error = sample.positionMs - pending.targetMs
-            val positionMoved = abs(sample.positionMs - pending.originMs) > SEEK_TOLERANCE_MS
-            val nearTarget = abs(error) <= SEEK_TOLERANCE_MS
-            if (nearTarget) return forceDiscontinuity || positionMoved || pending.targetMs == pending.originMs
-            val elapsed = now - pending.requestedAt
-            return forceDiscontinuity && sample.playing && error in 0L..(elapsed + SEEK_TOLERANCE_MS)
         }
 
         private fun restoreNative() {
@@ -1046,8 +1001,7 @@ internal class AppleMusicLyricsComponentTarget(
                 if (rightPane != null || root.height <= 1) return null
                 typographyMetrics = null
                 // The native offset uses the entire lyrics sheet, including the track header.
-                return HANDSET_VIEWPORT.copy(handsetScrollOffsetPx =
-                    ((root.height * .08f).roundToInt() - nativeRowTopPadding).coerceAtLeast(0))
+                return handset.viewport(root.height)
             }
             if (rightPane == null || rightPane.width <= 1 || rightPane.width != rightPane.layoutParams.width ||
                 root.width <= 1 || root.height <= 1) return null
@@ -1073,77 +1027,24 @@ internal class AppleMusicLyricsComponentTarget(
                 componentLocation[1] + hostContainer.paddingTop
             }
             val center = sourceLocation[1] - top + artwork.height * artwork.scaleY / 2f
-            val focusCenter = Math.round(center).toFloat().coerceIn(0f, height.toFloat())
+            val focusCenter = lyricFocusCenter(center, height)
             val resources = component.resources
             val metrics = TabletTypographyMetrics(
                 player.width, player.height, width,
                 (pane.lyricRightClearance - hostContainer.paddingRight).coerceAtLeast(0),
                 resources.displayMetrics.density, resources.configuration.fontScale,
             )
-            val typography = if (typographyMetrics == metrics) appliedViewport.typography else tabletTypography(metrics)
+            val typography = if (typographyMetrics == metrics) appliedViewport.typography else tabletTypography(metrics, resources.displayMetrics)
             typographyMetrics = metrics
             return LyricViewport(focusCenter, typography)
         }
 
         private fun applyViewport(next: LyricViewport, plainText: Boolean = showingPlainText) {
             showingPlainText = plainText
-            val base = if (plainText) LyricTypography(
-                leftContentInsetDp = next.typography.leftContentInsetDp,
-                rightContentInsetDp = next.typography.rightContentInsetDp,
-            ) else next.typography
-            val overrides = typographyOverrides
-            val handsetOffset = next.handsetScrollOffsetPx
-            val topInset = handsetOffset?.let { nativeList.paddingTop + if (plainText) nativeStaticTopMargin else it }
-            component.setViewport(next.focusCenter, base.copy(
-                textSizeOffsetSp = overrides.textSizeOffsetSp.toFloat(),
-                lineSpacingOffsetDp = overrides.lineSpacingOffsetDp.toFloat(),
-                inheritBackgroundAnnotationSizes = false,
-                pronunciationAsPrimary = fragmentRef.get()?.let { presentation?.pronunciationAsPrimary(it) } == true,
-                inlinePronunciationLayout = when (overrides.inlinePronunciationAlignment) {
-                    LyricsInlinePronunciationAlignment.CENTERED -> InlinePronunciationLayout.CENTERED
-                    LyricsInlinePronunciationAlignment.ALIGNED -> InlinePronunciationLayout.AMLL
-                },
-            ), topInsetPx = topInset)
+            val primary = fragmentRef.get()?.let { presentation?.pronunciationAsPrimary(it) } == true
+            component.setViewport(next.focusCenter, next.style(plainText, typographyOverrides, primary),
+                next.topInset(plainText, nativeList.paddingTop, handset.staticMargin))
             appliedViewport = next
-        }
-
-        private fun lyricDimension(name: String, defaultDp: Int): Int {
-            val resources = root.resources
-            val id = resources.getIdentifier(name, "dimen", root.context.packageName)
-            return if (id != 0) resources.getDimensionPixelSize(id)
-            else (defaultDp * resources.displayMetrics.density).roundToInt()
-        }
-
-        private fun tabletTypography(viewport: TabletTypographyMetrics): LyricTypography {
-            val metrics = component.resources.displayMetrics
-            val density = viewport.density
-            val referenceScale = TabletArtworkLayoutPolicy.REFERENCE_PIXEL_SCALE
-            val widthPx = viewport.playerWidth.toFloat()
-            val heightPx = viewport.playerHeight.toFloat()
-            val mainPx = TabletLyricVisualPolicy.textSizePx(widthPx, heightPx, minFontPx = 14f * referenceScale)
-            val mainDp = mainPx / density
-            val minimumSubline = 10f * referenceScale
-            val backgroundPx = maxOf(mainPx * .7f, minimumSubline)
-            val rightPadding = if (widthPx <= 1600f * referenceScale || heightPx <= 1000f * referenceScale) .08f else .15f
-
-            @Suppress("DEPRECATION")
-            fun sp(px: Float): Float = if (Build.VERSION.SDK_INT >= 34) {
-                TypedValue.deriveDimension(TypedValue.COMPLEX_UNIT_SP, px, metrics)
-            } else px / metrics.scaledDensity
-
-            return LyricTypography(
-                mainTextSizeSp = sp(mainPx),
-                backgroundTextSizeSp = sp(backgroundPx),
-                translationTextSizeSp = sp(maxOf(mainPx * .5f, minimumSubline)),
-                pronunciationTextSizeSp = sp(mainPx * .5f),
-                backgroundTranslationTextSizeSp = sp(maxOf(backgroundPx * .5f, minimumSubline)),
-                backgroundPronunciationTextSizeSp = sp(backgroundPx * .5f),
-                // AMLL's row wrapper adds .4em at each end. The timed native row already includes 12dp.
-                lineSpacingDp = (mainDp * .8f - 12f).coerceAtLeast(0f),
-                leftContentInsetDp = mainDp,
-                rightContentInsetDp = maxOf(mainDp + viewport.lyricWidth / density * rightPadding,
-                    viewport.rightClearance / density),
-            )
         }
 
         private fun schedule() {
@@ -1173,9 +1074,6 @@ internal class AppleMusicLyricsComponentTarget(
         const val FORMAT_CODECS = "com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS"
         const val CLOCK_INTERVAL_MS = 100L
         const val EVENT_SETTLE_MS = 40L
-        const val SEEK_TIMEOUT_MS = 2_500L
-        const val SEEK_TOLERANCE_MS = 350L
-        const val MAX_LOCAL_CLOCK_SKEW_MS = 500L
         const val BACKWARD_JUMP_MS = 1_500L
         const val FORWARD_JUMP_MS = 1_500L
         const val NO_POSITION = -1L

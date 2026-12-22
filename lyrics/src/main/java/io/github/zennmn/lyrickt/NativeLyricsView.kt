@@ -42,6 +42,7 @@ private const val PRESENTATION_REDUCED_MOTION = 1 shl 3
 private const val PRESENTATION_PLAYING = 1 shl 4
 private const val PRESENTATION_DEFER_BACKGROUND_SLIDE = 1 shl 5
 private const val PRESENTATION_ACTIVE_RANGE = 1 shl 6
+private const val PRESENTATION_MOTION_PAUSED = 1 shl 7
 
 /**
  * Native Android lyrics surface. A host supplies a parsed song and its media clock, and owns
@@ -257,9 +258,14 @@ open class NativeLyricsView @JvmOverloads constructor(
     private val verticalFade = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private val horizontalFade = Paint().apply { xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN) }
     private var blurRenderCache: BlurRenderCache? = null
+    private var motionPaused = false
+    private val animationsEnabled get() =
+        !lightweightMode && ValueAnimator.areAnimatorsEnabled()
+    private val snapMotion get() = !animate || motionPaused
     private val animateFrame = Runnable { framePosted = false; updateFrame() }
+    private val invalidateGapFrame = Runnable { if (!motionPaused && gapDismissal != null) invalidate() }
     private val expireClickPreview = Runnable {
-        if (clickPreviewDeadline != 0L) {
+        if (!motionPaused && clickPreviewDeadline != 0L) {
             val current = if (playbackPositionReader != null) playbackSampleMs
                 else clock.position(SystemClock.uptimeMillis(), Long.MIN_VALUE)
             confirmSeek(current, playing)
@@ -460,7 +466,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
         if (value != null && positionMs != null) {
             syncPlayback(positionMs, playing, allowBackwardCorrection = allowBackwardCorrection)
-            updateFrame()
+            if (!motionPaused) updateFrame()
         }
     }
 
@@ -520,6 +526,28 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (document != null) updateFrame(keepBrowse = true)
     }
 
+    /** Holds the current presentation without polling. Explicit samples and layouts can still update it. */
+    fun setMotionPaused(paused: Boolean) {
+        if (motionPaused == paused) return
+        motionPaused = paused
+        for (i in 0 until childCount) {
+            (getChildAt(i) as? LyricInkView)?.motionPaused = paused
+        }
+        if (paused) {
+            removeCallbacks(animateFrame)
+            removeCallbacks(invalidateGapFrame)
+            removeCallbacks(expireClickPreview)
+            framePosted = false
+            stopScroll()
+            finishMoves()
+            gapDismissal = null
+            updateFrame(keepBrowse = true)
+        } else {
+            scheduleClickPreviewExpiry()
+            scheduleFrame()
+        }
+    }
+
     /** Protect exact phrases that fit on one row. An empty collection clears this view's list. */
     fun setProtectedPhrases(phrases: Collection<String>) {
         val next = phrases.map { it.trim() }.filter { it.isNotEmpty() && '\n' !in it && '\r' !in it }.toSet()
@@ -545,7 +573,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             if (view.setAnnotations(translation, pronunciation)) changed = true
         }
         if (!changed) return
-        if (timing != null && timing != "None" && animate && !touched && isLaidOut) {
+        if (timing != null && timing != "None" && !snapMotion && !touched && isLaidOut) {
             captured.clear()
             move = Move(LyricSpring.scroll(true, null), stagger = false, restartFromBelow = true)
             restartInterludeForRebuild()
@@ -688,6 +716,12 @@ open class NativeLyricsView @JvmOverloads constructor(
         removeCallbacks(expireClickPreview)
     }
 
+    private fun scheduleClickPreviewExpiry() {
+        if (!motionPaused && clickPreviewDeadline != 0L) {
+            postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        }
+    }
+
     private fun receivePosition(positionMs: Long, playing: Boolean, discontinuity: Boolean) {
         val first = !hasClock
         val now = SystemClock.uptimeMillis()
@@ -702,7 +736,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             browsing = false
             stopScroll()
         }
-        scheduleFrame()
+        if (motionPaused) updateFrame() else scheduleFrame()
     }
 
     // Direct UI-thread setSong callers get an immediate ICU layout. Do not retain a
@@ -805,7 +839,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun scheduleFrame() {
-        if (!isAttachedToWindow || framePosted) return
+        if (motionPaused || !isAttachedToWindow || framePosted) return
         framePosted = true
         postOnAnimation(animateFrame)
     }
@@ -823,7 +857,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             return
         }
         frameWork?.let { it.frames++ }
-        val enabled = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
+        val enabled = animationsEnabled
         if (enabled != animate) {
             animate = enabled
             snapInk = true
@@ -837,10 +871,10 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val floor = seekConfirmationFloor
                 val rebase = resetTime || forceClockRebase
                 val reader = playbackPositionReader
-                val sample = if (reader == null) {
+                val sample = if (reader == null && !motionPaused) {
                     clock.position(now, if (rebase || floor != null) Long.MIN_VALUE else position)
                 } else {
-                    val read = if (playing && !rebase) reader() ?: position else playbackSampleMs
+                    val read = if (!motionPaused && playing && !rebase) reader?.invoke() ?: position else playbackSampleMs
                     if (rebase || floor != null) read.coerceAtLeast(0L) else maxOf(read, position)
                 }
                 if (floor == null) sample else {
@@ -870,7 +904,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                     overlapFocusFloor?.let { next.scrollToIndex >= it } == true) {
                     overlapFocusFloor = null
                 }
-                setGap(gap, dismiss = animate && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
+                setGap(gap, dismiss = !snapMotion && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
                 if (!keepBrowse && (first || next.hasChanged || resetFocus || gapChanged)) {
                     updateFocus(engine, next, previous, now, first, gapChanged)
                 }
@@ -977,8 +1011,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (touched && !resetFocus || sameFocus && !gapChanged && !resumingFollow) return
         val previousLine = rows.getOrNull(installedFocusPosition)?.line ?: previous?.scrollToIndex
         val seeking = resetFocus || next.isTimeJumped || seekingBrowseReturn
-        val useIntro = first && intro && animate && !touched
-        val useMove = animate && (!first || useIntro)
+        val useIntro = first && intro && !snapMotion && !touched
+        val useMove = !snapMotion && (!first || useIntro)
         if (!inGap && (viewportTarget != null || browsePromotion != null || floor != null)) overlapFocusFloor = line
         installedFocus = id
         installedFocusPosition = target
@@ -1155,7 +1189,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun prepareInkResize() {
-        if (!isLaidOut || isComputingLayout || !animate || touched || browsing || move != null) return
+        if (!isLaidOut || isComputingLayout || snapMotion || touched || browsing || move != null) return
         captureLayout(SystemClock.uptimeMillis())
         move = Move(scrollParameters, false)
     }
@@ -1207,6 +1241,11 @@ open class NativeLyricsView @JvmOverloads constructor(
                 if (delta.roundToInt() != 0) scrollBy(0, delta.roundToInt())
             }
         }
+        if (motionPaused) {
+            // Newly attached rows need their final blur and ink before an offscreen capture.
+            updateFrame()
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val pending = move
         if (pending == null) {
@@ -1232,7 +1271,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun startMoveBody(pending: Move, now: Long) {
         move = null
         scrollParameters = pending.parameters
-        if (!animate || touched || (browsing && !pending.restartFromBelow) ||
+        if (snapMotion || touched || (browsing && !pending.restartFromBelow) ||
             (pending.restartFromBelow && scrollState != SCROLL_STATE_IDLE)) {
             finishMoves()
             return
@@ -1337,7 +1376,7 @@ open class NativeLyricsView @JvmOverloads constructor(
      * the parent moves that row, instead of restarting it from the new base position.
      */
     private fun rebaseActiveSprings(now: Long) {
-        if (!animate || touched || browsing) return
+        if (snapMotion || touched || browsing) return
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val holder = getChildViewHolder(child) as InkHolder
@@ -1385,7 +1424,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun refreshScrollBar() {
         if (scrollState == SCROLL_STATE_IDLE) {
-            val enabled = browsing && document?.timing != "None" && !visible(focusAdapterPosition())
+            val enabled = !motionPaused && browsing && document?.timing != "None" && !visible(focusAdapterPosition())
             if (enabled != isVerticalScrollBarEnabled) isVerticalScrollBarEnabled = enabled
         }
     }
@@ -1407,15 +1446,14 @@ open class NativeLyricsView @JvmOverloads constructor(
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
         prepareMissingBreaks()
-        animate = !lightweightMode && ValueAnimator.areAnimatorsEnabled()
-        if (clickPreviewDeadline != 0L) {
-            postDelayed(expireClickPreview, (clickPreviewDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-        }
+        animate = animationsEnabled
+        scheduleClickPreviewExpiry()
         scheduleFrame()
     }
 
     override fun onDetachedFromWindow() {
         removeCallbacks(animateFrame)
+        removeCallbacks(invalidateGapFrame)
         removeCallbacks(expireClickPreview)
         framePosted = false
         touched = false
@@ -1500,14 +1538,14 @@ open class NativeLyricsView @JvmOverloads constructor(
     private fun drawRowsAndDots(canvas: Canvas) {
         super.dispatchDraw(canvas)
         val dismissal = gapDismissal ?: return
-        val opacity = if (presentationPlaying && animate) interludeDismissalAlpha(SystemClock.uptimeMillis() - dismissal.startedAt)
+        val opacity = if (presentationPlaying && !snapMotion) interludeDismissalAlpha(SystemClock.uptimeMillis() - dismissal.startedAt)
             else 0f
         if (opacity <= 0f) {
             gapDismissal = null
             return
         }
         dismissal.dots.draw(canvas, dismissal.top, opacity)
-        postInvalidateOnAnimation()
+        postOnAnimation(invalidateGapFrame)
     }
 
     private fun fadeOverlapsVisibleContent(): Boolean {
@@ -1539,7 +1577,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (dots != null) {
             val gap = checkNotNull(row.gap)
             val nextLineDuet = displayLines.getOrNull(gap.nextLineIndex)?.duetRightAligned == true
-            dots.present(gap, lyricTime, !animate, nextLineDuet, seekAnchorMs = gapSeekAnchor)
+            dots.present(gap, lyricTime, snapMotion, nextLineDuet, seekAnchorMs = gapSeekAnchor)
             return
         }
         val view = holder.itemView as LyricInkView
@@ -1577,6 +1615,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         // directions while the media cursor is intentionally held at the preview.
         val presentationPlaying = this.presentationPlaying
         view.reduceMotion = reduced
+        view.motionPaused = motionPaused
         val deferBackingSlide = move?.stagger == true && line != null &&
             timeline?.lines?.getOrNull(line)?.hasBackground == true
         val presentationBits = (if (emphasized) PRESENTATION_EMPHASIZED else 0) or
@@ -1585,12 +1624,13 @@ open class NativeLyricsView @JvmOverloads constructor(
             (if (reduced) PRESENTATION_REDUCED_MOTION else 0) or
             (if (presentationPlaying) PRESENTATION_PLAYING else 0) or
             (if (deferBackingSlide) PRESENTATION_DEFER_BACKGROUND_SLIDE else 0) or
-            (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0)
+            (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0) or
+            (if (motionPaused) PRESENTATION_MOTION_PAUSED else 0)
         val presentationChanged = holder.presentationBits != presentationBits
         if (snap || presentationChanged) {
             frameWork?.let { it.presentationCommits++ }
             holder.presentationBits = presentationBits
-            view.setLinePresentation(emphasized, snap || reduced, now,
+            view.setLinePresentation(emphasized, snap || snapMotion, now,
                 mainTail = tail, backgroundExpanded = background,
                 animationDelayMs = (holder.staggerUntil - now).coerceAtLeast(0L),
                 deferBackingSlide = deferBackingSlide,
@@ -1647,7 +1687,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             holder.blurAt = now
         }
         if (holder.blur == holder.blurTo) return
-        val fraction = if (snap || !animate) 1f else ((now - holder.blurAt) / AMLL_ROW_TRANSITION_MS).coerceIn(0f, 1f)
+        val fraction = if (snap || snapMotion) 1f else ((now - holder.blurAt) / AMLL_ROW_TRANSITION_MS).coerceIn(0f, 1f)
         val eased = AmllWordMotion.rowEase(fraction)
         frameWork?.let { it.blurEases++ }
         holder.blur = if (fraction == 1f) holder.blurTo else
@@ -1692,7 +1732,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             row.line != null && document?.timing == "Line" -> .2f
             else -> 1f
         }
-        if (!holder.wrapperInitialized || !animate) {
+        if (!holder.wrapperInitialized || snapMotion) {
             holder.wrapperInitialized = true
             holder.wrapperAlphaFrom = target
             holder.wrapperAlphaTo = target
@@ -1915,7 +1955,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                                 previewSeek(target)
                                 clickPreviewDeadline = SystemClock.uptimeMillis() + CLICK_CONFIRM_TIMEOUT_MS
                                 removeCallbacks(expireClickPreview)
-                                postDelayed(expireClickPreview, CLICK_CONFIRM_TIMEOUT_MS)
+                                scheduleClickPreviewExpiry()
                                 callback(target)
                             }
                         }
@@ -1934,7 +1974,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             holder.presentationBits = -1
             // Binding may happen for an offscreen prefetch or before a row is measured.
             // Only positioned children can enter the distance-blur transition.
-            render(holder, row, snap = snapInk || !animate, now = time, positioned = false)
+            render(holder, row, snap = snapInk || snapMotion, now = time, positioned = false)
         }
     }
 }

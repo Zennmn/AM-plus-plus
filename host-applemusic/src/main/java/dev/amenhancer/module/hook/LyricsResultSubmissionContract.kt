@@ -32,6 +32,11 @@ internal class LyricsResultSubmissionContract private constructor(
     val loader: ClassLoader,
     val unavailableFallbackMethod: Method?,
 ) {
+    fun standalone(): StandaloneLyricsContract {
+        val profile = AppleMusicHostProfiles.all.single { it.id == profileId && it.productionEnabled }
+        return StandaloneLyricsContract(loader, vmClass, profile.document.getJSONObject("standalonePlayer").getJSONObject("lyrics"))
+    }
+
     val fragmentViewModelField get() = members.field("fragmentViewModel")
     val lyricsResultField get() = members.field("lyricsResult")
 
@@ -134,3 +139,40 @@ internal class LyricsResultSubmissionContract private constructor(
     }
 }
 
+
+/** Resolve the host's own Activity store, default factory and creation extras across class loaders. */
+internal class StandaloneLyricsContract(loader: ClassLoader, private val vm: Class<*>, names: org.json.JSONObject) {
+    private val key = names.getString("defaultKey")
+    private val members = FragmentProfileMembers(loader, names, "standalonePlayer.lyrics", FragmentMemberRequirements(
+        methods = setOf("activity", "store", "factory", "extras", "kClass", "model", "language", "modelLanguage",
+            "setLanguage", "createLoad", "resumeLoad"), constructors = setOf("provider"),
+    ))
+    val createLoad = members.method("createLoad")
+    val resumeLoad = members.method("resumeLoad")
+    private val model = members.method("model")
+    private val kotlinClass = members.method("kClass").let {
+        val reflection = if (java.lang.reflect.Modifier.isStatic(it.modifiers)) null
+            else members.field("reflectionFactory").get(null)
+        it.invoke(reflection, vm)
+    }
+
+    init {
+        check(key == "androidx.lifecycle.ViewModelProvider.DefaultKey:" + vm.name)
+        check(model.parameterTypes.toSet() == setOf(String::class.java, members.method("kClass").returnType))
+    }
+
+    fun activityOf(player: Any) = members.method("activity").invoke(player) as? android.app.Activity
+    fun language() = members.method("language").invoke(null) as String
+    fun model(activity: android.app.Activity): Any {
+        val provider = members.constructor("provider").newInstance(members.method("store").invoke(activity),
+            members.method("factory").invoke(activity), members.method("extras").invoke(activity))
+        val result = if (model.parameterTypes.first() == String::class.java) model.invoke(provider, key, kotlinClass)
+            else model.invoke(provider, kotlinClass, key)
+        return checkNotNull(vm.cast(result))
+    }
+
+    fun updateLanguage(instance: Any, language: String) {
+        if (members.method("modelLanguage").invoke(instance) != language)
+            members.method("setLanguage").invoke(instance, language)
+    }
+}

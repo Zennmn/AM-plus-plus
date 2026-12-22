@@ -7,6 +7,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ModuleTextTest {
+    @Test fun `standalone mixing badge has its own Chinese label`() {
+        assertEquals("智能混音", ModuleText.PLAYER_MIXING.text(locale = Locale.CHINESE))
+        assertEquals("Mixing", ModuleText.PLAYER_MIXING.text(locale = Locale.ENGLISH))
+        assertEquals("过渡", ModuleText.AUTO_MIX_MIXING.text(locale = Locale.CHINESE))
+        assertEquals("Mixing", ModuleText.AUTO_MIX_MIXING.text(locale = Locale.ENGLISH))
+    }
+
     @Test fun `output offset labels follow the host language and preserve the signed total`() {
         assertEquals("Bluetooth headphones", ModuleText.LYRICS_OUTPUT_BLUETOOTH.text(locale = Locale.US))
         assertEquals("蓝牙音响", ModuleText.LYRICS_OUTPUT_BT_SPEAKER.text(locale = Locale.CHINESE))

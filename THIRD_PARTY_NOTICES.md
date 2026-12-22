@@ -128,6 +128,9 @@ motion adapts GlassBottomBar, NavigationTabMotion, IosLoupeMotion, GlassSurface
 and InteractiveHighlight to AM++ gesture ownership and foreground transforms.
 The tablet translation menu adapts LiquidMenuMorphMotion and the analytic
 CASDF union to the shared Backdrop renderer.
+The standalone player's More Actions overlay adapts `IosSheetMotion`,
+`IosSheetLayout`, `GlasmioSheetState` and the sheet scroll handoff from Glasmio
+commit `7117f623`, under the same license.
 AM++ specializes these paths to SDR and binds GPU layer ownership to the node
 lifecycle.
 

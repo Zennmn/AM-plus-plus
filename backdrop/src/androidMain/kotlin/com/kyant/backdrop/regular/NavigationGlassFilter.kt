@@ -35,28 +35,21 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
     lobeUnion: (() -> GlassLobeUnion)? = null,
     maxLensDisplacementPx: Float = 0f,
     darkFraction: (() -> Float)? = null,
+    materialReferenceSize: Size? = null,
 ) {
     if (fullSize.isEmpty()) return
-    val extent = fullSize.minDimension / sourceDensity.density
+    val extent = navigationMaterialExtent(fullSize, sourceDensity.density, materialReferenceSize)
     val profile = navigationGlassGeometry(extent, clear)
     val hostFraction = if (isDark) 1f else 0f
     val shadow = if (exteriorShadow && !clear) navigationNativeShadowProfile(extent) else null
     val guard = regularOutputGuard(sourceDensity.density, shadow)
 
-    val lower = (2f * diffusion).coerceIn(0f, 1f)
-    val upper = (2f * (diffusion - .5f)).coerceIn(0f, 1f)
-    val belowMidpoint = diffusion < .5f
-    val baseRadius = profile.blurRadius * density
-    val radius = if (clear) baseRadius * lower else baseRadius
-    val fillRadius = if (clear) {
-        if (diffusion > .5f) 8f * density else 0f
-    } else radius * (8f / 5f)
-    val minMax = if (clear) 0f else .9f * (if (belowMidpoint) .75f + .25f * lower else 1f)
-    val normal = if (clear) upper else if (belowMidpoint) .5f * lower else .5f + .5f * upper
-    val maximumLod = nativeNavigationGlassLod(maxOf(radius, fillRadius))
+    val optics = NavigationGlassOptics(profile, density, diffusion, clear)
+    val maximumLod = optics.maximumLod
     padding = regularCapturePadding(profile, density, samplingScale, maximumLod, guard,
         maxLensDisplacementPx / sourceDensity.density)
     val rawBase = paddedCaptureSize(size, padding)
+    // The reserved atlas carries the live input size and keeps its mip chain across nearby frames.
     val reserved = minLayerSize.width > 0 && minLayerSize.height > 0
     val atlasBase = navigationGlassAtlasBaseSize(
         rawBase, minLayerSize, extent, sourceDensity.density, samplingScale, maximumLod, clear, exteriorShadow,
@@ -92,12 +85,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
             shader.setFloatUniform("size", size.width, size.height)
             shader.setFloatUniform("cornerRadii", cornerRadii)
         }
-        shader.setFloatUniform("pointScale", density)
-        shader.setFloatUniform("nativeAtlasRadii", radius, fillRadius)
-        shader.setFloatUniform("nativeAtlasBlurParameters", profile.mainBlurDistance0, profile.mainBlurAlpha0, profile.mainBlurAlpha1)
-        shader.setFloatUniform("nativeAtlasLensParameters", 1f / (profile.innerHeight * density), -profile.innerAmount * density,
-            1f / (profile.outerHeight * density), profile.outerAmount * density)
-        shader.setFloatUniform("nativeAtlasOuterOpacity", if (clear) 0f else .6f)
+        optics.configure(shader)
         configureNativeGlassCompletion(shader, shadow, guard, clear, outputSize)
         return shader
     }
@@ -134,7 +122,7 @@ internal fun BackdropEffectScopeImpl.navigationGlassFilter(
         if (press == null && union == null) idle?.let { return@update it }
 
         val shader = lastShader ?: completion(press != null, mixing).also { lastShader = it }
-        if (appearanceChanged || switchShader) shader.configureGlassAppearance(fraction, clear, minMax, normal)
+        if (appearanceChanged || switchShader) shader.configureGlassAppearance(fraction, clear, optics.minMax, optics.normal)
         if (union == null) {
             if (faceChanged) shader.configureFace(extent, fraction == 1f, tint, mixing)
             if (press != null) configurePressGlow(shader, press, fullSize, outputDensity, fraction, tint, clear)
@@ -233,7 +221,7 @@ internal fun navigationGlassOutputSize(
     )
 }
 
-private fun paddedCaptureSize(size: Size, padding: Float): IntSize =
+internal fun paddedCaptureSize(size: Size, padding: Float): IntSize =
     IntSize(ceil(size.width + 2f * padding).toInt(), ceil(size.height + 2f * padding).toInt())
 
 /** Source-local outset covering both styles and all diffusion values at this size. */
@@ -271,6 +259,35 @@ internal fun regularCapturePadding(
         Rect(-margin, -margin, margin, margin), Offset.Zero, mipPadding, samplingScale, maximumLod,
     )
     return -viewport.left * samplingScale
+}
+
+internal class NavigationGlassOptics(
+    private val profile: NavigationGlassGeometry,
+    private val density: Float,
+    diffusion: Float,
+    private val clear: Boolean,
+) {
+    private val lower = (2f * diffusion).coerceIn(0f, 1f)
+    private val upper = (2f * (diffusion - .5f)).coerceIn(0f, 1f)
+    private val belowMidpoint = diffusion < .5f
+    val radius = profile.blurRadius * density * if (clear) lower else 1f
+    val fillRadius = if (clear) {
+        if (diffusion > .5f) 8f * density else 0f
+    } else radius * (8f / 5f)
+    val minMax = if (clear) 0f else .9f * (if (belowMidpoint) .75f + .25f * lower else 1f)
+    val normal = if (clear) upper else if (belowMidpoint) .5f * lower else .5f + .5f * upper
+    val outerOpacity = if (clear) 0f else .6f
+    val maximumLod = nativeNavigationGlassLod(maxOf(radius, fillRadius))
+
+    @RequiresApi(33)
+    fun configure(shader: RuntimeShader) {
+        shader.setFloatUniform("pointScale", density)
+        shader.setFloatUniform("nativeAtlasRadii", radius, fillRadius)
+        shader.setFloatUniform("nativeAtlasBlurParameters", profile.mainBlurDistance0, profile.mainBlurAlpha0, profile.mainBlurAlpha1)
+        shader.setFloatUniform("nativeAtlasLensParameters", 1f / (profile.innerHeight * density), -profile.innerAmount * density,
+            1f / (profile.outerHeight * density), profile.outerAmount * density)
+        shader.setFloatUniform("nativeAtlasOuterOpacity", outerOpacity)
+    }
 }
 
 private fun nativeNavigationGlassLod(radius: Float): Float {

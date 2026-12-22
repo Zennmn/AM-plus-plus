@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.View
 import android.view.ViewGroup
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
@@ -13,6 +14,7 @@ import dev.amenhancer.module.automix.AutoMixPlanner
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import java.lang.reflect.Executable
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
@@ -29,15 +31,22 @@ internal class AppleMusicAutoMixTarget(
     private var initialEnabled: Boolean,
 ) : AutoMixTarget {
     private var session: AutoMixPlayback? = null
+    fun observeVisual(coordinator: View, listener: ((AutoMixVisualSample) -> Unit)?) {
+        session?.visual?.observe(coordinator, listener)
+    }
+
+    val installed get() = session != null
 
     override fun install(): TargetCapabilityInstall {
         val contract = AppleMusicHostProfiles.autoMixMembers(profile)
             ?: return TargetCapabilityInstall.Unsupported("AutoMix has no exact host contract")
         val scope = HookRegistrationScope()
         return runCatching {
+            val standalone = profile.document.optJSONObject("standalonePlayer")?.takeIf { it.has("musicVideo") }
             val members = FragmentProfileMembers(loader, contract, "autoMix", FragmentMemberRequirements())
             val visual = AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"))
-            session = AutoMixPlayback(members, scope, visual, initialEnabled).also { it.install() }
+            val videoKind = standalone?.let { members.method("isMediaKindVideo") }
+            session = AutoMixPlayback(members, scope, visual, initialEnabled, videoKind).also { it.install() }
             scope.activate()
             TargetCapabilityInstall.Active("AutoMix installed for ${profile.id}")
         }.getOrElse {
@@ -56,8 +65,9 @@ internal class AppleMusicAutoMixTarget(
 private class AutoMixPlayback(
     private val members: FragmentProfileMembers,
     private val scope: HookRegistrationScope,
-    private val visual: AutoMixProgressOverlay,
+    val visual: AutoMixProgressOverlay,
     @Volatile private var enabled: Boolean,
+    private val videoKind: Method?,
 ) {
     private data class Track(val uid: Long, val item: Any, val catalog: String?, val duration: Double)
     private data class PairId(val lead: Long, val follow: Long)
@@ -212,8 +222,8 @@ private class AutoMixPlayback(
             }
         }
         before("resetFade") { p -> players[p.thisObject]?.let { resetDsp(it) } }
-        before("pauseFade") { p -> if (players[p.thisObject]?.mix != null) p.result = null }
-        before("resumeFade") { p -> if (players[p.thisObject]?.mix != null) p.result = null }
+        before("pauseFade", ::suppressNativePauseResume)
+        before("resumeFade", ::suppressNativePauseResume)
         before("playWhenReady") { p ->
             if (p.args[0] == false) enginePlayer(p.thisObject!!)?.takeIf { it.mix != null }
                 ?.let { abort(it, "paused", blockPair = false) }
@@ -251,6 +261,13 @@ private class AutoMixPlayback(
         }
     }
 
+    private fun suppressNativePauseResume(param: ModernMethodHook.MethodHookParam) {
+        val player = players[param.thisObject] ?: return
+        if (player.mix == null) return
+        val phase = read("phase", player.control)
+        if (phase === fadeOut || phase === fadeIn) param.result = null
+    }
+
     fun setEnabled(value: Boolean) {
         enabled = value
         if (!value) visual.clear()
@@ -286,7 +303,9 @@ private class AutoMixPlayback(
         val mix = player.mix
         if (mix != null) {
             val current = call("playing", player.queue)
-            if (current !== mix.lead && current !== mix.follow ||
+            val item = videoKind?.let { call("currentItem", player.host)?.let { entry -> call("queueItem", entry) } }
+            if (item != null && !isAudioTrack(item)) abort(player, "videoTrack")
+            else if (current !== mix.lead && current !== mix.follow ||
                 (current === mix.lead && call("holderNext", mix.lead) !== mix.follow)) abort(player, "queueChanged")
             return
         }
@@ -435,9 +454,10 @@ private class AutoMixPlayback(
             smart == null -> candidate.fallbackReason
             else -> ""
         }
-        player.mix = Mix(candidate.id, kind, reason, late, plan, lead, follow, a, b, pos, incoming, now,
+        val mix = Mix(candidate.id, kind, reason, late, plan, lead, follow, a, b, pos, incoming, now,
             visual.nextSerial(), duration(lead), duration(follow), artworkColor(candidate.lead), artworkColor(candidate.follow))
         write("phase", player.control, fadeOut)
+        player.mix = mix
         param.result = true
     }
 
@@ -506,6 +526,7 @@ private class AutoMixPlayback(
             restoreDeck(mix.b, mix.tempoWritten)
             restoreClockRate(player, mix)
             write("phase", player.control, completed)
+            // Native tail release calls resetFade, which clears the mix after the outgoing renderer is detached.
             endVisual(mix, Phase.Complete)
             event(player, mix.id, "complete")
         } else publishVisual(mix, aElapsed + mix.leadStart, bElapsed + mix.followStart)
@@ -526,7 +547,9 @@ private class AutoMixPlayback(
             (leadPosition / mix.leadDuration).toFloat().coerceIn(0f, 1f),
             (followPosition / mix.followDuration).toFloat().coerceIn(0f, 1f),
             mix.leadColor, mix.followColor, previous?.startMs ?: now, previous?.handoffMs,
-            (mix.plan.duration * 1000 * (1 - mix.progress)).toFloat())
+            (mix.plan.duration * 1000 * (1 - mix.progress)).toFloat(),
+            mix.progress.toFloat(), (mix.plan.duration * 1000).toLong(), mix.id.lead, mix.id.follow,
+            (mix.leadDuration * 1000).toLong(), (mix.followDuration * 1000).toLong())
         mix.lastVisual = sample
         visual.publish(sample)
     }
@@ -572,38 +595,42 @@ private class AutoMixPlayback(
         val mix = player.mix
         if (blockPair) player.blocked = candidate?.id ?: player.blocked
         player.candidate = null
-        if (mix == null && candidate?.positioned != true) return
-        val engine = player.engine ?: return
-        val queue = player.queue ?: return
-        val playing = call("playing", queue)
-        if (mix != null) {
+        val engine = player.engine
+        val queue = player.queue
+        if (mix == null) {
+            if (candidate?.positioned == true && engine != null && queue != null) {
+                call("resetCaching", queue)
+                call("invalidateNext", engine)
+            }
+            return
+        }
+        try {
             endVisual(mix, Phase.Abort)
             event(player, mix.id, "abort", reason)
-            try {
-                if (playing === mix.follow && read("enginePlaying", engine) == true) {
-                    guarded("mute lead") { restoreDeck(mix.a, mix.tempoWritten, gain = 0f) }
-                    guarded("restore follow") { restoreDeck(mix.b, mix.tempoWritten) }
-                    call("forceReleaseTail", engine, true)
-                } else if (playing != null && (playing === mix.lead || playing === mix.follow)) {
-                    guarded("restore lead tempo") { if (mix.tempoWritten) setRate(mix.a, 1f, force = true) }
-                    guarded("restore follow tempo") { if (mix.tempoWritten) setRate(mix.b, 1f, force = true) }
-                    guarded("restore clock tempo") { restoreClockRate(player, mix) }
-                    val pid = read("periodId", read("periodInfo", playing))
-                    val position = read("playbackPosition", read("engineInfo", engine))
-                    // Reset both renderer slots in the native seek path before returning control.
-                    call("reseek", engine, pid, position, true)
-                    call("updatePositions", engine)
-                }
-            } finally {
-                resetDsp(player)
+            if (engine == null || queue == null) return
+            val playing = call("playing", queue)
+            if (playing === mix.follow && read("enginePlaying", engine) == true) {
+                guarded("mute lead") { restoreDeck(mix.a, mix.tempoWritten, gain = 0f) }
+                guarded("restore follow") { restoreDeck(mix.b, mix.tempoWritten) }
+                call("forceReleaseTail", engine, true)
+            } else if (playing != null && (playing === mix.lead || playing === mix.follow)) {
+                guarded("restore lead tempo") { if (mix.tempoWritten) setRate(mix.a, 1f, force = true) }
+                guarded("restore follow tempo") { if (mix.tempoWritten) setRate(mix.b, 1f, force = true) }
                 guarded("restore clock tempo") { restoreClockRate(player, mix) }
-                guarded("reset host fade") { call("resetFade", player.control) }
+                val pid = read("periodId", read("periodInfo", playing))
+                val position = read("playbackPosition", read("engineInfo", engine))
+                // Reset both renderer slots in the native seek path before returning control.
+                call("reseek", engine, pid, position, true)
+                call("updatePositions", engine)
+            }
+        } finally {
+            resetDsp(player)
+            guarded("restore clock tempo") { restoreClockRate(player, mix) }
+            guarded("reset host fade") { call("resetFade", player.control) }
+            if (engine != null) {
                 write("engineStarted", engine, false)
                 write("engineMetadata", engine, false)
             }
-        } else {
-            call("resetCaching", queue)
-            call("invalidateNext", engine)
         }
     }
 
@@ -633,7 +660,7 @@ private class AutoMixPlayback(
         val player = players.values.firstOrNull { it.context === context } ?: return
         if (call("configuredMode", context) != OFF) return
         val item = read("assetItem", request) ?: return
-        if (call("itemType", item) != 1) return
+        if (!isAudioTrack(item)) return
         val id = catalog(item) ?: return
         submitAnalysis {
             guarded("prefetch") {
@@ -729,11 +756,14 @@ private class AutoMixPlayback(
 
     private fun track(queueItem: Any?): Track? {
         val item = call("queueItem", queueItem) ?: return null
-        if (call("itemType", item) != 1) return null
+        if (!isAudioTrack(item)) return null
         val durationMs = call("itemDuration", item) as Long
         if (durationMs < 2_000) return null
         return Track(call("queueId", queueItem) as Long, item, catalog(item), durationMs / 1000.0)
     }
+
+    private fun isAudioTrack(item: Any): Boolean =
+        call("itemType", item) == 1 && videoKind?.invoke(item) != true
 
     private fun nextTrack(player: Player): Track? {
         val next = call("nextItemIndex", player.host) as Int

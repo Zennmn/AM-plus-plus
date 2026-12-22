@@ -601,13 +601,19 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 - **官方音译请求。** 组件档案在 `lyricPronunciation.methods` 中只登记 `requestLyrics`。沿宿主在线请求追踪传入 `l[script]` 的语言数组。数组中没有 `en-Latn` 时在末尾追加，比较时忽略大小写。`l[lyrics]` 继续使用宿主语言。请求钩子在宿主启动时安装，组件从实际返回的 TTML 读取音译。
 - **TTML 语言与文本。** 原生文档和直供文档都以宿主进程当前 Locale 选择译文及音译。同一语言的地区和脚本参与匹配，简繁地区标签可推断脚本。没有匹配的注解时可保留词源自带轨道，带语言标签的正文替换须匹配语言及已知脚本。CDATA 按普通 XML 字符数据处理，正文、注解与词间空格沿用对应文本提取规则。
 - **播放时钟。** 宿主常规采样提供播放状态和位置突变检测。播放时，AM++ 通过 `playbackPositionReader` 在每帧读取播放器位置，换句和逐字扫光使用同一读数。位置停住或暂时读不到时保留当前歌词时间。可选精确契约须复核宿主的本机路由条件、时钟归属及微秒转换。为当前歌词所属曲目接入新的本机精确位置供应者时，以 500 毫秒的控制器位置差验证；同一供应者已验证后，按其实际位置推进。远程播放或无法验证精确时钟时直接读取控制器位置。宿主播放状态变化时立即采样，位置突变和跳转确认用控制器的落点重新对齐。点句先安排组件的预览帧，宿主在该帧之后于主线程提交跳转，同帧只提交最后一次点句。确认命中已有预览时直接校准时钟并消费对应的位置突变。避免把原生歌词动画的补偿时钟交给组件。
-- **歌词偏移。** 核对本机控制器的 `routeExtras` 是否仍提供 `com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS`。以原生 `applyLyricsOffset` 的编码判断和 `SongInfoParser` 的取值为准。组件以 `NativeLyricsView.lyricOffsetMs` 合成用户偏移与格式偏移。用户偏移独立于本机时钟；仅当前文档匹配当前歌曲且本机播放 `ec+3` 时叠加最后一个 audio 节点的 `audio@lyricOffset`。退出该编码只清除格式偏移；关闭自定义歌词仅归零用户偏移，杜比 `ec+3` 格式偏移仍按本机编码生效。切歌、清空文档或退出接管时总偏移归零。歌词时间为媒体位置减总偏移；点句预览、跳转和长按使用行起点加总偏移，最低为 0 ms。宿主为所有逐字来源提供 100 ms 提前量，仅用于字词绘制。换句、间奏使用歌词时间，播放采样和跳转保留媒体时间。
+- **独立播放器的本机时钟。** `standalonePlayer` 复用可选的 `lyricsComponentLocalClock`。核对两个区域读取同一 `MediaBrowser` 的路由和位置。队列与浏览器元数据匹配后才校验供应者，缺少契约、远程路由或校验失败时使用浏览器位置。切歌、跳转、退后台和播放不可用时清除供应者，跳转等待落点期间保留浏览器采样。点句预览等待确认时暂停逐帧位置读取。
+- **歌词偏移。** 核对本机控制器的 `routeExtras` 是否仍提供 `com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS`。以原生 `applyLyricsOffset` 的编码判断和 `SongInfoParser` 的取值为准。组件以 `NativeLyricsView.lyricOffsetMs` 合成用户偏移与格式偏移。用户偏移独立于本机时钟；仅当前文档匹配当前歌曲且本机播放 `ec+3` 时叠加最后一个 audio 节点的 `audio@lyricOffset`。退出该编码只清除格式偏移；关闭自定义歌词仅归零用户偏移，杜比 `ec+3` 格式偏移仍按本机编码生效。切歌、清空文档或退出接管后总偏移归零。歌词时间为媒体位置减总偏移；点句预览、跳转和长按使用行起点加总偏移，最低为 0 ms。宿主为所有逐字来源提供 100 ms 提前量，仅用于字词绘制。换句、间奏使用歌词时间，播放采样和跳转保留媒体时间。
 - **控件手势。** 由宿主决定控件和歌词的触摸归属。隐藏控件的可点击遮罩接收轻点以唤出控件，原生确认要交给歌词列表的手势转发到当前可见的组件。组件把用户滚动交给原生控件显隐监听。回退时把监听接回原生列表。歌词长按分享由 Apple Music 的原生列表提供。
 - **页面布局。** 将组件挂在原生渐隐容器中，由宿主根据尺寸、控件状态和动画裁绘。组件关闭自带的视口渐隐。在实际安装的独立右栏，首次接管使用已量好的歌词容器和播放器视口，将响应式排版和原生封面中心一起交给 `setViewport`。首次几何尚未就绪时等待布局通知再尝试接管。原生交付期间保留可用的原生列表，优先词源直供期间沿用文档交付的暂缓规则。几何更新由布局、封面变化和播放器收展的落稳事件触发，同帧通知合并。退出双栏时恢复普通视口的排版和焦点。适配新构建时核对渐隐参数来源、显隐动画和封面尺寸的更新路径。
 - **普通视口锚点。** 以原生歌词页根布局高度计算定时歌词的滚动偏移。1614 的偏移是高度的 8% 四舍五入后减去 `lyrics_text_padding_top`，再与原生列表的顶部 padding 合成组件的顶部基准，同时对齐首行与后续焦点行；纯文本首行使用原生列表顶部 padding 加 `lyrics_static_top_margin`。适配新构建时核对高度来源、原生滚动偏移和首行装饰；双栏继续按封面中心对齐歌词组。
 - **歌词入口与注解菜单。** 宿主决定手机和平板的原生入口显隐。只有当前曲目的直供歌词已准备好时，才补充宿主的歌词可用性判断。组件显示官方 TTML 或直供文档时，按当前文档的译文和音译重建菜单项，读写宿主的用户选择。菜单随组件安装，管理入口按自定义歌词设置显示。重建原生弹窗行时沿用宿主资源，图标放在相对末端。仅直供显示需要更新宿主注解可用性状态、结束歌词加载并处理迟到的加载回调，范围限于当前 Fragment。人工覆盖见[适配清单](host-adaptation-checklist.md#lyrics-component-checks)。
 - **平板翻译按钮。** 在双栏右栏按名称找 `translations_button` 和 `ic_navbar_translate_24x24`。沿用在唱按钮的横向圆心，翻译钮固定占第二格。玻璃与原生兜底共用 42dp 可见圆、26dp 图标和 48dp 触区，可见圆之间保留约 13dp。在唱隐藏时仍用同一基线。原生与组件歌词共用整高的 `recycler_view_gradients`，双栏上下 margin 均归零，顶部沿用原有竖向渐隐。按右上控件静止触区左缘和 8dp 间隔确定物理右侧文字安全边界。原生 `lyrics_main_content` 结合行内已有留白补足物理右 padding，保留 `clipToPadding=false`，退出时恢复原值及相对方向。组件把等价下限纳入排版，焦点仍对应屏幕中的封面中心。适配时核对宿主列表 ID、各歌词行的最小右侧留白与控件静止尺寸。普通模式使用原生锚点和弹窗，根据最终行高选择方向，根据最终宽度及解析后的重力将弹窗右边缘对齐 42dp 可见圆，并限制在窗口可见范围内。
-- **平板翻译玻璃。** 在 Android 13 及以上开启玻璃模式时，由双栏会话通过 Android View 端口交给应用承载。在播放器外层根内将 `GlassHostView` 置于 `player_root` 同级上方。以 `player_root` 为有界 `ViewBackdrop` 源，条带覆盖圆钮、菜单包络、回弹和材质采样边界。播放器落稳、右栏入口可见且采集就绪后，原生锚点继续由宿主管理显隐，玻璃在接管期间拥有其绘制替代、点击及无障碍。收起态只命中 48dp 触控区，展开态支持点外部和返回关闭。源按钮与菜单各有可反向的 V2 弹簧通道和内容层，共用 Regular 的可选双瓣 CASDF 材质。预留包络覆盖弹射、吸收和粘连颈部，固定 mip atlas 采样比例。运动中保留速度，允许再次点原锚点反向。常规材质从静止区域采样前景色，运动期间暂停读回。译文或音译任一可用且已选中时，玻璃与原生兜底均点亮。玻璃点亮态使用 Regular 着色器内的透光白色 tint 和深色图标，随菜单展开过渡到常规玻璃和自适应前景。
+- **平板翻译玻璃。** 在 Android 13 及以上开启玻璃模式时，由双栏会话通过 Android View 端口交给应用承载。在播放器外层根内将 `GlassHostView` 置于 `player_root` 同级上方。以 `player_root` 为有界 `ViewBackdrop` 源。静止圆钮采集圆形区域和 `regularGlassCaptureOutsetPx()` 所需的材质留量。展开前将采集条带扩大至菜单的运动包络，回吸落稳后恢复局部采集并释放包络的材质层。播放器落稳、右栏入口可见且采集就绪后，原生锚点继续由宿主管理显隐，玻璃在接管期间拥有其绘制替代、点击及无障碍。收起态只命中 48dp 触控区，展开态支持点外部和返回关闭。源按钮与菜单各有可反向的 V2 弹簧通道和内容层，共用 Regular 的可选双瓣 CASDF 材质。预留包络覆盖弹射、吸收和粘连颈部，固定运动中的 mip atlas 采样比例。运动中保留速度，允许再次点原锚点反向。常规材质从静止区域采样前景色，运动期间暂停读回。译文或音译任一可用且已选中时，玻璃与原生兜底均点亮。玻璃点亮态使用 Regular 着色器内的透光白色 tint 和深色图标，随菜单展开过渡到常规玻璃和自适应前景。
+- **独立播放器的翻译菜单。** `StandalonePlaybackPort` 随快照交付共用的 `TabletTranslationMenu`。`AppleMusicLyricsMenuTarget` 根据当前文档和宿主偏好生成菜单行，字符串和图标从宿主资源及 `ModuleText` 取得。新档案核对 `standalonePlayer` 的偏好读取和队列身份，以及 `lyricsComponentPresentation` 的 `setTranslationPreference`、`setPronunciationPreference`。沿设置列表实际写入路径确认 `lyricDisplayKey`（`key_player_lyrics_larger_text_option_int`）、`lyricDisplayDefault`（`LYRICS`）和枚举序号。独立播放器用 `readLyricPreference` 直接读取主行选项，避免依赖原版歌词页收集偏好流才会更新的缓存。选择注解行时，在主线程核对浏览器队列 ID、歌曲及菜单行可用性，取消在途偏好读取，调用同一宿主 setter 并发布内存选中态。发音为主的排版根据可用性和枚举判定，副行开关切换原文。`LYRICS_MENU` 通过 `onOpenLyricsMenu` 打开 `showEmbeddedLyricsMenu()`。
+- **独立播放器的菜单布局。** 平板双栏仅在 `TabletLyricsStage.Live` 显示 42dp 圆钮和 48dp 触区，238dp 面板以右上角向左下展开，歌词右侧预留触区与文字间隔。手机竖屏以 `Progress.onTrackPositioned` 的轨道左缘定位，窄横屏以右栏 `Toolbar` 上方定位。两者共用 37dp 圆钮、48dp 触区、44dp 行高和 `BottomStart` 锚点，菜单受安全区约束并可滚动。菜单与播放器录制层同级，玻璃采样使用播放器自己的 `LayerBackdrop`。API 33 以下或关闭液态玻璃时使用半透明圆钮及面板。展开时截获外部点击，暂停 sheet 拖拽和播控自动隐藏。回吸期间保留锚点，返回键优先关闭菜单。
+- **独立播放器的 Apple Music Sing。** 在候选 APK 中沿原生人声按钮、浏览器自定义命令和播放服务追踪读写。可选档案 `standalonePlayer.vocalAttenuation` 的 `constructors.customCommand` 登记 `(String, Bundle)`，`methods.sendCustomCommand` 登记浏览器、命令类、参数和返回类型。档案缺失、签名不符或宿主调用失败时记录诊断并隐藏按钮。
+- **人声状态与命令。** 在当前队列与浏览器元数据匹配后，从同一份 extras 读取 `PLAYBACK_STATE_EXTRA_VOCAL_ATTENUATION_MODE`、`PLAYBACK_STATE_EXTRA_VOCAL_ATTENUATION_STATE` 和 `PLAYBACK_STATE_EXTRA_VOCAL_ATTENUATION_LEVEL`。本机音频且当前有同步歌词时，只接受 `state = 0/1`，开关以 mode 为准。写入前重新核对浏览器队列、本机路由和当前状态。开启发送 `ACTION_ENABLE_VOCAL_ATTENUATION` 的 `mode = 1` 和记忆的 level，再调用 `ACTION_ENABLE_VOCAL_ATTENUATION_LEVEL`，以适配只读取 mode 的宿主处理分支。初次开启用 `0.1f`，关闭发送 `mode = 0`。人声比例写入范围为 `0.064f..1f`，`1f` 对应原声。
+- **人声控件布局。** 竖屏和窄横屏在翻译按钮对侧向上展开。平板共用右栏锚点列，人声胶囊向下展开，翻译圆钮顶边跟随胶囊底边并保留 13dp 间隔。Sing 不可用时沿用原翻译锚点。拖动即时预览，约每 300ms 合并最新值，松手发送终值。切歌、路由或能力变化、退出歌词或打开翻译菜单时取消拖动及待发值。使用播放器的 `overlayBackdrop` 在胶囊轮廓内做一层 `regularGlass` 采样，内部比例填充按轮廓裁切，低版本或关闭玻璃时沿用翻译菜单的深色材质。
 - **平板玻璃菜单动作。** 组件路径读当前文档的注解并复用组件切换动作。原生路径读 `lyricsComponentPresentation` 的可用性与选中 LiveData，按 `lyricsMenu` 的显示前接点捕获当次 PopupWindow，复用 `bindingForView`／`executeBinding` 完成原生行绑定并触发原行动作。仅对这次准备抑制弹窗显示，同时执行宿主关闭回调。适配时核对准备接点的 Runnable、左右布局方向的关闭注册时序、行标签及刷新语义。管理项在发起退场时派发共用总菜单动作，主线程复核曲目与锚点后开启模块入场，每个宿主窗口只保留一个歌词菜单。换曲、退出双栏、收起播放器或关闭玻璃时释放采样及原生锚点所有权。
 - **更大字体。** `lyricsComponentPresentation` v2 的 `pronunciationLayout` 声明排版枚举 getter、歌词视图观察者的有类型回调及其 Fragment 字段。挂载与恢复时读 getter，视图存续期间按回调更新同一 Fragment。有效排版由枚举与当前文档的发音可用性共同决定，隐藏中文发音同时屏蔽主行发音与切换菜单项。发音为主时菜单改用 `lyrics_show_original`／`lyrics_hide_original`，沿用发音图标和宿主副行显示偏好。纯文本、直供和双栏共用该排版决定，接缝不可用时组件使用原文为主。
 - **原版字体。** 歌词组件主题从宿主包按名称解析并缓存 `regular`、`medium`、`semibold` 和 `bold`，分别用于默认的 400、500、600 和 700 字重。导入字体加载成功后优先使用；宿主资源缺失时使用组件的系统字体兜底。适配新构建时核对歌词行样式引用及字体资源的语言变体。
@@ -656,6 +662,8 @@ staticMask 同时用于未来行初始化和已唱恢复，不能因它被调用
 sheet 校准先于 mini 锚点采样，材质岛尺寸/边距在同轮绘制前完成布局，不依赖多个 pre-draw listener 顺序。底栏收缩弹簧运行时暂停 sheet 落点校准，结束后恢复。核对收起的原生 mini 内容是已布局 mini 根的直接子 View，使宽度变化到弹簧落点都能在 mini 子树内完成测量和布局。
 
 手机档案可声明 `fragmentChrome.phone.presentation.hideCollapsedPlayerBackground`。先核对 `BACKGROUND_LAYERS` 隐藏时暂停动效且保留绘制资源，恢复可见时能继续动效并重绘。模块只在播放器完全收起时将原本可见的背景设为 `INVISIBLE`，打开首帧和释放会话时恢复宿主可见性并继续原有 alpha 过渡。
+
+独立播放器向 mini 收起时，从 `SETTLING` 首帧开始预热 `ViewBackdrop`。刚性下拉的 `p` 可先到 `0f`，壳体跨过材质阈值时仍需通知会话。`TransitionGlass` 等源采样就绪后再缓存预烤。落稳后同步恢复原生 mini 内容、材质可见态和原生触摸，手机与平板的原生 mini 玻璃均需向 `ViewBackdrop` 注册实时坐标追踪并在预绘制前同步，避免 `offsetTopAndBottom` 后首帧读到陈旧的窗口矩阵。
 
 Fragment 手机/平板共用 `FragmentMiniStartup`，在 `FragmentSurfaceBinding` 创建时启动。先检查一次，条件未就绪每 250ms 再查，最多 40 次；已显示、补调成功或异常即结束。补调要求原生登录且存在当前播放对象；每次确认 owner 当前 root 仍附着，销毁取消全部回调。该接入沿既有玻璃资格，不等同独立播放器恢复能力。
 
@@ -827,6 +835,32 @@ SONG 的 player_controls 在封面/标题的 ConstraintLayout，QUEUE 的同名 
 
 crossfade原生可能重显footer，快速路径对缓存View再施加隐藏/交互门禁，不重扫树或提前恢复。共享会话就绪后SONG/QUEUE共用音量/模式，停旧监听；失效恢复仍拥有参数和原降级。原生质量标识不改尺寸/padding/矩阵/字号/selector，仅布局准备时测固有高度；不能挤进文字行或侵入播放区。销毁/替换/失败释放布局写入、监听与叠加层，原生后续值按所有权保留。
 
+#### 独立播放器标题与队列元数据
+
+沿原生歌名和艺人绑定追踪标题导航方法，从当前构建核对 `standalonePlayer.titleNavigation` 的方法参数、宿主控制器和可写的待执行 `Runnable` 字段。使用浏览器元数据、快照及 `PlaybackItem` 一致的队列 ID 传入曲目、来源容器、`ARTIST_ID`、Activity 和锚点。候选筛选、候选顺序及 `playeractionsheet` 事务由宿主负责。`StandaloneActionSheet` 的替换范围为 `actionsheet`。
+
+沿单候选写入待执行字段及调用 `BottomSheetBehavior.M(4)` 的路径核对折叠交接。独立播放器接管 motion 时，在此次折叠请求中接收并清空宿主待执行字段，写回已折叠的原生位置和状态，待独立层退出并恢复原生播放器后执行一次。核对失效的会话或仍未折叠的宿主会中止这次导航。契约不可用时关闭标题导航入口。
+
+在 `standalonePlayer.explicitContent` 核对实际媒体对象的 `PlayerMediaItem.isExplicitContent()Z`。当前曲、队列、历史及 AutoMix 入场与退场曲目各自保留 Explicit 值，读不到时按未标记显示。标题区点击使用当前可见文案对应的队列 ID。徽标按文字基线对齐，先保留徽标宽度，再按剩余宽度测量跑马灯或单行省略的歌名。
+
+竖屏切页时，大标题与小标题按各自的端点宽度测量，动作按钮随标题移动。队列落稳后由列表内的当前曲行接管点击。封面展开后的空闲预挂载仅准备视图，保持歌词时钟和输入暂停。历史队列与目录元数据预取仍由宿主会话按实际选择及曲目变化触发。
+
+名称修正在主线程发布快照时用 HLE `effectiveAlias` 逐字段覆盖非空歌名与艺人，范围包含当前曲兜底、队列与历史。查询键沿用现有媒体 ID，当前曲缺少该 ID 时可使用队列与资料库持久 ID 均一致的已知目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，命中所持曲目的键时复用播放刷新合并，退出时注销。队列打开或所持 ID 集合变化时，按当前曲、待播、最近历史的顺序调用 `ensureOverrides`，沿用队列预取的本地化与原地区预算及在途去重。
+
+#### 独立播放器更多操作
+
+从原生播放页的更多按钮开始，追踪曲目和来源容器进入操作控制器、资料库异步刷新、成功与失败回调，直到 `ActionSheetDialogFragment` 的 `show`。同时检查刷新后继续查询来源容器的分支。`standalonePlayer.actionSheet` 登记实际订阅方法和回调类型、展示入口以及 Fragment 生命周期和模型的完整描述符。订阅回调继承本次独立播放器请求，`show` 按请求和控制器身份匹配。兼容组缺失或解析失败时记录诊断，沿原生更多按钮入口展示原弹窗。
+
+沿 `ActionSheetDialogFragment.onCreateView` 定位原生菜单 builder、`ActionSheetDialogViewModel.getDataSource` 和点击执行器。用当前构建的 FragmentManager 驱动视图生命周期，在初始保存状态设定 `android:showsDialog=false`，并将事务的最高生命周期设为 `STARTED`。检查对应的保存状态层级，以及原生 `onResume`、关闭方法、各点击分支对 Dialog Window、Activity、FragmentManager 和宿主 View 的读取。确认退出后原生生命周期释放执行器订阅，并单独核对菜单内睡眠定时器的订阅。
+
+按数据源顺序读取行的本地化标题、启用态、枚举语义和 `iconResourceId`。对第 0 位曲目头，从原生 binding 和位置分支核对 `getCollectionId()` 与对应的专辑导航资格，用同一个第 0 位点击执行器转发「前往专辑」。沿执行器确认站内页面、播放动作和二级弹窗的调用目标。抽屉退出完成后转发点击，并对可能被独立播放器遮住的宿主页调用收起。
+
+#### 独立播放器音频质量设置
+
+沿原生音质弹窗的设置按钮追踪宿主导航方法，结合 APK 资源表与导航图确认 Activity、目标 Fragment 及参数。使用站内导航方法时，在可选的 `standalonePlayer.audioQualitySettings` 登记 `activity`、`resources.destination` 和 `methods.open` 的完整描述符，按资源名解析目标 ID。契约、方法或资源不可用时，音质弹窗只显示确认按钮。确认弹窗淡出完成后才导航，宿主返回栈能恢复播放器与返回键焦点。
+
+抽屉挂在 `PlayerOverlay.More`，使用 `PlayerSheetContainer` 的同层录制和玻璃材质。核对手机半展开和全展开的列表滚动交接、平板浮窗以及短窗口的全屏安全区。切歌、视频切换、播放器收起及会话离开时取消当前请求，检查在途刷新完成后原生弹窗仍受该请求的归属约束。
+
 #### 视频、封面与恢复
 
 封面位置/尺寸使用同一内容宽策略，scaleX/scaleY、暂停、sheet、队列与共享动画，以及圆角/阴影/裁切都由原生处理，不强制scale=1或追加自算outline。Fragment视图会话持有普通/视频共用外框与staticBaseline/targetSize，进入视频不释放外框；原生image/TextureView处理比例/渐变。
@@ -951,6 +985,7 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 - 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。分析不足时可使用固定交叠。拖动已越过计划起点时，用实际 A/B 位置和剩余媒体预算缩短过渡，同时保留已经确认的入点；剩余不足即放行宿主。
 - 进度条动画由 AutoMix 实际交接驱动。Profile 引用播放器与 pane 生命周期，绘制只挂在当前可见的点播 SeekBar 附近，复用实际 padding 和轨道高度。播放线程以递增过渡序号发布最新进度及封面元数据颜色，UI 不接管进度、输入或玻璃材质。交叠结束、被打断或视图销毁时立即移除绘制层，恢复原生条透明度。硬件 AGSL 不可用时走限界 Canvas。
 - 音质指示和封面层复用同一可见 pane 与过渡序号。核对 `progressUi` 声明的音质文字、胶囊和纯图标同排，保留原生数据绑定与点击。封面角色须与 `playerRecovery`、视频 surface 一致，只覆盖已就绪的静态图，按卡片 outline 裁切，交接后逐步露出原生新图。硬件 AGSL 不可用时采用三次缓动叠化。动态视频、相同封面、无有效缓存或卡片离开视图时交回原生绘制。
+- 独立播放器按 `AutoMixVisualSample.handoffMs` 与 `followId` 对齐音频交接和队列提升。交接前维持 lead 动态封面，选中 follow 后由单一 `EditorialArtworkPlayer` 接管。核对 `standalonePlayer.editorialVideo` 提供带同一队列身份的静态图、动态 URL 和竖版预览图，`standalonePlayer` 方法需包含 `playWhenReady` 供缓冲态判断播放意图。平板、窄横屏和手机静态方卡沿用 `AutoMixCoverLayer`。手机全屏出现竖版封面时复用 `PortraitArtwork`，退场层复用首次捕获的缓存帧或预览图，入场层等本曲预览图或首帧。缺少竖版 URL 时自 `handoffMs` 起保留与方卡一致的短等待窗口（`holdMs`），到时或无退场帧即锁定并平滑淡入已交付的本曲方卡。宿主封面 registry 的接管独立于混音进度，混音完成后继续收尾视觉交接，视觉与音频均结束或被打断时立即释放混音封面的临时引用。
 
 <a id="installation"></a>
 

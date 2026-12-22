@@ -16,17 +16,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import com.kyant.backdrop.backdrops.ViewBackdrop
-import com.kyant.backdrop.regular.regularGlassCaptureOutsetPx
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.LiquidTranslationBounds
 import dev.amenhancer.glass.LiquidTranslationMenu
 import dev.amenhancer.glass.LiquidTranslationRow
-import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.OwnedHostProperty
-import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.ModuleSettings
-import kotlin.math.ceil
 
 @RequiresApi(33)
 internal class TabletTranslationGlassSession(
@@ -47,6 +43,7 @@ internal class TabletTranslationGlassSession(
     private var menu by mutableStateOf<TabletTranslationMenu?>(null)
     private var settings by mutableStateOf(config.settings())
     private var expanded by mutableStateOf(false)
+    private var captureEnvelope = false
     private var outsideGesture = false
     private var action: ((TabletTranslationAction) -> Unit)? = null
     private var backDispatcher: OnBackInvokedDispatcher? = null
@@ -79,17 +76,10 @@ internal class TabletTranslationGlassSession(
         this.menu = menu
         this.action = onAction
         bounds = nextBounds
-        if (host == null && !mount(parent, anchor)) return false
+        if (host == null && !mount(parent, anchor, menu.buttonIconRes)) return false
         val view = checkNotNull(host)
         val source = checkNotNull(backdrop)
-        player.getLocationOnScreen(position)
-        val envelope = nextBounds.envelope
-        val pad = ceil(regularGlassCaptureOutsetPx(minOf(envelope.width, envelope.height).toFloat(), density,
-            nextBounds.maxLensDisplacementPx)).toInt()
-        val strip = Rect(envelope.left, envelope.top, envelope.right, envelope.bottom)
-        strip.inset(-pad, -pad)
-        strip.offset(origin[0] - position[0], origin[1] - position[1])
-        source.setCaptureStrip(strip)
+        updateCaptureStrip(parent, nextBounds)
         if (source.ready && view.isLaidOut && !view.isLayoutRequested && view.width > 0 &&
             anchor.visibility == View.VISIBLE && (active || anchor.alpha > 0f)) {
             if (anchor.alpha != 0f) alpha?.set(0f)
@@ -107,11 +97,24 @@ internal class TabletTranslationGlassSession(
         return true
     }
 
-    private fun mount(parent: ViewGroup, anchor: ImageView): Boolean {
-        val resources = anchor.resources
-        val iconId = resources.getIdentifier("ic_navbar_translate_24x24", "drawable", ModuleConstants.TARGET_PACKAGE)
+    private fun updateCaptureStrip(parent: ViewGroup, geometry: LiquidTranslationBounds) {
+        val capture = geometry.captureBounds(parent.resources.displayMetrics.density, captureEnvelope)
+        val strip = Rect(capture.left, capture.top, capture.right, capture.bottom)
+        parent.getLocationOnScreen(origin)
+        player.getLocationOnScreen(position)
+        strip.offset(origin[0] - position[0], origin[1] - position[1])
+        checkNotNull(backdrop).setCaptureStrip(strip)
+    }
+
+    private fun setEnvelopeCapture(value: Boolean) {
+        if (closed || captureEnvelope == value) return
+        captureEnvelope = value
+        (player.parent as? ViewGroup)?.let { updateCaptureStrip(it, checkNotNull(bounds)) }
+    }
+
+    private fun mount(parent: ViewGroup, anchor: ImageView, iconId: Int): Boolean {
         if (iconId == 0) return false
-        val icon = resources.getDrawable(iconId, anchor.context.theme).mutate()
+        val icon = anchor.resources.getDrawable(iconId, anchor.context.theme).mutate()
         val sampling = ViewBackdrop(player, onFailure = { error ->
             ModernXposedRuntime.log("Tablet translation glass capture failed", error)
             captureFailed = true
@@ -143,7 +146,7 @@ internal class TabletTranslationGlassSession(
         val geometry = bounds ?: return
         val state = menu ?: return
         val context = anchor?.context ?: host?.context
-        LiquidTranslationMenu(source, geometry, icon, anchor?.contentDescription?.toString() ?: ModuleText.LYRICS_MENU.text(),
+        LiquidTranslationMenu(source, geometry, icon, anchor?.contentDescription?.toString() ?: state.buttonLabel,
             state.rows.map { LiquidTranslationRow(it.label, context?.let { c -> rowIcon(c, it.iconRes) }) },
             state.translationActive, expanded, settings.glassDiffusion,
             settings.clearGlass, settings.glassAdaptiveForegroundEnabled,
@@ -152,7 +155,7 @@ internal class TabletTranslationGlassSession(
                     collapse()
                     action?.invoke(state.rows[index].action)
                 }
-            })
+            }, onEnvelopeChanged = ::setEnvelopeCapture)
     }
 
     private fun routeTouch(event: MotionEvent): Boolean? {
@@ -174,6 +177,7 @@ internal class TabletTranslationGlassSession(
 
     private fun expand() {
         if (!active || expanded) return
+        setEnvelopeCapture(true)
         expanded = true
         host?.isClickable = true
         backDispatcher = host?.findOnBackInvokedDispatcher()?.also {

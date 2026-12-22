@@ -32,6 +32,86 @@ import kotlin.math.sqrt
 @Config(sdk = [35])
 class NativeLyricsViewTest {
     @Test
+    fun suspendedViewportLaysOutAndBlursRowsWithoutReadingTheClockUntilResumed() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get(), applyViewportFade = false)
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            val lines = List(40) { index ->
+                val start = index * 2_000L
+                val word = LyricToken(start, start + 1_800, "line $index")
+                LyricLine(start, word.end, LyricVoice(word.text, tokens = listOf(word)))
+            }
+            var clock = 4_400L
+            var reads = 0
+            view.playbackPositionReader = { reads++; clock }
+            view.setMotionPaused(true)
+            view.setViewport(500f, LyricTypography())
+            view.setDistanceBlur(true, 0)
+            view.setPreparedSong(NativeLyricsView.prepareSong(LyricSong(timing = "Word", duration = 80_000L, lines = lines)),
+                clock, playing = true)
+            view.layoutForTest()
+            assertEquals(2, view.focusedAdapterPositionForTest())
+            val focused = view.row(2)
+            val blur = view.blurRadiusTenthsAt(3)
+            assertTrue(blur > 0)
+            assertEquals(0, view.blurRadiusTenthsAt(2))
+            assertEquals(4_400L, focused.position)
+
+            view.syncPlayback(4_820L, playing = true)
+            assertEquals(4_820L, focused.position)
+            view.resetFrameWorkCountersForTest()
+            clock = 5_120L
+            val looper = shadowOf(Looper.getMainLooper())
+            looper.idleFor(Duration.ofMillis(600))
+            assertEquals(0, reads)
+            assertEquals(0L, view.frameWorkCountersForTest().frames)
+            assertEquals(0L, view.frameWorkCountersForTest().rowBinds)
+            assertEquals(4_820L, focused.position)
+            assertEquals(blur, view.blurRadiusTenthsAt(3))
+
+            view.setMotionPaused(false)
+            view.syncPlayback(clock, playing = true)
+            // The live clock keeps re-posting frames. Step one frame as in the other playing-clock tests.
+            view.runSingleFrameForTest()
+            assertTrue(reads > 0)
+            assertEquals(clock, focused.position)
+            assertEquals(blur, view.blurRadiusTenthsAt(3))
+            assertEquals(0, view.blurRadiusTenthsAt(2))
+        }
+    }
+
+    @Test
+    fun suspendedViewportStopsPendingSeekAndRowFramesUntilItsLivePositionIsApplied() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get(), applyViewportFade = false)
+            host.get().setContentView(view)
+            view.setSong(song("first"), 1_600L)
+            view.layoutForTest()
+            view.onSeek = {}
+            assertTrue(view.row().performClick())
+            view.layoutForTest()
+            assertEquals(1_000L, view.row().position)
+
+            view.setMotionPaused(true)
+            view.resetFrameWorkCountersForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(9))
+            assertEquals(0L, view.frameWorkCountersForTest().frames)
+            assertTrue(view.row().motionPaused)
+            assertFalse(view.row().reduceMotion)
+            assertEquals(1_000L, view.row().position)
+
+            view.confirmSeek(1_900L, playing = false)
+            assertEquals(1_900L, view.row().position)
+            view.setMotionPaused(false)
+            view.runSingleFrameForTest()
+            assertFalse(view.row().motionPaused)
+            assertFalse(view.row().reduceMotion)
+        }
+    }
+
+    @Test
     fun pausedOffsetRefreshesInkAndTapAndLongPressUseMediaTime() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())

@@ -99,7 +99,10 @@ internal class LiquidMenuMorphMotion {
         kick, sourceKick, content, sourceContent, lens, portalBlur, smoothing,
     )
 
-    fun initialize(source: Rect, target: Rect, targetRadius: Float, density: Float = 1f, through: Rect = source) {
+    fun initialize(
+        source: Rect, target: Rect, targetRadius: Float, density: Float = 1f, through: Rect = source,
+        opensAbove: Boolean = target.center.y < source.center.y,
+    ) {
         require(source.isFiniteAndPositive() && target.isFiniteAndPositive() && through.isFiniteAndPositive())
         require(targetRadius.isFinite() && targetRadius >= 0f)
         require(density.isFinite() && density > 0f)
@@ -109,7 +112,7 @@ internal class LiquidMenuMorphMotion {
         destinationRadius = targetRadius.coerceAtMost(target.size.minDimension / 2f)
         portalZoomReferenceHeight = target.height
         this.density = density
-        opensAbove = target.center.y < source.center.y
+        this.opensAbove = opensAbove
         val diameter = initialIncomingDiameter()
         val incomingCenter = initialIncomingCenter()
         x.reset(incomingCenter.x)
@@ -157,7 +160,7 @@ internal class LiquidMenuMorphMotion {
         destination = target
         destinationRadius = radius
         if (!expanded && !isRunning) {
-            initialize(source, target, radius, density, through)
+            initialize(source, target, radius, density, through, opensAbove)
             return true
         }
         isRunning = true

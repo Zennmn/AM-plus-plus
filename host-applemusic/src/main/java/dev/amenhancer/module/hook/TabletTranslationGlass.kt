@@ -6,13 +6,3 @@ import android.widget.ImageView
 interface TabletTranslationGlass : AutoCloseable {
     fun update(anchor: ImageView, menu: TabletTranslationMenu, onAction: (TabletTranslationAction) -> Unit): Boolean
 }
-
-enum class TabletTranslationAction { PRONUNCIATION, TRANSLATION, LYRICS_MENU }
-
-data class TabletTranslationMenu(
-    val songId: Long?,
-    val translationActive: Boolean,
-    val rows: List<Row>,
-) {
-    data class Row(val action: TabletTranslationAction, val label: String, val iconRes: Int = 0)
-}

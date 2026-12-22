@@ -12,6 +12,7 @@ import android.widget.TextView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
+import java.util.concurrent.atomic.AtomicReference
 
 /** Apple Music composition; the application supplies configuration and automatic-lyric services. */
 object AppleMusicHostFactory {
@@ -106,6 +107,7 @@ object AppleMusicHostFactory {
         currentSong: CurrentSongIdentityCache = CurrentSongIdentityCache(),
         autoLyricsRuntime: AutoLyricsRuntime? = null,
         onOpenLyricsMenu: (Activity) -> Unit = {},
+        saveAutoMix: ((Boolean) -> Boolean)? = null,
         createTabletTranslationGlass: (android.view.ViewGroup) -> TabletTranslationGlass? = { null },
     ): TargetAdaptation {
         val build = targetBuild(application)
@@ -121,20 +123,15 @@ object AppleMusicHostFactory {
         val settings = config.settings()
         val legacyLyrics = profile.usesLegacyLyrics
         LyricsPronunciationMatching.install(profile, classLoader)
-        var lyricsMenuTarget: AppleMusicLyricsMenuTarget? = null
+        val lyricsMenuTarget = AppleMusicLyricsMenuTarget(
+            profile, classLoader, onOpenLyricsMenu,
+            { config.settings().customLyricsEnabled },
+            { currentSong.current()?.details?.appleMusicId },
+        )
         fun installLyricsMenu(
             registration: HookRegistrationScope,
             presentation: LyricsComponentPresentation?,
-        ): TargetCapabilityInstall {
-            val target = AppleMusicLyricsMenuTarget(
-                profile, classLoader, onOpenLyricsMenu, presentation,
-                { config.settings().customLyricsEnabled },
-                { currentSong.current()?.details?.appleMusicId },
-            )
-            return target.install(registration).also {
-                if (it is TargetCapabilityInstall.Active) lyricsMenuTarget = target
-            }
-        }
+        ): TargetCapabilityInstall = lyricsMenuTarget.install(registration, presentation)
         val lyricsComponent = if (profile.supportsLyricsComponent) {
             AppleMusicLyricsComponentTarget(profile, classLoader, currentSong, typefaceSession, autoLyricsRuntime?.playback, ::installLyricsMenu)
         } else null
@@ -173,6 +170,24 @@ object AppleMusicHostFactory {
                 }
             },
         )
+        val autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled)
+        val metadataRuntime = AtomicReference<HleMetadataRuntime?>()
+        if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
+            runCatching {
+                customLyrics.installStandalone()
+                FragmentChromeFactory.playback = StandalonePlayback(
+                    classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix, lyricsMenuTarget,
+                    metadataRuntime::get,
+                ).also { it.install() }
+            }.onFailure { error ->
+                ModernXposedRuntime.log("Standalone player installation failed", error)
+                config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
+                    dev.amenhancer.module.ModuleConstants.FEATURE_STANDALONE_PLAYER,
+                    dev.amenhancer.module.model.FeatureState.FAILED,
+                    dev.amenhancer.module.i18n.ModuleText.STANDALONE_FAILED.text(
+                        locale = application.resources.configuration.locales[0]), build.displayName))
+            }
+        }
         val karaokeAnimation = AppleMusicCjkKaraokeAnimationTarget(
             symbols = resolver,
             foregroundTextField = profile.document.optJSONObject("cjk")
@@ -211,7 +226,7 @@ object AppleMusicHostFactory {
             build = build,
             currentSong = currentSong,
             playerRecovery = FragmentPlayerRecoveryTarget(resolver, build),
-            autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled),
+            autoMix = autoMix,
             startupPagePrewarm = FragmentStartupPagePrewarmTarget(
                 application, classLoader, { config.settings().startupPagePrewarmEnabled },
                 onFailure = { error -> config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
@@ -281,12 +296,13 @@ object AppleMusicHostFactory {
                         "Modern Xposed module was not attached",
                     )
                 runCatching {
-                    HleMetadataRuntime(
+                    val runtime = HleMetadataRuntime(
                         module = activeModule,
                         application = application,
                         classLoader = classLoader,
                         mode = settings.titleCorrectionMode,
-                    ).install()
+                    )
+                    runtime.install().also { metadataRuntime.set(runtime) }
                 }.getOrElse { error ->
                     ModernXposedRuntime.log("HLE metadata runtime install failed", error)
                     TargetCapabilityInstall.Degraded(

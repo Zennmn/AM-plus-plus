@@ -16,6 +16,7 @@ import dev.amenhancer.module.config.EmbeddedLyricsMutationResult
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
 import dev.amenhancer.module.hook.FragmentGlassRuntime
+import dev.amenhancer.module.hook.FragmentContentRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.hook.PhoneGlassRuntime
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
@@ -43,7 +44,15 @@ import dev.amenhancer.module.model.ModuleSettings
 import java.io.File
 import java.io.FileOutputStream
 
-/** Android/SAF/network facade consumed only by the in-host settings dialog. */
+internal fun EmbeddedConfigurationSession.saveWithAutoMix(
+    before: ModuleSettings, next: ModuleSettings, onChanged: (Boolean) -> Unit,
+): Boolean {
+    if (!saveSettings(next)) return false
+    if (before.autoMixEnabled != next.autoMixEnabled) onChanged(next.autoMixEnabled)
+    return true
+}
+
+/** Android/SAF/network facade for the embedded settings and player. */
 internal class EmbeddedRuntimeSettingsController(
     context: Context,
     private val session: EmbeddedConfigurationSession,
@@ -58,15 +67,23 @@ internal class EmbeddedRuntimeSettingsController(
 
     override fun currentSettings(): ModuleSettings = session.settings()
 
+    internal val saveAutoMix: ((Boolean) -> Boolean)? = if (session.writable) { enabled ->
+        saveOrdinarySettings(currentSettings().copy(autoMixEnabled = enabled))
+    } else null
+
     internal var onAutoMixChanged: (Boolean) -> Unit = {}
 
     override fun saveOrdinarySettings(settings: ModuleSettings): Boolean {
         val before = currentSettings()
-        if (!session.saveSettings(settings)) return false
+        if (!session.saveWithAutoMix(before, settings, onAutoMixChanged)) return false
         if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
             before.customLyricsEnabled != settings.customLyricsEnabled
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
-        if (before.autoMixEnabled != settings.autoMixEnabled) onAutoMixChanged(settings.autoMixEnabled)
+        if (before.standalonePlayerEnabled && !settings.standalonePlayerEnabled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.disablePlayer() }
+        } else if (settings.standalonePlayerEnabled) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
+        }
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
             PhoneGlassRuntime.updateGlassMaterial(settings)
             FragmentGlassRuntime.updateGlassMaterial(settings)

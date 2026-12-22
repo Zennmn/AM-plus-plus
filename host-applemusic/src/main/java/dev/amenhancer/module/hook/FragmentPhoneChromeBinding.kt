@@ -10,6 +10,17 @@ import java.util.IdentityHashMap
 
 private val EmptyNextPadding = listOf(0, 0, 0, 0)
 
+internal inline fun applyCollapsedPeek(
+    sheet: View, parentHeight: Int, current: Int, height: Int, write: (Int) -> Unit,
+    layoutPending: Boolean = false, refreshTop: () -> Int,
+) {
+    if (current != height) write(height)
+    // The native setter skips equal heights, even if the previous owner moved the sheet.
+    val target = refreshTop()
+    if (target !in 0..parentHeight || layoutPending && target != sheet.top) sheet.requestLayout()
+    else if (target != sheet.top) sheet.offsetTopAndBottom(target - sheet.top)
+}
+
 /** Exact current-build phone contracts, cached per Fragment root. */
 internal class FragmentPhoneChromeBinding(
     private val owner: Any,
@@ -31,6 +42,7 @@ internal class FragmentPhoneChromeBinding(
     private val scrollOffsets = HostVerticalScrollOffsets()
     private val scrollBoundaries = HostScrollBoundaries()
     private val build = targetBuild(activity)
+    override val supportsPeekReconciliation = offsetCollapsedPeekUpdates && FragmentChromeFactory.supportsPlayer(build)
     private val collapsed = contract.collapsedSheetTop
     private val peek = contract.peek
     private val autoPeek = contract.autoPeek
@@ -125,6 +137,7 @@ internal class FragmentPhoneChromeBinding(
     override fun sheetSnapshot(owner: Any) = NativeSheetSnapshot(contract.behaviorState.getInt(owner), collapsed.getInt(owner), (expanded.invoke(owner) as Number).toInt())
     override fun nativePeekBaseline(owner: Any): Int = if (autoPeek.getBoolean(owner)) -1 else peek.getInt(owner)
     override fun writePeek(owner: Any, height: Int) {
+        if (FragmentChromeFactory.playback?.ownsMotion(owner) == true) return
         if (offsetCollapsedPeek(owner, height)) return
         peekWrites++
         try { writePeek.invoke(owner, height, false) } finally { peekWrites-- }
@@ -138,14 +151,18 @@ internal class FragmentPhoneChromeBinding(
             owner !== playerBehavior(false)) return false
         val sheet = find(ChromeResource.PLAYER_SHEET_CONTAINER) ?: return false
         val parent = sheet.parent as? View ?: return false
-        if (!sheet.isAttachedToWindow || !sheet.isLaidOut || sheet.isLayoutRequested || parent.isLayoutRequested ||
-            kotlin.math.abs(sheet.top - collapsed.getInt(owner)) > 1) return false
-        if (peek.getInt(owner) == height) return true
-        peek.setInt(owner, height)
-        contract.refreshCollapsedOffset.invoke(owner)
-        val target = collapsed.getInt(owner)
-        if (target in 0..parent.height) sheet.offsetTopAndBottom(target - sheet.top)
-        else sheet.requestLayout()
+        if (!sheet.isAttachedToWindow || !sheet.isLaidOut) return false
+        val current = peek.getInt(owner)
+        val layoutPending = sheet.isLayoutRequested || parent.isLayoutRequested
+        if (layoutPending && current != height) return false
+        if (!supportsPeekReconciliation) {
+            if (layoutPending || kotlin.math.abs(sheet.top - collapsed.getInt(owner)) > 1) return false
+            if (current == height) return true
+        }
+        applyCollapsedPeek(sheet, parent.height, current, height, { peek.setInt(owner, it) }, layoutPending) {
+            contract.refreshCollapsedOffset.invoke(owner)
+            collapsed.getInt(owner)
+        }
         return true
     }
     fun prepareSheetSettle(owner: Any, sheet: View, targetState: Int) {
@@ -163,7 +180,10 @@ internal class FragmentPhoneChromeBinding(
     }
     private fun clearCollapseTarget() { collapseOwner = null; collapseSheet = null }
     override fun reconcileCollapsedSheet(owner: Any): Boolean {
-        if (closed || callbacks?.replacing != true) { clearCollapseTarget(); return false }
+        if (closed || callbacks?.replacing != true || FragmentChromeFactory.playback?.ownsMotion(owner) == true) {
+            clearCollapseTarget()
+            return false
+        }
         val state = contract.behaviorState.getInt(owner)
         if (state != 2) clearCollapseTarget()
         if (state != 2 && state != 4) return false
@@ -180,6 +200,8 @@ internal class FragmentPhoneChromeBinding(
             }
             return false
         }
+        if (sheet.top == target) return false
+        if (supportsPeekReconciliation && offsetCollapsedPeek(owner, peek.getInt(owner))) return sheet.isLayoutRequested
         if (kotlin.math.abs(sheet.top - target) <= 1) return false
         // A peek update during settling changes collapsedTop, but not the drag helper's
         // captured destination. The same-value peek setter is a no-op after it settles.

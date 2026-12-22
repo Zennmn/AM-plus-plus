@@ -1,0 +1,977 @@
+package dev.amenhancer.module.hook
+
+import android.app.Activity
+import android.content.Context
+import android.os.Bundle
+import android.view.View
+import android.widget.FrameLayout
+import dev.amenhancer.host.applemusic.AppleMusicHostProfile
+import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import dev.amenhancer.module.CurrentSongDetails
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import kotlinx.coroutines.*
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneLyricsClockTest {
+    private class Browser {
+        var extras = Bundle()
+        var matchesTrack = true
+        fun routeExtras(): Bundle = extras
+    }
+
+    private class Supplier(var positionUs: Long) {
+        fun position(): Any = positionUs
+
+        companion object { @JvmField var current: Supplier? = null }
+    }
+
+    private fun clock(): StandaloneLyricsClock {
+        fun method(owner: Class<*>, name: String, returns: Class<*>) = JSONObject()
+            .put("owner", owner.name).put("name", name).put("returns", returns.name)
+            .put("parameters", JSONArray()).put("static", false)
+        val document = JSONObject(AppleMusicHostProfiles.all.first { it.versionCode == 1614L }.document.toString())
+        val supplier = Supplier::class.java
+        val section = JSONObject().put("contractVersion", 1)
+            .put("methods", JSONObject()
+                .put("routeExtras", method(Browser::class.java, "routeExtras", Bundle::class.java))
+                .put("positionUs", method(supplier, "position", Any::class.java)))
+            .put("fields", JSONObject().put("positionSupplier", JSONObject()
+                .put("owner", supplier.name).put("name", "current").put("type", supplier.name).put("static", true)))
+        document.put("lyricsComponentLocalClock", section)
+        val loader = checkNotNull(javaClass.classLoader)
+        return StandaloneLyricsClock(checkNotNull(AppleMusicLyricsLocalClock.resolve(AppleMusicHostProfile(document), loader)))
+    }
+
+    private fun StandaloneLyricsClock.positionMs(browser: Browser) = positionMs(browser) { browser.matchesTrack }
+
+    @Test fun aNewSupplierOrRouteMustValidateAgainstTheCurrentBrowser() {
+        val clock = clock()
+        val browser = Browser()
+        Supplier.current = Supplier(10_500_999)
+        clock.sync(browser, browser.extras, 0) { 10_000 }
+        assertEquals(10_500L, clock.positionMs(browser))
+        Supplier.current = Supplier(14_000_000)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 100) { 13_499 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 200) { 13_500 }
+        assertEquals(14_000L, clock.positionMs(browser))
+
+        browser.extras.putBoolean("com.apple.android.music.IS_REMOTE_PLAYBACK", true)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 300) { error("Remote playback uses the browser directly") }
+        browser.extras = Bundle()
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 400) { 14_000 }
+        assertEquals(14_000L, clock.positionMs(browser))
+        browser.matchesTrack = false
+        assertNull(clock.positionMs(browser))
+        browser.matchesTrack = true
+        assertNull(clock.positionMs(browser))
+        clock.reset()
+        clock.sync(browser, browser.extras, 500) { 0 }
+        assertNull(clock.positionMs(browser))
+    }
+
+    @Test fun seekWaitsForBothClocksEvenWhenTheOldPositionIsWithinTheSkewLimit() {
+        val clock = clock()
+        val browser = Browser()
+        val supplier = Supplier(10_000_000).also { Supplier.current = it }
+        clock.sync(browser, browser.extras, 0) { 10_000 }
+        clock.seekTo(10_200, 10_000, 100)
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 200) { 10_000 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 300) { 10_200 }
+        assertNull(clock.positionMs(browser))
+        supplier.positionUs = 10_200_000
+        clock.sync(browser, browser.extras, 400) { 10_200 }
+        assertEquals(10_200L, clock.positionMs(browser))
+
+        clock.seekTo(20_000, 10_200, 500)
+        clock.sync(browser, browser.extras, 2_999) { 10_200 }
+        assertNull(clock.positionMs(browser))
+        clock.sync(browser, browser.extras, 3_000) { 10_200 }
+        assertEquals(10_200L, clock.positionMs(browser))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneMiniRestoreTest {
+    @Test fun equalPeekStillRecomputesTheCollapsedTopAndMovesTheSheet() {
+        val sheet = View(Robolectric.buildActivity(Activity::class.java).setup().get())
+        sheet.layout(0, 720, 480, 1720)
+        applyCollapsedPeek(sheet, 1000, 120, 120, { error("Peek already matches") }) { 880 }
+        assertEquals(880, sheet.top)
+        var peek = 120
+        applyCollapsedPeek(sheet, 1000, peek, 240, { peek = it }) { 1000 - peek }
+        assertEquals(760, sheet.top)
+        applyCollapsedPeek(sheet, 1000, peek, peek, { error("Unexpected write") }) { -1 }
+        assertTrue(sheet.isLayoutRequested)
+        assertEquals(760, sheet.top)
+    }
+
+    @Test fun collapsedEndpointRestoresShownContentAndAlphaAcrossRepeatedHandoffs() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = FrameLayout(activity)
+        val content = View(activity)
+        root.addView(content)
+        activity.setContentView(root)
+        for (alpha in listOf(0f, .4f, 1f)) {
+            content.visibility = View.INVISIBLE
+            root.alpha = alpha
+            restoreCollapsedMini(0f, 4, root, content)
+            assertTrue(content.isShown)
+            assertEquals(1f, root.alpha, 0f)
+        }
+    }
+
+    @Test fun expandedHiddenAndMovingSheetsKeepNativeVisibility() {
+        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+        val root = FrameLayout(activity).apply { alpha = 0f }
+        val content = View(activity).apply { visibility = View.INVISIBLE }
+        for ((endpoint, state) in listOf(1f to 3, 1f to 4, 0f to 5, 0f to 3, 0f to 2, 0f to 1)) {
+            restoreCollapsedMini(endpoint, state, root, content)
+            assertEquals(View.INVISIBLE, content.visibility)
+            assertEquals(0f, root.alpha, 0f)
+        }
+        root.visibility = View.GONE
+        restoreCollapsedMini(0f, 4, root, content)
+        assertEquals(View.INVISIBLE, content.visibility)
+        assertEquals(0f, root.alpha, 0f)
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneAudioQualitySettingsTest {
+    class HostActivity : Activity() {
+        var destination = 0
+
+        companion object {
+            @JvmStatic fun open(context: Context, destination: Int) {
+                (context as HostActivity).destination = destination
+            }
+        }
+    }
+
+    private fun contract(method: String = "open", destination: String = "android:id/content") = JSONObject().apply {
+        put("activity", HostActivity::class.java.name)
+        put("resources", JSONObject().put("destination", destination))
+        put("methods", JSONObject().put("open", JSONObject().apply {
+            put("owner", HostActivity::class.java.name)
+            put("name", method)
+            put("parameters", JSONArray(listOf("android.content.Context", "int")))
+            put("returns", "void")
+            put("static", true)
+        }))
+    }
+
+    @Test fun opensTheResolvedDestinationWithTheHostActivity() {
+        val activity = Robolectric.buildActivity(HostActivity::class.java).setup().get()
+        val open = checkNotNull(resolveAudioQualitySettings(activity.classLoader, contract(), activity))
+
+        assertEquals(0, activity.destination)
+        open()
+        assertEquals(android.R.id.content, activity.destination)
+    }
+
+    @Test fun unavailableContractMethodResourceOrActivityDisablesTheAction() {
+        val host = Robolectric.buildActivity(HostActivity::class.java).setup().get()
+        val otherActivity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val loader = host.classLoader
+
+        assertNull(resolveAudioQualitySettings(loader, null, host))
+        assertNull(resolveAudioQualitySettings(loader, contract(method = "missing"), host))
+        assertNull(resolveAudioQualitySettings(loader, contract(destination = "missing_settings"), host))
+        assertNull(resolveAudioQualitySettings(loader, contract(), otherActivity))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneTitleNavigationTest {
+    private data class Item(val queueId: Long)
+    private data class Container(val candidates: Int)
+
+    private class Actions(private val collapse: () -> Unit, private val navigate: () -> Unit) {
+        @JvmField var pendingAction: Runnable? = null
+        var arguments: List<Any?>? = null
+        var sheets = 0
+
+        fun open(item: Item, container: Container, artistId: String?, context: Context, anchor: View) {
+            arguments = listOf(item, container, artistId, context, anchor)
+            when (container.candidates) {
+                1 -> {
+                    pendingAction = Runnable(navigate)
+                    collapse()
+                }
+                2 -> sheets++
+            }
+        }
+    }
+
+    private fun navigation(): StandaloneTitleNavigation {
+        val owner = Actions::class.java.name
+        val method = JSONObject().put("owner", owner).put("name", "open").put("returns", "void")
+            .put("parameters", JSONArray(listOf(Item::class.java.name, Container::class.java.name,
+                String::class.java.name, Context::class.java.name, View::class.java.name))).put("static", false)
+        val field = JSONObject().put("owner", owner).put("name", "pendingAction").put("type", Runnable::class.java.name)
+        val section = JSONObject().put("methods", JSONObject().put("open", method))
+            .put("fields", JSONObject().put("pendingAction", field))
+        return StandaloneTitleNavigation(checkNotNull(javaClass.classLoader), section,
+            Item::class.java.getDeclaredMethod("getQueueId").apply { isAccessible = true })
+    }
+
+    @Test fun checksQueueIdentityAndLetsTheHostDecideWhichCandidatesToShow() {
+        val navigation = navigation()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val anchor = View(activity)
+        val item = Item(7)
+        val source = Container(2)
+        val actions = Actions({ fail("no collapse expected") }, { fail("no immediate navigation expected") })
+        assertFalse(navigation.canOpen(7, actions, item, null))
+        navigation.open(8, actions, item, source, "26", activity, anchor)
+        assertNull(actions.arguments)
+
+        navigation.open(7, actions, item, Container(0), null, activity, anchor)
+        assertEquals(0, actions.sheets)
+        navigation.open(7, actions, item, source, "26", activity, anchor)
+        assertEquals(listOf(item, source, "26", activity, anchor), actions.arguments)
+        assertEquals(1, actions.sheets)
+        assertNull(navigation.takePending(actions))
+    }
+
+    @Test fun aSingleCandidateSurvivesNativeWritebackAndRunsAfterOwnershipEnds() {
+        val navigation = navigation()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var top = 100
+        val events = mutableListOf<String>()
+        var transferred: Runnable? = null
+        lateinit var actions: Actions
+        val motion = PlayerMotionSync({ if (it == 4) 700 else 100 }, { top }, { top += it }, {}, { state ->
+            if (state == 4) {
+                assertEquals(700, top)
+                events += "native collapsed"
+                actions.pendingAction?.run()
+                actions.pendingAction = null
+            }
+        })
+        actions = Actions({
+            motion.request(4) { expanded ->
+                assertFalse(expanded)
+                transferred = navigation.takePending(actions)
+                motion.sync(.5f, 2)
+            }
+        }, { events += "navigated" })
+
+        navigation.open(7, actions, Item(7), Container(1), null, activity, View(activity))
+        assertTrue(events.isEmpty())
+        assertNull(navigation.takePending(actions))
+        motion.sync(0f, 4)
+        events += "ownership released"
+        checkNotNull(transferred).run()
+        assertEquals(listOf("native collapsed", "ownership released", "navigated"), events)
+    }
+}
+
+class StandalonePlaybackTest {
+    private interface MediaItem { fun isExplicitContent(): Boolean }
+
+    @Test fun explicitReaderCallsTheMediaItemImplementationAndAllowsAnAbsentContract() {
+        val method = MediaItem::class.java.getDeclaredMethod("isExplicitContent").apply { isAccessible = true }
+        val explicit = object : MediaItem { override fun isExplicitContent() = true }
+        val clean = object : MediaItem { override fun isExplicitContent() = false }
+
+        assertTrue(isExplicitContent(method, explicit))
+        assertFalse(isExplicitContent(method, clean))
+        assertFalse(isExplicitContent(null, explicit))
+    }
+
+    @Test fun catalogAliasesOverlayEachFieldAcrossTheCurrentQueueAndHistory() {
+        val lead = PlaybackTrack(7, null, "Current fallback", "Current artist", false, false, explicit = true)
+        val queued = PlaybackTrack(8, "22", "Upcoming", "Upcoming artist", true, false)
+        val history = PlaybackTrack(6, "33", "History", "History artist", false, false, explicit = true)
+        val queue = PlaybackQueue(1, 3, 7, listOf(lead, queued), true, false, listOf(history))
+        val librarySong = TargetCurrentSong(Any(), CurrentSongDetails(11L), -17L)
+        assertNull(lead.catalogMetadataId(-18, librarySong))
+        assertNull(lead.catalogMetadataId(0, librarySong))
+        assertEquals("22", queued.catalogMetadataId(-17, librarySong))
+
+        val aliases = mapOf("11" to Alias("Corrected current", "", "en"),
+            "22" to Alias(" ", "Corrected artist", "en"), "33" to Alias("Corrected history", "", "en"))
+        val current = lead.withAlias(aliases[lead.catalogMetadataId(-17, librarySong)])
+        val projected = queue.withAliases(current, aliases)
+
+        assertEquals(lead.copy(title = "Corrected current"), projected.tracks[0])
+        assertEquals(queued.copy(artist = "Corrected artist"), projected.tracks[1])
+        assertEquals(listOf(history.copy(title = "Corrected history")), projected.history)
+        assertEquals(7L, projected.currentId)
+    }
+
+    @Test fun catalogResolutionRefreshesHeldRowsAndUnsubscribesWithPostedWork() {
+        val pending = ArrayDeque<() -> Unit>()
+        val refreshes = PlaybackRefresh()
+        var requests = 0
+        var held = setOf("current", "upcoming", "history")
+        val subscription = PlaybackManager.observeCatalogMetadata(
+            post = { pending.addLast(it) },
+            matches = { it in held },
+            refresh = { if (refreshes.request()) requests++ },
+        )
+        try {
+            PlaybackManager.onCatalogMetadataResolved("other")
+            pending.removeFirst().invoke()
+            assertEquals(0, requests)
+            for (id in held) PlaybackManager.onCatalogMetadataResolved(id)
+            while (pending.isNotEmpty()) pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            assertTrue(refreshes.finish())
+
+            PlaybackManager.onCatalogMetadataResolved("upcoming")
+            held = setOf("current", "history")
+            pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            PlaybackManager.onCatalogMetadataResolved("history")
+            subscription.close()
+            pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            PlaybackManager.onCatalogMetadataResolved("current")
+            assertTrue(pending.isEmpty())
+        } finally {
+            subscription.close()
+        }
+    }
+
+    @Test fun metadataDuringPendingReadSchedulesExactlyOneImmediateRefresh() {
+        val reads = PlaybackRefresh()
+        val cache = CurrentSongIdentityCache()
+        var requests = 0
+        fun refresh() { if (reads.request()) requests++ }
+        cache.addListener { refresh() }
+        refresh()
+        val song = Any()
+        repeat(3) { cache.publish(song, null, -17L) }
+        assertNull(cache.current())
+        assertSame(song, cache.libraryItemWithoutAdamId(-17L))
+        assertNull(cache.libraryItemWithoutAdamId(-18L))
+        assertNull(cache.libraryItemWithoutAdamId(0L))
+        assertEquals(1, requests)
+        if (reads.finish()) refresh()
+        assertEquals(2, requests)
+        assertFalse(reads.finish())
+        cache.publish(null, null)
+        assertNull(cache.libraryItemWithoutAdamId(-17L))
+        assertEquals(3, requests)
+    }
+
+    @Test fun autoplayOnlyTogglesSupportedModes() {
+        assertEquals(false, continuousPlaybackEnabled(1, true))
+        assertEquals(true, continuousPlaybackEnabled(2, true))
+        for (state in listOf(0, 3, 4)) assertNull(continuousPlaybackEnabled(state, true))
+        assertNull(continuousPlaybackEnabled(2, false))
+    }
+
+    @Test fun videoDetectionMatchesMediaItemTypeAndSparesMotionArtworkAudio() {
+        for (videoType in listOf(2, 3, 4, 6, 7)) {
+            assertTrue("type=$videoType", isVideoMediaType(videoType))
+            assertTrue("type=$videoType", isVideoMediaItem(videoType, false))
+        }
+        // UNKNOWN(0), SONG(1, including editorial/motion artwork songs), UPLOADED_AUDIO(5), LIVE_RADIO(8), RADIO_EPISODE(9)
+        for (audioType in listOf(0, 1, 5, 8, 9)) {
+            assertFalse("type=$audioType", isVideoMediaType(audioType))
+            assertFalse("type=$audioType", isVideoMediaItem(audioType, false))
+        }
+        // RadioMediaItem can report video stations through isMediaKindVideo() even when type is 0/8/9.
+        assertTrue(isVideoMediaItem(0, true))
+        assertTrue(isVideoMediaItem(8, true))
+    }
+
+    @Test fun onlyExactReleaseEndpointsHaveTheCompletePlayerContract() {
+        val expected = mapOf(1614L to "7.0.0", 1635L to "7.1.0")
+        for (profile in AppleMusicHostProfiles.all) {
+            val build = TargetBuild(profile.packageName, profile.versionName, profile.versionCode)
+            val enabled = expected[build.versionCode] == build.versionName
+            assertEquals(build.displayName, enabled, FragmentChromeFactory.supportsPlayer(build))
+            assertEquals(enabled, profile.capability("standalonePlayer"))
+            if (!enabled) continue
+            assertFalse(FragmentChromeFactory.supportsPlayer(build.copy(versionName = "7.0.0-beta")))
+            val player = profile.document.getJSONObject("standalonePlayer")
+            val methods = player.getJSONObject("methods")
+            val fields = player.getJSONObject("fields")
+            assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
+            assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
+            val newer = build.versionCode == 1635L
+            val audioQuality = player.getJSONObject("audioQualitySettings")
+            assertEquals("com.apple.android.music.common.MainActivity", audioQuality.getString("activity"))
+            assertEquals("settings_audio_quality", audioQuality.getJSONObject("resources").getString("destination"))
+            val openSettings = audioQuality.getJSONObject("methods").getJSONObject("open")
+            assertEquals(if (newer) "wge" else "M9.p", openSettings.getString("owner"))
+            assertEquals("a", openSettings.getString("name"))
+            val parameters = openSettings.getJSONArray("parameters")
+            assertEquals(listOf("android.content.Context", "int"), (0 until parameters.length()).map(parameters::getString))
+            assertEquals("void", openSettings.getString("returns"))
+            assertTrue(openSettings.getBoolean("static"))
+            val constructors = player.getJSONObject("constructors")
+            assertEquals(StandalonePlayback.inventory.constructors, constructors.keys().asSequence().toSet())
+            val decoder = if (newer) "ke5" else "F3.k"
+            assertFalse(fields.has("imageLoader"))
+            assertEquals(decoder + "\$a", constructors.getJSONObject("artworkBuilder").getString("owner"))
+            assertEquals(decoder, constructors.getJSONObject("artworkDecoder").getString("owner"))
+            assertEquals(decoder + "\$a", fields.getJSONObject("artworkLimit").getString("owner"))
+            assertEquals("b", fields.getJSONObject("artworkLimit").getString("name"))
+            fun signature(role: String, owner: String, name: String, params: String, result: String, static: Boolean) {
+                val method = methods.getJSONObject(role)
+                assertEquals(owner, method.getString("owner"))
+                assertEquals(name, method.getString("name"))
+                val arguments = method.getJSONArray("parameters")
+                assertEquals(params, (0 until arguments.length()).joinToString(",") { arguments.getString(it) })
+                assertEquals(result, method.getString("returns"))
+                assertEquals(static, method.getBoolean("static"))
+            }
+            val music = "com.apple.android.music"
+            val explicit = player.getJSONObject("explicitContent").getJSONObject("methods").getJSONObject("isExplicitContent")
+            assertEquals("$music.playback.model.PlayerMediaItem", explicit.getString("owner"))
+            assertEquals("isExplicitContent", explicit.getString("name"))
+            assertEquals(0, explicit.getJSONArray("parameters").length())
+            assertEquals("boolean", explicit.getString("returns"))
+            assertFalse(explicit.getBoolean("static"))
+            assertTrue(explicit.getBoolean("invocationOnly"))
+            val navigation = player.getJSONObject("titleNavigation")
+            val openTitle = navigation.getJSONObject("methods").getJSONObject("open")
+            val pending = navigation.getJSONObject("fields").getJSONObject("pendingAction")
+            val navigationOwner = if (newer) "hyf" else "$music.player.b1"
+            assertEquals(navigationOwner, openTitle.getString("owner"))
+            assertEquals(if (newer) "F0" else "G0", openTitle.getString("name"))
+            assertEquals("void", openTitle.getString("returns"))
+            assertFalse(openTitle.getBoolean("static"))
+            val titleParameters = openTitle.getJSONArray("parameters")
+            assertEquals(listOf("$music.model.PlaybackItem", "$music.model.CollectionItemView", "java.lang.String",
+                "android.content.Context", "android.view.View"), (0 until titleParameters.length()).map(titleParameters::getString))
+            assertEquals(navigationOwner, pending.getString("owner"))
+            assertEquals(if (newer) "T" else "Z", pending.getString("name"))
+            assertEquals("java.lang.Runnable", pending.getString("type"))
+            val controller = "$music.playback.controller.MediaPlayerController"
+            signature("getAllQueueItems", controller, "getAllQueueItems", "", "java.util.List", false)
+            signature("canEditPlaybackQueue", controller, "canEditPlaybackQueue", "", "boolean", false)
+            signature("moveQueueItemWithId", controller, "moveQueueItemWithId", "long,long,int", "void", false)
+            signature("canSetContinuousPlaybackMode", controller, "canSetContinuousPlaybackMode", "", "boolean", false)
+            signature("getContinuousPlaybackState", controller, "getContinuousPlaybackState", "", "int", false)
+            signature("setContinuousPlaybackState", controller, "setContinuousPlaybackState", "boolean", "void", false)
+            val prefs = if (newer) "o7c" else "ja.i0"
+            val store = if (newer) "okg" else "ja.E0"
+            val key = if (newer) "dkg\$a" else "O2.e\$a"
+            signature("lyricPreferences", prefs, "h", "", store, true)
+            signature("readLyricPreference", store, "d", "$key,java.lang.Object", "java.lang.Object", false)
+            val layout = if (newer) "z6c" else "$music.player.L"
+            val default = fields.getJSONObject("lyricDisplayDefault")
+            assertEquals(layout, default.getString("owner"))
+            assertEquals(layout, default.getString("type"))
+            assertEquals("LYRICS", default.getString("name"))
+            assertTrue(default.getBoolean("static"))
+            for ((role, name) in listOf("translationKey" to "l", "pronunciationKey" to "k", "lyricDisplayKey" to "i")) {
+                val field = fields.getJSONObject(role)
+                assertEquals(prefs, field.getString("owner"))
+                assertEquals(key, field.getString("type"))
+                assertEquals(name, field.getString("name"))
+                assertTrue(field.getBoolean("static"))
+            }
+            signature("load", decoder, if (newer) "a" else "b", "android.net.Uri", if (newer) "qyb" else "ag.q", false)
+            signature("libraryArtwork", "$music.provider.ArtworkContentProvider", "a", "int,long,long,java.lang.String", "java.lang.String", true)
+            signature("canFavorite", if (newer) "gad" else "F9.m", "s", "$music.model.BaseContentItem", "boolean", true)
+            signature("setLikeState", "$music.model.BasePlaybackItem", "setLikeState", "int", "void", false)
+            signature("getMediaType", "$music.playback.model.PlayerMediaItem", "getType", "", "int", false)
+            signature("isMediaKindVideo", "$music.playback.model.PlayerMediaItem", "isMediaKindVideo", "", "boolean", false)
+            signature("hasVideo", "$music.model.PlaybackItem", "hasVideo", "", "boolean", false)
+            for (role in listOf("getMediaType", "isMediaKindVideo", "hasVideo")) {
+                assertTrue(role, methods.getJSONObject(role).getBoolean("invocationOnly"))
+            }
+            signature("artworkView", "$music.player.NowPlayingContentView", "getArtworkView", "", "$music.player.PlayerTransitionImageView", false)
+            val behavior = "com.google.android.material.bottomsheet.BottomSheetBehavior"
+            for ((role, name) in mapOf("motionStateToTop" to "G", "requestState" to "M",
+                "motionSyncProgress" to "B", "motionSyncState" to "N", "settleSheet" to "P",
+                "touchIntercept" to "l", "touchEvent" to "w", "nestedStart" to "u",
+                "nestedPreScroll" to "p", "nestedStop" to "v")) {
+                assertEquals(behavior, methods.getJSONObject(role).getString("owner"))
+                assertEquals(name, methods.getJSONObject(role).getString("name"))
+            }
+            assertEquals("[I", methods.getJSONObject("nestedPreScroll").getJSONArray("parameters").getString(5))
+            assertEquals(if (newer) "i0" else "o0", fields.getJSONObject("dragHelper").getString("name"))
+            assertEquals(if (newer) "W" else "c0", fields.getJSONObject("settleHelper").getString("name"))
+            val chrome = profile.document.getJSONObject("fragmentChrome").getJSONObject("members")
+            val visual = chrome.getJSONObject("methods").getJSONObject("progress")
+            assertEquals("d", visual.getString("name"))
+            assertEquals(if (newer) "k" else "i", visual.getString("owner").substringAfterLast('$'))
+            val lyrics = player.getJSONObject("lyrics")
+            val model = lyrics.getJSONObject("methods").getJSONObject("model")
+            assertEquals(if (newer) "mom" else "u3.d", model.getString("owner"))
+            val arguments = model.getJSONArray("parameters")
+            assertEquals(if (newer) "zfa" else "java.lang.String", arguments.getString(0))
+            assertEquals(if (newer) "java.lang.String" else "wi.d", arguments.getString(1))
+            assertEquals("androidx.lifecycle.ViewModelProvider.DefaultKey:com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
+                lyrics.getString("defaultKey"))
+            assertEquals(newer, player.getBoolean("dolbyAudio"))
+            assertEquals(if (newer) "z0" else "A0", methods.getJSONObject("favorite").getString("name"))
+            assertEquals(if (newer) "A0" else "B0", methods.getJSONObject("more").getString("name"))
+            assertEquals(fields.getJSONObject("actions").getString("type"), methods.getJSONObject("more").getString("owner"))
+            assertEquals(fields.getJSONObject("backOwner").getString("owner"), methods.getJSONObject("back").getString("owner"))
+            assertEquals("long", methods.getJSONObject("skipToQueueItemWithId").getJSONArray("parameters").getString(0))
+        }
+    }
+
+    @Test fun motionMovesBeforeProgressAndStateAndDoesNotEchoTargets() {
+        val events = mutableListOf<String>()
+        val requests = mutableListOf<Boolean>()
+        var top = 820
+        var collapsed = 820
+        lateinit var sync: PlayerMotionSync
+        sync = PlayerMotionSync({ if (it == 4) collapsed else 20 }, { top },
+            { top += it; events += "move $top" },
+            { actual ->
+                assertEquals(top, actual)
+                events += "B $actual"
+                sync.request(4, requests::add)
+            }, { events += "N $it"; sync.request(3, requests::add) })
+        sync.sync(0f, 1)
+        sync.sync(.5f, 1)
+        sync.sync(.5f, 2)
+        sync.sync(1f, 3)
+        sync.sync(1f, 3)
+        assertEquals(listOf("N 1", "N 2", "move 20", "B 20", "N 3"), events)
+        assertTrue(requests.isEmpty())
+        for (code in 1..5) sync.request(code, requests::add)
+        assertEquals(listOf(true, false), requests)
+        events.clear()
+        collapsed = 760
+        sync.sync(.5f, 2)
+        sync.sync(0f, 4)
+        top = 770 // Coordinator layout pass moved the managed sheet.
+        sync.sync(0f, 4)
+        assertEquals(listOf("N 2", "move 760", "B 760", "N 4", "move 760", "B 760"), events)
+        assertFalse(sync.writeback)
+    }
+
+    @Test fun ownedSheetWritesOnlyStateWhileMovingAndReconcilesBothAnchorsAfterLayout() {
+        val events = mutableListOf<String>()
+        var collapsed = 1400
+        var expanded = 20
+        var top = collapsed
+        var reads = 0
+        val sync = PlayerMotionSync(
+            readTop = { reads++; if (it == 4) collapsed else expanded },
+            readSheetTop = { top },
+            offsetSheet = { top += it; events += "move $top" },
+            notifyProgress = { events += "B $it" },
+            notifyState = { events += "N $it" },
+        )
+
+        sync.sync(0f, 4)
+        events.clear()
+        reads = 0
+        // Crossing either progress endpoint early and reversing still leaves the sheet in place.
+        for (progress in listOf(0f, .25f, .8f, .37f, .98f)) sync.sync(progress, 1)
+        sync.sync(1f, 2)
+        sync.sync(1f, 2)
+        assertEquals(listOf("N 1", "N 2"), events)
+        assertEquals(0, reads)
+        assertEquals(collapsed, top)
+
+        // A layout during settle provides new anchors. The settled state pins its exact anchor.
+        collapsed = 970
+        expanded = 36
+        sync.sync(.999f, 3)
+        assertEquals(listOf("move 36", "B 36", "N 3"), events.takeLast(3))
+        top = 66
+        sync.sync(1f, 3)
+        assertEquals(listOf("move 36", "B 36"), events.takeLast(2))
+
+        // Cancel a predictive back to the expanded anchor, then complete one to the Mini.
+        events.clear()
+        sync.sync(.35f, 1)
+        sync.sync(1f, 2)
+        sync.sync(1f, 3)
+        assertEquals(listOf("N 1", "N 2", "B 36", "N 3"), events)
+        events.clear()
+        sync.sync(.5f, 1)
+        sync.sync(0f, 2)
+        assertEquals(36, top)
+        sync.sync(.001f, 4)
+        assertEquals(listOf("N 1", "N 2", "move 970", "B 970", "N 4"), events)
+        assertFalse(sync.writeback)
+    }
+
+    @Test fun interruptedPhoneMotionRestoresFromIndependentProgressAndCanReturnExpandedForVideo() {
+        var top = 800
+        var hostState = 4
+        val sync = PlayerMotionSync({ if (it == 4) 800 else 0 }, { top }, { top += it }, {}, { hostState = it })
+        sync.sync(.8f, 1)
+        assertEquals(800, top)
+        assertTrue(sync.restoreExpanded())
+        sync.sync(.5f, 1)
+        assertFalse(sync.restoreExpanded())
+        sync.sync(.2f, 2)
+        sync.sync(1f, 3) // Video handoff explicitly keeps the host expanded.
+        assertEquals(0, top)
+        assertEquals(3, hostState)
+        assertTrue(sync.restoreExpanded())
+        sync.sync(.1f, 1)
+        assertEquals(0, top)
+        assertFalse(sync.restoreExpanded())
+        sync.reset()
+        assertTrue(sync.restoreExpanded())
+    }
+
+    @Test fun motionFailureRestoresWritebackAndAllowsNewOwnership() {
+        val events = mutableListOf<Int>()
+        val sync = PlayerMotionSync({ if (it == 4) 80 else 0 }, { 80 }, {},
+            { if (events.isEmpty()) error("reader disconnected") }, events::add)
+        assertThrows(IllegalStateException::class.java) { sync.sync(0f, 4) }
+        assertFalse(sync.writeback)
+        sync.reset()
+        events += 1
+        assertTrue(sync.sync(0f, 4))
+        assertEquals(listOf(1, 4), events)
+    }
+
+    @Test fun predictiveCallbacksAreScopedAndCommitOnce() {
+        val events = mutableListOf<String>()
+        val controller = PlayerPredictiveBackControl({ object : FragmentPlayerPredictiveBack {
+            override fun start(): Boolean { events += "start"; return true }
+            override fun update(progress: Float) { events += "progress $progress" }
+            override fun cancel() { events += "cancel" }
+            override fun commit() { events += "commit" }
+        } }, { throw it })
+        assertFalse(controller.commit())
+        controller.start()
+        controller.update(.25f)
+        controller.cancel()
+        assertFalse(controller.commit())
+        controller.start()
+        controller.update(.5f)
+        assertTrue(controller.commit())
+        assertFalse(controller.commit())
+        assertEquals(listOf("start", "progress 0.25", "cancel", "start", "progress 0.5", "commit"), events)
+    }
+
+    @Test fun largerRequestSupersedesPreviewAndDetachesWithoutCancellingSharedWork() = runBlocking {
+        val request = ArtworkRequest<Int> { it }
+        val shared = CompletableDeferred<Int>()
+        var changed = 0
+        fun load(size: Int, fetch: suspend () -> Int?) = request.load(this, size, fetch, { changed++ }, { throw it }) { 0L }
+        load(144) { shared.await() }
+        yield()
+        assertTrue(request.pending)
+        request.offer(64)
+        assertFalse(request.pending)
+        load(144) { error("duplicate") }
+        load(1080) { 1080 }
+        yield()
+        assertFalse(shared.isCancelled)
+        shared.complete(144)
+        request.offer(128)
+        assertEquals(1080, request.cover)
+        assertEquals(1, changed)
+        load(1440) { 1440 }
+        request.detach()
+        yield()
+        assertEquals(1080, request.cover)
+    }
+
+    @Test fun loaderBackoffAllowsRetryAndHigherResolution() = runBlocking {
+        val request = ArtworkRequest<Int> { it }
+        var count = 0
+        suspend fun load(now: Long, size: Int, result: Int) {
+            request.load(this, size, { count++; result }, {}, { throw it }) { now }
+            yield()
+        }
+        load(0, 144, 2)
+        load(500, 144, 144)
+        assertNull(request.cover)
+        load(5000, 144, 144)
+        load(5001, 1200, 1200)
+        load(5002, 1200, 60)
+        assertEquals(3, count)
+        assertEquals(1200, request.cover)
+        assertEquals("https://a/1200x1200bb-85.jpg?s=60x60", sizedArtwork("https://a/600x600bb-85.jpg?s=60x60", 1200))
+        assertEquals("https://a/144x144bb.jpg", sizedArtwork("https://a/{w}x{h}{c}.jpg", 144))
+        assertEquals("content://a/library/1/2", sizedArtwork("content://a/library/1/2", 144))
+    }
+
+    @Test fun queueSharesBySizeEvictsByBytesAndBacksOff() = runBlocking {
+        var now = 0L
+        val cache = QueueArtworkCache<Int>(this, { it }, limit = 8, clock = { now })
+        var calls = 0
+        suspend fun load(uri: String, pixels: Int = 144, size: Int? = 4) = cache.load(uri, pixels) {
+            calls++; yield(); size
+        }
+        List(8) { async { load("a") } }.awaitAll()
+        assertEquals(1, calls)
+        load("a", 128)
+        load("a")
+        load("b")
+        load("a", 128)
+        assertEquals(4, calls)
+        assertNull(load("bad", size = null))
+        assertNull(load("bad"))
+        now = 5000
+        assertEquals(4, load("bad"))
+        assertEquals(6, calls)
+        cache.close()
+        assertNull(load("bad"))
+    }
+
+    @Test fun fastScrollSkipsRowsThatLeftBeforeDecode() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, clock = { 0L })
+        val gate = CompletableDeferred<Int>()
+        val busy = List(3) { async { cache.load("$it", 144) { gate.await() } } }
+        yield(); yield()
+        var started = false
+        val gone = launch { cache.load("gone", 144) { started = true; 4 } }
+        yield(); yield()
+        gone.cancelAndJoin()
+        gate.complete(4)
+        busy.awaitAll()
+        yield()
+        assertFalse(started)
+        assertEquals(2, cache.load("gone", 144) { 2 })
+        cache.close()
+    }
+
+    @Test fun queueLimitsConcurrencyAndReleasesWaiters() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, clock = { 0L })
+        val gate = CompletableDeferred<Int>()
+        var started = 0
+        val jobs = List(12) { async { cache.load("$it", 144) { started++; gate.await() } } }
+        yield(); yield()
+        assertEquals(3, started)
+        cache.close()
+        jobs.joinAll()
+        assertTrue(jobs.all { it.isCancelled })
+        assertFalse(gate.isCancelled)
+    }
+
+    @Test fun queuePreloadWarmsInOrderWithoutEvictingTopEntries() = runBlocking {
+        val cache = QueueArtworkCache<Int>(this, { it }, limit = 12, clock = { 0L })
+        val order = mutableListOf<String>()
+        cache.preload(listOf("a", "b", "c", "d", "e"), 144) { uri ->
+            order += uri
+            yield()
+            4
+        }
+        repeat(10) { yield() }
+        assertEquals(listOf("a", "b", "c"), order)
+        assertEquals(4, cache.peek("a", 144))
+        assertEquals(4, cache.peek("b", 144))
+        assertEquals(4, cache.peek("c", 144))
+        assertNull(cache.peek("d", 144))
+    }
+
+    @Test fun diskCachePersistsHttpRecoversCorruptAndEvictsLru() {
+        val dir = java.nio.file.Files.createTempDirectory("am-artwork-disk-test").toFile()
+        try {
+            var now = 1_000L
+            val cache = ArtworkDiskCache<ByteArray>(
+                dir = dir,
+                limit = 20L,
+                read = { file -> file.readBytes().takeIf { it.size >= 4 && it[0] == 0x57.toByte() } },
+                write = { data, out, _ -> out.write(data); true },
+                clock = { now },
+            )
+            val validA = byteArrayOf(0x57, 1, 2, 3, 4, 5, 6, 7) // 8 bytes
+            val validB = byteArrayOf(0x57, 2, 2, 3, 4, 5, 6, 7) // 8 bytes
+            val validC = byteArrayOf(0x57, 3, 2, 3, 4, 5, 6, 7) // 8 bytes
+
+            cache.put("content://com.apple.android.music.provider.ArtworkProvider/library/1/2", 144, validA)
+            assertEquals(0, dir.listFiles()?.size ?: 0)
+
+            cache.put("https://example.com/a/144x144bb.jpg", 144, validA)
+            now += 100_000L
+            cache.put("https://example.com/b/144x144bb.jpg", 144, validB)
+            now += 100_000L
+            // Touch A so B becomes the oldest entry before inserting C (24 > 20 -> evicts B).
+            assertTrue(validA.contentEquals(cache.get("https://example.com/a/144x144bb.jpg", 144)))
+            now += 100_000L
+            cache.put("https://example.com/c/144x144bb.jpg", 144, validC)
+
+            assertNotNull(cache.get("https://example.com/a/144x144bb.jpg", 144))
+            assertNull(cache.get("https://example.com/b/144x144bb.jpg", 144))
+            assertNotNull(cache.get("https://example.com/c/144x144bb.jpg", 144))
+
+            // Corrupt remaining cached files and verify get() deletes and returns null.
+            dir.listFiles()?.forEach { it.writeBytes(byteArrayOf(0, 0)) }
+            assertNull(cache.get("https://example.com/a/144x144bb.jpg", 144))
+            assertTrue((dir.listFiles()?.size ?: 0) < 2)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun unknownRetainsConfirmationAndOnlyChangedWritebackUnlocks() {
+        val favorite = FavoriteState()
+        var sent = 0
+        favorite.observe(0)
+        assertNull(favorite.confirmed)
+        favorite.submit(0, 0) { sent++ }
+        favorite.observe(1)
+        assertEquals(false, favorite.confirmed)
+        favorite.submit(1, 0) { sent++ }
+        favorite.observe(0)
+        favorite.observe(1)
+        favorite.submit(1, 100) { sent++ }
+        assertEquals(1, sent)
+        favorite.observe(2)
+        favorite.observe(0)
+        assertEquals(true, favorite.confirmed)
+        assertFalse(favorite.available(0, 110))
+        favorite.submit(2, 120) { sent++ }
+        assertEquals(2, sent)
+        assertTrue(favorite.available(2, 10120))
+        favorite.observe(3)
+        assertEquals(false, favorite.confirmed)
+        assertNull(FavoriteState().confirmed)
+    }
+
+    @Test fun standaloneExcludesNativeLayoutAndUnsafeColors() {
+        assertTrue(nativeDualPaneEnabled(true, false))
+        assertFalse(nativeDualPaneEnabled(true, true))
+        assertFalse(nativeDualPaneEnabled(false, false))
+        assertNull(safeArtworkColor(-1))
+        assertNull(safeArtworkColor(0))
+        assertNull(safeArtworkColor(0xffffdd00.toInt()))
+        assertEquals(0xff606060.toInt(), safeArtworkColor(0xff606060.toInt()))
+    }
+
+    @Test fun directLyricsMissWaitsForBothChannels() {
+        val empty = LyricsDocumentSelection(null, waitingForSource = false)
+        assertSame(PlaybackLyrics.Pending, empty.emptyState(false))
+        assertSame(PlaybackLyrics.Pending, empty.copy(waitingForSource = true).emptyState(true))
+        assertSame(PlaybackLyrics.Missing, empty.emptyState(true))
+    }
+
+    @Test fun variantsAndUpcomingWindowUseTheirOwnNumbering() {
+        assertEquals(PlaybackVariant.LOSSLESS, playbackVariant(2, false))
+        assertEquals(PlaybackVariant.HI_RES, playbackVariant(3, false))
+        assertEquals(PlaybackVariant.ATMOS, playbackVariant(4, true))
+        assertNull(playbackVariant(5, false))
+        assertEquals(PlaybackVariant.DOLBY_AUDIO, playbackVariant(5, true))
+        assertNull(playbackVariant(1, true))
+        assertFalse(truncatedQueue(42, 143, 100))
+        assertTrue(truncatedQueue(42, 144, 100))
+        assertTrue(truncatedQueue(-1, -1, 100))
+    }
+
+    @Test fun fullArtworkPrefetchReusesCanonicalUrlInFlightAndLru() = runBlocking {
+        var now = 0L
+        val prefetch = FullArtworkPrefetch<Int>(this, { it }, maxEntries = 3, clock = { now })
+        val queueUrl = "https://is1-ssl.mzstatic.com/image/thumb/a/144x144bb.jpg"
+        val fullUrl = "https://is1-ssl.mzstatic.com/image/thumb/a/1080x1080bb.jpg"
+        val gate = CompletableDeferred<Int>()
+        var calls = 0
+
+        prefetch.prefetch(queueUrl, 1080, { calls++; gate.await() }) { fail("unexpected failure") }
+        yield()
+        val inFlight = prefetch.takeInFlight(fullUrl, 1080)
+        assertNotNull(inFlight)
+        assertNull(prefetch.takeInFlight(fullUrl, 1080))
+        gate.complete(1080)
+        assertEquals(1080, inFlight!!.await())
+        assertEquals(1080, prefetch.peek(fullUrl, 1080))
+        assertEquals(1, calls)
+
+        // Already cached canonical URL must not re-fetch.
+        prefetch.prefetch(queueUrl, 1080, { calls++; 1080 }) { fail("unexpected failure") }
+        yield()
+        assertEquals(1, calls)
+
+        // Bounded 3-entry LRU retains prev/current/next and evicts oldest.
+        prefetch.remember("https://example.com/b/144x144bb.jpg", 1080, 1080)
+        prefetch.remember("https://example.com/c/144x144bb.jpg", 1080, 1080)
+        prefetch.remember("https://example.com/d/144x144bb.jpg", 1080, 1080)
+        assertNull(prefetch.peek(fullUrl, 1080))
+        assertEquals(1080, prefetch.peek("https://example.com/d/1080x1080bb.jpg", 1080))
+
+        // Failure backoff suppresses immediate retries until 5s elapse.
+        var failCalls = 0
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; null }) {}
+        yield()
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; 1080 }) {}
+        yield()
+        assertEquals(1, failCalls)
+        now = 5_000L
+        prefetch.prefetch("https://example.com/bad/144x144bb.jpg", 1080, { failCalls++; 1080 }) {}
+        yield()
+        assertEquals(2, failCalls)
+        assertEquals(1080, prefetch.peek("https://example.com/bad/1080x1080bb.jpg", 1080))
+
+        prefetch.close()
+        assertNull(prefetch.peek("https://example.com/bad/1080x1080bb.jpg", 1080))
+    }
+
+    @Test fun offerCachedSkipsRedundantFetchAndClearsLoadingBeforeChanged() = runBlocking {
+        var now = 0L
+        val cached = ArtworkRequest<Int> { it }
+        cached.offerCached(600, 1024) { now }
+        assertEquals(600, cached.cover)
+        assertFalse(cached.pending)
+        var calls = 0
+        cached.load(this, 1024, { calls++; 1024 }, {}, {}, { now })
+        yield()
+        assertEquals(0, calls)
+
+        val fresh = ArtworkRequest<Int> { it }
+        var loadingDuringCallback: Boolean? = null
+        fresh.load(this, 1024, { 1024 }, { loadingDuringCallback = fresh.loading }, {}, { now })
+        yield()
+        assertEquals(false, loadingDuringCallback)
+        assertEquals(1024, fresh.cover)
+    }
+
+    @Test fun togglePublishesFromLastSnapshotAndKeepsPauseThroughBuffering() {
+        val toggle = PendingPlaybackToggle()
+        val snapshot = PlaybackSnapshot(
+            queue = PlaybackQueue(0, 1, 42L, emptyList(), false, false),
+            title = "Song", artist = "Artist", album = "Album", mediaId = "7",
+            playing = false, buffering = true, shuffle = null, repeat = null, favorite = null,
+            more = false, canToggle = true, canSeek = true, previous = false, next = false,
+            variant = null, bitDepth = null, sampleRate = null, codec = null, hiResAvailable = false,
+            artworkKey = "cover", generation = 6, bitmap = null, color = null, lyrics = PlaybackLyrics.Pending,
+        )
+        val commands = mutableListOf<Boolean>()
+        val pause = toggle.submit(actual = true, buffering = true, nowMs = 100L, snapshot) { commands += it }
+        assertEquals(snapshot.copy(playing = false, buffering = false), pause)
+        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 220L))
+        assertFalse(toggle.resolve(actual = true, buffering = true, nowMs = 720L))
+        assertTrue(toggle.pausing)
+        assertTrue(toggle.awaitingConfirmation(720L))
+
+        val play = toggle.submit(actual = true, buffering = true, nowMs = 750L, snapshot) { commands += it }
+        assertEquals(listOf(false, true), commands)
+        assertEquals(snapshot.copy(playing = true, buffering = false), play)
+        assertFalse(toggle.resolve(actual = false, buffering = true, nowMs = 870L))
+        assertFalse(toggle.awaitingConfirmation(870L))
+    }
+
+    @Test fun toggleDispatchesWithoutASnapshotAndFallsBackWhenTheHostNeverConfirms() {
+        val toggle = PendingPlaybackToggle()
+        val commands = mutableListOf<Boolean>()
+        assertNull(toggle.submit(actual = true, buffering = false, nowMs = 100L, snapshot = null) { commands += it })
+        assertEquals(listOf(false), commands)
+        assertFalse(toggle.resolve(actual = true, buffering = false, nowMs = 1_299L))
+        assertTrue(toggle.resolve(actual = true, buffering = false, nowMs = 1_300L))
+
+        toggle.submit(actual = true, buffering = false, nowMs = 1_400L, snapshot = null) { commands += it }
+        assertFalse(toggle.resolve(actual = false, buffering = false, nowMs = 1_520L))
+        assertFalse(toggle.awaitingConfirmation(1_520L))
+    }
+}

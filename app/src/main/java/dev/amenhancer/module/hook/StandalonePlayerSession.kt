@@ -1,0 +1,1062 @@
+package dev.amenhancer.module.hook
+
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Picture
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.os.Build
+import android.os.SystemClock
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.ViewConfiguration
+import android.view.RoundedCorner
+import android.view.View
+import android.view.ViewGroup
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import com.kyant.backdrop.Backdrop
+import dev.amenhancer.glass.GlassHostView
+import dev.amenhancer.glass.GlassPolicy
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.host.GlassFirstFrame
+import dev.amenhancer.module.model.ModuleSettings
+import dev.amenhancer.player.EditorialArtworkPlayer
+import dev.amenhancer.player.PlayerLayout
+import dev.amenhancer.player.StandalonePlayerRoot
+import dev.amenhancer.player.contract.*
+import dev.amenhancer.player.playerLayout
+import dev.amenhancer.player.playerMiniBounds
+import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.PlayerSheetState
+import dev.amenhancer.player.sheet.containsPoint
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+
+internal fun PlaybackQueue.playerQueue(
+    generation: Long,
+    cached: (String) -> android.graphics.Bitmap? = { null },
+    load: suspend (String) -> android.graphics.Bitmap? = { null },
+): PlayerQueueSnapshot {
+    val queued = mutableListOf<PlayerQueueItem>()
+    val upNext = mutableListOf<PlayerQueueItem>()
+    val autoplay = mutableListOf<PlayerQueueItem>()
+    fun item(track: PlaybackTrack): PlayerQueueItem {
+        val artwork = track.artworkUri?.let { uri ->
+            PlayerArtworkState(track.queueId, track.mediaId, uri, generation,
+                load = { load(uri) }, peek = { cached(uri) })
+        }
+        return PlayerQueueItem(track.queueId, track.mediaId, track.title, track.artist, artwork, track.explicit)
+    }
+    tracks.forEach {
+        val section = when {
+            it.continuous -> autoplay
+            it.queued -> queued
+            else -> upNext
+        }
+        section += item(it)
+    }
+    return PlayerQueueSnapshot(generation, currentId, index.takeIf { it >= 0 }, count.takeIf { it >= 0 },
+        history = history.map(::item), queued = queued, upNext = upNext, autoplay = autoplay,
+        canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove)
+}
+
+internal fun PlayerQueueSnapshot.resolveMix(
+    sample: AutoMixVisualSample, previous: PlayerAutoMix?, artwork: PlayerArtworkState? = null,
+): PlayerAutoMix? {
+    if (!sample.appliesTo(currentQueueId)) return null
+    val pair = previous?.takeIf { it.serial == sample.stamp.serial }
+    fun track(id: Long?) = sequenceOf(queued, upNext, autoplay, history)
+        .flatMap { it.asSequence() }.firstOrNull { it.queueId == id }
+    val outgoing = track(sample.leadId) ?: pair?.outgoing
+    val incoming = track(sample.followId) ?: pair?.incoming
+    val leadArtwork = if (currentQueueId == sample.followId && sample.handoffMs == null) {
+        artwork?.takeIf { it.queueId == sample.leadId } ?: pair?.leadArtwork
+    } else null
+    if (pair == null) return PlayerAutoMix(sample, outgoing, incoming, leadArtwork)
+    pair.sample = sample
+    pair.outgoing = outgoing
+    pair.incoming = incoming
+    pair.leadArtwork = leadArtwork
+    return pair
+}
+
+/** A queue snapshot alone never takes ownership of the native player. */
+internal class PlayerOwnership(
+    private val stopEditorialArtwork: () -> Unit = {},
+    private val release: () -> Unit,
+) {
+    var handoff by mutableStateOf<GlassFirstFrame?>(null)
+        private set
+    val owned get() = handoff != null
+
+    fun onComposed(frame: GlassFirstFrame, show: () -> Unit) {
+        if (frame !== handoff || !frame.pending) return
+        show()
+        frame.ready()
+    }
+
+    fun acquire(status: PlayerSheetStatus, takeOver: () -> Unit): Boolean {
+        if (status == PlayerSheetStatus.HIDDEN) return false
+        if (!owned) {
+            handoff = GlassFirstFrame()
+            takeOver()
+        }
+        return true
+    }
+
+    // A host request can precede resume, the first queue snapshot, or the composition.
+    var pending = false
+        private set
+    private var lyrics = false
+
+    fun request(showLyrics: Boolean) {
+        pending = true
+        lyrics = lyrics || showLyrics
+    }
+
+    fun consumeRequest(): Boolean {
+        pending = false
+        return lyrics.also { lyrics = false }
+    }
+
+    fun clear() = clear(null)
+
+    private fun clear(keepExpanded: (() -> Unit)?) {
+        consumeRequest()
+        if (!owned) return
+        try { keepExpanded?.invoke() } finally {
+            handoff = null
+            release()
+        }
+    }
+
+    fun releaseForVideo(keepExpanded: () -> Unit) {
+        stopEditorialArtwork()
+        clear(keepExpanded)
+    }
+}
+
+internal enum class VideoTransition { NONE, RELEASE_TO_VIDEO, RETAKE_EXPANDED }
+
+internal fun videoTransition(
+    wasVideo: Boolean,
+    isVideo: Boolean,
+    owned: Boolean,
+    pending: Boolean,
+    hostExpanded: Boolean,
+    hasTrack: Boolean,
+    supportsMusicVideo: Boolean = false,
+): VideoTransition = when {
+    supportsMusicVideo -> VideoTransition.NONE
+    isVideo && (!wasVideo || owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
+    wasVideo && !isVideo && !owned && hostExpanded && hasTrack -> VideoTransition.RETAKE_EXPANDED
+    else -> VideoTransition.NONE
+}
+
+internal fun miniDragIntent(dx: Float, dy: Float, slop: Int): Boolean? {
+    val horizontal = kotlin.math.abs(dx)
+    if (horizontal <= slop && kotlin.math.abs(dy) <= slop) return null
+    return -dy > horizontal
+}
+
+internal fun playerCornerRadius(sdk: Int, multiWindow: Boolean, pip: Boolean, radius: (Int) -> Int): Float =
+    if (sdk < 31 || multiWindow || pip) 0f
+    else (RoundedCorner.POSITION_TOP_LEFT..RoundedCorner.POSITION_BOTTOM_LEFT).maxOf(radius).toFloat()
+
+/** Both anchors are at rest, independent of the current sheet and navigation translations. */
+internal fun nativePlayerMini(
+    host: Rect, density: Float, contentBottom: Float, navigationTop: Float?, safe: PlayerInsets,
+): Rect {
+    val available = Rect(host.left + safe.left, host.top + safe.top, host.right - safe.right, host.bottom - safe.bottom)
+    val limit = if (navigationTop != null) minOf(available.bottom, navigationTop) else available.bottom
+    val bottom = minOf(contentBottom, limit - GlassPolicy.GAP_DP * density)
+    return playerMiniBounds(available, bottom, density)
+}
+
+internal fun playerLayerZ(status: PlayerSheetStatus, navigationZ: Float, blurZ: Float) = when (status) {
+    PlayerSheetStatus.COLLAPSED, PlayerSheetStatus.HIDDEN -> minOf(navigationZ, blurZ)
+    else -> maxOf(navigationZ, blurZ) + 1f
+}
+
+internal fun playerMotionNeedsResync(
+    status: PlayerSheetStatus, syncedTop: Int?, actualTop: Int,
+    previousEndpoints: IntOffset = IntOffset.Zero, endpoints: IntOffset = previousEndpoints,
+) = status == PlayerSheetStatus.EXPANDED && (syncedTop != actualTop || previousEndpoints != endpoints)
+
+internal fun nativeMiniReturnOffset(resting: Boolean, collapsedTop: Int, sheetTop: Int, slot: Rect?, miniPanel: Rect?) = when {
+    resting -> 0f
+    slot != null && miniPanel != null -> slot.top - miniPanel.top
+    else -> (collapsedTop - sheetTop).toFloat()
+}
+
+internal fun PlayerSheetState.dropGlass() {
+    updateGeometry(geometry.copy(backdrop = null, glassEnabled = false))
+}
+
+internal class StandalonePlayerSession(
+    private val surface: FragmentPlayerSurfacePort,
+    private val config: TargetConfigClient,
+    private val glass: () -> FragmentGlassSessionLifecycle?,
+    private val ready: () -> Unit,
+    private val fallback: (Throwable?) -> Unit,
+) : AutoCloseable, StandalonePlayerActions, StandalonePlayerClock {
+    val activity = surface.activity
+    private val root: ViewGroup
+    private val nativeSheet: View
+    private val navigation: View
+    private val navigationBlur: View?
+    init {
+        val snapshot = surface.snapshot()
+        root = snapshot.contentRoot
+        nativeSheet = snapshot.playerSheet
+        navigation = snapshot.navigation
+        navigationBlur = snapshot.navigationBlur
+    }
+    private val topNavigation = surface.regions().navigationPlacement == NavigationPlacement.TOP
+    private val playback = surface.standalonePlayback()
+    private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
+    private val scope = CoroutineScope(AndroidUiDispatcher.CurrentThread + SupervisorJob())
+    private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
+        playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
+    private var state by mutableStateOf(StandalonePlayerState())
+    private val qualityDetailsOpen get() = state.page.overlay == PlayerOverlay.QualityDetails
+    private val editorialPlayer = EditorialArtworkPlayer(layer.context, ::prepareEditorialArtwork, ::canPlayEditorialArtwork)
+    private var lyrics by mutableStateOf(PlayerLyricsState())
+    private var configuration by mutableStateOf(Configuration(root.resources.configuration))
+    private var back: PlayerBackHandler? = null
+    private val predictiveBack = object : FragmentPlayerPredictiveBack {
+        override fun start() = active && back?.startPredictiveBack() == true
+        override fun update(progress: Float) { back?.updatePredictiveBack(progress) }
+        override fun cancel() { back?.cancelPredictiveBack() }
+        override fun commit() { back?.commitPredictiveBack() }
+    }
+    private var syncedSheetTop: Int? = null
+    private var motionEndpoints = IntOffset.Zero
+    private var geometryDirty = true
+    private var geometryBackdrop: Backdrop? = null
+    private var phoneMiniSlotRevision = 0
+    private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
+    private val layout = ViewTreeObserver.OnGlobalLayoutListener { geometryDirty = true }
+    private val ownership = PlayerOwnership(::handBackEditorialArtwork, ::releaseNativePlayer)
+
+    private var settings by mutableStateOf(config.settings())
+    private var lastPublishedSettings: ModuleSettings? = null
+    private var dualPane by mutableStateOf(settings.dualPaneEnabled)
+    private var closed = false
+    private var active by mutableStateOf(true)
+    private var started by mutableStateOf(true)
+    private var failing = false
+    private var last: PlaybackSnapshot? = null
+    private val isVideo get() = last?.isVideo == true
+    private val usesNativeVideoPlayer get() = isVideo && !playback.supportsMusicVideo
+    private var plainMaterial = false
+    private val origin = IntArray(2)
+    private val point = IntArray(2)
+    private var reported = false
+    private val slop = ViewConfiguration.get(activity).scaledTouchSlop
+    private var tracker: VelocityTracker? = null
+    private var down = Offset.Zero
+    private var lastY = 0f
+    private var draggingMini = false
+    private var cancelling = false
+    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        if (!closed && active && layer.isLaidOut && state.currentQueueId != null && !usesNativeVideoPlayer) runCatching {
+            if (ownership.pending || !ownership.owned && playback.expanded) open(false)
+            if (!ownership.owned) {
+                if (sheet.status == PlayerSheetStatus.HIDDEN || layer.width.toFloat() != sheet.geometry.hostBounds.width ||
+                    layer.height.toFloat() != sheet.geometry.hostBounds.height) {
+                    sheet.reset(false)
+                    updateGeometry(surface.snapshot())
+                }
+            } else refreshOwnedGeometry()
+        }.onFailure(::fail)
+        // An expand request can arrive in pre-draw, after the resting mini was composed.
+        val frame = ownership.handoff
+        if (active && !failing && frame?.pending == true) {
+            if (frame.allowDraw(SystemClock.uptimeMillis(), enabled = true)) {
+                fail(IllegalStateException("Standalone player composition timed out"))
+            } else root.postInvalidateOnAnimation()
+            false
+        } else true
+    }
+
+    fun start() {
+        mountLayer()
+        root.viewTreeObserver.addOnPreDrawListener(preDraw)
+        root.viewTreeObserver.addOnGlobalLayoutListener(layout)
+        playback.onExpand(::open)
+        playback.start(::publish, ::fail)
+    }
+
+    private fun open(lyrics: Boolean): Boolean {
+        if (closed || failing || usesNativeVideoPlayer) return false
+        ownership.request(lyrics)
+        if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
+        if (!ownership.owned) {
+            val snapshot = surface.snapshot()
+            sheet.reset(playback.expanded)
+            updateGeometry(snapshot)
+            if (sheet.status == PlayerSheetStatus.HIDDEN) return true
+            if (back == null) {
+                root.postInvalidateOnAnimation()
+                return true
+            }
+            ownership.acquire(sheet.status) { takeOver(snapshot) }
+        }
+        if (ownership.consumeRequest()) selectDetail(PlayerDetail.Lyrics)
+        sheet.expand()
+        return true
+    }
+
+    private fun releaseTouch() {
+        tracker?.recycle()
+        tracker = null
+        draggingMini = false
+    }
+
+    /** Observe at the root before CoordinatorLayout can intercept the first vertical MOVE. */
+    fun observeContentTouch(event: MotionEvent): Boolean? {
+        if (cancelling || closed || !active || failing || usesNativeVideoPlayer) return null
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            releaseTouch()
+            if (ownership.owned || ownership.pending || state.currentQueueId == null || back == null) return null
+            val content = surface.snapshot().miniContent ?: return null
+            val touch = Offset(event.x - layer.left, event.y - layer.top)
+            if (!content.isShown || !localBounds(content).contains(touch)) return null
+            down = Offset(event.x, event.y)
+            tracker = VelocityTracker.obtain()
+        }
+        val velocity = tracker ?: return null
+        velocity.addMovement(event)
+        if (!draggingMini && (ownership.owned || event.pointerCount != 1 ||
+                event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())) {
+            releaseTouch()
+            return null
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE -> {
+                if (!draggingMini) {
+                    val up = miniDragIntent(event.x - down.x, event.y - down.y, slop) ?: return null
+                    if (!up) { releaseTouch(); return null }
+                    sheet.reset(false)
+                    val snapshot = surface.snapshot()
+                    updateGeometry(snapshot)
+                    if (sheet.status == PlayerSheetStatus.HIDDEN) { releaseTouch(); return null }
+                    // Cancel through the original parent so its entire touch-target chain is cleared.
+                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                    cancelling = true
+                    try { root.dispatchTouchEvent(cancel) } finally { cancelling = false; cancel.recycle() }
+                    ownership.acquire(sheet.status) { takeOver(snapshot) }
+                    draggingMini = true
+                    // The native lens already followed this gesture up to the handoff frame.
+                    lastY = event.y
+                    sheet.beginDrag()
+                    return true
+                }
+                sheet.dragBy(event.y - lastY)
+                lastY = event.y
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val claimed = draggingMini
+                if (claimed) {
+                    velocity.computeCurrentVelocity(1000)
+                    sheet.endDrag(velocity.yVelocity, event.actionMasked == MotionEvent.ACTION_CANCEL)
+                }
+                releaseTouch()
+                return true.takeIf { claimed }
+            }
+        }
+        return true.takeIf { draggingMini }
+    }
+
+    private fun releaseNativePlayer() {
+        closeMoreOverlay()
+        syncedSheetTop = null
+        motionEndpoints = IntOffset.Zero
+        state = state.copy(autoMix = null)
+        surface.ownPredictiveBack(null)
+        runCatching { playback.releaseMotion() }.onFailure {
+            ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
+        }
+        surface.ownPlayer(null)
+        playback.releaseMusicVideoCard(restoreMini = started && sheet.status == PlayerSheetStatus.COLLAPSED)
+        releaseTouch()
+        syncGlass(false)
+        layer.visibility = View.INVISIBLE
+        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
+    }
+
+    private fun syncGlass(owned: Boolean) {
+        if (Build.VERSION.SDK_INT < 33) return
+        val sampling = owned && !plainMaterial && sheet.needsGlassCapture
+        when (val chrome = glass()) {
+            is FragmentPhoneGlassSession -> chrome.setStandaloneMotion(owned, sampling,
+                if (owned) sheet.p else surface.snapshot().expansion)
+            is FragmentTabletGlassSession -> {
+                val status = sheet.status
+                chrome.setStandaloneMotion(sheet.p.takeIf { owned }, sampling,
+                    status == PlayerSheetStatus.DRAGGING || status == PlayerSheetStatus.SETTLING)
+            }
+        }
+    }
+
+    private fun mountLayer() {
+        layer.visibility = if (ownership.owned) View.VISIBLE else View.INVISIBLE
+        layer.onRenderFailure = ::renderFailed
+        layer.setOnApplyWindowInsetsListener { view, insets ->
+            geometryDirty = true
+            view.onApplyWindowInsets(insets)
+        }
+        // Consume unhandled DOWN inside our hit area, even between controls during motion.
+        layer.isClickable = true
+        layer.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        layer.routeTouch = { event ->
+            if (event.actionMasked != MotionEvent.ACTION_DOWN) null
+            else if (!ownership.owned || !active ||
+                !qualityDetailsOpen && !sheet.containsPoint(Offset(event.x, event.y))) false
+            else null
+        }
+        layer.content {
+            val geometry = sheet.geometry
+            if (qualityDetailsOpen || state.currentQueueId != null && sheet.status != PlayerSheetStatus.HIDDEN && !usesNativeVideoPlayer) {
+                CompositionLocalProvider(
+                    LocalConfiguration provides configuration,
+                    LocalDensity provides Density(geometry.density, geometry.fontScale),
+                    LocalLayoutDirection provides geometry.layoutDirection,
+                ) {
+                    StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
+                        dualPane = dualPane, lyrics = lyrics, foreground = active,
+                        visible = started, onBackHandlerChanged = { back = it },
+                        editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork,
+                        lyricsGlassEnabled = settings.phoneLiquidGlassEnabled && !plainMaterial,
+                        hostResourceContext = activity)
+                    // The Compose Mini fallback and native recording share the first-frame handoff.
+                    ownership.handoff?.takeIf { it.pending }?.let { frame ->
+                        SideEffect { runCatching { ownership.onComposed(frame, ::showPlayer) }.onFailure(::fail) }
+                    }
+                }
+            }
+        }
+        // Tablet tabs precede the coordinator. Keep equal-Z navigation above a resting mini.
+        val index = if (topNavigation) root.indexOfChild(navigationBlur ?: navigation)
+            else root.indexOfChild(playback.coordinator) + 1
+        check(index > 0)
+        root.addView(layer, index, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    private fun onTargetChanged(open: Boolean) {
+        if (open) refreshEditorialArtwork(opening = true) else {
+            closeMoreOverlay()
+            editorialPlayer.pause()
+        }
+        // A track or window change can invalidate the opening pixels while the sheet is expanded.
+        if (!open && sheet.geometry.miniRecording == null) {
+            captureMini(surface.snapshot().miniContent, returning = true)
+        }
+    }
+
+    private fun captureMini(
+        content: View?, returning: Boolean = false, findArtwork: () -> View? = { content?.let(playback::miniArtwork) },
+    ) {
+        if (content == null) return
+        if (!returning && (!content.isShown || content.alpha <= 0f)) return
+        if (!content.isLaidOut || content.width <= 0 || content.height <= 0) return
+        if (sheet.geometry.nativeArtwork == null) return
+        val artworkView = findArtwork() ?: return
+        val visibility = artworkView.visibility
+        val recording = runCatching {
+            artworkView.visibility = View.INVISIBLE
+            try {
+                Picture().apply {
+                    val canvas = beginRecording(content.width, content.height)
+                    try { content.draw(canvas) } finally { endRecording() }
+                }
+            } finally {
+                artworkView.visibility = visibility
+            }
+        }.onFailure { ModernXposedRuntime.log("Native mini capture unavailable", it) }.getOrNull()
+        sheet.updateGeometry(sheet.geometry.copy(miniRecording = recording))
+    }
+
+    private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
+        if (closed) return
+        runCatching {
+            refreshEditorialArtwork()
+            val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
+            if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
+            val pressed = sheet.geometry
+            syncGlass(true)
+            if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
+                // Keep the return slot unpressed, including the content and artwork matrices.
+                updateGeometry(snapshot, returning = true) { artworkView }
+                sheet.releaseMiniPress(pressed)
+            }
+            playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
+            if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+            playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
+        }.onFailure(::fail)
+    }
+
+    private fun showPlayer() {
+        surface.ownPlayer { back?.handleBack() == true }
+        surface.ownPredictiveBack(predictiveBack)
+        layer.visibility = View.VISIBLE
+        if (!reported) { reported = true; ready() }
+    }
+
+    private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
+        if (status != PlayerSheetStatus.EXPANDED) editorialPlayer.pause()
+        if (!ownership.owned || failing) return
+        val code = when (status) {
+            PlayerSheetStatus.DRAGGING -> 1
+            PlayerSheetStatus.SETTLING -> 2
+            PlayerSheetStatus.EXPANDED -> 3
+            PlayerSheetStatus.COLLAPSED -> 4
+            PlayerSheetStatus.HIDDEN -> return
+        }
+        runCatching {
+            if (status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+            playback.syncMotion(progress, code)
+            if (status == PlayerSheetStatus.EXPANDED) syncedSheetTop = nativeSheet.top
+            if (status == PlayerSheetStatus.COLLAPSED) {
+                updateGeometry(surface.snapshot(), returning = true)
+                if (!qualityDetailsOpen) ownership.clear()
+            } else syncGlass(true)
+        }.onFailure(::fail)
+    }
+
+    private fun ownMusicVideoCard(resuming: Boolean = false) {
+        if (started && active && ownership.owned && isVideo && !closed && !failing)
+            playback.ownMusicVideoCard(resuming)
+    }
+
+    private fun playerGlass() = if (Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) glass() else null
+
+    private fun FragmentGlassSessionLifecycle?.playerBackdrop() =
+        if (plainMaterial || Build.VERSION.SDK_INT < 33) null else when (this) {
+            is FragmentPhoneGlassSession -> playerBackdrop
+            is FragmentTabletGlassSession -> playerBackdrop
+            else -> null
+        }
+
+    private fun refreshOwnedGeometry() {
+        val status = sheet.status
+        updateLayerZ(status)
+        val movedAtRest = playerMotionNeedsResync(status, syncedSheetTop, nativeSheet.top)
+        val chrome = playerGlass()
+        val slotRevision = if (Build.VERSION.SDK_INT >= 33) (chrome as? FragmentPhoneGlassSession)?.miniSlotRevision ?: 0 else 0
+        if (!geometryDirty && !movedAtRest && configuration == root.resources.configuration &&
+            chrome.playerBackdrop() === geometryBackdrop && slotRevision == phoneMiniSlotRevision) return
+
+        val endpoints = updateGeometry(surface.snapshot())
+        if (!ownership.owned) return
+        if (playerMotionNeedsResync(sheet.status, syncedSheetTop, nativeSheet.top, motionEndpoints, endpoints)) {
+            motionEndpoints = endpoints
+            syncMotion(1f, PlayerSheetStatus.EXPANDED)
+        } else syncGlass(true)
+    }
+
+    private fun updateLayerZ(status: PlayerSheetStatus) {
+        val layerStatus = if (qualityDetailsOpen) PlayerSheetStatus.EXPANDED else status
+        val z = playerLayerZ(layerStatus, navigation.z, navigationBlur?.z ?: navigation.z)
+        if (layer.z != z) layer.z = z
+    }
+
+    /** Map the local image through every native scale, translation, and parent scroll. */
+    private fun localBounds(view: View, body: Rect = Rect(0f, 0f, view.width.toFloat(), view.height.toFloat())): Rect {
+        val rect = RectF(body.left, body.top, body.right, body.bottom)
+        var child = view
+        while (child !== root) {
+            val parent = child.parent as? View ?: return Rect.Zero
+            child.matrix.mapRect(rect)
+            rect.offset((child.left - parent.scrollX).toFloat(), (child.top - parent.scrollY).toFloat())
+            child = parent
+        }
+        rect.offset(-layer.left.toFloat(), -layer.top.toFloat())
+        return Rect(rect.left, rect.top, rect.right, rect.bottom)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun updateGeometry(
+        snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false,
+        findArtwork: () -> View? = { snapshot.miniContent?.let(playback::miniArtwork) },
+    ): IntOffset {
+        geometryDirty = false
+        if (layer.width <= 0 || layer.height <= 0) {
+            if (ownership.owned) ownership.clear()
+            return IntOffset.Zero
+        }
+        val resources = root.resources
+        val configurationChanged = configuration != resources.configuration
+        if (configurationChanged) configuration = Configuration(resources.configuration)
+        val density = resources.displayMetrics.density
+        val layoutDirection = if (layer.layoutDirection == View.LAYOUT_DIRECTION_RTL) LayoutDirection.Rtl else LayoutDirection.Ltr
+        val previous = sheet.geometry
+        val host = Rect(0f, 0f, layer.width.toFloat(), layer.height.toFloat())
+        layer.getLocationInWindow(origin)
+        fun bounds(view: View): Rect {
+            view.getLocationInWindow(point)
+            val x = (point[0] - origin[0]).toFloat()
+            val y = (point[1] - origin[1]).toFloat()
+            return Rect(x, y, x + view.width, y + view.height)
+        }
+        val window = bounds(activity.window.decorView)
+        val insets = layer.rootWindowInsets
+        fun insets(l: Int, t: Int, r: Int, b: Int) = PlayerInsets(
+            (window.left + l).toInt().coerceAtLeast(0), (window.top + t).toInt().coerceAtLeast(0),
+            (host.right - window.right + r).toInt().coerceAtLeast(0),
+            (host.bottom - window.bottom + b).toInt().coerceAtLeast(0))
+        val bars = if (Build.VERSION.SDK_INT >= 30 && insets != null) {
+            val system = insets.getInsetsIgnoringVisibility(WindowInsets.Type.systemBars())
+            insets(system.left, system.top, system.right, system.bottom)
+        } else insets?.let { insets(it.stableInsetLeft, it.stableInsetTop,
+            it.stableInsetRight, it.stableInsetBottom) } ?: PlayerInsets()
+        val cutout = if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout?.let {
+            insets(it.safeInsetLeft, it.safeInsetTop, it.safeInsetRight, it.safeInsetBottom)
+        } else null
+        val screenRadius = playerCornerRadius(Build.VERSION.SDK_INT, activity.isInMultiWindowMode,
+            activity.isInPictureInPictureMode) { position ->
+            if (Build.VERSION.SDK_INT >= 31) insets?.getRoundedCorner(position)?.radius ?: 0 else 0
+        }
+        val nav = Rect((navigation.left - layer.left).toFloat(), (navigation.top - layer.top).toFloat(),
+            (navigation.right - layer.left).toFloat(), (navigation.bottom - layer.top).toFloat())
+        val chrome = playerGlass()
+        geometryBackdrop = chrome.playerBackdrop()
+        val slot: PlayerMiniSlot?
+        val isPhone: Boolean
+        if (Build.VERSION.SDK_INT >= 33) {
+            val phone = chrome as? FragmentPhoneGlassSession
+            val tablet = chrome as? FragmentTabletGlassSession
+            isPhone = phone != null
+            phoneMiniSlotRevision = phone?.miniSlotRevision ?: 0
+            slot = phone?.playerMiniSlot() ?: tablet?.playerMiniSlot(maxOf(bars.bottom, cutout?.bottom ?: 0))
+        } else {
+            isPhone = false
+            phoneMiniSlotRevision = 0
+            slot = null
+        }
+        val phoneSlotBounds = if (isPhone) slot?.bounds else null
+        val phoneSlotMoved = phoneMiniSlotBounds != phoneSlotBounds
+        phoneMiniSlotBounds = phoneSlotBounds
+        val backdrop = geometryBackdrop.takeIf { slot != null }
+        val safe = PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
+            maxOf(bars.right, cutout?.right ?: 0), maxOf(bars.bottom, cutout?.bottom ?: 0, slot?.bottomInset ?: 0))
+        val coordinatorTop = (playback.coordinator.top - layer.top).toFloat()
+        val endpoints = IntOffset(playback.collapsedTop, playback.expandedTop)
+        val collapsedTop = coordinatorTop + endpoints.x
+        val expandedTop = coordinatorTop + endpoints.y
+        val frozen = previous.takeIf { ownership.owned && !returning && it.hostBounds == host &&
+            sheet.status != PlayerSheetStatus.EXPANDED && !phoneSlotMoved &&
+            it.collapsedSheetTop == collapsedTop && it.expandedSheetTop == expandedTop && it.systemBars == safe &&
+            it.collapseHorizontal == (slot?.horizontal ?: 0f) && it.collapseVertical == (slot?.vertical ?: 0f) &&
+            it.collapseContent == (slot?.content ?: 0f) }
+        val resting = (!ownership.owned || returning) && sheet.p == 0f
+        val slotBounds = slot?.bounds?.let {
+            Rect(it.left.toFloat() - layer.left, it.top.toFloat() - layer.top,
+                it.right.toFloat() - layer.left, it.bottom.toFloat() - layer.top)
+        }
+        // The phone's peek remains parked while the coordinator is hidden. Project its Mini
+        // content and cover from the native panel into the live collapse slot for the return.
+        val phoneMini = if (!resting && frozen == null && isPhone && slotBounds != null)
+            snapshot.miniTouchPanel?.let { localBounds(it) }?.takeUnless { it.isEmpty } else null
+        val offset = nativeMiniReturnOffset(resting, endpoints.x, snapshot.playerSheet.top, slotBounds, phoneMini)
+        val content = snapshot.miniContent
+        val contentBounds = frozen?.miniContentBounds ?: content?.let { localBounds(it).translate(0f, offset) }
+            ?.takeIf { !it.isEmpty && host.intersect(it) == it }
+        val native = if (frozen != null) frozen.nativeArtwork else findArtwork()?.let { view ->
+            val bounds = localBounds(view).translate(0f, offset)
+            if (bounds.isEmpty) null else ArtworkFrame(bounds, playback.miniArtworkRadius * bounds.width / view.width)
+        } ?: previous.nativeArtwork?.takeIf { ownership.owned }
+        // Only a resting native layer has a live lens. During expansion the slot is the return target.
+        val measured = if (resting && slot?.input != null) {
+            slot.material?.takeIf { it.isShown && it.isLaidOut && it.contentAlpha > 0f }?.let {
+                localBounds(it, slot.input.materialBounds(it, slot.hintScale))
+            }?.takeIf { !it.isEmpty && host.intersect(it) == it }
+        } else null
+        val mini = frozen?.miniMaterialBounds ?: measured ?: slotBounds ?: contentBounds
+            ?: content?.takeIf { it.width > 0 && it.height > 0 }?.let {
+                var child = it
+                var bottom = collapsedTop + it.height
+                while (child !== snapshot.playerSheet) {
+                    bottom += child.top
+                    child = child.parent as? View ?: return@let Rect.Zero
+                }
+                nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
+            } ?: Rect.Zero
+        sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
+            miniContentBounds = contentBounds ?: mini,
+            miniRecording = previous.miniRecording?.takeIf {
+                !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
+                    content != null && content.width == it.width && content.height == it.height
+            },
+            miniDarkFraction = if (frozen != null) frozen.miniDarkFraction else slot?.input?.darkFraction,
+            topBarBounds = nav.takeIf { topNavigation }, bottomBarBounds = nav.takeUnless { topNavigation },
+            systemBars = safe, cutout = cutout ?: PlayerInsets(), density = density, fontScale = configuration.fontScale,
+            layoutDirection = layoutDirection,
+            miniVisible = state.currentQueueId != null, backdrop = backdrop, glassEnabled = backdrop != null,
+            screenCornerRadiusPx = screenRadius, collapseHorizontal = frozen?.collapseHorizontal ?: slot?.horizontal ?: 0f,
+            collapseVertical = frozen?.collapseVertical ?: slot?.vertical ?: 0f,
+            collapseContent = frozen?.collapseContent ?: slot?.content ?: 0f, nativeArtwork = native,
+            isDark = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
+            regular = !settings.clearGlass, diffusion = settings.glassDiffusion,
+            adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
+        refreshEditorialArtwork()
+        updateLayerZ(sheet.status)
+        if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN && !qualityDetailsOpen) ownership.clear()
+        return endpoints
+    }
+
+    private fun onMix(sample: AutoMixVisualSample) {
+        if (closed || isVideo) return
+        val mix = state.autoMix
+        if (!sample.appliesTo(state.currentQueueId)) {
+            if (mix != null) {
+                if (sample.stamp.serial == mix.serial && !sample.stamp.phase.visible) {
+                    // A completed audio overlap can leave an artwork fade still in flight.
+                    if (sample.stamp.phase == Phase.Complete && mix.sample.handoffMs != null) {
+                        editorialPlayer.captureForHandoff(mix.leadId)
+                    }
+                    mix.sample = sample.copy(handoffMs = mix.sample.handoffMs)
+                }
+                mix.leadArtwork = null
+                state = state.copy(autoMix = null)
+                refreshEditorialArtwork()
+            }
+        } else {
+            val sameMix = mix?.takeIf { it.serial == sample.stamp.serial }
+            val handedOff = sameMix?.sample?.handoffMs == null && sample.handoffMs != null
+            if (sameMix != null) {
+                sameMix.sample = sample
+                if (handedOff) sameMix.leadArtwork = null
+            } else state = state.copy(autoMix = state.queue.resolveMix(sample, mix, state.artwork))
+            if (sameMix == null || handedOff) refreshEditorialArtwork()
+        }
+    }
+
+    private fun refreshEditorialArtwork(opening: Boolean = false) {
+        val layout = sheet.geometry.playerLayout(dualPane)
+        val artwork = state.editorialPlaybackArtwork
+        val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
+        state.autoMix?.let { mix ->
+            if (mix.sample.handoffMs != null && queueId == mix.followId) editorialPlayer.captureForHandoff(mix.leadId)
+        }
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait,
+            prepareNow = active, opening = opening)
+    }
+
+    private fun canPlayEditorialArtwork(): Boolean =
+        started && active && ownership.owned && !closed && !failing && !isVideo &&
+            sheet.status == PlayerSheetStatus.EXPANDED && layer.isShown
+
+    private fun prepareEditorialArtwork(queueId: Long, url: String): Boolean {
+        val artwork = state.editorialPlaybackArtwork ?: return false
+        val art = artwork.editorialArtwork ?: return false
+        return !closed && !failing && started && active && !isVideo &&
+            root.isAttachedToWindow && root.windowVisibility == View.VISIBLE &&
+            artwork.queueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
+            playback.prepareEditorialArtwork()
+    }
+
+    private fun handBackEditorialArtwork() {
+        editorialPlayer.release()
+        playback.ownEditorialArtwork(false)
+    }
+
+    private fun publish(next: PlaybackSnapshot) {
+        if (closed || failing) return
+        val settings = config.settings()
+        if (!settings.standalonePlayerEnabled) return disable()
+        if (!next.isVideo && next.queue.currentId != null) playback.ownEditorialArtwork(true)
+        if (next == last && settings == lastPublishedSettings) {
+            refreshEditorialArtwork()
+            return
+        }
+        lastPublishedSettings = settings
+        if (this.settings != settings) geometryDirty = true
+        this.settings = settings
+        dualPane = settings.dualPaneEnabled
+        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
+            state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
+        val wasVideo = isVideo
+        if (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId || wasVideo != next.isVideo) {
+            closeMoreOverlay()
+        }
+        last = next
+        if (!wasVideo && next.isVideo && playback.supportsMusicVideo) handBackEditorialArtwork()
+        val variant = when (next.variant) {
+            PlaybackVariant.LOSSLESS -> PlayerAudioQualityState.Variant.Lossless
+            PlaybackVariant.HI_RES -> PlayerAudioQualityState.Variant.HiResLossless
+            PlaybackVariant.ATMOS -> PlayerAudioQualityState.Variant.DolbyAtmos
+            PlaybackVariant.DOLBY_AUDIO -> PlayerAudioQualityState.Variant.DolbyAudio
+            null -> null
+        }
+        val availability = when (next.lyrics) {
+            PlaybackLyrics.Pending -> LyricsAvailability.Pending
+            PlaybackLyrics.Missing -> LyricsAvailability.Missing
+            is PlaybackLyrics.Available -> LyricsAvailability.Available
+        }
+        lyrics = (next.lyrics as? PlaybackLyrics.Available)?.let {
+            PlayerLyricsState(
+                song = it.song, typography = settings.lyricsTypography,
+                theme = playback.lyricsTheme, observeTypeface = playback::observeTypeface,
+                lightweight = settings.lyricsLightweightMode, pronunciationAsPrimary = it.pronunciationAsPrimary,
+                distanceBlur = settings.futureBlurEnabled, blurOffsetPx = settings.lyricBlurRadiusOffsetPx,
+                translation = it.translation, pronunciation = it.pronunciation, offsetMs = it.offsetMs,
+            )
+        } ?: PlayerLyricsState()
+        val hadTrack = state.currentQueueId != null
+        if (sheet.geometry.miniRecording != null &&
+            (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId ||
+                state.title != next.title || state.artist != next.artist || state.isPlaying != next.playing)) {
+            sheet.updateGeometry(sheet.geometry.copy(miniRecording = null))
+        }
+        state = StandalonePlayerState(next.mediaId, next.title, next.artist, next.album, queue,
+            next.playing, next.buffering, next.shuffle == true,
+            when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },
+            next.favorite, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
+                next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null,
+                canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings, canNavigateTitle = next.canNavigateTitle),
+            PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
+                pending = next.artworkPending, editorialArtwork = next.editorialArtwork),
+            page = state.page.copy(lyrics = availability),
+            autoMixEnabled = settings.autoMixEnabled.takeIf { !next.isVideo && playback.canSetAutoMix },
+            autoplay = next.autoplay,
+            autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it, state.artwork) },
+            audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
+            isVideo = next.isVideo,
+            videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
+            explicit = next.explicit, vocalAttenuation = next.vocalAttenuation)
+        if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
+        if (usesNativeVideoPlayer) releaseTouch()
+        if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+        when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
+                playback.expanded, queue.currentQueueId != null, playback.supportsMusicVideo)) {
+            VideoTransition.RELEASE_TO_VIDEO -> ownership.releaseForVideo {
+                runCatching { playback.syncMotion(1f, 3) }.onFailure {
+                    ModernXposedRuntime.log("Failed to keep native sheet expanded for video", it)
+                }
+                sheet.reset(true)
+            }
+            VideoTransition.RETAKE_EXPANDED -> open(false)
+            VideoTransition.NONE -> if (!usesNativeVideoPlayer && hadTrack != (queue.currentQueueId != null)) {
+                if (queue.currentQueueId == null) {
+                    releaseTouch()
+                    if (!qualityDetailsOpen) ownership.clear()
+                    sheet.updateGeometry(sheet.geometry.copy(miniVisible = false))
+                } else {
+                    root.invalidate()
+                }
+            }
+        }
+        refreshEditorialArtwork()
+    }
+
+    override fun positionMs() = playback.positionMs()
+    override fun durationMs() = playback.durationMs()
+    override fun togglePlayPause() = playback.perform(PlaybackAction.TOGGLE)
+    override fun previous() = playback.perform(PlaybackAction.PREVIOUS)
+    override fun next() = playback.perform(PlaybackAction.NEXT)
+    override fun seekTo(positionMs: Long) = playback.perform(PlaybackAction.SEEK, positionMs)
+    override fun toggleShuffle() = playback.perform(PlaybackAction.SHUFFLE)
+    override fun toggleAutoplay() = playback.perform(PlaybackAction.AUTOPLAY)
+    override fun toggleAutoMix() {
+        val enabled = state.autoMixEnabled ?: return
+        if (playback.setAutoMix(!enabled)) state = state.copy(autoMixEnabled = !enabled)
+    }
+    override fun setVocalAttenuationEnabled(queueId: Long, enabled: Boolean) {
+        if (active && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED && state.page.overlay == null)
+            playback.setVocalAttenuationEnabled(queueId, enabled)
+    }
+    override fun setVocalAttenuationLevel(queueId: Long, level: Float) {
+        if (active && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED && state.page.overlay == null)
+            playback.setVocalAttenuationLevel(queueId, level)
+    }
+    override fun cycleRepeat() = playback.perform(PlaybackAction.REPEAT)
+    override fun toggleFavorite() = playback.perform(PlaybackAction.FAVORITE)
+    override fun openTitleNavigation(queueId: Long, anchor: View) {
+        if (!active || closed || failing || !ownership.owned || sheet.status != PlayerSheetStatus.EXPANDED ||
+            state.page.overlay != null || queueId != state.currentQueueId || !state.capabilities.canNavigateTitle) return
+        playback.openTitleNavigation(queueId, anchor)
+    }
+
+    override fun showMore() {
+        if (!active || closed || failing || sheet.status != PlayerSheetStatus.EXPANDED || state.page.overlay != null) return
+        state = state.copy(page = state.page.copy(overlay = PlayerOverlay.More))
+        playback.openMoreActions { rows ->
+            if (state.page.overlay == PlayerOverlay.More) {
+                if (rows.isNullOrEmpty()) closeOverlay()
+                else state = state.copy(moreActions = rows)
+            }
+        }
+    }
+    override fun selectMoreAction(position: Int) {
+        val action = state.moreActions?.firstOrNull { it.position == position && it.enabled } ?: return
+        state = state.copy(page = state.page.copy(overlay = null), moreActions = null)
+        playback.selectMoreAction(position)
+        if (action.collapsesPlayer) sheet.collapse()
+    }
+    override fun selectOutput() = playback.perform(PlaybackAction.OUTPUT)
+    override fun moveQueueItem(id: Long, target: Long) = playback.moveQueueItem(id, target)
+    override fun playQueueItem(queueId: Long) = playback.perform(PlaybackAction.PLAY_QUEUE, queueId)
+    override fun requestExpand() = sheet.expand()
+    override fun requestCollapse() = sheet.collapse()
+    override fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {
+        playback.musicVideoTextureChanged(texture, available)
+    }
+    override fun launchMusicVideoFullScreen() {
+        if (active && !closed && !failing && ownership.owned && isVideo && sheet.status == PlayerSheetStatus.EXPANDED)
+            playback.launchMusicVideoFullScreen()
+    }
+    override fun showQualityDetails() {
+        if (!active || closed || failing || sheet.status != PlayerSheetStatus.EXPANDED ||
+            state.page.overlay != null || state.audioQuality.variant == null) return
+        state = state.copy(page = state.page.copy(overlay = PlayerOverlay.QualityDetails),
+            capabilities = state.capabilities.copy(canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings))
+    }
+    override fun openAudioQualitySettings() {
+        if (active && !closed && !failing && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED &&
+            state.page.overlay == null && state.audioQuality.variant != null) {
+            playback.perform(PlaybackAction.AUDIO_QUALITY_SETTINGS)
+        }
+    }
+    override fun closeOverlay() {
+        val overlay = state.page.overlay
+        state = state.copy(page = state.page.copy(overlay = null), moreActions = null)
+        if (overlay == PlayerOverlay.More) playback.closeMoreActions()
+        if (overlay == PlayerOverlay.QualityDetails && ownership.owned && (state.currentQueueId == null ||
+                sheet.status == PlayerSheetStatus.COLLAPSED || sheet.status == PlayerSheetStatus.HIDDEN)) {
+            ownership.clear()
+            updateLayerZ(sheet.status)
+        }
+    }
+
+    private fun closeMoreOverlay() {
+        if (state.page.overlay == PlayerOverlay.More) closeOverlay()
+    }
+    override fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction) =
+        playback.performLyricsMenuAction(queueId, songId, action)
+    override fun setControlsVisible(visible: Boolean) { state = state.copy(page = state.page.copy(controlsVisible = visible)) }
+    override fun selectDetail(detail: PlayerDetail?) {
+        val layout = sheet.geometry.playerLayout(dualPane)
+        if (layout == PlayerLayout.Portrait && detail != null &&
+            (detail != PlayerDetail.Lyrics || state.page.lyrics != LyricsAvailability.Missing)) {
+            if (sheet.status == PlayerSheetStatus.EXPANDED) editorialPlayer.pauseForDetail() else editorialPlayer.pause()
+        }
+        playback.showQueue(detail == PlayerDetail.Queue)
+        state = state.copy(page = state.page.selectDetail(detail, layout == PlayerLayout.Tablet))
+    }
+
+    fun refreshSettings() = playback.refresh()
+
+    fun updateMaterial(settings: ModuleSettings) {
+        this.settings = settings
+        geometryDirty = true
+        layer.invalidate()
+    }
+
+    fun dropGlass() {
+        sheet.dropGlass()
+        layer.invalidate()
+    }
+
+    private fun renderFailed(error: Throwable) {
+        if (!sheet.geometry.glassEnabled || plainMaterial) return fail(error)
+        // A failed GlassHostView stops drawing. Replace its composition once with plain material.
+        plainMaterial = true
+        ModernXposedRuntime.log("Standalone mini switched to plain material", error)
+        root.post {
+            if (!closed) runCatching {
+                dropGlass()
+                detachLayer()
+                layer = GlassHostView(moduleContext(activity), bleedDp = 0)
+                mountLayer()
+                layer.foreground(active)
+            }.onFailure(::fail)
+        }
+    }
+
+    fun visible(started: Boolean) {
+        this.started = started
+        if (started) {
+            geometryDirty = true
+            root.invalidate()
+            refreshEditorialArtwork()
+        } else {
+            closeMoreOverlay()
+            editorialPlayer.release()
+            playback.releaseMusicVideoCard()
+        }
+    }
+
+    fun foreground(active: Boolean) {
+        if (active) started = true
+        this.active = active
+        if (!active) {
+            closeMoreOverlay()
+            editorialPlayer.pause()
+            if (draggingMini) sheet.endDrag(0f, cancelled = true)
+            releaseTouch()
+            predictiveBack.cancel()
+        } else {
+            geometryDirty = true
+            root.invalidate()
+            refreshEditorialArtwork()
+            if (sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN)
+                ownMusicVideoCard(resuming = true)
+        }
+        layer.foreground(active)
+        playback.foreground(active)
+    }
+
+    fun disable() { if (!closed) fallback(null) }
+    private fun fail(error: Throwable) {
+        if (closed || failing) return
+        failing = true
+        closeMoreOverlay()
+        handBackEditorialArtwork()
+        playback.releaseMusicVideoCard()
+        root.post { if (!closed) fallback(error) }
+    }
+
+    private fun detachLayer() {
+        editorialPlayer.pause()
+        layer.routeTouch = null
+        layer.onRenderFailure = null
+        layer.setOnApplyWindowInsetsListener(null)
+        root.removeView(layer)
+    }
+
+    override fun close() {
+        if (closed) return
+        closed = true
+        closeMoreOverlay()
+        handBackEditorialArtwork()
+        root.viewTreeObserver.takeIf { it.isAlive }?.let {
+            it.removeOnPreDrawListener(preDraw)
+            it.removeOnGlobalLayoutListener(layout)
+        }
+        releaseTouch()
+        scope.cancel()
+        try { ownership.clear() } finally {
+            try { playback.close() } finally { detachLayer() }
+        }
+    }
+}

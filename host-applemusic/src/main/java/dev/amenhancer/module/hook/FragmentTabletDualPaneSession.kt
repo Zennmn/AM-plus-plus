@@ -442,7 +442,7 @@ internal class FragmentTabletDualPaneSession(val controller: Any, val root: View
         if (songColumn == null) {
             val declaredModes = native.profile.document.optJSONObject("indexed")?.optJSONObject("methodContracts")
                 ?.has("tablet-playback-media-browser") == true
-            val modes = if (declaredModes) runCatching { TabletPlaybackModes(controller) }
+            val modes = if (declaredModes) runCatching { TabletPlaybackModes(controller.javaClass.classLoader!!, native.profile) { controller } }
                 .onFailure { ModernXposedRuntime.log("Tablet playback-mode contract unavailable; retaining native mode actions", it) }
                 .getOrNull() else null
             songColumn = TabletSongColumnLayout(player, songHost,

@@ -8,6 +8,7 @@ object ModuleConstants {
 
     const val FEATURE_DUAL_PANE = "dual_pane"
     const val FEATURE_EDITORIAL_VIDEO = "editorial_video"
+    const val FEATURE_STANDALONE_PLAYER = "standalone_player"
     const val FEATURE_PHONE_LIQUID_GLASS = "phone_liquid_glass"
     const val FEATURE_LYRICS_TYPEFACE = "lyrics_typeface"
     const val FEATURE_FUTURE_BLUR = "future_blur"

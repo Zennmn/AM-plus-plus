@@ -1,6 +1,11 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Looper
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import org.json.JSONObject
+import org.robolectric.Shadows.shadowOf
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -28,6 +33,118 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AutoMixMetadataOverlayTest {
+    private fun progressOverlay(resources: JSONObject = JSONObject()): AutoMixProgressOverlay {
+        val members = FragmentProfileMembers(javaClass.classLoader!!, JSONObject(), "test", FragmentMemberRequirements())
+        return AutoMixProgressOverlay(members, JSONObject()
+            .put("seekBarClass", "android.widget.SeekBar").put("qualityTextClass", "android.widget.TextView")
+            .put("coverImageClass", "android.widget.ImageView").put("resources", resources))
+    }
+
+    @Test fun nativeRootStopsWatchingOnlyDuringStandaloneOwnership() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val coordinator = FrameLayout(activity)
+        val root = object : FrameLayout(activity) {
+            var watches = 0
+            override fun addOnAttachStateChangeListener(listener: View.OnAttachStateChangeListener) {
+                super.addOnAttachStateChangeListener(listener)
+                watches++
+            }
+            override fun removeOnAttachStateChangeListener(listener: View.OnAttachStateChangeListener) {
+                super.removeOnAttachStateChangeListener(listener)
+                watches--
+            }
+        }
+        coordinator.addView(root)
+        activity.setContentView(coordinator)
+        val resources = JSONObject().put("trackHeight", "android:dimen/app_icon_size")
+        for (role in listOf("controls", "seek_bar_controls", "progress", "qualityPill", "qualityText",
+            "qualityIconOnly", "coverContainer", "coverCard", "coverImage", "coverVideo", "player")) {
+            resources.put(role, "android:id/button1")
+        }
+        val overlay = progressOverlay(resources)
+        overlay.created(activity, root)
+        val baseline = root.watches
+        overlay.publish(AutoMixVisualSample(Stamp(overlay.nextSerial(), Phase.Active, 100)))
+        assertEquals(baseline + 1, root.watches)
+        overlay.observe(coordinator) { }
+        assertEquals(baseline, root.watches)
+        overlay.observe(coordinator, null)
+        assertEquals(baseline + 1, root.watches)
+        overlay.clear()
+        assertEquals(baseline, root.watches)
+        overlay.close()
+    }
+
+    @Test fun standaloneReceivesOrderedSamplesWithoutNativeViewsAndStopsOnRelease() {
+        val overlay = progressOverlay()
+        val coordinator = View(Robolectric.buildActivity(Activity::class.java).setup().get()).apply { alpha = 0f }
+        val received = mutableListOf<AutoMixVisualSample>()
+        val active = AutoMixVisualSample(Stamp(1, Phase.Active, 100), leadId = 2, followId = 9)
+        overlay.publish(active)
+        overlay.observe(coordinator) { received += it }
+        assertEquals(active, received.single())
+        fun publish(sample: AutoMixVisualSample) {
+            overlay.publish(sample)
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        val next = active.copy(stamp = Stamp(1, Phase.Active, 140), progress = .48f)
+        publish(next)
+        publish(active)
+        assertEquals(next, received.last())
+        val handoff = next.copy(stamp = Stamp(1, Phase.HandedOff, 180), handoffMs = 180)
+        publish(handoff)
+        publish(next.copy(stamp = Stamp(1, Phase.Active, 190)))
+        assertEquals(handoff, received.last())
+        for ((index, phase) in listOf(Phase.Abort, Phase.Complete).withIndex()) {
+            val id = 2L + index
+            publish(active.copy(stamp = Stamp(id, Phase.Active, 200)))
+            publish(AutoMixVisualSample(Stamp(id, phase, 250)))
+            publish(active.copy(stamp = Stamp(id, Phase.HandedOff, 300)))
+            assertEquals(phase, received.last().stamp.phase)
+        }
+        overlay.observe(coordinator, null)
+        val count = received.size
+        publish(active.copy(stamp = Stamp(10, Phase.Active, 400)))
+        assertEquals(count, received.size)
+        overlay.close()
+    }
+
+    @Test fun sharedCoverWaitsForDeliveryAndOnlyReleasesPrivatePixels() {
+        val layer = AutoMixCoverLayer()
+        val old = Bitmap.createBitmap(1024, 1024, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val next = bitmap(Color.BLUE)
+        val output = bitmap(Color.BLUE)
+        assertTrue(layer.update(old, null, 50))
+        old.eraseColor(Color.GREEN)
+        assertTrue(layer.update(null, 100, 650))
+        assertTrue(layer.showing)
+        assertFalse(layer.ready)
+        assertTrue(layer.update(next, 100, 700))
+        layer.draw(Canvas(output), 0f, 0f, 64f, 64f, 0f)
+        assertEquals(Color.RED, output.getPixel(32, 32))
+        assertTrue(layer.update(next, 100, 1999))
+        assertFalse(layer.update(next, 100, 2000))
+        layer.close()
+        layer.close()
+        assertFalse(layer.showing)
+        assertFalse(old.isRecycled)
+        assertFalse(next.isRecycled)
+        assertFalse(layer.update(next, 100, 701))
+    }
+
+    @Test fun scaledSameArtAndTimedOutIncomingRetireWithoutRecycling() {
+        val old = bitmap(Color.RED)
+        val similar = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(254, 1, 0)) }
+        for (incoming in listOf(similar, null)) {
+            val layer = AutoMixCoverLayer()
+            layer.update(old, null, 0)
+            assertFalse(layer.update(incoming, 100, if (incoming == null) 1800 else 150))
+            layer.close()
+        }
+        assertFalse(old.isRecycled)
+        assertFalse(similar.isRecycled)
+    }
+
     @Test fun `quality binding preserves a native text update and click across restoration`() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
         val row = FrameLayout(activity)

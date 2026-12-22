@@ -30,6 +30,10 @@ interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
     val navigation: NavigationPort
     val tabletChrome: FragmentTabletChromePort? get() = null
     val phoneChrome: FragmentPhoneChromePort? get() = null
+    fun resetPhoneChrome() = Unit
+    fun standalonePlayback(): StandalonePlaybackPort = error("Standalone player unavailable")
+    fun ownPlayer(back: (() -> Boolean)?) = Unit
+    fun ownPredictiveBack(callbacks: FragmentPlayerPredictiveBack?) = Unit
     fun snapshot(): FragmentPlayerSurfaceSnapshot
     /** Suppression belongs to this view identity and requires a fully rendered replacement. */
     fun setNavigationGlassReady(ready: Boolean)
@@ -37,6 +41,14 @@ interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
     /** Native playback/artwork still own their animation; these multiply only the material layers. */
     fun setPlayerGlassProgress(materialExpansion: Float, motionAlpha: Float) = Unit
     fun observe(observer: (FragmentPlayerSurfaceSnapshot) -> Unit): HostSubscription
+}
+
+/** Host predictive-back hooks; start returns whether the player consumed the gesture. */
+interface FragmentPlayerPredictiveBack {
+    fun start(): Boolean
+    fun update(progress: Float)
+    fun cancel()
+    fun commit()
 }
 
 interface FragmentPlayerSurfaceObserver {

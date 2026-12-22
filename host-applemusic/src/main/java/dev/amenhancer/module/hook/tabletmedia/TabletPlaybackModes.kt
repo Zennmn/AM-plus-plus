@@ -1,18 +1,18 @@
 package dev.amenhancer.module.hook.tabletmedia
 
 import android.os.Looper
-import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import java.lang.reflect.Modifier
 
-/** Native queue commands/getters from this owner's exact host profile. */
-internal class TabletPlaybackModes(private val owner: Any) {
+/** Resolve once per profile. Only the current main player supplies the browser and the mode block. */
+internal class TabletPlaybackModes(
+    private val loader: ClassLoader,
+    profile: AppleMusicHostProfile,
+    private val player: () -> Any?,
+) {
     data class State(val shuffle: Boolean? = null, val repeat: Int? = null,
         val canShuffle: Boolean = false, val canRepeat: Boolean = false)
-    private val loader = owner.javaClass.classLoader!!
-    private val build = dev.amenhancer.module.hook.targetBuild(checkNotNull(
-        dev.amenhancer.module.hook.CachedMethods.exact(owner.javaClass, "getContext").invoke(owner) as? android.content.Context))
-    private val indexed = checkNotNull(AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode))
-        .document.getJSONObject("indexed")
+    private val indexed = profile.document.getJSONObject("indexed")
     private fun type(name: String): Class<*> = when (name) {
         "void" -> Void.TYPE; "boolean" -> java.lang.Boolean.TYPE; "int" -> Integer.TYPE
         else -> loader.loadClass(name)
@@ -42,25 +42,35 @@ internal class TabletPlaybackModes(private val owner: Any) {
     private val model = field("main-state")
     private val blocked = field("mode-blocked")
 
-    fun state(): State = runCatching {
-        val target = browser.invoke(owner) ?: return State()
-        if (looper.invoke(target) !== Looper.myLooper()) return State()
-        val connection = backend.get(target) ?: return State()
-        if (connected.invoke(connection) != true) return State()
-        val state = model.get(owner)
+    fun connectedBrowser(): Any? {
+        val target = browser.invoke(player() ?: return null) ?: return null
+        if (looper.invoke(target) !== Looper.myLooper()) return null
+        val connection = backend.get(target) ?: return null
+        return target.takeIf { connected.invoke(connection) == true }
+    }
+
+    fun backend(target: Any): Any = checkNotNull(backend.get(target))
+    fun command(target: Any, id: Int) = available.invoke(target, id) == true
+
+    fun state(): State = runCatching { connectedBrowser()?.let(::state) ?: State() }.getOrDefault(State())
+
+    fun state(target: Any): State {
+        val state = player()?.let(model::get)
         val canChange = state != null && !blocked.getBoolean(state)
         val repeatValue = (repeat.invoke(target) as Int).takeIf { it in 0..2 }
-        State(shuffle.invoke(target) as Boolean, repeatValue,
-            canChange && available.invoke(target, 14) == true,
-            canChange && repeatValue != null && available.invoke(target, 15) == true)
-    }.getOrDefault(State())
+        return State(shuffle.invoke(target) as Boolean, repeatValue,
+            canChange && command(target, 14),
+            canChange && repeatValue != null && command(target, 15))
+    }
 
     fun toggleShuffle() {
-        val state = state()
-        if (state.canShuffle) setShuffle.invoke(browser.invoke(owner), !checkNotNull(state.shuffle))
+        val target = connectedBrowser() ?: return
+        val state = state(target)
+        if (state.canShuffle) setShuffle.invoke(target, !checkNotNull(state.shuffle))
     }
     fun cycleRepeat() {
-        val state = state()
-        if (state.canRepeat) setRepeat.invoke(browser.invoke(owner), when (state.repeat) { 0 -> 2; 2 -> 1; else -> 0 })
+        val target = connectedBrowser() ?: return
+        val state = state(target)
+        if (state.canRepeat) setRepeat.invoke(target, when (state.repeat) { 0 -> 2; 2 -> 1; else -> 0 })
     }
 }

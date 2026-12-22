@@ -63,7 +63,13 @@ class AppleMusicLyricsTypefaceThemeTest {
         val controller = session.javaClass.getDeclaredField("loadController").apply { isAccessible = true }
             .get(session) as LyricsTypefaceLoadController<Typeface>
         controller.start()
+        var refreshes = 0
+        session.observeTypeface { refreshes++ }
+        session.observeTypeface { refreshes += 100 }.close()
         controller.succeed(Typeface.MONOSPACE)
+        val notifyReady = session.javaClass.getDeclaredMethod("notifyTypefaceObservers").apply { isAccessible = true }
+        repeat(2) { notifyReady.invoke(session) }
+        assertEquals(1, refreshes)
         assertSame(session.typeface(700), theme.typeface(context, 34f, 700, exactWeight = false))
     }
 

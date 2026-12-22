@@ -1,0 +1,1449 @@
+package dev.amenhancer.module.hook
+
+import android.app.Activity
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.SurfaceTexture
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.widget.OverScroller
+import dev.amenhancer.host.applemusic.AppleMusicHostProfile
+import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.hook.ModernMethodHook.MethodHookParam
+import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
+import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
+import java.io.File
+import java.lang.ref.WeakReference
+import java.lang.reflect.Method
+import java.util.WeakHashMap
+import kotlinx.coroutines.*
+import java.util.concurrent.Future
+import org.json.JSONObject
+
+internal fun continuousPlaybackEnabled(mode: Int, canSet: Boolean): Boolean? =
+    if (canSet && mode in 1..2) mode == 2 else null
+
+// Matches MediaQueueItemsFactory.isVideo(PlayerMediaItem) against MediaItemType (1614/1635):
+// MUSIC_VIDEO=2, MOVIE=3, TV_EPISODE=4, UPLOADED_VIDEO=6, TRAILER=7. Editorial artwork videos stay SONG=1.
+internal fun isVideoMediaType(type: Int): Boolean =
+    type == 2 || type == 3 || type == 4 || type == 6 || type == 7
+
+// StoreMediaItem/LibraryMediaItem.isMediaKindVideo() are stubbed false; RadioMediaItem uses it for video stations.
+internal fun isVideoMediaItem(type: Int, mediaKindVideo: Boolean): Boolean =
+    isVideoMediaType(type) || mediaKindVideo
+
+internal fun isExplicitContent(method: Method?, media: Any): Boolean = method?.let {
+    runCatching { it.invoke(media) == true }
+        .onFailure { error -> ModernXposedRuntime.log("Standalone Explicit content read failed", error) }
+        .getOrDefault(false)
+} ?: false
+
+internal fun PlaybackTrack.catalogMetadataId(persistentId: Long, currentLibrarySong: TargetCurrentSong?): String? =
+    mediaId ?: currentLibrarySong?.takeIf { persistentId != 0L && it.persistentId == persistentId }
+        ?.details?.appleMusicId?.toString()
+
+internal fun PlaybackTrack.withAlias(alias: Alias?): PlaybackTrack {
+    val title = alias?.title?.takeIf(String::isNotBlank) ?: title
+    val artist = alias?.artist?.takeIf(String::isNotBlank) ?: artist
+    return if (title == this.title && artist == this.artist) this else copy(title = title, artist = artist)
+}
+
+internal fun PlaybackQueue.withAliases(current: PlaybackTrack, aliases: Map<String, Alias?>): PlaybackQueue = copy(
+    tracks = tracks.map { if (it.queueId == current.queueId) current else it.withAlias(aliases[it.mediaId]) },
+    history = history.map { it.withAlias(aliases[it.mediaId]) },
+)
+
+internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
+    2 -> PlaybackVariant.LOSSLESS
+    3 -> PlaybackVariant.HI_RES
+    4 -> PlaybackVariant.ATMOS
+    5 -> PlaybackVariant.DOLBY_AUDIO.takeIf { dolbyAudio }
+    else -> null
+}
+
+internal fun truncatedQueue(index: Int, count: Int, upcoming: Int) =
+    if (index >= 0 && count > index) count - index - 1 > upcoming else upcoming >= 100
+
+internal fun safeArtworkColor(color: Int): Int? {
+    if (color ushr 24 != 255) return null
+    val red = color ushr 16 and 255
+    val green = color ushr 8 and 255
+    val blue = color and 255
+    // Conservative luminance bound for white text, including saturated backgrounds.
+    return color.takeIf { 2126 * red * red + 7152 * green * green + 722 * blue * blue <= 10000 * 108 * 108 }
+}
+
+internal class FavoriteState {
+    var confirmed: Boolean? = null
+        private set
+    private var pendingUntil = 0L
+
+    fun observe(value: Int) {
+        val liked = when (value) {
+            2 -> true
+            1, 3 -> false
+            else -> return
+        }
+        if (liked != confirmed) pendingUntil = 0L
+        confirmed = liked
+    }
+
+    fun available(value: Int, now: Long) = value in 1..3 && now >= pendingUntil
+
+    fun submit(value: Int, now: Long, send: () -> Unit) {
+        if (!available(value, now)) return
+        observe(value)
+        pendingUntil = now + 10_000L
+        try { send() } catch (error: Throwable) {
+            pendingUntil = 0L
+            throw error
+        }
+    }
+}
+
+/** Main-thread requests arriving during a queue read share one immediate follow-up. */
+internal class PlaybackRefresh {
+    var pending = false
+        private set
+    private var queued = false
+
+    fun request(): Boolean {
+        if (pending) {
+            queued = true
+            return false
+        }
+        pending = true
+        return true
+    }
+
+    fun finish(): Boolean {
+        pending = false
+        val again = queued
+        queued = false
+        return again
+    }
+}
+
+/** Keeps an optimistic play/pause flip until the async host browser confirms or times out. */
+internal class PendingPlaybackToggle {
+    private var target: Boolean? = null
+    private var expiresAtMs = 0L
+    val pausing get() = target == false
+
+    fun submit(
+        actual: Boolean, buffering: Boolean, nowMs: Long, snapshot: PlaybackSnapshot?, dispatch: (Boolean) -> Unit,
+    ): PlaybackSnapshot? {
+        val desired = !resolve(actual, buffering, nowMs)
+        dispatch(desired)
+        target = desired
+        expiresAtMs = nowMs + 1_200L
+        return snapshot?.copy(playing = desired, buffering = false)
+    }
+
+    fun resolve(actual: Boolean, buffering: Boolean, nowMs: Long): Boolean {
+        val desired = target ?: return actual
+        // Buffering can confirm a resume, while isPlaying can transiently be false before a pause takes effect.
+        val confirmed = if (buffering) desired else actual == desired
+        if (confirmed || !awaitingConfirmation(nowMs)) {
+            target = null
+            return actual
+        }
+        return desired
+    }
+
+    fun awaitingConfirmation(nowMs: Long) = target != null && nowMs < expiresAtMs
+
+    fun clear() {
+        target = null
+    }
+}
+
+internal fun resolveAudioQualitySettings(
+    loader: ClassLoader,
+    contract: JSONObject?,
+    activity: Activity,
+): (() -> Unit)? {
+    contract ?: return null
+    return runCatching {
+        val members = FragmentProfileMembers(loader, contract, "standalonePlayer.audioQualitySettings",
+            FragmentMemberRequirements(methods = setOf("open")))
+        if (!members.type(contract.getString("activity")).isInstance(activity)) return null
+        val resource = contract.getJSONObject("resources").getString("destination")
+        val destination = activity.resources.getIdentifier(resource, "id", activity.packageName)
+        check(destination != 0) { "Missing audio quality navigation destination $resource" }
+        val open = members.method("open")
+        val navigate: () -> Unit = { open.invoke(null, activity, destination) }
+        navigate
+    }.onFailure { ModernXposedRuntime.log("Standalone audio quality settings contract unavailable", it) }.getOrNull()
+}
+
+internal class StandaloneTitleNavigation(loader: ClassLoader, names: JSONObject, private val itemQueueId: Method) {
+    private val members = FragmentProfileMembers(loader, names, "standalonePlayer.titleNavigation",
+        FragmentMemberRequirements(methods = setOf("open"), fields = setOf("pendingAction")))
+    private val open = members.method("open")
+    private val pendingAction = members.field("pendingAction")
+    private val itemType = open.parameterTypes[0]
+    private val containerType = open.parameterTypes[1]
+
+    fun canOpen(queueId: Long, actions: Any?, item: Any?, container: Any?) =
+        open.declaringClass.isInstance(actions) && itemType.isInstance(item) &&
+            containerType.isInstance(container) && itemQueueId.invoke(item) == queueId
+
+    fun open(queueId: Long, actions: Any, item: Any?, container: Any?, artistId: String?, activity: Activity, anchor: View) {
+        if (canOpen(queueId, actions, item, container)) open.invoke(actions, item, container, artistId, activity, anchor)
+    }
+
+    /** Transfer the native action before its collapsed callback can consume the field. */
+    fun takePending(actions: Any): Runnable? {
+        val pending = pendingAction.get(actions) as Runnable? ?: return null
+        pendingAction.set(actions, null)
+        return pending
+    }
+}
+
+/** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
+internal class StandalonePlayback(
+    private val loader: ClassLoader,
+    private val profile: AppleMusicHostProfile,
+    private val cache: CurrentSongIdentityCache,
+    private val lyrics: AppleMusicCustomLyricsTarget,
+    private val typefaceSession: LyricsTypefaceSession,
+    private val autoMix: AppleMusicAutoMixTarget,
+    private val saveAutoMix: ((Boolean) -> Boolean)?,
+    private val lyricsMenu: AppleMusicLyricsMenuTarget,
+    private val metadataRuntime: () -> HleMetadataRuntime?,
+) {
+    private val names = profile.document.getJSONObject("standalonePlayer")
+    val resources: JSONObject = names.getJSONObject("resources")
+    private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val vocalAttenuation = StandaloneVocalAttenuation.resolve(loader, names, members.method("extras").declaringClass)
+    private val titleNavigation = names.optJSONObject("titleNavigation")?.let {
+        runCatching { StandaloneTitleNavigation(loader, it, members.method("itemQueueId")) }
+            .onFailure { error -> ModernXposedRuntime.log("Standalone title navigation contract unavailable", error) }
+            .getOrNull()
+    }
+    private val explicitContent = names.optJSONObject("explicitContent")?.let {
+        runCatching {
+            FragmentProfileMembers(loader, it, "standalonePlayer.explicitContent",
+                FragmentMemberRequirements(methods = setOf("isExplicitContent"))).method("isExplicitContent")
+        }.onFailure { error -> ModernXposedRuntime.log("Standalone Explicit content contract unavailable", error) }
+            .getOrNull()
+    }
+    private val audioQualitySettingsProfile = names.optJSONObject("audioQualitySettings")
+    private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
+    private val lyricsClock by lazy(LazyThreadSafetyMode.NONE) { AppleMusicLyricsLocalClock.resolve(profile, loader) }
+    private var musicVideo: StandaloneMusicVideo? = null
+    private var actionSheet: StandaloneActionSheet? = null
+    private var editorialVideo = names.optJSONObject("editorialVideo")?.let { editorial ->
+        runCatching { StandaloneEditorialVideo(loader, editorial) }
+            .onFailure { ModernXposedRuntime.log("Standalone Editorial Video contract unavailable", it) }
+            .getOrNull()
+    }
+    private val dolbyAudio = names.getBoolean("dolbyAudio")
+    private val hiRes = members.method("capability").let { method ->
+        method.invoke(checkNotNull(method.declaringClass.enumConstants).single { (it as Enum<*>).name == "HiResLossless" }) as Int
+    }
+    private val main = Handler(Looper.getMainLooper())
+    private val sessions = mutableSetOf<Session>()
+    private fun motionSession(behavior: Any): Session? = sessions.firstOrNull { it.managesMotion(behavior) }
+    fun ownsMotion(behavior: Any): Boolean = motionSession(behavior) != null
+    fun ownsPlayerMotion(player: Any): Boolean = sessions.any { it.managesMotionPlayer(player) }
+    // submitBitmap can precede the first queue snapshot or even the content view.
+    private data class NativeCover(val id: Long, val queueId: Long, val image: WeakReference<Bitmap>)
+    private val nativeCovers = WeakHashMap<Any, NativeCover>()
+    private val fallback = WeakHashMap<Activity, Boolean>()
+
+    private fun intercept(player: Any): Boolean {
+        val activity = lyrics.standaloneBridge.activityOf(player) ?: return false
+        return fallback[activity] != true && TargetConfigClient.currentSettings().standalonePlayerEnabled
+    }
+    @Volatile private var service: Any? = null
+    private val scope = HookRegistrationScope()
+
+    private fun hasVideoItem(item: Any): Boolean {
+        val method = members.method("hasVideo")
+        return method.declaringClass.isInstance(item) && method.invoke(item) == true
+    }
+
+    private fun isVideoPlayer(owner: Any): Boolean =
+        sessions.firstOrNull { it.isPlayer(owner) }?.isVideo == true ||
+            field("song", owner)?.let(::hasVideoItem) == true
+
+    private fun isVideoItem(media: Any): Boolean = isVideoMediaItem(
+        call("getMediaType", media) as Int,
+        call("isMediaKindVideo", media) == true,
+    )
+
+    private fun call(role: String, receiver: Any?, vararg args: Any?) =
+        members.method(role).invoke(receiver, *args)
+    private fun field(role: String, receiver: Any) = members.field(role).get(receiver)
+
+    fun install() {
+        fun after(role: String, action: (Any, Array<Any?>) -> Unit) {
+            check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (param.throwable != null) return
+                    runCatching { action(checkNotNull(param.thisObject), param.args) }
+                        .onFailure { ModernXposedRuntime.log("Standalone callback $role", it) }
+                }
+            }, scope))
+        }
+        fun before(role: String, action: (MethodHookParam) -> Unit) {
+            check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    runCatching { action(param) }
+                        .onFailure { ModernXposedRuntime.log("Standalone hook $role", it) }
+                }
+            }, scope))
+        }
+        val backOwnerField = members.field("backOwner")
+        fun callbackSession(param: MethodHookParam): Session? {
+            val callback = param.thisObject ?: return null
+            if (!backOwnerField.declaringClass.isInstance(callback)) return null
+            val owner = backOwnerField.get(callback)
+            return sessions.firstOrNull { it.owner === owner }
+        }
+        try {
+            after("onCreate") { owner, _ -> service = owner }
+            after("onDestroy") { owner, _ ->
+                if (owner === service) {
+                    service = null
+                    main.post { sessions.toList().forEach(Session::refresh) }
+                }
+            }
+            after("event") { _, args ->
+                if (field("eventName", checkNotNull(args[0])) == AUDIO_EVENT)
+                    main.post { sessions.toList().forEach(Session::refresh) }
+            }
+            after("setLikeState") { item, _ ->
+                main.post { sessions.toList().forEach { it.likeChanged(item) } }
+            }
+            after("submitBitmap") { model, args ->
+                val bitmap = args[0] as? Bitmap ?: return@after
+                val song = cache.current() ?: return@after
+                val id = song.details.appleMusicId
+                val queueId = call("itemQueueId", song.item) as Long
+                main.post {
+                    if (scope.isActive && bitmap.edge() > 2 && cache.current()?.details?.appleMusicId == id) {
+                        val old = nativeCovers[model]
+                        if (old?.id == id && old.queueId == queueId && (old.image.get()?.edge() ?: 0) >= bitmap.edge()) return@post
+                        nativeCovers[model] = NativeCover(id, queueId, WeakReference(bitmap))
+                        sessions.toList().forEach(Session::refresh)
+                    }
+                }
+            }
+            val songPane = checkNotNull(members.field("pane").type.enumConstants).single { (it as Enum<*>).name == "SONG" }
+            for (role in listOf("initialize", "selectPane")) {
+                check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val owner = param.thisObject ?: return
+                        runCatching {
+                            if (!intercept(owner) || musicVideo == null && isVideoPlayer(owner)) return
+                            if (role == "initialize") members.field("pane").set(owner, songPane)
+                            else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") {
+                                sessions.firstOrNull { it.isPlayer(owner) }?.expand(true)
+                                param.result = null
+                            }
+                        }.onFailure { ModernXposedRuntime.log("Standalone pane guard failed", it) }
+                    }
+                }, scope))
+            }
+            before("back") { param ->
+                val session = callbackSession(param) ?: return@before
+                if (session.commitPredictiveBack() || session.back()) param.result = null
+            }
+            before("backStart") { param -> callbackSession(param)?.beginPredictiveBack() }
+            before("backProgress") { param ->
+                val session = callbackSession(param) ?: return@before
+                val progress = field("backProgressValue", checkNotNull(param.args[0])) as Float
+                session.progressPredictiveBack(progress)
+            }
+            before("backCancel") { param -> callbackSession(param)?.cancelPredictiveBack() }
+            before("requestState") { param ->
+                val behavior = param.thisObject ?: return@before
+                val state = param.args[0] as Int
+                val session = motionSession(behavior)
+                if (session != null) {
+                    param.result = null
+                    session.requestMotionTarget(state)
+                } else if (state == 3) {
+                    val target = sessions.firstOrNull { it.isBehavior(behavior) }
+                    if (target != null && (!target.isVideo || target.supportsMusicVideo) && target.expand(false))
+                        param.result = null
+                }
+            }
+            before("settleSheet") { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = null
+            }
+            before("motionSyncState") { param ->
+                val behavior = param.thisObject ?: return@before
+                val session = motionSession(behavior) ?: return@before
+                if (!session.motionWriteback) param.result = null
+            }
+            for (role in listOf("touchIntercept", "touchEvent", "nestedStart")) before(role) { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = false
+            }
+            for (role in listOf("nestedPreScroll", "nestedStop")) before(role) { param ->
+                val behavior = param.thisObject ?: return@before
+                if (motionSession(behavior) != null) param.result = null
+            }
+            editorialVideo?.let { editorial ->
+                runCatching {
+                    check(editorial.install(scope) { registry -> sessions.any { it.ownsEditorialCover(editorial, registry) } })
+                }.onFailure {
+                    editorialVideo = null
+                    ModernXposedRuntime.log("Standalone Editorial Video attach hook unavailable", it)
+                }
+            }
+            musicVideo = names.optJSONObject("musicVideo")?.let { video ->
+                runCatching { StandaloneMusicVideo(loader, video).also { it.install(scope) } }
+                    .onFailure { ModernXposedRuntime.log("Standalone music video contract unavailable", it) }
+                    .getOrNull()
+            }
+            actionSheet = names.optJSONObject("actionSheet")?.let { sheet ->
+                runCatching { StandaloneActionSheet(loader, sheet, main).also { it.install() } }
+                    .onFailure { ModernXposedRuntime.log("Standalone ActionSheet contract unavailable", it) }
+                    .getOrNull()
+            }
+            scope.activate()
+        } catch (error: Throwable) {
+            scope.close()
+            throw error
+        }
+    }
+
+    fun close() {
+        sessions.forEach {
+            it.closeCatalogMetadata()
+            it.closeMoreActions()
+            it.closeMusicVideo()
+        }
+        actionSheet?.close()
+        actionSheet = null
+        scope.close()
+        nativeCovers.clear()
+        service = null
+    }
+
+    private data class QueueState(
+        val queue: PlaybackQueue, val track: PlaybackTrack, val persistent: Long, val album: String,
+        val url: String?, val color: Int?, val previous: Boolean, val next: Boolean, val autoplay: Boolean?,
+        val isVideo: Boolean, val editorialArtwork: PlaybackEditorialArtwork?, val videoAspectRatio: Float?,
+    )
+
+    private fun artworkUrl(media: Any, pixels: Int): String? = runCatching {
+        (call("getArtworkUrl", media, pixels, pixels) as? String)?.takeIf(String::isNotBlank)
+    }.onFailure { ModernXposedRuntime.log("Standalone artwork URL unavailable", it) }.getOrNull()
+
+    private fun autoplay(controller: Any) = continuousPlaybackEnabled(
+        call("getContinuousPlaybackState", controller) as Int,
+        call("canSetContinuousPlaybackMode", controller) as Boolean,
+    )
+
+    private fun readQueue(controller: Any, pixels: Int, includeUpcoming: Boolean, previousQueue: PlaybackQueue?, includeHistory: Boolean): QueueState? {
+        val current = call("getCurrentItem", controller) ?: return null
+        val item = checkNotNull(call("getItem", current))
+        fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
+            val id = (call("getSubscriptionStoreId", media) as? String)?.takeIf { it.isNotBlank() && it != "0" }
+                ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
+            return PlaybackTrack(call("getPlaybackQueueId", entry) as Long, id,
+                (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
+                call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean,
+                artworkUrl(media, QueueArtworkPixels), explicit = isExplicitContent(explicitContent, media))
+        }
+        val now = track(current, item)
+        val index = call("getPlaybackQueueIndex", controller) as Int
+        val count = call("getPlaybackQueueItemCount", controller) as Int
+        val queue = previousQueue?.takeIf { !includeUpcoming && it.index == index && it.count == count && it.currentId == now.queueId }
+            ?: run {
+                // The full queue can materialize an entire library. Only ask while the page owns the sheet.
+                val all = if (includeHistory) (call("getAllQueueItems", controller) as? List<*>).orEmpty() else emptyList()
+                val cursor = all.indexOfFirst { it != null && call("getPlaybackQueueId", it) == now.queueId }
+                val history = if (cursor > 0) all.subList(0, cursor).filterNotNull().map { track(it) } else emptyList()
+                val remaining = if (cursor >= 0) all.subList(cursor + 1, all.size) else call("getQueueItems", controller) as List<*>
+                val upcoming = remaining.filterNotNull().map { track(it) }.filter { it.queueId != now.queueId }
+                PlaybackQueue(index, count, now.queueId, listOf(now) + upcoming,
+                    call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size), history,
+                    call("canEditPlaybackQueue", controller) == true)
+            }
+        val isVideo = isVideoItem(item)
+        val video = musicVideo.takeIf { isVideo }
+        return QueueState(queue, now, call("getPersistentId", item) as Long,
+            (call("getAlbumTitle", item) as? String).orEmpty(), if (!isVideo || video != null) artworkUrl(item, pixels) else null,
+            safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
+            call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean,
+            autoplay(controller), isVideo, if (isVideo) null else editorialVideo?.fromMedia(item),
+            video?.localController(controller)?.let(video::videoAspectRatio))
+    }
+
+    inner class Session(
+        val owner: Any, private val activity: Activity, override val coordinator: View,
+        private val sheet: View, private val chrome: FragmentContentContract,
+        private val handleBack: () -> Boolean,
+        private val predictiveBack: () -> FragmentPlayerPredictiveBack?,
+        private val miniRoot: () -> View?,
+        onMotionState: (Int) -> Unit,
+        private val restoreMini: (Float, Int?) -> Unit,
+    ) : StandalonePlaybackPort {
+        private val player get() = chrome.playerOf.invoke(owner)
+        private var sing = vocalAttenuation
+        private var rememberedVocalLevel: Float? = null
+        private val behavior get() = player?.let(chrome.playerBehavior::get)
+        private var requestExpand: ((Boolean) -> Boolean)? = null
+        override fun onExpand(request: (Boolean) -> Boolean) { requestExpand = request }
+        private var audioQualitySettings = resolveAudioQualitySettings(loader, audioQualitySettingsProfile, activity)
+        override val canOpenAudioQualitySettings get() = audioQualitySettings != null
+        fun expand(lyrics: Boolean) = requestExpand?.invoke(lyrics) == true
+        fun isPlayer(candidate: Any) = player === candidate
+        fun isBehavior(candidate: Any) = behavior === candidate
+        private val artworkId = activity.resources.getIdentifier(resources.getString("artwork"), "id", activity.packageName)
+            .also { check(it != 0) { "Missing mini artwork container" } }
+        private val radiusId = activity.resources.getIdentifier(resources.getString("artworkRadius"), "dimen", activity.packageName)
+            .also { check(it != 0) { "Missing mini artwork radius" } }
+        override val miniArtworkRadius get() = activity.resources.getDimension(radiusId)
+        override fun miniArtwork(content: View): View? =
+            if (isVideo && supportsMusicVideo) content.findViewById(artworkId)
+            else miniArtworkChild(content, members.method("artworkView"))
+
+        private fun miniArtworkChild(content: View, method: Method): View? {
+            val container = content.findViewById<ViewGroup>(artworkId) ?: return null
+            for (index in 0 until container.childCount) {
+                val child = container.getChildAt(index)
+                if (method.declaringClass.isInstance(child)) return method.invoke(child) as? View
+            }
+            return null
+        }
+
+        private val videoBridge = musicVideo
+        private val videoSurface = videoBridge?.newSurface()
+        override val supportsMusicVideo get() = videoSurface != null
+
+        override fun ownMusicVideoCard(resuming: Boolean) {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).showCard(video, resuming)
+        }
+
+        override fun releaseMusicVideoCard(restoreMini: Boolean) {
+            val video = videoSurface ?: return
+            // The host window stops underneath its full-screen Activity. That Activity owns its output.
+            if (video.owner == MusicVideoSurface.Owner.FullScreen && !video.launchPending && !restoreMini) return
+            val bridge = checkNotNull(videoBridge)
+            bridge.release(video)
+            if (restoreMini && isVideo) bridge.restoreMini(video) {
+                miniRoot()?.let { miniArtworkChild(it, bridge.miniVideoDisplay) }
+            }
+        }
+
+        override fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {
+            videoSurface?.textureChanged(texture, available)
+        }
+
+        override fun launchMusicVideoFullScreen() {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).launch(video, activity)
+        }
+
+        fun closeMusicVideo() {
+            val video = videoSurface ?: return
+            checkNotNull(videoBridge).release(video)
+            video.controllerChanged(null)
+        }
+
+        override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
+        private var motionBehavior: Any? = null
+        private var motionPlayer: Any? = null
+        private var motionTarget: ((Boolean) -> Unit)? = null
+        private var requestingTitleNavigation: Any? = null
+        private var pendingTitleNavigation: Runnable? = null
+        private fun topFor(state: Int): Int {
+            val current = motionBehavior ?: behavior ?: return 0
+            return call("motionStateToTop", current, state) as Int
+        }
+        private val motionSync = PlayerMotionSync(
+            readTop = ::topFor,
+            readSheetTop = { sheet.top },
+            offsetSheet = sheet::offsetTopAndBottom,
+            notifyProgress = { top -> call("motionSyncProgress", motionBehavior, top) },
+            notifyState = { state ->
+                call("motionSyncState", motionBehavior, state)
+                onMotionState(state)
+            },
+        )
+        private val predictive = PlayerPredictiveBackControl({ predictiveBack() }, { failure(it) })
+        override val collapsedTop get() = motionSync.collapsedTop
+        override val expandedTop get() = motionSync.expandedTop
+        val motionWriteback get() = motionSync.writeback
+        fun managesMotion(candidate: Any): Boolean = motionBehavior === candidate
+        fun managesMotionPlayer(candidate: Any): Boolean = motionPlayer === candidate
+
+        private var editorialOwner: Any? = null
+
+        private fun editorialRegistry(editorial: StandaloneEditorialVideo): Any? =
+            player?.let { editorial.registry(field("coverModel", it)) }
+
+        fun ownsEditorialCover(editorial: StandaloneEditorialVideo, candidate: Any): Boolean =
+            ownsEditorialRegistry(editorialOwner, candidate) &&
+                ownsEditorialRegistry(editorialRegistry(editorial), candidate)
+
+        override fun ownEditorialArtwork(owned: Boolean) {
+            val editorial = editorialVideo
+            if (!owned || editorial == null || state?.isVideo != false) {
+                editorialOwner = null
+                return
+            }
+            editorialOwner = runCatching {
+                val registry = editorialRegistry(editorial)
+                if (registry != null && registry !== editorialOwner) editorial.detachNativeCover(sheet, registry)
+                registry
+            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video native detach failed", it) }.getOrNull()
+        }
+
+        override fun prepareEditorialArtwork(): Boolean {
+            val editorial = editorialVideo ?: return false
+            if (!editorial.allowed(activity)) return false
+            ownEditorialArtwork(true)
+            return editorialOwner != null
+        }
+
+        override fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit) {
+            val nativePlayer = checkNotNull(player)
+            val current = checkNotNull(chrome.playerBehavior.get(nativePlayer)) { "Player behavior unavailable" }
+            motionBehavior = current
+            motionPlayer = nativePlayer
+            motionTarget = onTarget
+            autoMix.observeVisual(coordinator, onMix)
+            receiver.refreshSelection()
+            queueTicks = 0
+            motionSync.reset()
+            cancelNativeSettle(current)
+        }
+
+        override fun syncMotion(progress: Float, state: Int) {
+            if (motionBehavior == null) return
+            if (state == 3) pendingTitleNavigation = null
+            motionSync.sync(progress, state)
+        }
+
+        override fun releaseMotion() {
+            val nativePlayer = motionPlayer ?: return
+            val pending = pendingTitleNavigation
+            pendingTitleNavigation = null
+            autoMix.observeVisual(coordinator, null)
+            val endpoint: Float
+            try {
+                if (!sheet.isAttachedToWindow || nativePlayer !== player) return
+                // Syncing the nearest endpoint would overwrite STATE_HIDDEN with COLLAPSED.
+                if (behavior?.let(chrome.behaviorState::getInt) == 5) return
+                val expanded = motionSync.restoreExpanded()
+                endpoint = if (expanded) 1f else 0f
+                motionSync.sync(endpoint, if (expanded) 3 else 4)
+            } finally {
+                predictive.reset()
+                motionBehavior = null
+                motionPlayer = null
+                motionTarget = null
+                motionSync.reset()
+            }
+            try {
+                // d(float) was suppressed during ownership. Repaint even when N kept the same state.
+                chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
+                reconcileMini(endpoint)
+            } finally {
+                if (endpoint == 0f && pending != null) {
+                    val expected = epoch
+                    // Let the app release the Compose layer and restore the native player first.
+                    main.post {
+                        if (!active || epoch != expected || !scope.isActive || !sheet.isAttachedToWindow) return@post
+                        runCatching {
+                            if (motionPlayer == null && nativePlayer === player &&
+                                behavior?.let(chrome.behaviorState::getInt) == 4) pending.run()
+                        }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed after collapse", it) }
+                    }
+                }
+            }
+        }
+
+        private fun reconcileMini(endpoint: Float) {
+            if (motionPlayer != null || state == null || isVideo && !supportsMusicVideo) return
+            restoreMini(endpoint, behavior?.let(chrome.behaviorState::getInt))
+        }
+
+        fun requestMotionTarget(state: Int) {
+            val target = motionTarget ?: return
+            runCatching {
+                motionSync.request(state) { expanded ->
+                    if (expanded) pendingTitleNavigation = null
+                    else requestingTitleNavigation?.let { actions ->
+                        runCatching { checkNotNull(titleNavigation).takePending(actions) }
+                            .onSuccess { pendingTitleNavigation = it }
+                            .onFailure { ModernXposedRuntime.log("Standalone title navigation handoff failed", it) }
+                    }
+                    target(expanded)
+                }
+            }.onFailure(failure)
+        }
+
+        private fun cancelNativeSettle(current: Any) {
+            val dragHelper = members.field("dragHelper").get(current)
+            if (dragHelper != null) {
+                (members.field("dragScroller").get(dragHelper) as OverScroller).abortAnimation()
+                members.method("dragState").invoke(dragHelper, 0)
+            }
+            val settleHelper = members.field("settleHelper").get(current)
+            if (settleHelper != null) {
+                members.field("settleRunning").setBoolean(settleHelper, false)
+                sheet.removeCallbacks(members.field("settleRunnable").get(settleHelper) as Runnable)
+            }
+        }
+
+        private val modes = TabletPlaybackModes(loader, profile) { player }
+        private var state: QueueState? = null
+        val isVideo: Boolean get() = state?.isVideo == true
+        private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
+        private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge() })
+        private var preloadedQueue: PlaybackQueue? = null
+        private var favorite = FavoriteState()
+        private val playToggle = PendingPlaybackToggle()
+        private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
+        private fun decoder(limit: Int? = null): Any {
+            val builder = members.constructor("artworkBuilder").newInstance(activity.applicationContext)
+            if (limit != null) members.field("artworkLimit").setInt(builder, limit)
+            return members.constructor("artworkDecoder").newInstance(builder)
+        }
+        private val fullDecoder by lazy { decoder() }
+        private val queueDecoder by lazy { decoder(QueueArtworkPixels) }
+        private val diskCache by lazy {
+            @Suppress("DEPRECATION")
+            val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) Bitmap.CompressFormat.WEBP_LOSSY
+                else Bitmap.CompressFormat.WEBP
+            ArtworkDiskCache(
+                dir = File(activity.applicationContext.cacheDir, "am_plus_standalone_artwork"),
+                read = { file -> BitmapFactory.decodeFile(file.path)?.takeIf { it.edge() > 2 } },
+                write = { bitmap, out, quality -> !bitmap.isRecycled && bitmap.compress(format, quality, out) },
+            )
+        }
+        private var artwork = ArtworkRequest<Bitmap> { it.edge() }
+        private var generation = 0L
+        private var queueTicks = 0
+        private var queueVisible = false
+        private var prefetchCatalog = false
+        private var catalogIds = emptySet<String>()
+        override fun showQueue(visible: Boolean) {
+            if (visible && !queueVisible) prefetchCatalog = true
+            queueVisible = visible
+            if (visible) {
+                queueTicks = 0
+                refresh()
+            } else receiver.refreshSelection()
+        }
+
+        private var metadataLag = false
+        private var moreRequest: StandaloneActionSheet.Request? = null
+        private val refreshes = PlaybackRefresh()
+        @Volatile private var epoch = 0L
+        @Volatile private var active = false
+        private var lastSnapshot: PlaybackSnapshot? = null
+        private lateinit var update: (PlaybackSnapshot) -> Unit
+        private lateinit var failure: (Throwable) -> Unit
+        private val tick = Runnable { refresh() }
+        override val lyricsTheme by lazy { AppleMusicLyricsTypefaceTheme(activity, typefaceSession) }
+        override fun observeTypeface(refresh: () -> Unit) = typefaceSession.observeTypeface(refresh)
+        override val canSetAutoMix get() = autoMix.installed && saveAutoMix != null
+        override fun setAutoMix(enabled: Boolean) = saveAutoMix?.invoke(enabled) == true
+
+        private val receiver = lyrics.newStandaloneReceiver(activity, { main.post(tick) }) {
+            val store = call("lyricPreferences", null)
+            readLyricSelection(members.field("lyricDisplayDefault").get(null) as Enum<*>) { key, default ->
+                call("readLyricPreference", store, members.field(key).get(null), default)
+            }
+        }
+        private var identity: HostSubscription? = null
+        private var catalogMetadata: HostSubscription? = null
+        private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
+
+        override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
+            this.update = update
+            this.failure = failure
+            fallback.remove(activity)
+            sessions += this
+            identity = cache.addListener { main.post(tick) }
+            catalogMetadata = PlaybackManager.observeCatalogMetadata(
+                post = { callback -> main.post { callback() } },
+                matches = { active && it in catalogIds },
+                refresh = ::refresh,
+            )
+            foreground(true)
+        }
+
+        fun closeCatalogMetadata() {
+            catalogMetadata?.close()
+            catalogMetadata = null
+            catalogIds = emptySet()
+        }
+
+        override fun foreground(active: Boolean) {
+            if (!active) {
+                localPosition?.reset()
+                closeMoreActions()
+                if (videoSurface?.launchPending == true) releaseMusicVideoCard()
+                epoch++
+                refreshes.finish()
+                playToggle.clear()
+                pendingTitleNavigation = null
+                artwork.detach()
+                preloadedQueue = null
+                thumbnails.cancelPreload()
+                fullCovers.cancelPrefetch()
+            }
+            this.active = active
+            main.removeCallbacks(tick)
+            if (active) {
+                receiver.refreshSelection()
+                refresh()
+            }
+        }
+
+        override fun close() {
+            closeCatalogMetadata()
+            closeMusicVideo()
+            ownEditorialArtwork(false)
+            foreground(false)
+            thumbnails.close()
+            fullCovers.close()
+            artScope.cancel()
+            requestExpand = null
+            try { releaseMotion() } finally {
+                sessions -= this
+                identity?.close()
+                fallback[activity] = true
+                receiver.close()
+            }
+        }
+
+        fun back() = active && runCatching(handleBack).onFailure(failure).getOrDefault(false)
+        fun beginPredictiveBack() = active && predictive.start()
+        fun progressPredictiveBack(progress: Float) { if (active) predictive.update(progress) }
+        fun cancelPredictiveBack() { if (active) predictive.cancel() }
+        fun commitPredictiveBack() = active && predictive.commit()
+
+        private fun clock(role: String): Long? {
+            if (!active) return null
+            return runCatching {
+                val browser = modes.connectedBrowser() ?: return null
+                (call(role, browser) as Long).takeIf { it >= 0 }
+            }.onFailure(failure).getOrNull()
+        }
+        private fun browserPosition(browser: Any): Long? =
+            (call("getCurrentPosition", browser) as Long).takeIf { it >= 0L }
+
+        override fun positionMs(): Long {
+            if (!active) return 0L
+            return runCatching {
+                val browser = modes.connectedBrowser()
+                if (browser == null) {
+                    localPosition?.reset()
+                    return 0L
+                }
+                localPosition?.positionMs(browser) {
+                    state?.track?.queueId?.let { metadataForQueue(browser, it) != null } == true
+                } ?: browserPosition(browser)
+            }.onFailure(failure).getOrNull() ?: 0L
+        }
+        override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
+
+        // MediaPlaybackService creates the manager on its own HandlerThread.
+        private fun controller(onError: (Throwable) -> Unit = failure, block: (Any) -> Unit): Boolean {
+            val current = service ?: return false
+            val handler = field("handler", current) as Handler
+            val expected = epoch
+            return handler.post {
+                if (!active || expected != epoch) return@post
+                if (current !== service) {
+                    main.post { if (active && expected == epoch) unavailable() }
+                    return@post
+                }
+                runCatching {
+                    check(Looper.myLooper() === handler.looper)
+                    val manager = checkNotNull(field("manager", current))
+                    block(checkNotNull(field("controller", manager)))
+                }.onFailure { error -> main.post { if (active && expected == epoch) onError(error) } }
+            }
+        }
+
+        override fun refresh() {
+            if (!active) return
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, 500)
+            runCatching {
+                if (service == null || modes.connectedBrowser() == null) return unavailable()
+                if (!refreshes.request()) return
+                val expected = epoch
+                val source = service
+                val old = state?.queue
+                val full = queueTicks++ % 4 == 0
+                val size = pixels
+                val includeHistory = queueVisible && motionPlayer != null
+                val posted = controller(onError = { refreshes.finish(); failure(it) }) { controller ->
+                    val next = readQueue(controller, size, full, old, includeHistory)
+                    main.post {
+                        if (!active || epoch != expected) return@post
+                        val again = refreshes.finish()
+                        runCatching { accept(next.takeIf { source === service }, controller) }.onFailure(failure)
+                        if (again && active && epoch == expected) refresh()
+                    }
+                }
+                if (!posted) unavailable()
+            }.onFailure { refreshes.finish(); failure(it) }
+        }
+
+        private fun unavailable() {
+            localPosition?.reset()
+            if (refreshes.pending) { epoch++; refreshes.finish() }
+            playToggle.clear()
+            metadataLag = false
+            lastSnapshot = null
+            catalogIds = emptySet()
+            if (state == null) return
+            generation++
+            artwork.detach()
+            artwork = ArtworkRequest { it.edge() }
+            preloadedQueue = null
+            thumbnails.cancelPreload()
+            fullCovers.clear()
+            receiver.reset()
+            state = null
+            closeMusicVideo()
+            update(PlaybackSnapshot(
+                queue = PlaybackQueue(-1, 0, null, emptyList(), false, false),
+                title = "", artist = "", album = "", mediaId = null,
+                playing = false, buffering = false, shuffle = null, repeat = null, favorite = null,
+                more = false, canToggle = false, canSeek = false, previous = false, next = false,
+                variant = null, bitDepth = null, sampleRate = null, codec = null, hiResAvailable = false,
+                artworkKey = null, generation = generation, bitmap = null, color = null, lyrics = PlaybackLyrics.Pending,
+            ))
+        }
+
+        private fun accept(next: QueueState?, controller: Any) {
+            if (next == null) return unavailable()
+            val browser = modes.connectedBrowser() ?: return unavailable()
+            val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
+                state?.persistent != next.persistent
+            if (changed) localPosition?.reset()
+            val metadata = metadataForQueue(browser, next.track.queueId)
+            if (metadata == null) {
+                localPosition?.invalidateSupplier()
+                clearVocalAttenuation()
+                // Keep one coherent frame across the two loopers, including a pending toggle's confirmation window.
+                if (metadataLag && !playToggle.awaitingConfirmation(SystemClock.uptimeMillis())) return unavailable()
+                metadataLag = true
+                return
+            }
+            metadataLag = false
+            val wasVideo = state?.isVideo == true
+            if (changed) favorite = FavoriteState()
+            if (changed || state?.url != next.url || wasVideo != next.isVideo) {
+                generation++
+                artwork.detach()
+                artwork = ArtworkRequest { it.edge() }
+                if (!next.isVideo || supportsMusicVideo) {
+                    val size = pixels
+                    next.url?.let { fullCovers.peek(it, size) }?.takeUnless { it.isRecycled }
+                        ?.let { artwork.offerCached(it, size) }
+                }
+            }
+            state = next
+            if (next.isVideo) {
+                videoSurface?.controllerChanged(videoBridge?.localController(controller))
+                preloadedQueue = null
+                thumbnails.cancelPreload()
+                fullCovers.cancelPrefetch()
+            } else if (wasVideo) closeMusicVideo()
+            publish(next, browser, metadata)
+        }
+
+        private fun matchesSong(now: QueueState, item: Any): Boolean =
+            members.method("storeId").declaringClass.isInstance(item) && call("itemQueueId", item) == now.track.queueId &&
+                ((now.track.mediaId != null && call("storeId", item) == now.track.mediaId) ||
+                    (now.persistent != 0L && call("persistentId", item) == now.persistent))
+
+        private fun song(now: QueueState) = player?.let { field("song", it) }?.takeIf { matchesSong(now, it) }
+
+        private fun metadataForQueue(browser: Any, queueId: Long): Bundle? =
+            (call("metadata", browser)?.let { field("metadataExtras", it) } as? Bundle)?.takeIf {
+                it.containsKey(QUEUE_ID) && it.getLong(QUEUE_ID) == queueId
+            }
+
+        private fun currentLyricsSong(now: QueueState): TargetCurrentSong? = cache.current()?.takeIf {
+            call("itemQueueId", it.item) == now.track.queueId &&
+                (it.details.appleMusicId.toString() == now.track.mediaId ||
+                    now.persistent != 0L && it.persistentId == now.persistent ||
+                    now.track.mediaId == null && now.persistent == 0L)
+        }
+
+        private fun lyricsMenuFor(song: TargetCurrentSong): TabletTranslationMenu? = lyricsMenu.standaloneGlassMenu(
+            activity, song.details.appleMusicId,
+            receiver.availableAnnotations(TargetConfigClient.currentSettings().hideChinesePronunciation)
+                .takeIf { receiver.hasDocument },
+            receiver.selection,
+        )
+
+        override fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction) {
+            if (!active || metadataLag || motionPlayer == null) return
+            runCatching {
+                val now = state?.takeIf { it.track.queueId == queueId && !it.isVideo } ?: return
+                val browser = modes.connectedBrowser() ?: return
+                val metadata = metadataForQueue(browser, queueId) ?: return
+                val current = currentLyricsSong(now) ?: return
+                val menu = lyricsMenuFor(current) ?: return
+                if (menu.songId != songId || menu.rows.none { it.action == action }) return
+                if (action == TabletTranslationAction.LYRICS_MENU) {
+                    lyricsMenu.openStandalone(activity)
+                } else {
+                    receiver.toggleAnnotation(action) {
+                        LyricsComponentPresentation.setAnnotationPreference(lyricPreferences, action, it)
+                    }
+                    publish(now, browser, metadata)
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone lyrics menu action failed: $action", it) }
+        }
+
+        private fun libraryArtwork(uri: Uri): String? {
+            if (uri.authority != "com.apple.android.music.provider.ArtworkProvider") return null
+            val path = uri.pathSegments
+            if (path.firstOrNull() != "library") return null
+            val type = path.getOrNull(1)?.toIntOrNull() ?: return null
+            val id = path.getOrNull(2)?.toLongOrNull() ?: return null
+            val track = uri.getQueryParameter("trackPid")?.toLongOrNull() ?: 0L
+            return call("libraryArtwork", null, type, id, track, uri.getQueryParameter("token")) as? String
+        }
+
+        private suspend fun decode(url: String, size: Int, decoder: Any, resize: Boolean = true): Bitmap? = runInterruptible(Dispatchers.IO) {
+            val uri = Uri.parse(url)
+            fun read(source: Uri): Bitmap? {
+                val future = call("load", decoder, source) as Future<*>
+                return (future.get() as? Bitmap)?.takeIf { it.edge() > 2 }
+            }
+            fun readHttp(rawUrl: String): Bitmap? {
+                val sized = if (resize) sizedArtwork(rawUrl, size) else rawUrl
+                diskCache.get(sized, size)?.let { return it }
+                val decoded = read(Uri.parse(sized)) ?: return null
+                diskCache.put(sized, size, decoded)
+                return decoded
+            }
+            if (uri.scheme != "content") return@runInterruptible readHttp(url)
+            val direct = try {
+                libraryArtwork(uri)?.takeIf { it.isNotBlank() }?.let(::readHttp)
+            } catch (error: InterruptedException) {
+                throw error
+            } catch (error: Exception) {
+                ModernXposedRuntime.log("Standalone library artwork unavailable", error)
+                null
+            }
+            direct ?: read(uri)
+        }
+
+        override fun cachedQueueArtwork(uri: String): Bitmap? =
+            thumbnails.peek(uri, QueueArtworkPixels)?.takeUnless { it.isRecycled }
+
+        private suspend fun decodeQueueArtwork(uri: String): Bitmap? = try {
+            decode(uri, QueueArtworkPixels, queueDecoder)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ModernXposedRuntime.log("Standalone queue artwork unavailable", error)
+            null
+        }
+
+        private fun preloadQueue(queue: PlaybackQueue) {
+            val uris = buildList {
+                queue.tracks.asSequence()
+                    .filter { it.queueId != queue.currentId }
+                    .mapNotNull { it.artworkUri }
+                    .forEach(::add)
+                queue.history.asReversed().asSequence()
+                    .mapNotNull { it.artworkUri }
+                    .forEach(::add)
+            }
+            thumbnails.preload(uris, QueueArtworkPixels, ::decodeQueueArtwork)
+        }
+
+        override suspend fun queueArtwork(uri: String): Bitmap? =
+            thumbnails.load(uri, QueueArtworkPixels) { decodeQueueArtwork(uri) }
+
+        override suspend fun editorialPreviewArtwork(uri: String): Bitmap? = try {
+            decode(uri, pixels, fullDecoder, resize = false)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            ModernXposedRuntime.log("Standalone Editorial Video preview unavailable", error)
+            null
+        }
+
+        private fun artwork(now: QueueState): Bitmap? {
+            if (now.isVideo && !supportsMusicVideo) return null
+            val size = pixels
+            val url = now.url
+            if (url != null) {
+                artwork.load(artScope, size, {
+                    val inFlight = fullCovers.takeInFlight(url, size)
+                    val image = if (inFlight != null) {
+                        try { inFlight.await() } catch (cancelled: CancellationException) {
+                            inFlight.cancel()
+                            throw cancelled
+                        }
+                    } else decode(url, size, fullDecoder)
+                    if (image != null && !image.isRecycled) fullCovers.remember(url, size, image)
+                    image
+                }, ::refresh, { ModernXposedRuntime.log("Standalone artwork unavailable", it) })
+            }
+            if (now.isVideo) return artwork.cover
+            if (artwork.loading) {
+                preloadedQueue = null
+                thumbnails.cancelPreload()
+            } else {
+                prefetchNextArtwork(now, size)
+                if (preloadedQueue != now.queue) {
+                    preloadedQueue = now.queue
+                    preloadQueue(now.queue)
+                }
+            }
+            return artwork.cover
+        }
+
+        private fun prefetchNextArtwork(now: QueueState, size: Int) {
+            val nextUrl = now.queue.tracks.firstOrNull { it.queueId != now.queue.currentId }?.artworkUri
+            if (nextUrl == null) {
+                fullCovers.cancelPrefetch()
+                return
+            }
+            fullCovers.prefetch(nextUrl, size, { decode(nextUrl, size, fullDecoder) },
+                { ModernXposedRuntime.log("Standalone next artwork unavailable", it) })
+        }
+
+        private fun canFavorite(item: Any) = members.method("canFavorite").parameterTypes[0].isInstance(item) &&
+            call("canFavorite", null, item) == true && call("library", null)?.let { call("libraryReady", it) } == true
+
+        fun likeChanged(item: Any) {
+            val now = state ?: return
+            if (!active) return
+            runCatching {
+                if (!matchesSong(now, item)) return
+                favorite.observe(call("getLikeState", item) as Int)
+                refresh()
+            }.onFailure(failure)
+        }
+
+        private fun catalogAliases(now: QueueState, currentId: String?): Map<String, Alias?> {
+            val runtime = metadataRuntime() ?: return emptyMap()
+            val tracks = sequenceOf(now.track) + now.queue.tracks.asSequence() + now.queue.history.asReversed().asSequence()
+            fun mediaId(track: PlaybackTrack) = if (track.queueId == now.track.queueId) currentId else track.mediaId
+            val ids = tracks.mapNotNull(::mediaId).toSet()
+            val request = prefetchCatalog || ids != catalogIds
+            catalogIds = ids
+            prefetchCatalog = false
+            if (request) runtime.prefetchStandaloneQueue(tracks.mapNotNull { track -> mediaId(track)?.let { it to track } })
+            return ids.associateWith(runtime::effectiveAlias)
+        }
+
+        private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
+            // A restored sheet may already be collapsed without ever passing through releaseMotion.
+            if (!now.isVideo) reconcileMini(0f)
+            val cached = currentLyricsSong(now)
+            val editorialArtwork = editorialVideo?.takeIf { !now.isVideo && it.allowed(activity) }?.let { editorial ->
+                val song = cached?.item ?: cache.libraryItemWithoutAdamId(now.persistent)
+                val queueId = if (cached != null) now.track.queueId else song?.let { call("itemQueueId", it) as Long }
+                editorialArtworkForQueue(now.track.queueId, now.editorialArtwork, queueId) {
+                    song?.let(editorial::fromSong)
+                }
+            }
+            val item = song(now)
+            val native = if (now.isVideo && !supportsMusicVideo) null
+                else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
+            if (item != null && native != null && native.id == cached?.details?.appleMusicId &&
+                native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
+            val mode = modes.state(browser)
+            val extras = call("extras", browser) as? Bundle
+            localPosition?.sync(browser, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
+            val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
+            val format = extras?.let { call("readPlaybackFormat", null, it) }
+            val actions = item != null && player?.let { field("actions", it) } != null
+            val like = item?.let { call("getLikeState", it) as Int } ?: 0
+            favorite.observe(like)
+            val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
+            val buffering = call("getPlaybackState", browser) == 2 && call("playWhenReady", browser) == true
+            val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
+            val nativePlayer = player
+            val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
+            val vocalState = sing?.let { bridge ->
+                runCatching { bridge.state(extras, lyrics, now.isVideo) }
+                    .onFailure(::vocalAttenuationFailed).getOrNull()
+            }
+            val catalogId = now.track.catalogMetadataId(now.persistent, cached)
+            val aliases = catalogAliases(now, catalogId)
+            val current = now.track.copy(
+                title = item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
+                artist = item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
+            ).withAlias(aliases[catalogId])
+            val canNavigateTitle = titleNavigation != null && nativePlayer != null && runCatching {
+                titleNavigation.canOpen(now.track.queueId, field("actions", nativePlayer), field("song", nativePlayer),
+                    field("container", nativePlayer))
+            }.onFailure { ModernXposedRuntime.log("Standalone title navigation target unavailable", it) }.getOrDefault(false)
+            val snapshot = PlaybackSnapshot(now.queue.withAliases(current, aliases), current.title, current.artist,
+                item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
+                playing, buffering && !playToggle.pausing,
+                mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
+                favorite.confirmed, actions,
+                modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
+                variant, format?.let { call("getBitDepth", it) as Int }?.takeIf { it > 0 },
+                format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
+                format?.let { call("getCodecMimeType", it) as? String },
+                (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
+                lyrics, artwork.pending,
+                canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
+                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor),
+                explicit = current.explicit, canNavigateTitle = canNavigateTitle, vocalAttenuation = vocalState)
+            lastSnapshot = snapshot
+            update(snapshot)
+        }
+
+        private fun clearVocalAttenuation() {
+            val snapshot = lastSnapshot ?: return
+            if (snapshot.vocalAttenuation == null) return
+            val next = snapshot.copy(vocalAttenuation = null)
+            lastSnapshot = next
+            update(next)
+        }
+
+        private fun vocalAttenuationFailed(error: Throwable) {
+            ModernXposedRuntime.log("Standalone Sing bridge failed", error)
+            sing = null
+            clearVocalAttenuation()
+        }
+
+        private fun withVocalAttenuation(
+            queueId: Long, action: (StandaloneVocalAttenuation, Any, PlaybackVocalAttenuation) -> Unit,
+        ) {
+            val bridge = sing ?: return
+            val snapshot = lastSnapshot ?: return
+            if (!active || metadataLag || snapshot.queue.currentId != queueId || snapshot.vocalAttenuation == null) return
+            runCatching {
+                val browser = modes.connectedBrowser()
+                if (browser == null || metadataForQueue(browser, queueId) == null) return clearVocalAttenuation()
+                val extras = call("extras", browser) as? Bundle
+                val current = bridge.state(extras, snapshot.lyrics, snapshot.isVideo) ?: return clearVocalAttenuation()
+                action(bridge, browser, current)
+            }.onFailure(::vocalAttenuationFailed)
+        }
+
+        override fun setVocalAttenuationEnabled(queueId: Long, enabled: Boolean) =
+            withVocalAttenuation(queueId) { bridge, browser, current ->
+                if (enabled != current.enabled) {
+                    if (!enabled && rememberedVocalLevel == null) rememberedVocalLevel = current.level
+                    bridge.setEnabled(browser, enabled, rememberedVocalLevel)
+                }
+            }
+
+        override fun setVocalAttenuationLevel(queueId: Long, level: Float) {
+            if (!level.isFinite()) return
+            withVocalAttenuation(queueId) { bridge, browser, current ->
+                if (current.enabled) rememberedVocalLevel = bridge.setLevel(browser, level)
+            }
+        }
+
+        override fun moveQueueItem(id: Long, target: Long) {
+            val queue = state?.queue ?: return
+            if (!active || metadataLag || !queue.canMove || id == target) return
+            fun upcoming(value: Long) = value != queue.currentId && queue.tracks.any { it.queueId == value }
+            if (!upcoming(id) || !upcoming(target)) return
+            controller { native ->
+                if (call("canEditPlaybackQueue", native) == true) {
+                    // Mode 1 uses the target index after removal, including downward moves.
+                    call("moveQueueItemWithId", native, id, target, 1)
+                    main.post { queueTicks = 0; refresh() }
+                }
+            }
+        }
+
+        override fun openTitleNavigation(queueId: Long, anchor: View) {
+            val navigation = titleNavigation ?: return
+            if (!active || metadataLag || state?.track?.queueId != queueId || !anchor.isAttachedToWindow ||
+                requestingTitleNavigation != null || pendingTitleNavigation != null) return
+            runCatching {
+                val nativePlayer = motionPlayer?.takeIf { it === player && expanded } ?: return
+                val browser = modes.connectedBrowser() ?: return
+                val metadata = metadataForQueue(browser, queueId) ?: return
+                val actions = field("actions", nativePlayer) ?: return
+                requestingTitleNavigation = actions
+                try {
+                    navigation.open(queueId, actions, field("song", nativePlayer), field("container", nativePlayer),
+                        metadata.getString(ARTIST_ID), activity, anchor)
+                } finally {
+                    requestingTitleNavigation = null
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed", it) }
+        }
+
+        override fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit) {
+            closeMoreActions()
+            if (!active || metadataLag) return onReady(null)
+            if (modes.connectedBrowser() == null) {
+                onReady(null)
+                return unavailable()
+            }
+            val item = state?.let(::song) ?: return onReady(null)
+            val player = checkNotNull(player)
+            runCatching {
+                val actions = checkNotNull(field("actions", player))
+                val container = field("container", player)
+                val open: () -> Unit = { call("more", actions, activity, item, container) }
+                val bridge = actionSheet
+                if (bridge == null) {
+                    ModernXposedRuntime.log("Standalone ActionSheet unavailable. Opening the native menu")
+                    onReady(null)
+                    open()
+                } else {
+                    val request = bridge.Request(activity, actions, onReady)
+                    moreRequest = request
+                    request.start(open)
+                }
+            }.onFailure {
+                ModernXposedRuntime.log("Standalone ActionSheet request failed", it)
+                closeMoreActions()
+                onReady(null)
+            }
+        }
+
+        override fun selectMoreAction(position: Int) {
+            val request = moreRequest ?: return
+            moreRequest = null
+            runCatching {
+                try {
+                    if (active && !metadataLag) request.select(position, coordinator)
+                } finally {
+                    request.close()
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone ActionSheet click failed at position $position", it) }
+        }
+
+        override fun closeMoreActions() {
+            val request = moreRequest ?: return
+            moreRequest = null
+            runCatching(request::close).onFailure { ModernXposedRuntime.log("Standalone ActionSheet cleanup failed", it) }
+        }
+
+        override fun perform(action: PlaybackAction, value: Long) {
+            if (!active) return
+            if (action == PlaybackAction.AUDIO_QUALITY_SETTINGS) {
+                val open = audioQualitySettings ?: return
+                runCatching(open).onFailure {
+                    audioQualitySettings = null
+                    ModernXposedRuntime.log("Standalone audio quality settings navigation failed", it)
+                }
+                return
+            }
+            runCatching {
+                val browser = modes.connectedBrowser() ?: return unavailable()
+                if (action == PlaybackAction.TOGGLE) {
+                    if (!modes.command(browser, 1)) return refresh()
+                    val buffering = call("getPlaybackState", browser) == 2
+                    val actual = call(if (buffering) "playWhenReady" else "isPlaying", browser) == true
+                    val optimistic = playToggle.submit(actual, buffering && actual, SystemClock.uptimeMillis(), lastSnapshot) {
+                        call(if (it) "resume" else "pause", browser)
+                    }
+                    main.removeCallbacks(tick)
+                    main.postDelayed(tick, 120)
+                    optimistic?.let(update)
+                    return
+                }
+                val now = state ?: return
+                if (metadataLag) return
+                when (action) {
+                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) {
+                        val target = value.coerceAtLeast(0)
+                        localPosition?.seekTo(target, browserPosition(browser), SystemClock.uptimeMillis())
+                        call("seekTo", browser, target)
+                    }
+                    PlaybackAction.SHUFFLE -> modes.toggleShuffle()
+                    PlaybackAction.REPEAT -> modes.cycleRepeat()
+                    PlaybackAction.OUTPUT -> PlatformAudioOutputSwitcher.open(activity)
+                    PlaybackAction.FAVORITE -> {
+                        val item = song(now) ?: return
+                        val player = checkNotNull(player)
+                        val actions = checkNotNull(field("actions", player))
+                        if (canFavorite(item)) favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
+                            call("favorite", actions, activity, item)
+                        }
+                    }
+                    else -> {
+                        if (action != PlaybackAction.AUTOPLAY) playToggle.clear()
+                        controller { target ->
+                            when (action) {
+                                PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
+                                PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
+                                PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
+                                PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
+                                    (now.queue.tracks.any { it.queueId == value } || now.queue.history.any { it.queueId == value })) {
+                                    call("skipToQueueItemWithId", target, value)
+                                    call("play", target)
+                                }
+                            }
+                            main.post(tick)
+                        }
+                    }
+                }
+                if (action != PlaybackAction.SEEK && action != PlaybackAction.OUTPUT &&
+                    action != PlaybackAction.FAVORITE) {
+                    queueTicks = 0
+                }
+                refresh()
+            }.onFailure(failure)
+        }
+    }
+
+    companion object {
+        private const val VARIANT = "com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_AUDIO_VARIANT"
+        private const val FLAVOR = "com.apple.android.music.playback.metadata.METADATA_KEY_AUDIO_FLAVOR"
+        private const val AUDIO_EVENT = "com.apple.android.music.playback.event.EVENT_AUDIO_VARIANT_CHANGED"
+
+        private const val QUEUE_ID = "com.apple.android.music.playback.metadata.ITEM_QUEUE_ID"
+        private const val ARTIST_ID = "com.apple.android.music.playback.metadata.ARTIST_ID"
+        private fun Bitmap.edge() = if (isRecycled) 0 else minOf(width, height)
+
+        val inventory = FragmentMemberRequirements(
+            methods = setOf(
+                "canEditPlaybackQueue", "moveQueueItemWithId", "getAllQueueItems", "getContinuousPlaybackState", "canSetContinuousPlaybackMode", "setContinuousPlaybackState",
+                "lyricPreferences", "readLyricPreference",
+                "getCurrentItem", "getQueueItems", "getPlaybackQueueIndex", "getPlaybackQueueItemCount",
+                "canSkipToQueueItem", "skipToQueueItemWithId", "canSkipToNextItem", "canSkipToPreviousItem",
+                "skipToNextItem", "skipToPreviousItem", "play", "getItem", "getPlaybackQueueId", "isInQueueSection",
+                "getTitle", "getAlbumTitle", "getArtistName", "getArtworkUrl", "getArtworkBackgroundColor",
+                "getReportingAdamId", "getSubscriptionStoreId", "getPersistentId", "isFromContinuousPlayback",
+                "getMediaType", "isMediaKindVideo", "hasVideo",
+                "getDuration", "getCurrentPosition", "isPlaying", "playWhenReady", "getPlaybackState", "seekTo", "pause", "resume",
+                "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
+                "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
+                "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "libraryArtwork", "back",
+                "backStart", "backProgress", "backCancel", "itemQueueId", "library", "libraryReady", "initialize",
+                "selectPane", "requestState", "motionStateToTop", "motionSyncProgress", "motionSyncState",
+                "settleSheet", "touchIntercept", "touchEvent", "nestedStart", "nestedPreScroll", "nestedStop",
+                "dragState", "artworkView", "canFavorite", "setLikeState",
+            ),
+            constructors = setOf("artworkBuilder", "artworkDecoder"),
+            fields = setOf("translationKey", "pronunciationKey", "lyricDisplayKey", "lyricDisplayDefault",
+                "metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
+                "actions", "coverModel", "artworkLimit", "backOwner", "backProgressValue", "pane", "dragHelper",
+                "dragScroller", "settleHelper", "settleRunning", "settleRunnable"),
+        )
+    }
+}

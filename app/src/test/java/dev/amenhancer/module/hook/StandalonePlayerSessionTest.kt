@@ -1,0 +1,324 @@
+package dev.amenhancer.module.hook
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntOffset
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.player.contract.PlayerArtworkState
+import dev.amenhancer.player.contract.PlayerInsets
+import dev.amenhancer.player.contract.PlayerSheetStatus
+import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
+import dev.amenhancer.player.contract.StandalonePlayerState
+import dev.amenhancer.player.sheet.PlayerSheetState
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class StandalonePlayerSessionTest {
+    @Test fun preDrawOnlyResyncsAnOwnedExpandedEndpointAfterNativeLayout() {
+        for (endpoints in listOf(IntOffset(1460, 32), IntOffset(768, 0), IntOffset(298, 18))) {
+            val syncedTop = endpoints.y
+            val expanded = PlayerSheetStatus.EXPANDED
+            assertFalse(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints))
+            assertTrue(playerMotionNeedsResync(expanded, null, syncedTop))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop + 20))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints.copy(x = endpoints.x - 10)))
+            assertTrue(playerMotionNeedsResync(expanded, syncedTop, syncedTop, endpoints, endpoints.copy(y = endpoints.y + 8)))
+            for (status in PlayerSheetStatus.entries - expanded) {
+                assertFalse(playerMotionNeedsResync(status, syncedTop, endpoints.x, endpoints, IntOffset(1840, 20)))
+            }
+        }
+    }
+
+    @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {
+        val lead = PlaybackTrack(11, "same", "A", "one", false, false, "coverA", explicit = true)
+        val follow = PlaybackTrack(33, "same", "B", "two", false, true, "coverB")
+        val queue = PlaybackQueue(0, 3, 11, listOf(lead, lead.copy(queueId = 22), follow), true, false)
+        val sample = AutoMixVisualSample(Stamp(7, Phase.Active, 100), leadId = 11, followId = 33)
+        val pair = checkNotNull(queue.playerQueue(1).resolveMix(sample, null))
+        assertEquals("B", pair.incoming?.title)
+        assertEquals("two", pair.incoming?.artist)
+        assertEquals(false, pair.incoming?.explicit)
+        assertEquals("coverB", pair.incoming?.artwork?.artworkKey)
+        val promoted = queue.copy(currentId = 33, tracks = listOf(follow)).playerQueue(2)
+        val handoff = sample.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
+        val next = checkNotNull(promoted.resolveMix(handoff, pair))
+        assertSame(pair, next)
+        assertEquals("A", next.outgoing?.title)
+        assertEquals(true, next.outgoing?.explicit)
+        assertEquals(150L, next.sample.handoffMs)
+        val refreshed = queue.copy(currentId = 33, tracks = listOf(follow),
+            history = listOf(lead.copy(title = "Localized A"))).playerQueue(3)
+        assertEquals("Localized A", refreshed.resolveMix(handoff, next)?.outgoing?.title)
+        assertNull(promoted.resolveMix(sample.copy(stamp = Stamp(7, Phase.Abort, 200)), next))
+        assertNull(promoted.copy(currentQueueId = 22).resolveMix(handoff, next))
+        assertNull(queue.copy(tracks = listOf(lead)).playerQueue(3).resolveMix(sample, null)?.incoming)
+    }
+
+    @Test fun editorialSourceWaitsForBothPromotionAndHandoffEvenWithTheSameMediaId() {
+        val lead = PlayerArtworkState(11, "same", editorialArtwork = PlaybackEditorialArtwork("lead.m3u8", null))
+        val follow = lead.copy(queueId = 33, editorialArtwork = PlaybackEditorialArtwork("follow.m3u8", null))
+        val queue = PlaybackQueue(0, 2, 11, emptyList(), false, false).playerQueue(1)
+        val promoted = queue.copy(currentQueueId = 33)
+        val active = AutoMixVisualSample(Stamp(7, Phase.Active, 100), leadId = 11, followId = 33)
+        val handoff = active.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
+        val live = StandalonePlayerState(queue = queue, artwork = lead, autoMix = queue.resolveMix(active, null))
+
+        assertSame(lead, live.editorialPlaybackArtwork)
+        val earlyQueue = live.copy(queue = promoted, artwork = follow,
+            autoMix = promoted.resolveMix(active, live.autoMix, lead))
+        assertTrue(earlyQueue.awaitingArtworkHandoff)
+        assertSame(lead, earlyQueue.editorialPlaybackArtwork)
+        val refreshed = earlyQueue.copy(autoMix = promoted.resolveMix(active, earlyQueue.autoMix, follow))
+        assertSame(lead, refreshed.editorialPlaybackArtwork)
+        assertSame(follow, earlyQueue.copy(autoMix = null).editorialPlaybackArtwork)
+        val handedOff = earlyQueue.copy(autoMix = promoted.resolveMix(handoff, earlyQueue.autoMix, follow))
+        assertFalse(handedOff.awaitingArtworkHandoff)
+        assertNull(handedOff.autoMix?.leadArtwork)
+        assertSame(follow, handedOff.editorialPlaybackArtwork)
+
+        val earlyMarker = live.copy(autoMix = queue.resolveMix(handoff, null, lead))
+        assertSame(lead, earlyMarker.editorialPlaybackArtwork)
+        assertNull(earlyMarker.copy(queue = promoted).editorialPlaybackArtwork)
+        assertSame(follow, earlyMarker.copy(queue = promoted, artwork = follow).editorialPlaybackArtwork)
+    }
+
+    @Test fun handoffWaitsForThisCompositionWithOrWithoutNativeMiniRecording() {
+        var recording: Int? = null
+        val ownership = PlayerOwnership { recording = null }
+        val shown = mutableListOf<Int?>()
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) {}
+        val first = checkNotNull(ownership.handoff)
+        assertFalse(first.allowDraw(0, true))
+        ownership.onComposed(first) { shown += recording }
+        assertTrue(first.allowDraw(16, true))
+        ownership.clear()
+        ownership.acquire(PlayerSheetStatus.COLLAPSED) { recording = 42 }
+        ownership.onComposed(first) { fail("stale handoff") }
+        val second = checkNotNull(ownership.handoff)
+        assertFalse(second.allowDraw(32, true))
+        ownership.onComposed(second) { shown += recording }
+        ownership.onComposed(second) { fail("duplicate handoff") }
+        assertTrue(second.allowDraw(48, true))
+        assertEquals(listOf(null, 42), shown)
+        ownership.clear()
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        val cancelled = checkNotNull(ownership.handoff)
+        ownership.clear()
+        ownership.onComposed(cancelled) { fail("released handoff") }
+        assertNull(ownership.handoff)
+    }
+
+    @Test fun stalledCompositionReleasesDrawGateWithoutHidingNativePlayer() {
+        val ownership = PlayerOwnership {}
+        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
+        val frame = checkNotNull(ownership.handoff)
+        assertFalse(frame.allowDraw(0, true))
+        assertTrue(frame.allowDraw(750, true))
+        ownership.onComposed(frame) { fail("timed out handoff") }
+    }
+
+    @Test fun standaloneNavigationTracksSheetProgressInBothDirections() = runBlocking {
+        val geometry = StandalonePlayerChromeGeometry(Rect(0f, 0f, 400f, 900f),
+            Rect(16f, 740f, 384f, 792f), 800f, 0f)
+        val offsets = mutableListOf<Float>()
+        val sheet = PlayerSheetState(this, geometry, onFrame = { p, _ ->
+            offsets += standaloneNavigationExit(p, 100)
+        })
+        sheet.beginDrag()
+        listOf(-8f, -32f, -360f, -400f, 400f, 360f, 32f, 8f).forEach(sheet::dragBy)
+        assertArrayEquals(floatArrayOf(0f, 1f, 5f, 50f, 100f, 50f, 5f, 1f, 0f), offsets.toFloatArray(), .001f)
+    }
+
+    @Test fun nativeMiniRemainsOwnerUntilRequestedAndResumesAfterRelease() {
+        val events = mutableListOf<String>()
+        val ownership = PlayerOwnership { events += "release" }
+        assertFalse(ownership.owned)
+        assertFalse(ownership.acquire(PlayerSheetStatus.HIDDEN) { fail() })
+        assertTrue(ownership.acquire(PlayerSheetStatus.COLLAPSED) { events += "acquire" })
+        assertTrue(ownership.acquire(PlayerSheetStatus.DRAGGING) { fail() })
+        ownership.clear()
+        ownership.clear()
+        assertFalse(ownership.owned)
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "restored" })
+        assertEquals(listOf("acquire", "release", "restored"), events)
+    }
+
+    @Test fun externalLyricsSurvivesAnExpandRequestBeforeLayoutAndClearsOnTeardown() {
+        val ownership = PlayerOwnership { fail() }
+        ownership.request(true)
+        ownership.request(false)
+        assertTrue(ownership.pending)
+        assertFalse(ownership.owned)
+        assertTrue(ownership.consumeRequest())
+        assertFalse(ownership.pending)
+        ownership.request(true)
+        ownership.clear()
+        assertFalse(ownership.pending)
+        assertFalse(ownership.consumeRequest())
+    }
+
+    @Test fun onlyVerticalUpwardSlopClaimsNativeGesture() {
+        assertNull(miniDragIntent(0f, -8f, 8))
+        assertEquals(false, miniDragIntent(12f, -10f, 8))
+        assertEquals(false, miniDragIntent(2f, 10f, 8))
+        assertEquals(true, miniDragIntent(2f, -10f, 8))
+    }
+
+    @Test fun queueOnlyLoadsWhenRowAsksAndUriPreservesSnapshotEquality() = runBlocking {
+        val item = PlaybackTrack(1, "id", "song", "artist", true, false, "art")
+        val queue = PlaybackQueue(0, 1, 1, listOf(item), true, false)
+        assertEquals(queue, queue.copy(tracks = listOf(item.copy())))
+        val requests = mutableListOf<String>()
+        val ui = queue.playerQueue(2) { requests += it; null }
+        assertTrue(requests.isEmpty())
+        assertNull(ui.queued.single().artwork!!.load!!(128))
+        assertEquals(listOf("art"), requests)
+    }
+
+    @Test fun historyUsesQueueIdsAndSharesLazyArtworkWithoutAppearingInUpcoming() = runBlocking {
+        val now = PlaybackTrack(7, "same", "song", "artist", false, false)
+        val previous = now.copy(queueId = 2, artworkUri = "prior", explicit = true)
+        val requests = mutableListOf<String>()
+        val queue = PlaybackQueue(1, 2, 7, listOf(now), true, false, listOf(previous), canMove = true)
+            .playerQueue(3) { requests += it; null }
+        assertEquals(7L, queue.upNext.single().queueId)
+        assertEquals(2L, queue.history.single().queueId)
+        assertFalse(queue.upNext.single().explicit)
+        assertTrue(queue.history.single().explicit)
+        assertTrue(queue.canMove && queue.canPlay(queue.history.single()))
+        assertTrue(requests.isEmpty())
+        assertNull(queue.history.single().artwork!!.load!!(128))
+        assertEquals(listOf("prior"), requests)
+    }
+
+    @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {
+        val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
+        val mount = source.substringAfter("private fun mountGlass(").substringBefore("override fun onDestroyed")
+        val glassFailure = source.substringAfter("private fun glassFailed(").substringBefore("}, glass = glass)")
+        val release = source.substringAfter("private fun releaseGlass(").substringBefore("fun updateGlassMaterial(")
+        assertEquals(2, Regex("glassFailed[(]identity, error[)]").findAll(mount).count())
+        assertFalse(mount.contains("onFailure("))
+        assertTrue(glassFailure.contains("releaseGlass(identity)"))
+        assertTrue(release.contains("players[identity]?.dropGlass()"))
+        assertTrue(release.contains("sessions.remove(identity)?.close()"))
+        assertFalse((release + glassFailure).contains("players.remove"))
+    }
+
+    @Test fun plainMaterialKeepsExpandedSheet() = runBlocking {
+        val geometry = StandalonePlayerChromeGeometry(Rect(0f, 0f, 400f, 800f),
+            Rect(16f, 640f, 384f, 683f), 640f, 0f, glassEnabled = true)
+        val sheet = PlayerSheetState(this, geometry, initiallyExpanded = true)
+        sheet.dropGlass()
+        assertEquals(geometry.copy(glassEnabled = false), sheet.geometry)
+        assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+    }
+
+    @Test fun plainMiniUsesContentAndRespectsBothNavigationAndSafeArea() {
+        val host = Rect(0f, 0f, 400f, 800f)
+        val safe = PlayerInsets(bottom = 32)
+        assertEquals(650f, nativePlayerMini(host, 1f, 650f, 690f, safe).bottom, 0f)
+        assertEquals(682f, nativePlayerMini(host, 1f, 800f, 690f, safe).bottom, 0f)
+        assertEquals(760f, nativePlayerMini(host, 1f, 800f, null, safe).bottom, 0f)
+        assertEquals(660f, nativePlayerMini(host, 1f, 800f, 668f, safe).bottom, 0f)
+    }
+
+    @Test fun realCornerRadiusOnlyAppliesToFullscreenFromApi31() {
+        assertEquals(52f, playerCornerRadius(31, false, false) { listOf(32, 30, 52, 48)[it] }, 0f)
+        assertEquals(0f, playerCornerRadius(30, false, false) { error("legacy") }, 0f)
+        assertEquals(0f, playerCornerRadius(35, true, false) { error("split") }, 0f)
+        assertEquals(0f, playerCornerRadius(35, false, true) { error("pip") }, 0f)
+        assertEquals(0f, playerCornerRadius(34, false, false) { 0 }, 0f)
+    }
+
+    @Test fun navigationAboveRestingLayerAndBelowMovingOrExpandedLayer() {
+        assertEquals(0f, playerLayerZ(PlayerSheetStatus.COLLAPSED, 8f, 0f), 0f)
+        for (status in listOf(PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING, PlayerSheetStatus.EXPANDED)) {
+            assertTrue(playerLayerZ(status, 4f, 9f) > 9f)
+        }
+    }
+
+    @Test fun repeatedSongsKeepDistinctQueueIdsAndServiceOrderWithinSections() {
+        val entries = listOf(8L, 3L, 5L, 1L).map { id ->
+            PlaybackTrack(id, "same", "Track", "Artist", queued = id == 3L, continuous = id == 1L)
+        }
+        val queue = PlaybackQueue(33, 201, 8, entries, canSkip = true, truncated = true).playerQueue(2)
+        assertEquals(listOf(8L, 5L), queue.upNext.map { it.queueId })
+        assertEquals(3L, queue.queued.single().queueId)
+        assertEquals(1L, queue.autoplay.single().queueId)
+        assertEquals(8L, queue.currentQueueId)
+        assertTrue(queue.canPlay(queue.queued.single()))
+        assertTrue(queue.history.isEmpty())
+        assertTrue(queue.isTruncated)
+    }
+
+    @Test fun videoTransitionsCoverCollapsedReleaseRetakeAndMiniReturn() {
+        // The collapsed audio session can already have a warm decoder.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        // Pending expand request on MV cancels without keeping expanded endpoint.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = true, hostExpanded = false, hasTrack = true))
+        // Expanded standalone player switching to MV releases while keeping native sheet expanded.
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = true, pending = false, hostExpanded = true, hasTrack = true))
+        // Expanded native MV player switching back to audio retakes ownership expanded.
+        assertEquals(VideoTransition.RETAKE_EXPANDED, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = true))
+        // Collapsed return to mini or empty queue never forces expansion.
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = false))
+    }
+
+    @Test fun musicVideoContractKeepsTheCurrentSheetAcrossTrackChanges() {
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = true,
+            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = false,
+            pending = true, hostExpanded = false, hasTrack = true, supportsMusicVideo = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = true,
+            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+    }
+
+    @Test fun releaseForVideoStopsEditorialPlaybackBeforeReturningTheExpandedNativeSheet() {
+        val events = mutableListOf<String>()
+        val ownership = PlayerOwnership({ events += "stopEditorial" }) { events += "release" }
+        // Pending-only release clears request without touching native sheet motion.
+        ownership.request(true)
+        ownership.releaseForVideo { events += "keepExpanded" }
+        assertFalse(ownership.pending)
+        assertFalse(ownership.owned)
+        assertEquals(listOf("stopEditorial"), events)
+        events.clear()
+        // Release the decoder before the native player can attach again.
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "acquire" })
+        ownership.request(true)
+        ownership.releaseForVideo { events += "keepExpanded" }
+        assertFalse(ownership.owned)
+        assertFalse(ownership.pending)
+        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release"), events)
+        // Switching back to audio can re-acquire cleanly at EXPANDED.
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
+        ownership.clear()
+        assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release", "retake", "release"), events)
+    }
+
+    @Test fun runtimeSplitsPlayerVisibilityOnStartStopFromFocusOnResumePause() {
+        val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
+        val lifecycle = source.substringAfter("val lifecycle = object : Application.ActivityLifecycleCallbacks")
+            .substringBefore("override fun onActivitySaveInstanceState")
+        val started = lifecycle.substringAfter("override fun onActivityStarted").substringBefore("override fun onActivityResumed")
+        val paused = lifecycle.substringAfter("override fun onActivityPaused").substringBefore("override fun onActivityStopped")
+        val stopped = lifecycle.substringAfter("override fun onActivityStopped")
+        assertTrue(started.contains("it.visible(true)"))
+        assertTrue(paused.contains("it.foreground(false)"))
+        assertFalse(paused.contains("it.visible(false)"))
+        assertTrue(stopped.contains("it.visible(false)"))
+        val player = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
+        val visibility = player.substringAfter("fun visible(started: Boolean)").substringBefore("fun foreground(")
+        val foreground = player.substringAfter("fun foreground(active: Boolean)").substringBefore("fun disable(")
+        val stop = visibility.substringAfter("} else {")
+        assertTrue(stop.contains("editorialPlayer.release()"))
+        assertTrue(stop.contains("playback.releaseMusicVideoCard()"))
+        assertTrue(foreground.contains("editorialPlayer.pause()"))
+        assertFalse(foreground.contains("editorialPlayer.release()"))
+        assertTrue(foreground.contains("ownMusicVideoCard(resuming = true)"))
+    }
+}

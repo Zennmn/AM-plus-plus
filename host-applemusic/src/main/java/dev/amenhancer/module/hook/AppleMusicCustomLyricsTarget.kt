@@ -38,6 +38,22 @@ internal class AppleMusicCustomLyricsTarget(
     private val lyricsDocumentSink: LyricsDocumentSink? = null,
     private val installDirectEntry: ((HookRegistrationScope, (Any) -> Boolean, (() -> Unit) -> Unit) -> TargetCapabilityInstall)? = null,
 ) : CustomLyricsTarget {
+    lateinit var standaloneBridge: LyricsResultSubmissionBridge
+        private set
+    private var standalone = false
+    @Volatile private var manualLookup: TargetCurrentSong? = null
+
+    fun installStandalone() {
+        standalone = true
+        val result = install()
+        check(registration.isActive && parserObserver != null) { result.message }
+        standaloneBridge.installStandalone(registration)
+    }
+
+    fun newStandaloneReceiver(activity: android.app.Activity, changed: () -> Unit, selection: () -> LyricSelection) =
+        StandaloneLyricsReceiver(activity, standaloneBridge, autoLyricsRuntime?.playback, timingObservations,
+            { manualLookup?.details?.appleMusicId == it }, changed, selection)
+
     private var installedResult: TargetCapabilityInstall? = null
     private val registration = HookRegistrationScope()
     private var installedParserResult: TargetCapabilityInstall? = null
@@ -105,6 +121,7 @@ internal class AppleMusicCustomLyricsTarget(
     @Synchronized fun installLyricsData(): TargetCapabilityInstall {
         val sink = lyricsDocumentSink
             ?: return TargetCapabilityInstall.Unsupported("No lyrics document consumer is active")
+        if (registration.isActive) return checkNotNull(installedResult)
         installedLyricsDataResult?.let { return it }
 
         val installResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
@@ -200,7 +217,7 @@ internal class AppleMusicCustomLyricsTarget(
     }
 
     private fun installOnce(): TargetCapabilityInstall {
-        if (!legacyLyrics && lyricsDocumentSink?.supportsDirect() != true) {
+        if (!standalone && !legacyLyrics && lyricsDocumentSink?.supportsDirect() != true) {
             return TargetCapabilityInstall.Unsupported("Custom lyrics require direct component delivery")
         }
         val installMethodResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
@@ -283,10 +300,10 @@ internal class AppleMusicCustomLyricsTarget(
             }
         }
         registration.onClose { preparationExecutor.shutdownNow() }
-        if (!useDirect && !legacyLyrics) {
+        if (!standalone && !useDirect && !legacyLyrics) {
             return TargetCapabilityInstall.Unsupported("Direct lyrics entry is unavailable")
         }
-        val prepareLyrics = if (useDirect) parser::prepareDocument else parser::parse
+        val prepareLyrics = if (standalone || useDirect) parser::prepareDocument else parser::parse
         val fileReader = CustomLyricsFileReader { fileId ->
             config.openFile(fileId)?.let { input ->
                 runCatching {
@@ -426,7 +443,11 @@ internal class AppleMusicCustomLyricsTarget(
         val selectDocument: (Long, Any?) -> LyricsDocumentSelection = { id, original ->
             val settings = config.settings()
             val automaticEnabled = settings.customLyricsEnabled && settings.automaticLyricsEnabled
-            val manual = if (settings.customLyricsEnabled) session.replacementFor(id) else null
+            val manual = when {
+                !settings.customLyricsEnabled -> null
+                resultBridge.hasStandalone(id) -> session.readyReplacementFor(id)
+                else -> session.replacementFor(id)
+            }
             val native = parser.wrap(original, id)
             val metadata = timingObservations.metadataOf(original)
             val nativeRaw = timingObservations.nativeTtmlOf(original)
@@ -528,6 +549,7 @@ internal class AppleMusicCustomLyricsTarget(
             directDocumentOf = parser::directDocumentOf,
             logger = ModernXposedRuntime::log,
         ) ?: return TargetCapabilityInstall.Degraded("Lyric ViewModel result contract unavailable")
+        standaloneBridge = resultBridge
         registration.onClose(resultBridge::close)
         var observedManual: CustomLyricsEntry? = null
         var observedCacheGeneration = playback?.cacheGeneration()
@@ -574,7 +596,7 @@ internal class AppleMusicCustomLyricsTarget(
                         timingObservations.record(pointer, metadata, appleMusicId.takeUnless { moduleParse },
                             nativeTtml = ttml.takeIf {
                                 !moduleParse &&
-                                    (lyricsDocumentSink != null || autoLyricsRuntime?.llm != null || playback != null)
+                                    (standalone || lyricsDocumentSink != null || autoLyricsRuntime?.llm != null || playback != null)
                             })
                         if (
                             !moduleParse &&
@@ -679,6 +701,23 @@ internal class AppleMusicCustomLyricsTarget(
             val appleMusicId = current?.details?.appleMusicId
             if (observedManual?.appleMusicId != appleMusicId) observedManual = null
             appleMusicId?.let(session::ensureRequested)
+            if (standalone && appleMusicId != null && config.settings().customLyricsEnabled) {
+                // The serial executor finishes index lookup and parsing before this barrier, even on a miss.
+                manualLookup = current
+                runCatching {
+                    preparationExecutor.execute {
+                        mainHandler.post {
+                            if (manualLookup === current) {
+                                manualLookup = null
+                                if (registration.isActive) resultBridge.onReplacementPublished(appleMusicId)
+                            }
+                        }
+                    }
+                }.onFailure {
+                    manualLookup = null
+                    ModernXposedRuntime.log("Standalone manual lookup unavailable", it)
+                }
+            }
             autoSession?.onSongChanged(appleMusicId)
             playback?.onSongChanged(appleMusicId)
             llmSession?.onSongChanged(appleMusicId)

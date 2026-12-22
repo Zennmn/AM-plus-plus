@@ -17,6 +17,21 @@ object FragmentChromeFactory {
     private const val SHEET_SETTLING = 2
     private const val SHEET_EXPANDED = 3
     private const val PLAYER_EXPAND_TRACE = "playerSheet.expandTrace"
+    private const val SKIP_PLAYER_VISUAL = "playerSheet.skipVisual"
+
+    internal var playback: StandalonePlayback? = null
+    fun disablePlayer() {
+        playback?.close()
+        playback = null
+        FragmentTabletDualPaneCoordinator.refreshSettings()
+    }
+
+    fun supportsPlayer(build: TargetBuild): Boolean =
+        ((build.versionCode == 1635L && build.versionName == "7.1.0") ||
+            (build.versionCode == 1614L && build.versionName == "7.0.0")) &&
+            AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)?.let {
+                it.productionEnabled && it.capability("standalonePlayer") && it.document.has("standalonePlayer")
+            } == true
 
     fun supports(build: TargetBuild): Boolean = AppleMusicHostProfiles.find(
         build.packageName, build.versionName, build.versionCode,
@@ -27,10 +42,12 @@ object FragmentChromeFactory {
         listOf("fragment_music_content", "mini_player").forEach { LayoutInflationRegistry.register(it, observer) }
     }
 
-    fun install(loader: ClassLoader, build: TargetBuild, observer: FragmentPlayerSurfaceObserver): HostSubscription {
+    fun install(loader: ClassLoader, build: TargetBuild, observer: FragmentPlayerSurfaceObserver, glass: Boolean = true): HostSubscription {
         val profile = checkNotNull(AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode))
         check(profile.family == "fragment-content") { "Fragment chrome cannot own ${profile.family}" }
-        val contract = FragmentChromeContract(loader, profile.document.getJSONObject("fragmentChrome"))
+        val names = profile.document.getJSONObject("fragmentChrome")
+        val chrome = if (glass) FragmentChromeContract(loader, names) else null
+        val contract = chrome ?: FragmentContentContract.resolve(loader, names)
         val scope = HookRegistrationScope()
         val bindings = FragmentViewSessions<Any, ViewGroup, FragmentSurfaceBinding> { binding ->
             observer.onDestroyed(binding.viewSessionIdentity)
@@ -76,7 +93,9 @@ object FragmentChromeFactory {
             val listener = object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
                     if (!bindings.current(owner, root)) return
-                    runCatching { observer.onPreparing(root) }.onFailure { fail(owner, it, root) }
+                    runCatching { observer.onPreparing(root) }.onFailure {
+                        ModernXposedRuntime.log("Fragment glass preparation failed", it)
+                    }
                     root.post { runCatching { bind(owner, root) }.onFailure { fail(owner, it, root) } }
                 }
                 override fun onViewDetachedFromWindow(v: View) {
@@ -120,14 +139,14 @@ object FragmentChromeFactory {
                     param.thisObject?.takeIf(contract.content::isInstance)?.let(::destroy)
                 }
             })
-            hook(contract.renderTab, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.renderTab, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val owner = param.thisObject ?: return
                     val model = param.args[0] ?: return
                     val action = param.args[2] ?: return
                     val actions = callbacks.getOrPut(owner) { IdentityHashMap() }
-                    val kind = contract.modelKind.get(model)
-                    actions.keys.removeAll { it !== model && contract.modelKind.get(it) == kind }
+                    val kind = chrome.modelKind.get(model)
+                    actions.keys.removeAll { it !== model && chrome.modelKind.get(it) == kind }
                     actions[model] = action
                 }
             })
@@ -144,8 +163,16 @@ object FragmentChromeFactory {
                 }
             })
             hook(contract.progress, object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val running = playback ?: return
+                    val callback = param.thisObject ?: return
+                    val player = contract.slidePlayer.get(callback) ?: return
+                    if (!running.ownsPlayerMotion(player) || contract.playerSlide.get(player) !== callback) return
+                    param.extras[SKIP_PLAYER_VISUAL] = true
+                    param.result = null
+                }
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    if (param.throwable != null) return
+                    if (param.throwable != null || param.extras[SKIP_PLAYER_VISUAL] == true) return
                     runCatching {
                         val player = contract.slidePlayer.get(param.thisObject)
                         val progress = param.args[0] as Float
@@ -162,8 +189,8 @@ object FragmentChromeFactory {
                         val event = param.args[0] as MotionEvent
                         // Root dispatch observes one event before native child controls consume it.
                         bindings.values.forEach { binding ->
-                            if (binding.blocksNavigationTouch(view)) {
-                                // Skip only the hidden native navigation subtree. Returning false
+                            if (binding.blocksNavigationTouch(view) || binding.blocksPlayerTouch(view)) {
+                                // Skip only the hidden native subtree. Returning false
                                 // leaves the parent free to route empty glass space to native input.
                                 param.result = false
                                 return
@@ -174,7 +201,9 @@ object FragmentChromeFactory {
                                 // explicit true result claims the event at this dispatch entry.
                                 val claimed = runCatching {
                                     observer.onMiniTouch(binding.viewSessionIdentity, event)
-                                }.onFailure { fail(null, it) }.getOrNull()
+                                }.onFailure {
+                                    ModernXposedRuntime.log("Fragment mini touch observer failed", it)
+                                }.getOrNull()
                                 if (claimed == true) param.result = true
                             }
                             // Observe each page event once at the content root, including gestures
@@ -184,7 +213,9 @@ object FragmentChromeFactory {
                             if (binding.isContentRoot(view)) {
                                 val claimed = runCatching {
                                     observer.onContentTouch(binding.viewSessionIdentity, event)
-                                }.onFailure { fail(null, it) }.getOrNull()
+                                }.onFailure {
+                                    ModernXposedRuntime.log("Fragment content touch observer failed", it)
+                                }.getOrNull()
                                 if (claimed == true) param.result = true
                             }
                         }
@@ -198,29 +229,31 @@ object FragmentChromeFactory {
                         ?.let { param.args[0] = it }
                 }
             })
-            hook(contract.activityTouch, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.activityTouch, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val event = param.args[0] as MotionEvent
                     bindings.values.toList().forEach { binding ->
                         if (binding.tabletChrome != null && binding.activity === param.thisObject)
-                            runCatching { observer.onMiniTouch(binding.viewSessionIdentity, event) }.onFailure { fail(null, it) }
+                            runCatching { observer.onMiniTouch(binding.viewSessionIdentity, event) }.onFailure {
+                                ModernXposedRuntime.log("Fragment activity mini touch observer failed", it)
+                            }
                     }
                 }
             })
-            hook(contract.blurDraw, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.blurDraw, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val view = param.thisObject as? View ?: return
                     if (bindings.values.any { it.replacesBlur(view) }) param.result = null
                 }
             })
-            hook(View::class.java.getDeclaredMethod("setPadding", java.lang.Integer.TYPE, java.lang.Integer.TYPE,
+            if (chrome != null) hook(View::class.java.getDeclaredMethod("setPadding", java.lang.Integer.TYPE, java.lang.Integer.TYPE,
                 java.lang.Integer.TYPE, java.lang.Integer.TYPE), object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val view = param.thisObject as? View ?: return
                     bindings.values.firstNotNullOfOrNull { it.phoneChrome?.padding(view) }?.let { param.args[3] = it }
                 }
             })
-            hook(contract.tabletMiniMargins, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.tabletMiniMargins, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val view = param.args[0] as View
                     val bottom = Math.round(param.args[2] as Float)
@@ -228,11 +261,12 @@ object FragmentChromeFactory {
                         ?.let { param.args[2] = it.toFloat() }
                 }
             })
-            hook(contract.settleSheet, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.settleSheet, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val owner = param.thisObject ?: return
                     val sheet = param.args[0] as View
                     val target = param.args[1] as Int
+                    if (playback?.ownsMotion(owner) == true) return
                     val tracing = target == SHEET_EXPANDED && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
                     val opening = target == SHEET_EXPANDED && (tracing || LyricsJankProbe.enabled) &&
                         bindings.values.any { it.ownsSheet(sheet) } && runCatching {
@@ -241,7 +275,7 @@ object FragmentChromeFactory {
                     if (opening) runCatching { LyricsJankProbe.start(sheet, "player-open") }
                     runCatching {
                         bindings.values.forEach { it.phoneChrome?.prepareSheetSettle(owner, sheet, target) }
-                    }.onFailure { observer.onFailure(null, it) }
+                    }.onFailure { ModernXposedRuntime.log("Fragment phone settle preparation failed", it) }
                     if (opening && tracing) {
                         param.extras[PLAYER_EXPAND_TRACE] = true
                         Trace.beginSection("AM++/player/native-expand")
@@ -252,14 +286,14 @@ object FragmentChromeFactory {
                     if (param.extras[PLAYER_EXPAND_TRACE] == true) Trace.endSection()
                 }
             })
-            hook(contract.writePeek, object : ModernMethodHook() {
+            if (chrome != null) hook(chrome.writePeek, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
                     val owner = param.thisObject ?: return
+                    if (playback?.ownsMotion(owner) == true) return
                     bindings.values.firstNotNullOfOrNull {
                         it.phoneChrome?.peek(owner, param.args[0] as Int)
                             ?: it.tabletChrome?.peek(owner, param.args[0] as Int)
-                    }
-                        ?.let { param.args[0] = it }
+                    }?.let { param.args[0] = it }
                 }
             })
             scope.onClose {

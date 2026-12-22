@@ -1,6 +1,7 @@
 package dev.amenhancer.glass
 
 import android.graphics.drawable.Drawable
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +24,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -41,6 +46,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,42 +69,67 @@ import com.kyant.backdrop.catalog.utils.InteractiveHighlight
 import com.kyant.backdrop.regular.GlassLobe
 import com.kyant.backdrop.regular.GlassLobeUnion
 import com.kyant.backdrop.regular.regularGlass
+import com.kyant.backdrop.regular.regularGlassCaptureOutsetPx
 import dev.amenhancer.module.hook.TabletLyricVisualPolicy
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 data class LiquidTranslationRow(val label: String, val icon: Drawable? = null)
 
-data class LiquidTranslationBounds(val touch: IntRect, val circle: IntRect, val menu: IntRect, val envelope: IntRect) {
+val LiquidTranslationFallbackColor = Color(0xA6242428)
+
+data class LiquidTranslationBounds(
+    val touch: IntRect, val circle: IntRect, val menu: IntRect, val envelope: IntRect,
+    val anchor: Anchor = Anchor.TopEnd,
+) {
+    /** Physical screen corners. Their edges are shared by the circle and the panel. */
+    enum class Anchor(val menuPaddingDp: Int) { TopEnd(10), BottomStart(2) }
+
     val maxLensDisplacementPx: Float get() = minOf(menu.width, menu.height) * (75f / 250f)
 
+    fun materialBounds(useEnvelope: Boolean): IntRect = if (useEnvelope) envelope else circle
+
+    fun captureBounds(density: Float, useEnvelope: Boolean): IntRect {
+        val material = materialBounds(useEnvelope)
+        val lens = if (useEnvelope) maxLensDisplacementPx else 0f
+        val outset = ceil(regularGlassCaptureOutsetPx(minOf(material.width, material.height).toFloat(), density, lens)).toInt()
+        return IntRect(material.left - outset, material.top - outset, material.right + outset, material.bottom + outset)
+    }
+
     companion object {
-        fun place(touch: IntRect, viewport: IntRect, density: Float, menuSize: IntSize): LiquidTranslationBounds? {
-            val circleSize = (TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP * density).roundToInt()
+        fun place(
+            touch: IntRect, viewport: IntRect, density: Float, menuSize: IntSize,
+            anchor: Anchor = Anchor.TopEnd, circleDp: Int = TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP,
+        ): LiquidTranslationBounds? {
+            val bottomStart = anchor == Anchor.BottomStart
+            val circleSize = (circleDp * density).roundToInt()
             val left = touch.left + (touch.width - circleSize) / 2
             val top = touch.top + (touch.height - circleSize) / 2
             val circle = IntRect(left, top, left + circleSize, top + circleSize)
-            val width = minOf(menuSize.width, circle.right - viewport.left)
-            val height = minOf(menuSize.height, viewport.bottom - top)
-            if (circle.right > viewport.right || top < viewport.top || width < circleSize || height < circleSize) return null
-            val menu = IntRect(circle.right - width, top, circle.right, top + height)
+            val width = minOf(menuSize.width, if (bottomStart) viewport.right - left else circle.right - viewport.left)
+            val height = minOf(menuSize.height, if (bottomStart) circle.bottom - viewport.top else viewport.bottom - top)
+            if (left < viewport.left || circle.right > viewport.right || top < viewport.top || circle.bottom > viewport.bottom ||
+                width < circleSize || height < circleSize) return null
+            val menu = if (bottomStart) IntRect(left, circle.bottom - height, left + width, circle.bottom)
+            else IntRect(circle.right - width, top, circle.right, top + height)
             // Reserve eject and absorb travel, the axial kicks and the CASDF neck.
             val extraX = ceil(width * .10f + 8f * density).toInt()
-            val absorbRight = ceil(width * .25f + 8f * density).toInt()
-            val extraTop = ceil(height * .10f + 24f * density).toInt()
-            val extraBottom = ceil(height * .10f + 50f * density).toInt()
-            val envelope = IntRect(menu.left - extraX, top - extraTop, menu.right + absorbRight, menu.bottom + extraBottom)
-            return LiquidTranslationBounds(touch, circle, menu, envelope)
+            val absorbX = ceil(width * .25f + 8f * density).toInt()
+            val recoilY = ceil(height * .10f + 24f * density).toInt()
+            val ejectY = ceil(height * .10f + 50f * density).toInt()
+            val envelope = if (bottomStart) IntRect(menu.left - absorbX, menu.top - ejectY, menu.right + extraX, menu.bottom + recoilY)
+            else IntRect(menu.left - extraX, menu.top - recoilY, menu.right + absorbX, menu.bottom + ejectY)
+            return LiquidTranslationBounds(touch, circle, menu, envelope, anchor)
         }
 
-        fun menuSize(density: Float, rowCount: Int): IntSize =
-            IntSize((238 * density).roundToInt(), 2 * (10 * density).roundToInt() + rowCount * (44 * density).roundToInt())
+        fun menuSize(density: Float, rowCount: Int, anchor: Anchor = Anchor.TopEnd): IntSize =
+            IntSize((238 * density).roundToInt(), 2 * (anchor.menuPaddingDp * density).roundToInt() + rowCount * (44 * density).roundToInt())
     }
 }
 
 @Composable
 fun LiquidTranslationMenu(
-    backdrop: Backdrop,
+    backdrop: Backdrop?,
     bounds: LiquidTranslationBounds,
     icon: Drawable,
     buttonLabel: String,
@@ -110,15 +141,19 @@ fun LiquidTranslationMenu(
     adaptiveForeground: Boolean,
     onToggle: () -> Unit,
     onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onEnvelopeChanged: (Boolean) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val anchor = bounds.circle.toRect()
     val menu = bounds.menu.toRect()
-    val radius = with(density) { 34.dp.toPx() }
-    val motion = remember(anchor, density.density) {
-        LiquidMenuMorphMotion().apply { initialize(anchor, menu, radius, density.density) }
+    val bottomStart = bounds.anchor == LiquidTranslationBounds.Anchor.BottomStart
+    val radius = with(density) { (if (bottomStart) 28.dp else 34.dp).toPx() }
+    val motion = remember(anchor, density.density, bottomStart) {
+        LiquidMenuMorphMotion().apply { initialize(anchor, menu, radius, density.density, opensAbove = bottomStart) }
     }
-    LaunchedEffect(motion, menu, radius, expanded) {
+    LaunchedEffect(motion, menu, radius, expanded, bottomStart) {
         motion.updateTarget(menu, radius)
         motion.retarget(expanded)
         if (motion.isRunning) {
@@ -130,137 +165,143 @@ fun LiquidTranslationMenu(
             }
         }
     }
+    // Keep the open pose in the envelope until retargeting has begun on the first closing frame.
+    val useEnvelope by remember(motion, expanded) {
+        derivedStateOf { expanded || motion.isRunning || motion.frame.contentProgress > 0f }
+    }
+    SideEffect { onEnvelopeChanged(useEnvelope) }
+    val materialBounds = bounds.materialBounds(useEnvelope)
+    val materialOrigin = Offset(materialBounds.left.toFloat(), materialBounds.top.toFloat())
+    val glassBackdrop = backdrop.takeIf { Build.VERSION.SDK_INT >= 33 }
     val isDark = isSystemInDarkTheme()
     val interaction = remember { MutableInteractionSource() }
     val scope = rememberCoroutineScope()
-    val press = remember(scope) {
-        InteractiveHighlight(scope, flexLongSizeDp = { TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP.toFloat() })
+    val circleSize = with(density) { bounds.circle.width.toDp() }
+    val press = remember(scope, circleSize) {
+        InteractiveHighlight(scope, flexLongSizeDp = { circleSize.value })
     }
-    val materialOrigin = Offset(bounds.envelope.left.toFloat(), bounds.envelope.top.toFloat())
-    LaunchedEffect(interaction, bounds) {
-        val inset = Offset(bounds.touch.left.toFloat(), bounds.touch.top.toFloat()) - materialOrigin
+    val touchOrigin = rememberUpdatedState(Offset(bounds.touch.left.toFloat(), bounds.touch.top.toFloat()))
+    LaunchedEffect(interaction, press) {
         interaction.interactions.collect {
             when (it) {
-                is PressInteraction.Press -> press.pressAt(it.pressPosition + inset)
+                is PressInteraction.Press -> press.pressAt(it.pressPosition + touchOrigin.value)
                 is PressInteraction.Release, is PressInteraction.Cancel -> press.releasePress()
             }
         }
     }
-    val sampleRegion = remember(bounds, expanded) { (if (expanded) menu else anchor).translate(-materialOrigin) }
-    val contrast = rememberGlassTextContrast(backdrop, isDark, adaptiveForeground, sampleBounds = { sampleRegion }) {
+    val sampleRegion = (if (expanded) menu else anchor).translate(-materialOrigin)
+    val contrast = rememberGlassTextContrast(glassBackdrop, isDark, adaptiveForeground, sampleBounds = { sampleRegion }) {
         motion.isRunning || press.isInteracting
     }
-    val foreground = contrast?.foreground ?: if (isDark) Color.White else Color.Black
+    val foreground = contrast?.foreground ?: if (glassBackdrop == null || isDark) Color.White else Color.Black
     val active = rememberUpdatedState(translationActive)
-    val circleSize = with(density) { bounds.circle.width.toDp() }
     val menuSize = IntSize(bounds.menu.width, bounds.menu.height)
-    val reservedSize = IntSize(bounds.envelope.width, bounds.envelope.height)
-    val material = remember(backdrop, bounds, motion, diffusion, clear, isDark, contrast, press) {
-        Modifier.regularGlass(
-            backdrop = backdrop,
-            shape = { RectangleShape },
-            minLayerSize = reservedSize,
-            diffusion = diffusion,
-            clear = clear,
-            isDark = isDark,
-            darkFraction = contrast?.darkFraction,
-            pressGlow = press.sampleGlow,
-            onSampleMaterial = contrast?.sampleMaterial,
-            lockCaptureScaleToMinLayerSize = true,
-            lobeUnion = {
-                val frame = motion.frame
-                val lobe = GlassLobe(frame.bounds.translate(-materialOrigin), Offset(frame.radiusX, frame.radiusY))
-                val source = GlassLobe(frame.sourceLobe.translate(-materialOrigin),
-                    Offset(frame.sourceRadiusX, frame.sourceRadiusY))
-                val tint = translationButtonTint(active.value, frame.contentProgress)
-                if (motion.isRunning) GlassLobeUnion(lobe, source, frame.smoothing,
-                    contentProgress = frame.contentProgress, lensProgress = frame.lensProgress,
-                    lensHeight = frame.lensHeight, lensAmount = frame.lensAmount, tint = tint)
-                else GlassLobeUnion(if (frame.contentProgress > .5f) lobe else source, null, 0f, tint = tint)
-            },
-            maxLensDisplacementPx = bounds.maxLensDisplacementPx,
+    val materialSize = IntSize(materialBounds.width, materialBounds.height)
+    val material = remember(glassBackdrop, bounds, materialBounds, useEnvelope, motion, diffusion, clear, isDark, contrast, press) {
+        val lobes = {
+            val frame = motion.frame
+            val lobe = GlassLobe(frame.bounds.translate(-materialOrigin), Offset(frame.radiusX, frame.radiusY))
+            val source = GlassLobe(frame.sourceLobe.translate(-materialOrigin), Offset(frame.sourceRadiusX, frame.sourceRadiusY))
+            val tint = translationButtonTint(active.value, frame.contentProgress)
+            if (motion.isRunning) GlassLobeUnion(lobe, source, frame.smoothing,
+                contentProgress = frame.contentProgress, lensProgress = frame.lensProgress,
+                lensHeight = frame.lensHeight, lensAmount = frame.lensAmount, tint = tint)
+            else GlassLobeUnion(if (frame.contentProgress > .5f) lobe else source, null, 0f, tint = tint)
+        }
+        if (glassBackdrop == null) Modifier.plainMaterial(lobes) else Modifier.regularGlass(
+            backdrop = glassBackdrop, shape = { RectangleShape },
+            minLayerSize = if (useEnvelope) materialSize else IntSize.Zero,
+            diffusion = diffusion, clear = clear, isDark = isDark,
+            darkFraction = contrast?.darkFraction, onSampleMaterial = contrast?.sampleMaterial,
+            pressGlow = { size -> press.sampleGlow(size)?.let { it.copy(position = it.position - materialOrigin) } },
+            lockCaptureScaleToMinLayerSize = true, lobeUnion = lobes,
+            maxLensDisplacementPx = if (useEnvelope) bounds.maxLensDisplacementPx else 0f,
         )
     }
-    val actionable = expanded && !motion.isRunning && motion.frame.contentProgress == 1f
-    Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
-        Box(Modifier
-            .absoluteOffset { IntOffset(bounds.envelope.left, bounds.envelope.top) }
-            .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
-            .size(with(density) { reservedSize.width.toDp() }, with(density) { reservedSize.height.toDp() })
-            .then(material), contentAlignment = AbsoluteAlignment.TopLeft) {
-            if (!actionable) {
-                Box(Modifier.fillMaxSize().clipMorphContent {
-                    val frame = motion.frame
-                    RoundRect(frame.sourceLobe.translate(-materialOrigin), CornerRadius(frame.sourceRadiusX, frame.sourceRadiusY))
-                }, contentAlignment = AbsoluteAlignment.TopLeft) {
-                    Box(Modifier.size(circleSize).graphicsLayer {
+    val settledOpen = expanded && !motion.isRunning && motion.frame.contentProgress == 1f
+    val actionable = enabled && settledOpen
+    Box(modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
+        // Discard the reserved material node and its atlas when the source circle lands.
+        key(useEnvelope) {
+            Box(Modifier
+                .absoluteOffset { IntOffset(materialBounds.left, materialBounds.top) }
+                .wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
+                .size(with(density) { materialSize.width.toDp() }, with(density) { materialSize.height.toDp() })
+                .then(material), contentAlignment = AbsoluteAlignment.TopLeft) {
+                if (!settledOpen) {
+                    Box(Modifier.fillMaxSize().clipMorphContent {
                         val frame = motion.frame
-                        val lobe = frame.sourceLobe
-                        transformOrigin = TransformOrigin.Center
-                        translationX = lobe.center.x - materialOrigin.x - size.width / 2f
-                        translationY = lobe.center.y - materialOrigin.y - size.height / 2f
-                        scaleX = lobe.width / size.width * frame.sourceZoom
-                        scaleY = lobe.height / size.height * frame.sourceZoom
-                        alpha = frame.sourceOpacity * (1f - frame.contentProgress)
-                        renderEffect = layerBlur(frame.sourceBlur)
+                        RoundRect(frame.sourceLobe.translate(-materialOrigin), CornerRadius(frame.sourceRadiusX, frame.sourceRadiusY))
+                    }, contentAlignment = AbsoluteAlignment.TopLeft) {
+                        Box(Modifier.size(circleSize).graphicsLayer {
+                            val frame = motion.frame
+                            val lobe = frame.sourceLobe
+                            transformOrigin = TransformOrigin.Center
+                            translationX = lobe.center.x - materialOrigin.x - size.width / 2f
+                            translationY = lobe.center.y - materialOrigin.y - size.height / 2f
+                            scaleX = lobe.width / size.width * frame.sourceZoom
+                            scaleY = lobe.height / size.height * frame.sourceZoom
+                            alpha = frame.sourceOpacity * (1f - frame.contentProgress)
+                            renderEffect = layerBlur(frame.sourceBlur)
+                        }
+                            .drawWithCache {
+                                val glyph = (if (bottomStart) 24 else TabletLyricVisualPolicy.TRANSLATION_ICON_DP).dp.roundToPx()
+                                val left = (size.width.roundToInt() - glyph) / 2
+                                val top = (size.height.roundToInt() - glyph) / 2
+                                icon.setBounds(left, top, left + glyph, top + glyph)
+                                onDrawBehind {
+                                    val iconColor = if (active.value)
+                                        lerp(Color(0xFF202020), foreground, motion.frame.contentProgress) else foreground
+                                    icon.setTint(iconColor.toArgb())
+                                    drawIntoCanvas { icon.draw(it.nativeCanvas) }
+                                }
+                            })
                     }
-                        .drawWithCache {
-                            val glyph = TabletLyricVisualPolicy.TRANSLATION_ICON_DP.dp.roundToPx()
-                            val left = (size.width.roundToInt() - glyph) / 2
-                            val top = (size.height.roundToInt() - glyph) / 2
-                            icon.setBounds(left, top, left + glyph, top + glyph)
-                            onDrawBehind {
-                                val iconColor = if (active.value)
-                                    lerp(Color(0xFF202020), foreground, motion.frame.contentProgress) else foreground
-                                icon.setTint(iconColor.toArgb())
-                                drawIntoCanvas { icon.draw(it.nativeCanvas) }
-                            }
-                        })
                 }
-            }
-            if (expanded || motion.isRunning) {
-                Box(Modifier.fillMaxSize().clipMorphContent {
-                    val frame = motion.frame
-                    RoundRect(frame.bounds.translate(-materialOrigin), CornerRadius(frame.radiusX, frame.radiusY))
-                }, contentAlignment = AbsoluteAlignment.TopLeft) {
-                    Column(
-                        Modifier.size(with(density) { menuSize.width.toDp() }, with(density) { menuSize.height.toDp() })
-                            .graphicsLayer {
-                                val frame = motion.frame
-                                val lobe = frame.bounds
-                                transformOrigin = TransformOrigin.Center
-                                translationX = lobe.center.x - materialOrigin.x - size.width / 2f
-                                translationY = lobe.center.y - materialOrigin.y - size.height / 2f
-                                scaleX = lobe.width / size.width * frame.contentZoom
-                                scaleY = lobe.height / size.height * frame.contentZoom
-                                alpha = frame.contentProgress
-                                renderEffect = layerBlur(frame.contentBlur)
-                                clip = frame.contentBlur > .01f
-                            }
-                            .verticalScroll(rememberScrollState(), enabled = actionable)
-                            .padding(vertical = 10.dp),
-                    ) {
-                        rows.forEachIndexed { index, row ->
-                            if (index > 0) Box(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(.5.dp)
-                                    .background(foreground.copy(alpha = .14f)),
-                            )
-                            Row(
-                                Modifier.fillMaxWidth().height(44.dp)
-                                    .clickable(enabled = actionable, onClick = { onSelect(index) })
-                                    .padding(horizontal = 16.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                BasicText(row.label, Modifier.weight(1f),
-                                    style = TextStyle(color = foreground, fontSize = 16.sp), maxLines = 2)
-                                row.icon?.let { endIcon ->
-                                    Spacer(Modifier.width(12.dp))
-                                    Box(Modifier.size(22.dp).drawWithCache {
-                                        val glyph = size.width.roundToInt()
-                                        endIcon.setBounds(0, 0, glyph, size.height.roundToInt())
-                                        endIcon.setTint(foreground.toArgb())
-                                        onDrawBehind { drawIntoCanvas { endIcon.draw(it.nativeCanvas) } }
-                                    })
+                if (useEnvelope) {
+                    Box(Modifier.fillMaxSize().clipMorphContent {
+                        val frame = motion.frame
+                        RoundRect(frame.bounds.translate(-materialOrigin), CornerRadius(frame.radiusX, frame.radiusY))
+                    }, contentAlignment = AbsoluteAlignment.TopLeft) {
+                        Column(
+                            Modifier.size(with(density) { menuSize.width.toDp() }, with(density) { menuSize.height.toDp() })
+                                .graphicsLayer {
+                                    val frame = motion.frame
+                                    val lobe = frame.bounds
+                                    transformOrigin = TransformOrigin.Center
+                                    translationX = lobe.center.x - materialOrigin.x - size.width / 2f
+                                    translationY = lobe.center.y - materialOrigin.y - size.height / 2f
+                                    scaleX = lobe.width / size.width * frame.contentZoom
+                                    scaleY = lobe.height / size.height * frame.contentZoom
+                                    alpha = frame.contentProgress
+                                    renderEffect = layerBlur(frame.contentBlur)
+                                    clip = frame.contentBlur > .01f
+                                }
+                                .verticalScroll(rememberScrollState(), enabled = actionable)
+                                .padding(vertical = bounds.anchor.menuPaddingDp.dp),
+                        ) {
+                            rows.forEachIndexed { index, row ->
+                                if (index > 0) Box(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp).height(.5.dp)
+                                        .background(foreground.copy(alpha = .14f)),
+                                )
+                                Row(
+                                    Modifier.fillMaxWidth().height(44.dp)
+                                        .clickable(enabled = actionable, onClick = { onSelect(index) })
+                                        .padding(horizontal = 16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    BasicText(row.label, Modifier.weight(1f),
+                                        style = TextStyle(color = foreground, fontSize = 16.sp), maxLines = 2)
+                                    row.icon?.let { endIcon ->
+                                        Spacer(Modifier.width(12.dp))
+                                        Box(Modifier.size(22.dp).drawWithCache {
+                                            val glyph = size.width.roundToInt()
+                                            endIcon.setBounds(0, 0, glyph, size.height.roundToInt())
+                                            endIcon.setTint(foreground.toArgb())
+                                            onDrawBehind { drawIntoCanvas { endIcon.draw(it.nativeCanvas) } }
+                                        })
+                                    }
                                 }
                             }
                         }
@@ -268,15 +309,26 @@ fun LiquidTranslationMenu(
                 }
             }
         }
-        if (!actionable) {
+        if (!settledOpen) {
             Box(Modifier.absoluteOffset { IntOffset(bounds.touch.left, bounds.touch.top) }
                 .size(with(density) { bounds.touch.width.toDp() }, with(density) { bounds.touch.height.toDp() })
-                .clickable(interactionSource = interaction, indication = null, role = Role.Button, onClick = onToggle)
+                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onToggle)
                 .semantics {
                     contentDescription = buttonLabel
                     this.selected = translationActive
                 })
         }
+    }
+}
+
+private fun Modifier.plainMaterial(lobes: () -> GlassLobeUnion): Modifier = drawWithCache {
+    val path = Path()
+    onDrawBehind {
+        val union = lobes()
+        path.rewind()
+        path.addRoundRect(RoundRect(union.primary.bounds, CornerRadius(union.primary.radii.x, union.primary.radii.y)))
+        union.secondary?.let { path.addRoundRect(RoundRect(it.bounds, CornerRadius(it.radii.x, it.radii.y))) }
+        drawPath(path, union.tint.compositeOver(LiquidTranslationFallbackColor))
     }
 }
 

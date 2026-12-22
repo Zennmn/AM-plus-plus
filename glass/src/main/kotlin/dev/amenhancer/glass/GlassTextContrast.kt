@@ -14,31 +14,44 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.MaterialSampler
 import com.kyant.backdrop.backdrops.luminanceSampler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun rememberGlassTextContrast(
-    backdrop: Backdrop,
+fun rememberGlassTextContrast(
+    backdrop: Backdrop?,
     isDark: Boolean,
     enabled: Boolean = true,
     sampleBounds: (() -> Rect)? = null,
     paused: () -> Boolean = { false },
 ): GlassTextContrast? {
     if (!enabled) return null
-    return key(backdrop, isDark) {
+    val materialBackdrop = backdrop ?: return null
+    return key(materialBackdrop, isDark) {
         val scope = rememberCoroutineScope()
         val latestPause = rememberUpdatedState(paused)
         val latestBounds = rememberUpdatedState(sampleBounds)
         remember(scope) {
-            GlassTextContrast(scope, backdrop, isDark,
+            GlassTextContrast(scope, materialBackdrop, isDark,
                 { latestBounds.value?.invoke() }, { latestPause.value() })
         }
     }
 }
 
-internal class GlassTextContrast(
+/** Hysteresis keeps the foreground from flashing across a borderline backdrop. */
+internal fun glassTextContrastDark(previous: Boolean?, isDark: Boolean, luminance: Float): Boolean {
+    val retain = previous ?: isDark
+    if (!luminance.isFinite()) return retain
+    return when {
+        luminance < (if (isDark) .6f else .2f) -> true
+        luminance > (if (isDark) .9f else .5f) -> false
+        else -> retain
+    }
+}
+
+class GlassTextContrast internal constructor(
     private val scope: CoroutineScope,
     backdrop: Backdrop,
     private val isDark: Boolean,
@@ -51,13 +64,9 @@ internal class GlassTextContrast(
     val foreground: Color? get() = targetDark?.let { lerp(Color.Black, Color.White, darkFraction()) }
     val nativeForeground: Color? get() = targetDark?.let { if (it) Color.White else Color.Black }
 
-    val sampleMaterial = backdrop.luminanceSampler(sampleBounds, paused) { luminance ->
+    val sampleMaterial: MaterialSampler = backdrop.luminanceSampler(sampleBounds, paused) { luminance ->
         val previous = targetDark ?: isDark
-        val dark = when {
-            luminance < (if (isDark) .6f else .2f) -> true
-            luminance > (if (isDark) .9f else .5f) -> false
-            else -> previous
-        }
+        val dark = glassTextContrastDark(targetDark, isDark, luminance)
         targetDark = dark
         // Keep the spring independent of the readback job and its throttle.
         if (dark != previous) scope.launch {
