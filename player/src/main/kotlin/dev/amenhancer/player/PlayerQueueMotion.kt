@@ -32,7 +32,6 @@ import kotlin.math.abs
 internal class QueuePosition(private val fraction: State<Float>) {
     var top by mutableFloatStateOf(0f)
     var visible by mutableFloatStateOf(1f)
-    var root by mutableStateOf<LayoutCoordinates?>(null)
     var viewport by mutableStateOf<LayoutCoordinates?>(null)
     val progress get() = fraction.value
     val settled get() = fraction.value == 1f
@@ -40,16 +39,16 @@ internal class QueuePosition(private val fraction: State<Float>) {
     val opacity get() = 1f - (1f - visible) * fraction.value
 }
 
-internal fun Modifier.queueHeaderClip(queue: QueuePosition, entry: () -> Float) = drawWithContent {
-    val root = queue.root
+internal fun Modifier.queueHeaderClip(queue: QueuePosition, viewportTop: Dp, entry: () -> Float) = drawWithContent {
     val viewport = queue.viewport
     val p = entry().coerceIn(0f, 1f) * queue.progress
-    if (p == 0f || root?.isAttached != true || viewport?.isAttached != true) {
+    if (p == 0f || viewport?.isAttached != true) {
         drawContent()
     } else {
-        val bounds = root.localBoundingBoxOf(viewport, clipBounds = false)
-        val top = mix(0f, bounds.top, p).coerceIn(0f, size.height)
-        val bottom = mix(size.height, bounds.bottom, p).coerceIn(top, size.height)
+        // Use the resting viewport bounds so detail entry translation and scale never clip the flying cover.
+        val topPx = viewportTop.toPx()
+        val top = mix(0f, topPx, p).coerceIn(0f, size.height)
+        val bottom = mix(size.height, topPx + viewport.size.height, p).coerceIn(top, size.height)
         clipRect(top = top, bottom = bottom) { this@drawWithContent.drawContent() }
     }
 }

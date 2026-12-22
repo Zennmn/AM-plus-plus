@@ -21,12 +21,11 @@ class PlayerUiTest {
 
     @Test fun portraitInsetsMoveOnlyTheFooterAndHiddenFadeReachesPhysicalBottom() {
         for (height in listOf(540.dp, 840.dp)) {
-            val base = PortraitGeometry(390.dp, height, measuredFooter = 270.dp)
-            val inset = PortraitGeometry(390.dp, height, 32.dp, measuredFooter = 302.dp)
+            val base = PortraitGeometry(390.dp, height)
+            val inset = PortraitGeometry(390.dp, height, 32.dp)
             assertEquals(base.bottom + 32.dp, inset.bottom)
-            val recovered = (base.controlGap - inset.controlGap).value * 2f
-            assertEquals(base.footer.value + 32f - recovered, inset.footer.value, .001f)
-            assertEquals(base.progressTop.value - 32f + recovered, inset.progressTop.value, .001f)
+            assertEquals(base.footer + 32.dp, inset.footer)
+            assertEquals(base.progressTop - 32.dp, inset.progressTop)
             val viewport = (height - inset.detailY).value
             val top = (inset.progressTop - inset.detailY).value
             assertEquals(viewport - inset.footer.value, controlsFadeRange(viewport, 0f, 0f, top).endInclusive, .001f)
@@ -86,19 +85,12 @@ class PlayerUiTest {
                     assertEquals(68.dp, header)
                     assertTrue(volume >= 38.dp)
                     assertEquals(width.toFloat(), (controls + inset * 2).value, .001f)
-                    assertEquals(footer.value, (progress + transport + volume + toolbar + bottom + controlGap * 2).value, .001f)
+                    assertEquals(footer.value, (progress + transport + volume + toolbar + bottom).value, .001f)
                 }
             }
         }
         val normal = PortraitGeometry(390.dp, 860.dp)
-        assertEquals(338.dp, normal.size)
-        assertEquals(34.dp, normal.controlGap)
-        val tighter = PortraitGeometry(390.dp, 805.dp, measuredTitle = 52.dp, measuredFooter = 320.dp)
-        assertEquals(338.dp, tighter.size)
-        assertTrue(tighter.controlGap > 8.dp && tighter.controlGap < 34.dp)
-        val shortest = PortraitGeometry(390.dp, 625.dp, measuredTitle = 52.dp, measuredFooter = 320.dp)
-        assertEquals(8.dp, shortest.controlGap)
-        assertTrue(shortest.size < tighter.size)
+        assertEquals(390f * .878f, normal.size.value, .001f)
         assertEquals(.838f, normal.controls / normal.width, .001f)
     }
 

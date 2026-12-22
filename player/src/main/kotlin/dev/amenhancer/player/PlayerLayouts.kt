@@ -43,7 +43,6 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -227,37 +226,30 @@ private fun StaticCoverDissolve(track: Pair<Long?, String?>?, bitmap: android.gr
 internal class PortraitMeasurements {
     var titlePx by mutableIntStateOf(0)
     var headerPx by mutableIntStateOf(0)
-    var footerWithoutGapsPx by mutableIntStateOf(0)
 }
 
-/** Recover both control gaps before reducing the measured cover slot. */
+/** Reserve the controls first. Only the square and the space below it may shrink. */
 internal class PortraitGeometry(
     screenWidth: Dp, height: Dp, bottomInset: Dp = 0.dp,
-    measuredTitle: Dp = 0.dp, measuredHeader: Dp = 0.dp, measuredFooter: Dp = 0.dp,
+    measuredTitle: Dp = 0.dp, measuredHeader: Dp = 0.dp,
 ) {
     val width = minOf(screenWidth, 540.dp)
     val compact = height < 600.dp
     val handle = if (compact) 28.dp else 38.dp
     val inset = width * .081f
     val controls = width - inset * 2
-    val title = if (measuredTitle > 0.dp) maxOf(34.dp, measuredTitle) else 42.dp
+    val title = if (measuredTitle > 0.dp) maxOf(34.dp, measuredTitle) else if (compact) 46.dp else 54.dp
     val headerTitle = if (measuredHeader > 0.dp) maxOf(34.dp, measuredHeader) else 39.dp
     val progress = 48.dp
     val transport = (height * .12f).coerceIn(64.dp, 100.dp)
     val volume = (height * .086f).coerceIn(38.dp, 70.dp)
     val toolbar = if (compact) 44.dp else 54.dp
     val bottom = bottomInset + (if (compact) 0.dp else 12.dp)
-    private val baseline = if (measuredFooter > 0.dp) measuredFooter else progress + transport + volume + toolbar + bottom
-    private val titleGap = if (compact) 4.dp else 16.dp
-    private val artworkGap = if (compact) 8.dp else 16.dp
-    private val idealCover = (width - 52.dp).coerceAtLeast(0.dp)
-    private val availableWithFullGaps = height - baseline - 68.dp - title - titleGap - handle - artworkGap
-    val controlGap = (34.dp - (idealCover - availableWithFullGaps).coerceAtLeast(0.dp) / 2).coerceIn(8.dp, 34.dp)
-    val footer = baseline + controlGap * 2
+    val footer = progress + transport + volume + toolbar + bottom
     val progressTop = height - footer
-    val titleTop = progressTop - title - titleGap
-    val size = minOf(idealCover, (titleTop - handle - artworkGap).coerceAtLeast(0.dp))
-    val artworkY = handle + (titleTop - artworkGap - handle - size).coerceAtLeast(0.dp) / 2
+    val titleTop = progressTop - title - if (compact) 4.dp else 16.dp
+    val size = minOf(width * .878f, (titleTop - handle - if (compact) 8.dp else 20.dp).coerceAtLeast(0.dp))
+    val artworkY = handle + (titleTop - handle - size - 46.dp).coerceAtLeast(0.dp) * .5f
     val header = minOf(68.dp, (titleTop - handle).coerceAtLeast(0.dp))
     val headerTop = if (compact) handle else 42.dp
     val detailY = headerTop + header - 2.dp
@@ -295,11 +287,8 @@ internal fun PlayerUi.PortraitPlayer(
             var railOrigin by remember { mutableStateOf<Float?>(null) }
             var railInset by remember { mutableStateOf<(() -> Float)?>(null) }
             val density = LocalDensity.current
-            Box(safe.wrapContentWidth().width(width).onPlaced {
-                portrait = it
-                queue.root = it
-            }) {
-                Box(Modifier.matchParentSize().queueHeaderClip(queue) { entry }) {
+            Box(safe.wrapContentWidth().width(width).onPlaced { portrait = it }) {
+                Box(Modifier.matchParentSize().queueHeaderClip(queue, headerTop) { entry }) {
                     val coverTap = if (openLyrics && !tall) openLyricsClick else Modifier
                     Cover(Modifier.absoluteOffset(x = (width - size) / 2, y = artworkY).size(size).then(coverTap), entry = motion,
                         shiftX = headerX + (header - width) / 2, shiftY = headerTop + (header - size) / 2 - artworkY,
@@ -315,7 +304,7 @@ internal fun PlayerUi.PortraitPlayer(
                     }, shift, (titleTop + title - detailY).coerceAtLeast(0.dp) * (1f - entry),
                     queuePosition = queue, controlsHeight = footer, queueControlsTop = progressTop - headerTop)
                 if (coverGesturesEnabled && detail != null && entry == 1f && !inlineHeaderVisible && queue.opacity > 0f) {
-                    Box(Modifier.matchParentSize().queueHeaderClip(queue) { entry }) {
+                    Box(Modifier.matchParentSize().queueHeaderClip(queue, headerTop) { entry }) {
                         Box(Modifier.absoluteOffset(headerX, headerTop).size(header)
                             .graphicsLayer { translationY = queue.offset }
                             .semantics { contentDescription = state.title }
@@ -323,7 +312,7 @@ internal fun PlayerUi.PortraitPlayer(
                     }
                 }
                 if (!inlineHeaderVisible) {
-                    Box(Modifier.matchParentSize().queueHeaderClip(queue) { entry }) {
+                    Box(Modifier.matchParentSize().queueHeaderClip(queue, headerTop) { entry }) {
                         TitleRow(Modifier.absoluteOffset(titleX, titleY)
                             .width((width - lerp(inset, headerX, entry) - titleX).coerceAtLeast(0.dp))
                             .graphicsLayer { translationY = queue.offset * entry }
@@ -346,13 +335,11 @@ internal fun PlayerUi.PortraitPlayer(
                     }
                     DisposableEffect(lyricsMenu) { onDispose { lyricsMenu?.place(null) } }
                     val gap = with(LocalDensity.current) { PortraitLyricsMenuRailGap.toPx() }
-                    Column(Modifier.width(controls).onSizeChanged {
-                        measurements.footerWithoutGapsPx = it.height - with(density) { controlGap.roundToPx() } * 2
-                    }.padding(bottom = bottom).graphicsLayer {
+                    Column(Modifier.width(controls).padding(bottom = bottom).graphicsLayer {
                         alpha = opacity.value
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }) {
-                        Progress(Modifier.fillMaxWidth().heightIn(min = progress)) { track, inset, actual ->
+                        Progress(Modifier.fillMaxWidth().height(progress)) { track, inset, actual ->
                             // Express the lyric fade in page coordinates so shell scale cancels.
                             portrait?.takeIf { it.isAttached }?.let {
                                 railOrigin = it.localPositionOf(track, Offset.Zero).y
@@ -360,9 +347,7 @@ internal fun PlayerUi.PortraitPlayer(
                             }
                             lyricsMenu?.place(track, Offset(0f, inset - gap), opacity)
                         }
-                        Spacer(Modifier.height(controlGap))
                         Transport(Modifier.fillMaxWidth().height(transport), 64.dp, 44.dp, 44.dp, modes = false)
-                        Spacer(Modifier.height(controlGap))
                         PlayerVolumeSlider(Modifier.fillMaxWidth().height(volume))
                         Toolbar(Modifier.fillMaxWidth().height(toolbar), minOf(48.dp, toolbar))
                     }
@@ -465,7 +450,6 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry)
-            Box(Modifier.matchParentSize().onPlaced { queue.root = it })
             val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
             val visibility = animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
             val body = Modifier.offset(y = bodyTop).height(bodyHeight).fillMaxWidth()
@@ -489,7 +473,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 lyricInset = (coverTop + side / 2 - 8.dp - titleHeight - 16.dp).coerceAtLeast(0.dp),
                 queueControlsTop = available - top - target)
             if (queue.opacity > 0f || entry < 1f) {
-                Box(Modifier.matchParentSize().queueHeaderClip(queue) { entry }) {
+                Box(Modifier.matchParentSize().queueHeaderClip(queue, top) { entry }) {
                     TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth()
                         .graphicsLayer { translationY = queue.offset * entry }
                         .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) }, 18, 34.dp)

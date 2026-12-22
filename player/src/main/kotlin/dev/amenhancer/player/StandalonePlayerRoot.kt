@@ -366,8 +366,7 @@ fun StandalonePlayerRoot(
     val portraitGeometry = portraitMeasurements?.let { measured ->
         with(density) {
             PortraitGeometry((host.width.toDp() - left - right).coerceAtLeast(0.dp),
-                (host.height.toDp() - top).coerceAtLeast(0.dp), bottom, measured.titlePx.toDp(), measured.headerPx.toDp(),
-                measured.footerWithoutGapsPx.toDp())
+                (host.height.toDp() - top).coerceAtLeast(0.dp), bottom, measured.titlePx.toDp(), measured.headerPx.toDp())
         }
     }
     val toolsVisible = menuVisible || singVisible
