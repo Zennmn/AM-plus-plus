@@ -13,6 +13,208 @@ RETIRED_NATIVE_LYRIC_INDEXED_ROLES = {
     'methodContracts': {'cjk-karaoke-animation-method', 'cjk-unicode-block-predicate-method'},
 }
 
+# Shared with the APK verifier. Names are semantic roles, never obfuscated host names.
+PLAYER_ROLES = {
+    'standalonePlayer.methods': (
+        'getCurrentItem canEditPlaybackQueue moveQueueItemWithId getAllQueueItems '
+        'getContinuousPlaybackState canSetContinuousPlaybackMode setContinuousPlaybackState '
+        'lyricPreferences readLyricPreference getQueueItems getPlaybackQueueIndex '
+        'getPlaybackQueueItemCount canSkipToQueueItem skipToQueueItemWithId canSkipToNextItem '
+        'canSkipToPreviousItem skipToNextItem skipToPreviousItem play getItem getPlaybackQueueId '
+        'isInQueueSection getTitle getAlbumTitle getArtistName getArtworkUrl getArtworkBackgroundColor '
+        'getReportingAdamId getSubscriptionStoreId getPersistentId isFromContinuousPlayback getMediaType '
+        'isMediaKindVideo hasVideo getDuration getCurrentPosition isPlaying playWhenReady '
+        'getPlaybackState seekTo pause resume extras metadata readPlaybackFormat getBitDepth '
+        'getSampleRate getCodecMimeType capability event onCreate onDestroy favorite more getLikeState '
+        'title artist album storeId persistentId submitBitmap load back backStart backProgress backCancel '
+        'requestState library libraryReady itemQueueId initialize selectPane motionStateToTop '
+        'motionSyncProgress motionSyncState settleSheet touchIntercept touchEvent nestedStart '
+        'nestedPreScroll nestedStop dragState libraryArtwork canFavorite setLikeState artworkView'),
+    'standalonePlayer.fields': (
+        'translationKey lyricDisplayKey lyricDisplayDefault pronunciationKey metadataExtras eventName '
+        'manager handler controller song container actions coverModel backOwner pane backProgressValue '
+        'dragHelper dragScroller settleHelper settleRunning settleRunnable artworkLimit'),
+    'standalonePlayer.constructors': 'artworkBuilder artworkDecoder',
+    'standalonePlayer.vocalAttenuation.methods': 'sendCustomCommand',
+    'standalonePlayer.vocalAttenuation.constructors': 'customCommand',
+    'standalonePlayer.actionSheet.methods': (
+        'refresh refreshResult subscribe present show stateSaved add maxLifecycle commitNow buildMenu '
+        'dataSource count item click enabled cancelSubscription cancelTimerSubscription initialState '
+        'createView'),
+    'standalonePlayer.actionSheet.fields': (
+        'viewModel executor actions icon reorderingAllowed timerSubscription owner'),
+    'standalonePlayer.actionSheet.constructors': 'transaction savedState',
+    'standalonePlayer.musicVideo.methods': (
+        'setVideoOutputSurface getVideoWidth getVideoHeight getVideoPixelAspectRatio getVideoDisplay '
+        'fullScreenStop'),
+    'standalonePlayer.musicVideo.fields': 'controllerHandler',
+    'standalonePlayer.editorialVideo.methods': (
+        'mediaVideos songVideos selectUrl flavorTitle videoUrl previewImage previewColor motionEnabled '
+        'reduceMotion canLoadContent registry attach detach'),
+    'standalonePlayer.editorialVideo.fields': 'listenerRegistry',
+    'standalonePlayer.editorialVideo.constructors': 'network',
+    'standalonePlayer.titleNavigation.methods': 'open',
+    'standalonePlayer.titleNavigation.fields': 'pendingAction',
+    'standalonePlayer.explicitContent.methods': 'isExplicitContent',
+    'standalonePlayer.audioQualitySettings.methods': 'open',
+    'standalonePlayer.lyrics.methods': (
+        'activity store factory extras kClass model language modelLanguage setLanguage createLoad '
+        'resumeLoad'),
+    'standalonePlayer.lyrics.constructors': 'provider',
+    'lyricResultSubmission.methods': 'resultSet resultPost loadLyrics pointerGet pointerAdamId clear',
+    'lyricResultSubmission.fields': 'lyricsResult',
+    'lyricsComponentPresentation.methods': 'setTranslationPreference setPronunciationPreference',
+    'lyricsComponentLocalClock.methods': 'routeExtras positionUs',
+    'lyricsComponentLocalClock.fields': 'positionSupplier',
+    'lyricPronunciation.methods': 'requestLyrics',
+    'fragmentChrome.members.methods': (
+        'renderTab navigationViewModel kindId kindLabel kindIcon invokeCallback slide progress playerOf '
+        'libraryViewModel libraryTitle drawerOf drawerOpen selectMenuItem miniMargins blurDraw '
+        'getActivity createView viewCreated destroyView getView selectedTab navigationTabs liveDataValue '
+        'navigationMenu navigationSelected navigationSelect drawerMenu expandedSheetTop settleSheet '
+        'refreshCollapsedOffset writePeek browser currentItem accountReady miniVisible activityTouch'),
+    'fragmentChrome.members.fields': (
+        'modelKind slidePlayer playerBehavior behaviorState playerSlide slideProgress menuListener '
+        'collapsedSheetTop peek autoPeek contentBackdropNode'),
+    'startupPagePrewarm.members.methods': (
+        'viewCreated destroyView activity view childManager resumed viewModel tabs value selectedTab '
+        'kindLabel kindId menu selectedId tabletMenu find stateSaved arguments add hide onCommit commit '
+        'tag hidden parent observePlayContext containerView libraryViewCreated notifyEvent'),
+    'startupPagePrewarm.members.fields': 'modelKind primary reordering',
+    'startupPagePrewarm.members.constructors': 'container transaction',
+    'metadataPresentation.methods': (
+        'createState readState writeState entityType lockup roomPrepare pagedRow pagedRebuild'),
+    'metadataPresentation.fields': 'searchSongRow searchGridRow',
+    'settings.members.methods': 'preferenceItems compose',
+    'retiredFragmentPane.methods': 'createView childManager findFragment fragmentId tagAccessor remove',
+    'retiredFragmentPane.constructors': 'transaction',
+    'standalonePlayer.resources': 'root coordinator mini artwork artworkRadius',
+    'fragmentChrome.resources': (
+        'topNavigation bottomNavigation topNavigationBlur bottomNavigationBlur backdropSource playerSheet '
+        'miniContent miniTouchPanel miniBlur playerRoot playerContent drawerNavigation playerBackground '
+        'playerMotion'),
+    'fragmentChrome.phone.resources': (
+        'BACKGROUND_LAYERS COLOR_PRIMARY MINI_PLAYER MINI_PLAYER_CONTENT MINI_PLAYER_NEXT_BTN '
+        'MINI_PLAYER_PLAY_BTN MINI_PLAYER_TOUCH_PANEL MINIPLAYER_HEIGHT MOTION_SWITCHER '
+        'NAVIGATION_TABS_HEIGHT PLAYER_FRAGMENTS_HOST PLAYER_ROOT PLAYER_SHEET_CONTAINER SHADOW_HEIGHT '
+        'VIDEO_SURFACE_CONTAINER BOTTOM_NAVIGATION NAVIGATION_HOST_GROUP NAVIGATION_TABS_DIVIDER'),
+    'indexed.fieldContracts': (
+        'lyrics-current-item-field tablet-playback-main-state tablet-playback-mode-blocked '
+        'tablet-playback-controller-backend'),
+    'indexed.methodContracts': (
+        'lyrics-install-method lyrics-item-update-method metadata-to-playback-item-method '
+        'player-metadata-publish-method editorial-video-url-selector '
+        'settings-data-category-build media-api-language-param-method '
+        'media-entity-to-song-converter-method native-library-song-converter-method '
+        'native-library-album-converter-method player-action-sheet-method metadata-fragment-resume-method '
+        'metadata-fragment-pause-method media-entity-get-title-method media-entity-get-attributes-method '
+        'media-entity-get-short-name-method song-get-short-name-method attributes-get-short-name-method '
+        'attributes-get-name-method attributes-get-artist-name-method attributes-set-artist-name-method '
+        'attributes-get-album-name-method attributes-set-album-name-method tablet-playback-media-browser '
+        'tablet-playback-get-shuffle tablet-playback-set-shuffle tablet-playback-get-repeat '
+        'tablet-playback-set-repeat tablet-playback-command-available tablet-playback-application-looper '
+        'tablet-playback-backend-connected'),
+    'standalonePlayer.actionSheet': 'refreshError containerResult containerError resources',
+    'standalonePlayer.actionSheet.resources': 'albumLabel',
+    'standalonePlayer.audioQualitySettings': 'activity resources',
+    'standalonePlayer.audioQualitySettings.resources': 'destination',
+    'standalonePlayer.musicVideo': 'fullScreenActivity enterAnimation exitAnimation requestCode',
+    'startupPagePrewarm': (
+        'hostResource navigationResource tabletNavigationResource tabArgumentKey titleArgumentKey '
+        'priorityTab libraryToolbarResetEvent'),
+    'fragmentChrome': 'activityClass playerClass contentClass tablet phone accentColor',
+    'fragmentChrome.tablet': 'miniBottomGapDimension miniMarginsOwner miniMarginsMethod startup',
+    'fragmentChrome.phone': 'drawerQualifier behavior presentation views',
+    'indexed.classes': (
+        'LYRICS_VIEW_MODEL LYRICS_FRAGMENT LYRICS_CURRENT_ITEM_FIELD PLAYER_METADATA_HUB '
+        'METADATA_TO_ITEM_CONVERTER SONG_INFO_PTR TTML_PARSER_NATIVE SONG_INFO_NATIVE'),
+    'lyricsMenu.resources': 'endIcon',
+}
+
+
+def modern_profile(profile):
+    # An explicit development profile uses the same APK contract before production is enabled.
+    return profile.get('family') == 'fragment-content' and profile.get('versionCode', 0) >= 1614
+
+
+def uses_legacy_lyrics(profile):
+    return not modern_profile(profile) and (profile.get('family') == 'legacy-activity' or 'lyricsComponent' not in profile)
+
+
+def verify_player(profile):
+    assert profile.get('autoMix') == 1, 'missing AutoMix contract'
+    capabilities = profile['capabilities']
+    if profile['productionEnabled']:
+        assert capabilities.get('standalonePlayer') is True, 'missing standalonePlayer capability'
+        assert capabilities.get('startupPagePrewarm') is True, 'missing startupPagePrewarm capability'
+    assert not capabilities.get('playerRecovery'), 'retired playerRecovery capability'
+    retired = {'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff',
+               'playerRecovery', 'lyricsComponent', 'lyricsDirectEntry'}
+    assert retired.isdisjoint(profile), f'retired player sections: {retired.intersection(profile)}'
+    # Historical readers enumerate these arrays across all profiles, including new ones.
+    for key in ('gradientEdges', 'lyricsFields'):
+        assert isinstance(profile.get('layoutVariants', {}).get(key), list), f'layoutVariants.{key}'
+    sections = {}
+    for path, names in PLAYER_ROLES.items():
+        if path.startswith('retiredFragmentPane.') and 'retiredFragmentPane' not in profile:
+            continue
+        data = profile
+        for key in path.split('.'):
+            section = data
+            assert isinstance(data.get(key), dict), f'{path}: missing inventory'
+            data = data[key]
+        missing = set(names.split()) - data.keys()
+        assert not missing, f'{path}: missing {sorted(missing)}'
+        parent, _, group = path.rpartition('.')
+        if group not in ('methods', 'fields', 'constructors'):
+            assert all(data[key] for key in names.split()), f'{path}: empty role'
+            continue
+        if parent in ('retiredFragmentPane', 'lyricsComponentPresentation', 'lyricResultSubmission'):
+            assert set(data) == set(names.split()), f'{path}: unexpected role'
+        for role, member in data.items():
+            label = f'{path}.{role}'
+            assert member.get('owner'), label
+            if group == 'fields':
+                assert member.get('name') and member.get('type'), label
+            else:
+                assert isinstance(member.get('parameters'), list), label
+                assert all(isinstance(t, str) and t for t in member['parameters']), label
+                if group == 'methods':
+                    assert member.get('name') and member.get('returns') and isinstance(member.get('static'), bool), label
+        if parent.startswith('standalonePlayer') or parent == 'retiredFragmentPane':
+            sections[parent] = section
+    for name, version in (('lyricsComponentPresentation', 2), ('lyricsComponentLocalClock', 1),
+                          ('lyricResultSubmission', 1), ('lyricsMenu', 2), ('metadataPresentation', 1)):
+        assert profile[name].get('contractVersion') == version, f'{name}: invalid contract version'
+    assert profile['startupPagePrewarm'].get('schemaVersion') == 1, 'startupPagePrewarm.schemaVersion'
+    assert isinstance(profile['standalonePlayer'].get('dolbyAudio'), bool), 'standalonePlayer.dolbyAudio'
+    lyrics = sections['standalonePlayer.lyrics']
+    vm = profile['indexed']['classes']['LYRICS_VIEW_MODEL']
+    assert lyrics.get('defaultKey') == 'androidx.lifecycle.ViewModelProvider.DefaultKey:' + vm, 'lyrics.defaultKey'
+    k_class = lyrics['methods']['kClass']
+    assert set(lyrics['methods']['model']['parameters']) == {'java.lang.String', k_class['returns']}, 'lyrics.model'
+    if not k_class['static']:
+        factory = lyrics.get('fields', {}).get('reflectionFactory', {})
+        assert factory.get('static') and factory.get('type') == k_class['owner'], 'lyrics.reflectionFactory'
+    prewarm = profile['startupPagePrewarm']['members']
+    if prewarm['methods']['observePlayContext']['returns'] == 'java.lang.Object':
+        required = {'playContextOwner', 'playContextUnit', 'playContextStarted', 'playContextOneShot'}
+        assert required <= prewarm['fields'].keys(), 'observePlayContext'
+    for name in ('lyricsComponentPresentation', 'lyricsMenu'):
+        assert not {'fields', 'constructors', 'pronunciationLayout'}.intersection(profile[name]), name
+    assert 'methods' not in profile['lyricsMenu'] and set(profile['lyricsMenu']['resources']) == {'endIcon'}, 'lyricsMenu'
+    for setter in profile['lyricsComponentPresentation']['methods'].values():
+        assert setter['static'] and setter['parameters'] == ['boolean'] and setter['returns'] == 'void', 'annotation setter'
+    # The HLE loader calls getJSONArray even for hook points with no targets.
+    source = ROOT / 'host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/AppleMusicHookProfiles.kt'
+    enum = source.read_text(encoding='utf-8').split('enum class AppleMusicHookPoint {', 1)[1].split('}', 1)[0]
+    points = re.findall(r'(?m)^\s*([A-Z][A-Z_0-9]*),?\s*$', enum)
+    assert points, 'missing AppleMusicHookPoint inventory'
+    for point in points:
+        assert isinstance(profile['hookTargets'].get(point), list), f'hookTargets.{point}: missing array'
+    return sections
+
+
 def main():
     index = json.loads((DIRECTORY/'index.json').read_text(encoding='utf-8'))
     assert index['schemaVersion'] == 1
@@ -52,7 +254,12 @@ def main():
             assert chrome['drawerOpen'] not in ('close', 'closeDrawer', 'closeDrawers'), (
                 f'drawerOpen maps to a closing method: {filename}'
             )
-        legacy_lyrics = profile['family'] == 'legacy-activity' or 'lyricsComponent' not in profile
+        legacy_lyrics = uses_legacy_lyrics(profile)
+        if modern_profile(profile) and profile['productionEnabled']:
+            try:
+                verify_player(profile)
+            except AssertionError as error:
+                raise AssertionError(f'{filename}: {error}') from error
         component_sections = {'lyricsComponent', 'lyricsComponentLocalClock',
                               'lyricsDirectEntry', 'lyricsComponentPresentation'}
         if legacy_lyrics:
@@ -64,20 +271,6 @@ def main():
             assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
                 f'component profile must declare only the official pronunciation request: {filename}'
             )
-            if profile['versionCode'] >= 1614:
-                presentation = profile.get('lyricsComponentPresentation', {})
-                assert presentation.get('contractVersion') == 2, f'missing lyrics presentation v2: {filename}'
-                layout = presentation.get('pronunciationLayout', {})
-                getter = layout.get('methods', {}).get('getOption', {})
-                observer = layout.get('methods', {}).get('optionChanged', {})
-                fragment = layout.get('fields', {}).get('observerFragment', {})
-                assert getter.get('owner') and getter.get('name') and getter.get('returns'), filename
-                assert getter.get('static') is True and getter.get('parameters') == [], filename
-                assert observer.get('owner') and observer.get('name') == 'onChanged', filename
-                assert observer.get('static') is False and observer.get('returns') == 'void', filename
-                assert observer.get('parameters') == [getter['returns']], filename
-                assert fragment.get('owner') == observer['owner'] and fragment.get('static', False) is False, filename
-                assert fragment.get('name') and fragment.get('type') == presentation['fields']['viewModel']['owner'], filename
         if 'lyricWrapSweep' in profile:
             wrap = profile['lyricWrapSweep']
             assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'
@@ -168,34 +361,24 @@ def verify_auto_mix_contract():
     enabled = []
     for filename in index['profiles']:
         profile = json.loads((DIRECTORY/filename).read_text(encoding='utf-8'))
-        if profile['family'] == 'fragment-content' and profile['productionEnabled'] and profile['versionCode'] >= 1614:
+        if modern_profile(profile) and profile['productionEnabled']:
             assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
         if profile.get('autoMix') == 1:
             enabled.append(profile)
     assert fetch['builds'].keys() == {str(profile['versionCode']) for profile in enabled}
-    progress = contract['progressUi']
-    assert all(progress[role] for role in ('seekBarClass', 'qualityTextClass', 'coverImageClass'))
-    assert set(progress['resources']) == {
-        'player', 'controls', 'seek_bar_controls', 'progress', 'trackHeight',
-        'qualityPill', 'qualityText', 'qualityIconOnly', 'coverContainer', 'coverCard', 'coverImage', 'coverVideo'}
-    for profile in enabled:
-        assert set(progress['paneMethods'].values()) <= profile['fragmentDualPane']['methods'].keys()
-        for role, recovery in (('coverContainer', 'containerId'), ('coverCard', 'cardId'), ('coverImage', 'imageId')):
-            assert progress['resources'][role] == profile['playerRecovery'][recovery]
-        assert progress['resources']['coverVideo'] == profile['fragmentTabletVideoHandoff']['surfaceResource']
     runtime = ROOT/'host-applemusic/src/main/java/dev/amenhancer/module/hook'
     source = '\n'.join((runtime/name).read_text(encoding='utf-8') for name in
-                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt', 'AutoMixProgressOverlay.kt',
-                        'AutoMixQualityOverlay.kt', 'AutoMixCoverOverlay.kt'))
-    assert set(re.findall(r'\bresource\("([A-Za-z_]+)", "(?:id|dimen)"\)', source)) == progress['resources'].keys()
+                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt'))
+    # Only the historical overlay registers these pane callbacks.
+    overlay = {'progressCreate', 'progressDestroy', 'progressPaneCreated', 'progressPaneParent'}
     usages = {'methods': 'before|after|call|numbers|method', 'fields': 'read|write|field', 'constructors': 'constructor'}
     for variant in set(fetch['builds'].values()):
         for group, calls in usages.items():
             extra = fetch[variant].get(group, {})
             assert not contract[group].keys() & extra.keys()
             members = contract[group] | extra
-            declared = members.keys() | (progress['paneMethods'].keys() if group == 'methods' else set())
-            assert set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source)) <= declared
+            used = set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source))
+            assert used - (overlay if group == 'methods' else set()) <= members.keys()
             for role, member in members.items():
                 assert member.get('owner'), (group, role)
                 if group == 'fields':

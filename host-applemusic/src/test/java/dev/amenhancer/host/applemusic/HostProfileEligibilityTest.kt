@@ -1,6 +1,7 @@
 package dev.amenhancer.host.applemusic
 import org.junit.Assert.*
 import org.junit.Test
+import dev.amenhancer.module.hook.RetiredFragmentPane
 import org.json.JSONObject
 import dev.amenhancer.module.hook.FragmentChromeFactory
 import dev.amenhancer.module.hook.TargetBuild
@@ -46,18 +47,24 @@ class HostProfileEligibilityTest {
     }
 
     @Test fun standaloneIsDefaultOnlyForExactProductionProfilesWithTheContract() {
-        val codes = setOf(1614L, 1622L, 1624L, 1626L, 1629L, 1631L, 1635L)
-        assertEquals(codes, AppleMusicHostProfiles.all.filter { it.supportsPlayer }.map { it.versionCode }.toSet())
+        val upgradeBuilds = setOf(1614L, 1622L, 1624L, 1626L, 1629L, 1631L, 1635L)
+        assertEquals(upgradeBuilds, AppleMusicHostProfiles.all.filter { it.document.has("retiredFragmentPane") }
+            .map { it.versionCode }.toSet())
         for (profile in AppleMusicHostProfiles.all) {
-            assertEquals(profile.versionCode in codes, FragmentChromeFactory.supportsPlayer(
+            val modern = profile.productionEnabled && profile.family == "fragment-content" && profile.versionCode >= 1614
+            assertEquals(modern, FragmentChromeFactory.supportsPlayer(
                 TargetBuild(profile.packageName, profile.versionName, profile.versionCode)))
             val copy = JSONObject(profile.document.toString())
             if (profile.supportsPlayer) {
-                copy.remove("lyricsComponent")
-                val withoutNativeLyrics = AppleMusicHostProfile(copy)
-                assertTrue(withoutNativeLyrics.supportsPlayer)
-                assertFalse(withoutNativeLyrics.usesLegacyLyrics)
-                assertFalse(withoutNativeLyrics.supportsLyricsComponent)
+                assertFalse(copy.has("lyricsComponent"))
+                assertFalse(profile.capability("playerRecovery"))
+                copy.optJSONObject("retiredFragmentPane")?.let { retired ->
+                    val methods = setOf("createView", "childManager", "findFragment", "fragmentId", "tagAccessor", "remove")
+                    assertEquals(methods, retired.getJSONObject("methods").keys().asSequence().toSet())
+                    assertEquals(setOf("transaction"), retired.getJSONObject("constructors").keys().asSequence().toSet())
+                }
+                assertFalse(profile.usesLegacyLyrics)
+                assertFalse(profile.supportsLyricsComponent)
                 copy.put("productionEnabled", false)
                 assertFalse(AppleMusicHostProfile(copy).supportsPlayer)
                 copy.put("productionEnabled", true)
@@ -71,17 +78,27 @@ class HostProfileEligibilityTest {
                 assertEquals(profile.productionEnabled && !profile.usesLegacyLyrics, profile.supportsLyricsComponent)
             }
         }
-        assertFalse(FragmentChromeFactory.supportsPlayer(TargetBuild("com.apple.android.music", "7.2.0", 1700)))
+        assertFalse(FragmentChromeFactory.supportsPlayer(TargetBuild("com.apple.android.music", "unregistered", 1700)))
         assertFalse(FragmentChromeFactory.supportsPlayer(TargetBuild("com.apple.android.music", "7.2.0", 1635)))
     }
 
     @Test fun modernAutoMixNeedsNoNativePaneOrProgressDescriptors() {
         for (profile in AppleMusicHostProfiles.all.filter { it.supportsPlayer }) {
-            val copy = JSONObject(profile.document.toString())
-            copy.remove("fragmentDualPane")
-            val members = checkNotNull(AppleMusicHostProfiles.autoMixMembers(AppleMusicHostProfile(copy)))
+            assertFalse(profile.document.has("fragmentDualPane"))
+            val members = checkNotNull(AppleMusicHostProfiles.autoMixMembers(profile))
             assertTrue(members.getJSONObject("methods").has("startFade"))
             assertFalse(members.getJSONObject("methods").has("progressCreate"))
         }
+    }
+
+    @Test fun newStandaloneProfileSkipsRetiredPaneCleanupWithoutResolvingHostClasses() {
+        val document = JSONObject(AppleMusicHostProfiles.all.first { it.supportsPlayer }.document.toString())
+        document.put("versionName", "7.2.0").put("versionCode", 1700L)
+        document.remove("retiredFragmentPane")
+        val profile = AppleMusicHostProfile(document)
+        assertTrue(profile.supportsPlayer)
+        assertFalse(profile.usesLegacyLyrics)
+        assertFalse(profile.supportsLyricsComponent)
+        RetiredFragmentPane.install(javaClass.classLoader!!, profile)
     }
 }

@@ -107,6 +107,85 @@ class HostPackageInputsTest(unittest.TestCase):
 
 
 class HostResourceContractsTest(unittest.TestCase):
+    def test_future_player_needs_neither_retired_pane_nor_native_progress(self):
+        profile = json.loads((DATA.DIRECTORY / '7.1.0-1635.json').read_text(encoding='utf-8'))
+        profile.update(versionName='7.2.0', versionCode=1700)
+        profile['verification']['version_code'] = '1700'
+        del profile['retiredFragmentPane']
+        profile['layoutVariants'] = dict(gradientEdges=[], lyricsFields=[])
+        mix = json.loads((DATA.DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
+        del mix['progressUi']
+        fetch = mix['analysisFetch']
+        fetch['builds'] = {'1700': fetch['builds']['1635']}
+        self.assertFalse(VERIFIER.uses_legacy_lyrics(profile))
+        with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)), \
+                patch.object(VERIFIER, 'PROFILE_DIRECTORY', Path(directory)):
+            for name, data in [('index.json', dict(schemaVersion=1, profiles=['7.2.0-1700.json'])),
+                               ('7.2.0-1700.json', profile), ('auto-mix-v1.json', mix)]:
+                (Path(directory) / name).write_text(json.dumps(data), encoding='utf-8')
+            with patch('sys.stdout', io.StringIO()):
+                DATA.main()
+            classes = self.dex_members(profile, mix, fetch[fetch['builds']['1700']])
+            failures = []
+            self.assertGreater(VERIFIER.verify_fragment_contracts(profile, classes, failures), 0)
+            self.assertEqual(7, VERIFIER.verify_lyric_result_submission(profile, classes, failures))
+            self.assertEqual([], failures)
+            # --profile can check an unpublished candidate before its production gate is enabled.
+            profile.update(productionEnabled=False, capabilities={})
+            VERIFIER.verify_fragment_contracts(profile, classes, failures)
+            VERIFIER.verify_lyric_result_submission(profile, classes, failures)
+            self.assertEqual([], failures)
+            profile['standalonePlayer']['methods']['getCurrentItem']['name'] = 'wrong'
+            VERIFIER.verify_fragment_contracts(profile, classes, failures)
+            self.assertIn('standalonePlayer.methods.getCurrentItem', failures[0])
+
+    @staticmethod
+    def dex_members(*documents):
+        # Synthesize the exact member tables consumed by the offline DEX checks.
+        classes = {}
+
+        def descriptor(name):
+            primitives = dict(int='I', boolean='Z', void='V', float='F', long='J',
+                              double='D', byte='B', short='S', char='C')
+            return primitives.get(name, name.replace('.', '/') if name.startswith('[') else VERIFIER.class_descriptor(name))
+
+        def visit(data):
+            if not isinstance(data, dict):
+                return
+            if 'owner' in data and ('parameters' in data or 'type' in data):
+                native = classes.setdefault(descriptor(data['owner']), dict(method_access={}, fields={}, field_access={}))
+                access = 8 if data.get('static') else 0
+                if 'parameters' in data:
+                    signature = data.get('name', '<init>') + '(' + ''.join(map(descriptor, data['parameters'])) + ')'
+                    native['method_access'][signature + descriptor(data.get('returns', 'void'))] = access
+                else:
+                    native['fields'][data['name']] = descriptor(data['type'])
+                    native['field_access'][data['name']] = access
+            for child in data.values():
+                visit(child)
+        for document in documents:
+            visit(document)
+        return classes
+
+    def test_modern_contract_rejects_missing_live_roles_and_incomplete_upgrade_inventory(self):
+        profile = json.loads((DATA.DIRECTORY / '7.1.0-1635.json').read_text(encoding='utf-8'))
+        for path in ('capabilities.standalonePlayer', 'standalonePlayer.lyrics.fields.reflectionFactory',
+                     'standalonePlayer.actionSheet.methods.commitNow', 'standalonePlayer.methods.onCreate',
+                     'lyricsComponentPresentation.methods.setTranslationPreference', 'lyricsMenu.resources.endIcon',
+                     'lyricResultSubmission.methods.resultPost', 'lyricsComponentLocalClock.methods.positionUs',
+                     'lyricPronunciation.methods.requestLyrics', 'retiredFragmentPane.constructors.transaction',
+                     'indexed.methodContracts.tablet-playback-get-repeat', 'fragmentChrome.members.methods.slide',
+                     'startupPagePrewarm.members.methods.viewCreated', 'hookTargets.EXO_MEDIA_PLAYER'):
+            with self.subTest(path=path):
+                section = profile
+                *parents, key = path.split('.')
+                for name in parents:
+                    section = section[name]
+                value = section.pop(key)
+                with self.assertRaises(AssertionError):
+                    DATA.verify_player(profile)
+                section[key] = value
+
     def test_future_production_fragment_requires_auto_mix_before_fetch_lookup(self):
         with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)):
             (DATA.DIRECTORY / 'index.json').write_text('{"profiles":["future.json"]}', encoding='utf-8')
@@ -130,17 +209,18 @@ class HostResourceContractsTest(unittest.TestCase):
             'fragmentChrome.resources.topNavigation': 'id/top_nav_tabs',
             'fragmentChrome.phone.presentation.buttons': 'id/buttons_container',
             'fragmentChrome.tablet.miniBottomGapDimension': 'dimen/miniplayer_to_navtabs_spacing',
-            'playerRecovery.cardId': 'id/fullplayerSongImage',
-            'fragmentTabletVideoHandoff.surfaceResource': 'id/video_surface',
-            'fragmentDualPane.resources.hostBottomDivider': 'id/nav_bar_divider',
-            'fragmentDualPane.songLayout.resources.controls': 'id/player_controls',
-            'fragmentDualPane.songLayout.dimensions.artworkInset': 'dimen/margin_24',
+            'standalonePlayer.resources.mini': 'id/mini_player',
+            'standalonePlayer.resources.artworkRadius': 'dimen/mini_player_thumbnail_radius',
+            'standalonePlayer.actionSheet.resources.albumLabel': 'string/player_go_to_album',
+            'standalonePlayer.audioQualitySettings.resources.destination': 'id/settings_audio_quality',
             'startupPagePrewarm.tabletNavigationResource': 'id/drawer_nav_view',
-            'lyricsMenu.resources.separator': 'drawable/bg_menu_item_lyrics_translations',
-            'autoMix.progressUi.resources.qualityPill': 'id/audio_badge_with_text',
+            'lyricsMenu.resources.endIcon': 'drawable/ic_actionsheet_more',
         }.items():
             self.assertEqual(expected, resources[path], path)
-        self.assertFalse(any(key.startswith(('lyricsDirectEntry.', 'lyricsComponentPresentation.'))
+        retired = ('lyricsDirectEntry.', 'lyricsComponentPresentation.', 'fragmentDualPane.', 'playerRecovery.',
+                   'fragmentTabletVideoHandoff.', 'autoMix.progressUi.', 'lyricsMenu.resources.rowLayout',
+                   'lyricsMenu.resources.separator')
+        self.assertFalse(any(key.startswith(retired)
                              or key.endswith('.hideCollapsedPlayerBackground') for key in resources))
 
     def test_dump_reports_each_missing_or_wrong_type_with_its_profile_path(self):
@@ -151,17 +231,16 @@ class HostResourceContractsTest(unittest.TestCase):
         failures = []
         self.assertEqual(len(resources), VERIFIER.verify_resource_dump(profile, dump, failures))
         self.assertEqual([], failures)
-        dump = dump.replace('bool/', 'id/').replace('color/', 'id/').replace('layout/', 'drawable/')
-        dump = dump.replace('dimen/minimal_seekbar_height', 'id/minimal_seekbar_height')
+        dump = dump.replace('bool/', 'id/').replace('color/', 'id/')
+        dump = dump.replace('dimen/mini_player_thumbnail_radius', 'id/mini_player_thumbnail_radius')
         dump = dump.replace('ic_actionsheet_more', 'other')
         VERIFIER.verify_resource_dump(profile, dump, failures)
         self.assertCountEqual([
             'missing resource fragmentChrome.phone.resources.COLOR_PRIMARY: color/color_primary',
             'missing resource fragmentChrome.accentColor: color/color_primary',
             'missing resource fragmentChrome.phone.drawerQualifier: bool/useNavigationDrawer',
-            'missing resource lyricsMenu.resources.rowLayout: layout/menu_item_lyrics_translations',
             'missing resource lyricsMenu.resources.endIcon: drawable/ic_actionsheet_more',
-            'missing resource autoMix.progressUi.resources.trackHeight: dimen/minimal_seekbar_height',
+            'missing resource standalonePlayer.resources.artworkRadius: dimen/mini_player_thumbnail_radius',
         ], failures)
 
 

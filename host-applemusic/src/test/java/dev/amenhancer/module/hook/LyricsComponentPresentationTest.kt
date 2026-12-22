@@ -26,50 +26,20 @@ class LyricsComponentPresentationTest {
     }
 
     @Test
-    fun `production profiles declare the typed layout observer and its fragment`() {
-        val fragment = "com.apple.android.music.player.fragment.PlayerLyricsViewFragment"
-        val observer = "$fragment\$40"
-        val builds = listOf(
-            Triple("7.0.0", 1614L, "com.apple.android.music.player.L"),
-            Triple("7.0.1", 1622L, "com.apple.android.music.player.O"),
-            Triple("7.0.2", 1624L, "com.apple.android.music.player.O"),
-            Triple("7.0.3", 1626L, "com.apple.android.music.player.O"),
-            Triple("7.1.0-beta", 1629L, "s6c"),
-            Triple("7.1.0-beta", 1631L, "v7c"),
-            Triple("7.1.0", 1635L, "z6c"),
-        )
-        for ((version, code, enum) in builds) {
-            val presentation = AppleMusicHostProfiles.find("com.apple.android.music", version, code)!!
-                .document.getJSONObject("lyricsComponentPresentation")
-            assertEquals(2, presentation.getInt("contractVersion"))
-            val layout = presentation.getJSONObject("pronunciationLayout")
-            val methods = layout.getJSONObject("methods")
-            val getter = methods.getJSONObject("getOption")
-            val getterOwner = when (code) {
-                1635L -> "o7c"
-                1631L -> "k8c"
-                1629L -> "h7c"
-                else -> "ja.i0"
+    fun `standalone annotations require only the two preference setters`() {
+        for (profile in AppleMusicHostProfiles.all.filter { it.supportsPlayer }) {
+            val presentation = profile.document.getJSONObject("lyricsComponentPresentation")
+            val methods = presentation.getJSONObject("methods")
+            assertEquals(setOf("setTranslationPreference", "setPronunciationPreference"),
+                methods.keys().asSequence().toSet())
+            for (name in methods.keys()) {
+                val setter = methods.getJSONObject(name)
+                assertTrue(setter.getBoolean("static"))
+                assertEquals("void", setter.getString("returns"))
+                assertEquals("boolean", setter.getJSONArray("parameters").getString(0))
             }
-            assertEquals(getterOwner, getter.getString("owner"))
-            assertEquals("c", getter.getString("name"))
-            assertEquals(enum, getter.getString("returns"))
-            assertEquals(0, getter.getJSONArray("parameters").length())
-            assertTrue(getter.getBoolean("static"))
-
-            val changed = methods.getJSONObject("optionChanged")
-            assertEquals(observer, changed.getString("owner"))
-            assertEquals("onChanged", changed.getString("name"))
-            assertEquals("void", changed.getString("returns"))
-            assertEquals(1, changed.getJSONArray("parameters").length())
-            assertEquals(enum, changed.getJSONArray("parameters").getString(0))
-            assertFalse(changed.getBoolean("static"))
-
-            val owner = layout.getJSONObject("fields").getJSONObject("observerFragment")
-            assertEquals(observer, owner.getString("owner"))
-            assertEquals("this\$0", owner.getString("name"))
-            assertEquals(fragment, owner.getString("type"))
-            assertFalse(owner.optBoolean("static"))
+            assertFalse(presentation.has("pronunciationLayout"))
+            assertFalse(presentation.has("fields"))
         }
     }
 }

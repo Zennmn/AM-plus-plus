@@ -25,6 +25,11 @@ _manifest_spec = importlib.util.spec_from_file_location('android_manifest',Path(
 _manifest_module = importlib.util.module_from_spec(_manifest_spec)
 _manifest_spec.loader.exec_module(_manifest_module)
 
+_data_spec = importlib.util.spec_from_file_location('profile_data', Path(__file__).with_name('verify-profile-data.py'))
+profile_data = importlib.util.module_from_spec(_data_spec)
+_data_spec.loader.exec_module(profile_data)
+uses_legacy_lyrics = profile_data.uses_legacy_lyrics
+
 
 def _uleb(data, offset):
     value = 0
@@ -315,16 +320,11 @@ def host_resources(document):
     if document['family'] != 'fragment-content' or document['versionCode'] < 1614:
         return
 
-    dual = document.get('fragmentDualPane', {})
-    song = dual.get('songLayout', {})
-    for section, group, kind in (
-        ('fragmentChrome.resources', chrome.get('resources', {}), 'id'),
-        ('fragmentDualPane.resources', dual.get('resources', {}), 'id'),
-        ('fragmentDualPane.songLayout.resources', song.get('resources', {}), 'id'),
-        ('fragmentDualPane.songLayout.dimensions', song.get('dimensions', {}), 'dimen'),
-    ):
-        for role, name in group.items():
-            yield f'{section}.{role}', kind, name
+    player = document.get('standalonePlayer', {})
+    for role, name in chrome.get('resources', {}).items():
+        yield f'fragmentChrome.resources.{role}', 'id', name
+    for role, name in player.get('resources', {}).items():
+        yield f'standalonePlayer.resources.{role}', 'dimen' if role == 'artworkRadius' else 'id', name
 
     menu = document.get('lyricsMenu', {}).get('resources', {})
     for section, group, kind, roles in (
@@ -332,23 +332,17 @@ def host_resources(document):
         ('fragmentChrome.phone', phone, 'bool', ('drawerQualifier',)),
         ('fragmentChrome.phone.presentation', phone.get('presentation', {}), 'id', ('buttons',)),
         ('fragmentChrome.tablet', chrome.get('tablet', {}), 'dimen', ('miniBottomGapDimension',)),
-        ('playerRecovery', document.get('playerRecovery', {}), 'id',
-         ('containerId', 'cardId', 'imageId', 'backgroundId')),
-        ('fragmentTabletVideoHandoff', document.get('fragmentTabletVideoHandoff', {}), 'id',
-         ('surfaceResource', 'imageResource')),
         ('startupPagePrewarm', document.get('startupPagePrewarm', {}), 'id',
          ('hostResource', 'navigationResource', 'tabletNavigationResource')),
-        ('lyricsMenu.resources', menu, 'layout', ('rowLayout',)),
-        ('lyricsMenu.resources', menu, 'drawable', ('endIcon', 'separator')),
+        ('lyricsMenu.resources', menu, 'drawable', ('endIcon',)),
+        ('standalonePlayer.actionSheet.resources', player.get('actionSheet', {}).get('resources', {}),
+         'string', ('albumLabel',)),
+        ('standalonePlayer.audioQualitySettings.resources', player.get('audioQualitySettings', {}).get('resources', {}),
+         'id', ('destination',)),
     ):
         for role in roles:
             if role in group:
                 yield f'{section}.{role}', kind, group[role]
-
-    if document.get('autoMix') == 1 and document['productionEnabled']:
-        contract = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
-        for role, name in contract['progressUi']['resources'].items():
-            yield f'autoMix.progressUi.resources.{role}', 'dimen' if role == 'trackHeight' else 'id', name
 
 
 def verify_resource_dump(document, dump, failures):
@@ -370,26 +364,24 @@ def verify_fragment_contracts(document, classes, failures):
     def descriptor(name):
         return primitive.get(name, name.replace('.', '/') if name.startswith('[')
                              else 'L' + name.replace('.', '/') + ';')
-    sections = {name: document.get(name) for name in (
-        'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff')}
+    modern = profile_data.modern_profile(document)
+    if modern:
+        try:
+            sections = profile_data.verify_player(document)
+        except (AssertionError, KeyError) as error:
+            failures.append(f'invalid standalone profile: {error}')
+            return 0
+    else:
+        sections = {name: document.get(name) for name in (
+            'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff')}
     if 'autoMix' in document:
-        if document['autoMix'] == 1 and document['versionCode'] >= 1614 and document['productionEnabled']:
+        if document['autoMix'] == 1 and modern:
             contract = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
             fetch = contract.pop('analysisFetch')
             variant = fetch['builds'].get(str(document['versionCode']))
             if variant in fetch:
                 for group, roles in fetch[variant].items():
                     contract[group].update(roles)
-                progress = contract['progressUi']
-                for role in ('seekBarClass', 'qualityTextClass', 'coverImageClass'):
-                    if descriptor(progress[role]) not in classes:
-                        failures.append(f'autoMix.progressUi.{role}: missing {progress[role]} class')
-                for role, source in progress['paneMethods'].items():
-                    member = (document.get('fragmentDualPane') or {}).get('methods', {}).get(source)
-                    if member:
-                        contract['methods'][role] = member
-                    else:
-                        failures.append(f'autoMix.progressUi.{role}: missing {source} descriptor')
                 sections['autoMix'] = contract
             else:
                 failures.append('autoMix: missing analysis fetch variant for exact host')
@@ -446,7 +438,9 @@ def verify_fragment_contracts(document, classes, failures):
                     failures.append('lyricsDirectEntry.songLyricsClickAction: missing exact action field')
             sections['lyricsDirectEntry'] = direct_entry
     component_presentation = document.get('lyricsComponentPresentation')
-    if component_presentation is not None:
+    if modern:
+        sections['lyricsComponentPresentation'] = component_presentation
+    elif component_presentation is not None:
         if not isinstance(component_presentation, dict) or component_presentation.get('contractVersion') not in (1, 2):
             failures.append('lyricsComponentPresentation: missing versioned contract')
         else:
@@ -497,7 +491,7 @@ def verify_fragment_contracts(document, classes, failures):
         for role in sorted(required_methods - (methods.keys() if isinstance(methods, dict) else set())):
             failures.append(f'lyricPronunciation.methods.{role}: missing required role')
     lyrics_menu = document.get('lyricsMenu')
-    if lyrics_menu is not None:
+    if not modern and lyrics_menu is not None:
         sections['lyricsMenu'] = lyrics_menu
         for group, roles in {
             'methods': {'evaluate', 'chromeVisibility', 'resume', 'getActivity'},
@@ -637,17 +631,22 @@ def verify_fragment_contracts(document, classes, failures):
                     failures.append(f'startupPagePrewarm.members.{group}.{role}: missing required role')
             if valid_groups:
                 sections['startupPagePrewarm.members'] = members
-    main = sections.get('fragmentDualPane') or {}
-    policy = main.get('songLayoutPolicy')
-    if policy == '1606-column':
-        sections['fragmentDualPane.songLayout'] = main.get('songLayout')
-    elif policy != 'native' or 'songLayout' in main:
-        failures.append('fragmentDualPane.songLayoutPolicy: select an explicit, consistent layout policy')
-    for role in ('artwork', 'metadata', 'controls', 'progress', 'binding', 'restoration'):
-        if not str(main.get('layoutReview', {}).get(role, '')).strip():
-            failures.append(f'fragmentDualPane.layoutReview.{role}: missing comparison evidence')
+    if not modern:
+        main = sections.get('fragmentDualPane') or {}
+        policy = main.get('songLayoutPolicy')
+        if policy == '1606-column':
+            sections['fragmentDualPane.songLayout'] = main.get('songLayout')
+        elif policy != 'native' or 'songLayout' in main:
+            failures.append('fragmentDualPane.songLayoutPolicy: select an explicit, consistent layout policy')
+        for role in ('artwork', 'metadata', 'controls', 'progress', 'binding', 'restoration'):
+            if not str(main.get('layoutReview', {}).get(role, '')).strip():
+                failures.append(f'fragmentDualPane.layoutReview.{role}: missing comparison evidence')
     checks = 0
     method_only_sections = {'lyricPronunciation', 'settings.members'}
+    if modern:
+        # The shared inventory already checks which player sections actually require fields.
+        method_only_sections.update(name for name in sections if name.startswith('standalonePlayer'))
+        method_only_sections.update({'lyricsComponentPresentation', 'retiredFragmentPane'})
     for section, data in sections.items():
         if (not isinstance(data, dict) or not data.get('methods') or
                 (section not in method_only_sections and not data.get('fields'))):
@@ -767,10 +766,6 @@ def verify_artist_compose_contract(document, classes, failures):
     return checks
 
 
-def uses_legacy_lyrics(document):
-    return document.get('family') == 'legacy-activity' or 'lyricsComponent' not in document
-
-
 def verify_lyric_blur_contract(document, classes, failures):
     """Independent blur inventory for both host families; run only when the verifier is requested."""
     data = document.get('lyricBlur')
@@ -825,7 +820,7 @@ def verify_lyric_blur_contract(document, classes, failures):
 def verify_lyric_result_submission(document, classes, failures):
     """Check the explicitly declared result channel, without inferring missing roles."""
     data = document.get('lyricResultSubmission')
-    if data is None:
+    if data is None and not profile_data.modern_profile(document):
         return 0
     if not isinstance(data, dict) or data.get('contractVersion') != 1:
         failures.append('lyricResultSubmission: invalid versioned contract')
@@ -843,7 +838,10 @@ def verify_lyric_result_submission(document, classes, failures):
                     'pointerGet', 'pointerAdamId', 'pointerScript', 'clear'},
         'fields': {'fragmentViewModel', 'lyricsResult'},
     }
-    if not uses_legacy_lyrics(document):
+    if profile_data.modern_profile(document):
+        required = {group: set(profile_data.PLAYER_ROLES[f'lyricResultSubmission.{group}'].split())
+                    for group in ('methods', 'fields')}
+    elif not uses_legacy_lyrics(document):
         required['methods'] -= {'systemLyricsLanguage', 'pointerScript'}
     for group in ('methods', 'fields'):
         entries = data.get(group)

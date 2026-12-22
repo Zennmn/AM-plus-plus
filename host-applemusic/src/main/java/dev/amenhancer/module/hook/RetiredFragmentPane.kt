@@ -15,7 +15,7 @@ internal object RetiredFragmentPane {
 
     @SuppressLint("ResourceType") // Matches the former runtime container ID in Fragment saved state.
     fun install(loader: ClassLoader, profile: AppleMusicHostProfile) {
-        val names = profile.document.optJSONObject("fragmentDualPane") ?: return
+        val names = profile.document.optJSONObject("retiredFragmentPane") ?: return
         val members = FragmentProfileMembers(loader, names, "retiredFragmentPane", FragmentMemberRequirements(
             methods = setOf("createView", "childManager", "findFragment", "fragmentId", "tagAccessor", "remove"),
             constructors = setOf("transaction"),
