@@ -5,108 +5,133 @@ import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import androidx.annotation.RequiresApi
 import java.util.IdentityHashMap
 
-/** Main-thread leases at the window's content branch, below the framework decor. */
+/** Freezes the inset dispatched by the window's content branch. */
 @RequiresApi(30)
 internal class PlayerStatusBarInsets {
     private val statusBars = WindowInsets.Type.statusBars()
     private val roots = IdentityHashMap<ViewGroup, Freeze>()
-
-    fun install(scope: HookRegistrationScope) {
-        scope.onClose { roots.values.toList().forEach(Freeze::onDetach) }
-        intercept(scope, "dispatchApplyWindowInsets", WindowInsets::class.java) { root, args ->
-            args[0] = dispatch(root, args[0] as WindowInsets, fromLayout = true)
-        }
-        intercept(scope, "dispatchWindowInsetsAnimationProgress", WindowInsets::class.java, List::class.java) { root, args ->
-            args[0] = dispatch(root, args[0] as WindowInsets, fromLayout = false)
-        }
-        intercept(scope, "dispatchWindowInsetsAnimationPrepare", WindowInsetsAnimation::class.java) { root, args ->
-            onPrepare(root, args[0] as WindowInsetsAnimation)
-        }
-        intercept(scope, "dispatchWindowInsetsAnimationEnd", WindowInsetsAnimation::class.java) { root, args ->
-            onEnd(root, args[0] as WindowInsetsAnimation)
-        }
-    }
-
-    private fun intercept(
-        scope: HookRegistrationScope, name: String, vararg parameters: Class<*>,
-        dispatch: (ViewGroup, Array<Any?>) -> Unit,
-    ) {
-        val method = ViewGroup::class.java.getMethod(name, *parameters)
-        ModernXposedRuntime.intercept(
-            method, scope = scope, accepts = { it is ViewGroup && roots.containsKey(it) },
-        ) { view, args, proceed ->
-            dispatch(view as ViewGroup, args)
-            proceed(args)
-        }
-    }
+    private val callbacks by lazy { runCatching { CallbackFields() }.getOrNull() }
 
     fun freeze(window: Window, wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? {
         val decor = window.peekDecorView() as? ViewGroup ?: return null
         var content = decor.findViewById<ViewGroup>(android.R.id.content) ?: return null
-        while (content.parent !== decor) content = content.parent as? ViewGroup ?: return null
-        return freeze(content, wasVisible, restoreWindow)
-    }
-
-    private fun freeze(content: ViewGroup, wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? {
-        if (!content.isAttachedToWindow) return null
-        val current = roots[content]
-        if (!wasVisible && current == null) return null
-        val freeze = Freeze(content, current?.restoreWindow ?: restoreWindow, current?.animation)
-        current?.remove()
-        roots[content] = freeze
-        content.addOnAttachStateChangeListener(freeze)
-        return freeze
-    }
-
-    fun dispatch(root: ViewGroup, insets: WindowInsets, fromLayout: Boolean): WindowInsets {
-        val freeze = roots[root] ?: return insets
-        val shownInsets = insets.getInsetsIgnoringVisibility(statusBars)
-        if (insets.getInsets(statusBars) == shownInsets) {
-            if (fromLayout && freeze.restoring && freeze.animation == null && insets.isVisible(statusBars)) {
-                freeze.remove()
-            }
-            return insets
+        var contentFrame: ViewGroup? = null
+        while (content.parent !== decor) {
+            contentFrame = content
+            content = content.parent as? ViewGroup ?: return null
         }
-        return WindowInsets.Builder(insets).setInsets(statusBars, shownInsets).build()
+        if (!content.isAttachedToWindow) return null
+        roots[content]?.let { return it.acquire() }
+        if (!wasVisible) return null
+
+        val fields = callbacks
+        // AppCompat installs its listeners inside the framework's no-title content frame.
+        // When Android restricts listener inspection, use only that stock outer wrapper.
+        if (fields == null && (content.javaClass != LinearLayout::class.java ||
+                contentFrame?.javaClass != FrameLayout::class.java)) return null
+        return Freeze(content, fields, restoreWindow).also {
+            roots[content] = it
+            it.attach()
+        }.acquire()
     }
 
-    fun onPrepare(root: ViewGroup, animation: WindowInsetsAnimation) {
-        if (animation.typeMask and statusBars != 0) roots[root]?.animation = animation
-    }
-
-    fun onEnd(root: ViewGroup, animation: WindowInsetsAnimation) {
-        val freeze = roots[root] ?: return
-        if (freeze.animation !== animation) return
-        freeze.animation = null
-        // Apply can report its final insets before the first animation frame.
-        if (freeze.restoring) root.requestApplyInsets()
+    private fun freezeStatusBar(insets: WindowInsets): WindowInsets {
+        val shownInsets = insets.getInsetsIgnoringVisibility(statusBars)
+        return if (insets.getInsets(statusBars) == shownInsets) insets
+        else WindowInsets.Builder(insets).setInsets(statusBars, shownInsets).build()
     }
 
     private inner class Freeze(
-        private val content: ViewGroup, val restoreWindow: () -> Unit, var animation: WindowInsetsAnimation?,
-    ) : AutoCloseable, View.OnAttachStateChangeListener {
-        var restoring = false
-            private set
+        private val content: ViewGroup, private val fields: CallbackFields?, private val restoreWindow: () -> Unit,
+    ) : View.OnAttachStateChangeListener {
+        private val hostListener = fields?.listener(content)
+        private val hostAnimation = fields?.animation(content)
+        private var restoring = false
+        private var generation = 0
+        private var statusAnimation: WindowInsetsAnimation? = null
 
-        override fun close() {
-            if (roots[content] !== this || restoring) return
+        private val listener = View.OnApplyWindowInsetsListener { view, insets ->
+            val frozen = freezeStatusBar(insets)
+            val result = hostListener?.onApplyWindowInsets(view, frozen) ?: view.onApplyWindowInsets(frozen)
+            if (restoring && statusAnimation == null && frozen === insets && insets.isVisible(statusBars)) {
+                remove()
+            }
+            result
+        }
+
+        private val animationCallback = object : WindowInsetsAnimation.Callback(
+            hostAnimation?.dispatchMode ?: DISPATCH_MODE_CONTINUE_ON_SUBTREE,
+        ) {
+            override fun onPrepare(animation: WindowInsetsAnimation) {
+                if (animation.typeMask and statusBars != 0) statusAnimation = animation
+                hostAnimation?.onPrepare(animation)
+            }
+
+            override fun onStart(animation: WindowInsetsAnimation, bounds: WindowInsetsAnimation.Bounds) =
+                hostAnimation?.onStart(animation, bounds) ?: bounds
+
+            override fun onProgress(insets: WindowInsets, runningAnimations: List<WindowInsetsAnimation>): WindowInsets {
+                val frozen = freezeStatusBar(insets)
+                return hostAnimation?.onProgress(frozen, runningAnimations) ?: frozen
+            }
+
+            override fun onEnd(animation: WindowInsetsAnimation) {
+                hostAnimation?.onEnd(animation)
+                if (statusAnimation === animation) {
+                    statusAnimation = null
+                    // The final layout inset may have been dispatched at animation start.
+                    if (restoring) content.requestApplyInsets()
+                }
+            }
+        }
+
+        fun attach() {
+            content.setOnApplyWindowInsetsListener(listener)
+            content.setWindowInsetsAnimationCallback(animationCallback)
+            content.addOnAttachStateChangeListener(this)
+        }
+
+        fun acquire(): AutoCloseable {
+            restoring = false
+            val owner = ++generation
+            return AutoCloseable { if (roots[content] === this && owner == generation) restore() }
+        }
+
+        private fun restore() {
+            if (restoring) return
             restoring = true
             try { restoreWindow() } finally { content.requestApplyInsets() }
         }
 
-        fun remove() {
-            roots.remove(content, this)
+        private fun remove() {
+            if (!roots.remove(content, this)) return
             content.removeOnAttachStateChangeListener(this)
-        }
-
-        fun onDetach() {
-            try { close() } finally { remove() }
+            if (fields == null || fields.listener(content) === listener) {
+                content.setOnApplyWindowInsetsListener(hostListener)
+            }
+            if (fields == null || fields.animation(content) === animationCallback) {
+                content.setWindowInsetsAnimationCallback(hostAnimation)
+            }
         }
 
         override fun onViewAttachedToWindow(view: View) = Unit
-        override fun onViewDetachedFromWindow(view: View) = onDetach()
+        override fun onViewDetachedFromWindow(view: View) {
+            try { restore() } finally { remove() }
+        }
+    }
+
+    /** The SDK offers setters only. Read existing callbacks where framework reflection is available. */
+    private class CallbackFields {
+        private val info = View::class.java.getDeclaredField("mListenerInfo").apply { isAccessible = true }
+        private val listener = info.type.getDeclaredField("mOnApplyWindowInsetsListener").apply { isAccessible = true }
+        private val animation = info.type.getDeclaredField("mWindowInsetsAnimationCallback").apply { isAccessible = true }
+
+        fun listener(view: View) = info.get(view)?.let { listener.get(it) as View.OnApplyWindowInsetsListener? }
+        fun animation(view: View) = info.get(view)?.let { animation.get(it) as WindowInsetsAnimation.Callback? }
     }
 }

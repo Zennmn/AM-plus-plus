@@ -161,7 +161,7 @@ class StandalonePlayerSessionTest {
         assertEquals(2, events.size)
     }
 
-    @Test fun theStatusBarStaysHiddenAcrossBothDirectionsOfVisibleTabletMotion() {
+    @Test fun theStatusBarHidesAfterExpansionAndShowsAfterCollapse() {
         var visible = true
         var behavior = 1
         val changes = mutableListOf<String>()
@@ -180,10 +180,13 @@ class StandalonePlayerSessionTest {
 
         update(PlayerSheetStatus.COLLAPSED)
         update(PlayerSheetStatus.SETTLING, shown = false)
-        assertTrue(changes.isEmpty())
+        update(PlayerSheetStatus.DRAGGING)
         update(PlayerSheetStatus.SETTLING)
+        assertTrue(changes.isEmpty())
+        update(PlayerSheetStatus.EXPANDED)
         visible = false // The hidden insets arrive after the request.
-        for (status in listOf(PlayerSheetStatus.EXPANDED, PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING)) update(status)
+        update(PlayerSheetStatus.DRAGGING)
+        update(PlayerSheetStatus.SETTLING)
         assertEquals(listOf("freeze", "hide"), changes)
         assertEquals(2, behavior)
 
@@ -191,6 +194,30 @@ class StandalonePlayerSessionTest {
         assertEquals(listOf("freeze", "hide", "restore", "show"), changes)
         assertEquals(1, behavior)
         assertFalse(visible) // The sheet has handed back before the window reports the show.
+    }
+
+    @Test fun immediateReopeningStillWaitsForTheExpandedEndpoint() {
+        var visible = true
+        var behavior = 1
+        var pendingRestore: (() -> Unit)? = null
+        val requests = mutableListOf<Boolean>()
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { requests += it },
+            freezeInsets = { wasVisible, restore ->
+                if (wasVisible) pendingRestore = restore
+                val original = checkNotNull(pendingRestore)
+                AutoCloseable(original)
+            })
+        fun frame(status: PlayerSheetStatus) = statusBar.update(true, PlayerLayout.Tablet, status, true, false)
+
+        frame(PlayerSheetStatus.EXPANDED)
+        visible = false
+        frame(PlayerSheetStatus.COLLAPSED)
+        frame(PlayerSheetStatus.SETTLING)
+        assertEquals(listOf(false, true), requests)
+        frame(PlayerSheetStatus.EXPANDED)
+        statusBar.close()
+        assertEquals(listOf(false, true, false, true), requests)
+        assertEquals(1, behavior)
     }
 
     @Test fun thePlayerLeavesTheStatusBarVisibleIfTheHostInsetsCannotBeFrozen() {

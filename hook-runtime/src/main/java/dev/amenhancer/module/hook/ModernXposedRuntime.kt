@@ -56,14 +56,13 @@ object ModernXposedRuntime {
         checkNotNull(module) { "Modern Xposed runtime is not attached" }.deoptimize(target)
 
     fun intercept(
-        target: Executable, priority: Int = XposedInterface.PRIORITY_DEFAULT, scope: HookRegistrationScope,
-        accepts: ((Any?) -> Boolean)? = null,
+        target: Executable, priority: Int, scope: HookRegistrationScope,
         callback: (Any?, Array<Any?>, (Array<Any?>?) -> Any?) -> Any?,
     ) {
         val handle = checkNotNull(module).hook(target).setPriority(priority)
             .setExceptionMode(XposedInterface.ExceptionMode.PASSTHROUGH)
             .intercept { chain ->
-                if (accepts?.invoke(chain.thisObject) == false || !scope.isActive) chain.proceed()
+                if (!scope.isActive) chain.proceed()
                 else callback(chain.thisObject, chain.args.toTypedArray()) { args ->
                     if (args == null) chain.proceed() else chain.proceed(args)
                 }

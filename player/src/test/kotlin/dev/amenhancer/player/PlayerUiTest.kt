@@ -55,11 +55,8 @@ class PlayerUiTest {
         val closed = page.selectDetail(null, true)
         assertNull(closed.visibleDetail(true, true, true))
         val pending = page.copy(lyrics = LyricsAvailability.Pending)
-        val centered = tabletLyricsCentered(LyricsAvailability.Pending, tabletLyricsCentered(LyricsAvailability.Missing, false))
-        assertNull(pending.visibleDetail(true, true, true, centered))
-        assertEquals(PlayerDetail.Queue, pending.selectDetail(PlayerDetail.Queue, true).visibleDetail(true, true, true, centered))
-        assertEquals(PlayerDetail.Lyrics, pending.visibleDetail(true, true, true,
-            tabletLyricsCentered(LyricsAvailability.Pending, tabletLyricsCentered(LyricsAvailability.Available, true))))
+        assertEquals(PlayerDetail.Lyrics, pending.visibleDetail(true, true, true))
+        assertEquals(PlayerDetail.Queue, pending.selectDetail(PlayerDetail.Queue, true).visibleDetail(true, true, true))
         assertEquals(.1464466f, tabletPaneEasing.transform(.25f), .0001f)
         assertEquals(.8535534f, tabletPaneEasing.transform(.75f), .0001f)
     }

@@ -9,7 +9,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import dev.amenhancer.player.PlayerLayout
 import dev.amenhancer.player.contract.PlayerSheetStatus
 
-/** Owns the status bar while the tablet sheet is expanded or in motion. */
+/** Hides the status bar at the expanded endpoint and restores it after the return motion. */
 internal class PlayerStatusBar(
     private val visible: () -> Boolean?,
     private val behavior: () -> Int,
@@ -37,16 +37,12 @@ internal class PlayerStatusBar(
     fun update(
         enabled: Boolean, layout: PlayerLayout?, status: PlayerSheetStatus, shown: Boolean, fullScreen: Boolean,
     ) {
-        val contentVisible = when (status) {
-            PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING, PlayerSheetStatus.EXPANDED -> true
-            PlayerSheetStatus.HIDDEN, PlayerSheetStatus.COLLAPSED -> false
-        }
-        val hide = enabled && layout == PlayerLayout.Tablet && contentVisible && shown && !fullScreen
-        if (!hide) {
+        if (!enabled || layout != PlayerLayout.Tablet || !shown || fullScreen ||
+            status == PlayerSheetStatus.HIDDEN || status == PlayerSheetStatus.COLLAPSED) {
             close()
             return
         }
-        if (restore != null) return
+        if (restore != null || status != PlayerSheetStatus.EXPANDED) return
         val wasVisible = visible() ?: return
         val previousBehavior = behavior()
         val frozen = freezeInsets?.invoke(wasVisible) { restoreWindow(true, previousBehavior) }

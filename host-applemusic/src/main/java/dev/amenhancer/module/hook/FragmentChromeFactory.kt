@@ -42,16 +42,7 @@ object FragmentChromeFactory {
         val contract = chrome ?: FragmentContentContract.resolve(loader, names)
         val scope = HookRegistrationScope()
         val statusBarInsets = if (profile.supportsPlayer && playback != null && Build.VERSION.SDK_INT >= 30) {
-            val insetsScope = HookRegistrationScope()
-            runCatching {
-                PlayerStatusBarInsets().apply { install(insetsScope) }.also {
-                    insetsScope.activate()
-                    scope.onClose { insetsScope.close() }
-                }
-            }.onFailure {
-                insetsScope.close()
-                ModernXposedRuntime.log("Could not freeze player status bar insets", it)
-            }.getOrNull()
+            PlayerStatusBarInsets()
         } else null
         val bindings = FragmentViewSessions<Any, ViewGroup, FragmentSurfaceBinding> { binding ->
             observer.onDestroyed(binding.viewSessionIdentity)

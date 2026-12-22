@@ -217,10 +217,7 @@ fun StandalonePlayerRoot(
     }
     layout ?: return
     val tablet = layout == PlayerLayout.Tablet
-    var previouslyCentered by remember(sheet) { mutableStateOf(true) }
-    val centered = !lyricsEnabled || tabletLyricsCentered(state.page.lyrics, previouslyCentered)
-    SideEffect { previouslyCentered = centered }
-    val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled, centered)
+    val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
     val bars = chrome.systemBars
     val cutout = chrome.cutout
     val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
