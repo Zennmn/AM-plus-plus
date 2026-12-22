@@ -41,6 +41,18 @@ object FragmentChromeFactory {
         val chrome = if (glass) FragmentChromeContract(loader, names) else null
         val contract = chrome ?: FragmentContentContract.resolve(loader, names)
         val scope = HookRegistrationScope()
+        val statusBarInsets = if (profile.supportsPlayer && playback != null && Build.VERSION.SDK_INT >= 30) {
+            val insetsScope = HookRegistrationScope()
+            runCatching {
+                PlayerStatusBarInsets().apply { install(insetsScope) }.also {
+                    insetsScope.activate()
+                    scope.onClose { insetsScope.close() }
+                }
+            }.onFailure {
+                insetsScope.close()
+                ModernXposedRuntime.log("Could not freeze player status bar insets", it)
+            }.getOrNull()
+        } else null
         val bindings = FragmentViewSessions<Any, ViewGroup, FragmentSurfaceBinding> { binding ->
             observer.onDestroyed(binding.viewSessionIdentity)
         }
@@ -70,6 +82,7 @@ object FragmentChromeFactory {
             val binding = bindings.bind(owner, root) {
                 FragmentSurfaceBinding(owner, activityOf.invoke(owner) as Activity, root, contract,
                     callbacks.getOrPut(owner) { IdentityHashMap() }, legacyPlayerLayers = !profile.supportsPlayer,
+                    statusBarInsets = statusBarInsets,
                     fail = { fail(owner, it, root) })
             } ?: return
             contract.playerOf.invoke(owner)?.let { player -> playerProgress[player]?.let(binding::slide) }

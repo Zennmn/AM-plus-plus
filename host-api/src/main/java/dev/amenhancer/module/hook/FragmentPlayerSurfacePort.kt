@@ -32,6 +32,8 @@ interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
     val phoneChrome: FragmentPhoneChromePort? get() = null
     fun resetPhoneChrome() = Unit
     fun standalonePlayback(): StandalonePlaybackPort = error("Standalone player unavailable")
+    /** The owner restores the window on close and holds the content inset until the restored dispatch. */
+    fun freezeStatusBarInsets(wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? = null
     fun ownPlayer(back: (() -> Boolean)?) = Unit
     fun ownPredictiveBack(callbacks: FragmentPlayerPredictiveBack?) = Unit
     fun snapshot(): FragmentPlayerSurfaceSnapshot

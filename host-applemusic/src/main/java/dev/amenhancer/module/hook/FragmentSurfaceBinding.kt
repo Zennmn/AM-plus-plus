@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Build
 import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
@@ -25,6 +26,7 @@ internal class FragmentSurfaceBinding(
     private val contract: FragmentContentContract,
     callbacks: IdentityHashMap<Any, Any>,
     private val legacyPlayerLayers: Boolean,
+    private val statusBarInsets: PlayerStatusBarInsets?,
     private val fail: (Throwable) -> Unit,
 ) : FragmentPlayerSurfacePort, ViewTreeObserver.OnPreDrawListener {
     private val ids = HashMap<String, Int>()
@@ -117,6 +119,9 @@ internal class FragmentSurfaceBinding(
             restoreCollapsedMini(endpoint, state, nativeMini ?: miniTouch, mini)
         }
     }
+
+    override fun freezeStatusBarInsets(wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? =
+        if (Build.VERSION.SDK_INT >= 30) statusBarInsets?.freeze(activity.window, wasVisible, restoreWindow) else null
 
     override fun ownPlayer(back: (() -> Boolean)?) {
         this.back = back

@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.LayoutDirection
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.GlassHostView
@@ -46,12 +45,9 @@ import dev.amenhancer.player.playerMiniBounds
 import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.containsPoint
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlin.math.roundToInt
 
 internal fun PlaybackQueue.playerQueue(
     generation: Long,
@@ -226,8 +222,7 @@ internal class StandalonePlayerSession(
     private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
     private val scope = CoroutineScope(AndroidUiDispatcher.CurrentThread + SupervisorJob())
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
-        playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged,
-        awaitCollapsedHandoff = ::awaitNativeMiniLayout)
+        playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
     private var state by mutableStateOf(StandalonePlayerState())
     private val qualityDetailsOpen get() = state.page.overlay == PlayerOverlay.QualityDetails
     private val editorialPlayer = EditorialArtworkPlayer(layer.context, ::prepareEditorialArtwork, ::canPlayEditorialArtwork)
@@ -248,12 +243,10 @@ internal class StandalonePlayerSession(
     private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener {
         geometryDirty = true
-        if (!windowVisible) releaseStatusBar()
+        if (!windowVisible) statusBar.close()
     }
     private val ownership = PlayerOwnership(::handBackEditorialArtwork, ::releaseNativePlayer)
-    private val statusBar = PlayerStatusBar(activity.window)
-    private var statusBarViewport: PlayerStatusBarViewport? = null
-    private var nativeMiniLayout: CompletableDeferred<Unit>? = null
+    private val statusBar = PlayerStatusBar(activity.window, surface::freezeStatusBarInsets)
 
     private var settings by mutableStateOf(config.settings())
     private var lastPublishedSettings: ModuleSettings? = null
@@ -288,9 +281,6 @@ internal class StandalonePlayerSession(
                     updateGeometry(surface.snapshot())
                 }
             } else refreshOwnedGeometry()
-            if (!root.isLayoutRequested && !layer.isLayoutRequested && statusBar.layoutRestored()) {
-                nativeMiniLayout?.complete(Unit)
-            }
             syncStatusBar()
         }.onFailure(::fail)
         // An expand request can arrive in pre-draw, after the resting mini was composed.
@@ -424,7 +414,7 @@ internal class StandalonePlayerSession(
                 }
             }
         } finally {
-            releaseStatusBar()
+            statusBar.close()
         }
     }
 
@@ -561,7 +551,6 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.HIDDEN -> return
         }
         runCatching {
-            syncStatusBar()
             if (status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
             playback.syncMotion(progress, code)
             if (status == PlayerSheetStatus.EXPANDED) {
@@ -569,76 +558,17 @@ internal class StandalonePlayerSession(
                 refreshEditorialArtwork(opening = true)
             }
             if (status == PlayerSheetStatus.COLLAPSED) {
-                clearStatusBarViewport()
                 updateGeometry(surface.snapshot(), returning = true)
                 if (!qualityDetailsOpen) ownership.clear()
             } else syncGlass(true)
+            syncStatusBar()
         }.onFailure(::fail)
     }
 
     private fun syncStatusBar() {
-        if (nativeMiniLayout != null) return
         statusBar.update(settings.dualPaneHideStatusBarEnabled, sheet.geometry.playerLayout(), sheet.status,
             shown = windowVisible && !closed && !failing && ownership.handoff?.pending == false,
-            fullScreen = playback.musicVideoFullScreen) {
-            if (statusBarViewport == null) {
-                statusBarViewport = PlayerStatusBarViewport(windowBounds(), layerOrigin())
-            }
-        }
-    }
-
-    private suspend fun awaitNativeMiniLayout() {
-        if (statusBarViewport == null || !ownership.owned || !windowVisible || failing) return
-        val layout = CompletableDeferred<Unit>()
-        nativeMiniLayout = layout
-        try {
-            // Both springs are at the Mini. Give the host its collapsed endpoint first, keeping
-            // the last shared-artwork frame visible until restored insets reach native layout.
-            runCatching {
-                playback.syncMotion(0f, 4)
-                statusBar.close()
-            }.onFailure { fail(it); return }
-            root.postInvalidateOnAnimation()
-            // The window can lose inset control while another activity is opening.
-            withTimeoutOrNull(500L) { layout.await() }
-        } finally {
-            if (nativeMiniLayout === layout) nativeMiniLayout = null
-        }
-    }
-
-    private fun releaseStatusBar() {
-        try { statusBar.close() } finally {
-            clearStatusBarViewport()
-            nativeMiniLayout?.complete(Unit)
-        }
-    }
-
-    private fun clearStatusBarViewport() {
-        if (statusBarViewport == null) return
-        statusBarViewport = null
-        layer.translationX = 0f
-        layer.translationY = 0f
-        geometryDirty = true
-    }
-
-    private fun windowBounds(): IntRect {
-        if (Build.VERSION.SDK_INT >= 30) {
-            val bounds = activity.windowManager.currentWindowMetrics.bounds
-            return IntRect(bounds.left, bounds.top, bounds.right, bounds.bottom)
-        }
-        val decor = activity.window.decorView
-        return IntRect(0, 0, decor.width, decor.height)
-    }
-
-    private fun layerOrigin(): IntOffset {
-        layer.getLocationInWindow(origin)
-        return IntOffset(origin[0] - layer.translationX.roundToInt(), origin[1] - layer.translationY.roundToInt())
-    }
-
-    private fun pinStatusBarViewport(viewport: PlayerStatusBarViewport) {
-        val offset = viewport.layerOffset(layerOrigin())
-        layer.translationX = offset.x.toFloat()
-        layer.translationY = offset.y.toFloat()
+            fullScreen = playback.musicVideoFullScreen)
     }
 
     private fun ownMusicVideoCard(resuming: Boolean = false) {
@@ -662,10 +592,7 @@ internal class StandalonePlayerSession(
         val chrome = playerGlass()
         val slotRevision = if (Build.VERSION.SDK_INT >= 33) (chrome as? FragmentPhoneGlassSession)?.miniSlotRevision ?: 0 else 0
         if (!geometryDirty && !movedAtRest && configuration == root.resources.configuration &&
-            chrome.playerBackdrop() === geometryBackdrop && slotRevision == phoneMiniSlotRevision) {
-            statusBarViewport?.let(::pinStatusBarViewport)
-            return
-        }
+            chrome.playerBackdrop() === geometryBackdrop && slotRevision == phoneMiniSlotRevision) return
 
         val endpoints = updateGeometry(surface.snapshot())
         if (!ownership.owned) return
@@ -711,17 +638,7 @@ internal class StandalonePlayerSession(
         val density = resources.displayMetrics.density
         val layoutDirection = if (layer.layoutDirection == View.LAYOUT_DIRECTION_RTL) LayoutDirection.Rtl else LayoutDirection.Ltr
         val previous = sheet.geometry
-        val pinned = statusBarViewport?.let { viewport ->
-            if (viewport.window == windowBounds() && previous.hostBounds.width == layer.width.toFloat() &&
-                previous.density == density && previous.layoutDirection == layoutDirection) {
-                pinStatusBarViewport(viewport)
-                previous
-            } else {
-                releaseStatusBar()
-                null
-            }
-        }
-        val host = pinned?.hostBounds ?: Rect(0f, 0f, layer.width.toFloat(), layer.height.toFloat())
+        val host = Rect(0f, 0f, layer.width.toFloat(), layer.height.toFloat())
         layer.getLocationInWindow(origin)
         fun bounds(view: View): Rect {
             view.getLocationInWindow(point)
@@ -740,15 +657,14 @@ internal class StandalonePlayerSession(
             insets(system.left, system.top, system.right, system.bottom)
         } else insets?.let { insets(it.stableInsetLeft, it.stableInsetTop,
             it.stableInsetRight, it.stableInsetBottom) } ?: PlayerInsets()
-        val cutout = pinned?.cutout ?: if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout?.let {
+        val cutout = if (Build.VERSION.SDK_INT >= 28) insets?.displayCutout?.let {
             insets(it.safeInsetLeft, it.safeInsetTop, it.safeInsetRight, it.safeInsetBottom)
         } else null
-        val screenRadius = pinned?.screenCornerRadiusPx ?: playerCornerRadius(Build.VERSION.SDK_INT, activity.isInMultiWindowMode,
+        val screenRadius = playerCornerRadius(Build.VERSION.SDK_INT, activity.isInMultiWindowMode,
             activity.isInPictureInPictureMode) { position ->
             if (Build.VERSION.SDK_INT >= 31) insets?.getRoundedCorner(position)?.radius ?: 0 else 0
         }
-        val nav = (if (topNavigation) pinned?.topBarBounds else pinned?.bottomBarBounds)
-            ?: Rect((navigation.left - layer.left).toFloat(), (navigation.top - layer.top).toFloat(),
+        val nav = Rect((navigation.left - layer.left).toFloat(), (navigation.top - layer.top).toFloat(),
             (navigation.right - layer.left).toFloat(), (navigation.bottom - layer.top).toFloat())
         val chrome = playerGlass()
         geometryBackdrop = chrome.playerBackdrop()
@@ -768,14 +684,14 @@ internal class StandalonePlayerSession(
         val phoneSlotBounds = if (isPhone) slot?.bounds else null
         val phoneSlotMoved = phoneMiniSlotBounds != phoneSlotBounds
         phoneMiniSlotBounds = phoneSlotBounds
-        val backdrop = geometryBackdrop.takeIf { slot != null || pinned?.glassEnabled == true }
-        val safe = pinned?.systemBars ?: PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
+        val backdrop = geometryBackdrop.takeIf { slot != null }
+        val safe = PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
             maxOf(bars.right, cutout?.right ?: 0), maxOf(bars.bottom, cutout?.bottom ?: 0, slot?.bottomInset ?: 0))
         val coordinatorTop = (playback.coordinator.top - layer.top).toFloat()
         val endpoints = IntOffset(playback.collapsedTop, playback.expandedTop)
-        val collapsedTop = pinned?.collapsedSheetTop ?: (coordinatorTop + endpoints.x)
-        val expandedTop = pinned?.expandedSheetTop ?: (coordinatorTop + endpoints.y)
-        val frozen = pinned ?: previous.takeIf { ownership.owned && !returning && it.hostBounds == host &&
+        val collapsedTop = coordinatorTop + endpoints.x
+        val expandedTop = coordinatorTop + endpoints.y
+        val frozen = previous.takeIf { ownership.owned && !returning && it.hostBounds == host &&
             sheet.status != PlayerSheetStatus.EXPANDED && !phoneSlotMoved &&
             it.collapsedSheetTop == collapsedTop && it.expandedSheetTop == expandedTop && it.systemBars == safe &&
             it.collapseHorizontal == (slot?.horizontal ?: 0f) && it.collapseVertical == (slot?.vertical ?: 0f) &&
@@ -816,7 +732,7 @@ internal class StandalonePlayerSession(
         sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
             miniContentBounds = contentBounds ?: mini,
             miniRecording = previous.miniRecording?.takeIf {
-                pinned != null || !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
+                !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
                     content != null && content.width == it.width && content.height == it.height
             },
             miniDarkFraction = if (frozen != null) frozen.miniDarkFraction else slot?.input?.darkFraction,
@@ -1119,7 +1035,7 @@ internal class StandalonePlayerSession(
             root.invalidate()
             refreshEditorialArtwork()
         } else {
-            releaseStatusBar()
+            statusBar.close()
             closeMoreOverlay()
             editorialPlayer.release()
             playback.releaseMusicVideoCard()
@@ -1130,7 +1046,7 @@ internal class StandalonePlayerSession(
         if (active) started = true
         this.active = active
         if (!active) {
-            releaseStatusBar()
+            statusBar.close()
             closeMoreOverlay()
             editorialPlayer.pause()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
@@ -1183,7 +1099,7 @@ internal class StandalonePlayerSession(
         try {
             if (ownership.owned) ownership.clear() else handBackEditorialArtwork()
         } finally {
-            try { releaseStatusBar() } finally {
+            try { statusBar.close() } finally {
                 try { playback.close() } finally { detachLayer() }
             }
         }

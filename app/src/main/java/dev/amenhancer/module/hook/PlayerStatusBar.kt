@@ -1,8 +1,7 @@
 package dev.amenhancer.module.hook
 
+import android.os.Build
 import android.view.Window
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntRect
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -16,22 +15,27 @@ internal class PlayerStatusBar(
     private val behavior: () -> Int,
     private val setBehavior: (Int) -> Unit,
     private val setVisible: (Boolean) -> Unit,
+    private val freezeInsets: ((Boolean, () -> Unit) -> AutoCloseable?)? = null,
 ) : AutoCloseable {
-    constructor(window: Window) : this(window, WindowCompat.getInsetsController(window, window.decorView))
+    constructor(window: Window, freezeInsets: (Boolean, () -> Unit) -> AutoCloseable?) :
+        this(window, WindowCompat.getInsetsController(window, window.decorView), freezeInsets)
 
-    private constructor(window: Window, controller: WindowInsetsControllerCompat) : this(
+    private constructor(
+        window: Window,
+        controller: WindowInsetsControllerCompat,
+        freezeInsets: (Boolean, () -> Unit) -> AutoCloseable?,
+    ) : this(
         { ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.statusBars()) },
         { controller.systemBarsBehavior },
         { controller.systemBarsBehavior = it },
         { if (it) controller.show(WindowInsetsCompat.Type.statusBars()) else controller.hide(WindowInsetsCompat.Type.statusBars()) },
+        freezeInsets.takeIf { Build.VERSION.SDK_INT >= 30 },
     )
 
-    private var restore: (() -> Unit)? = null
-    private var restoringVisibility: Boolean? = null
+    private var restore: AutoCloseable? = null
 
     fun update(
         enabled: Boolean, layout: PlayerLayout?, status: PlayerSheetStatus, shown: Boolean, fullScreen: Boolean,
-        beforeHide: () -> Unit = {},
     ) {
         val contentVisible = when (status) {
             PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING, PlayerSheetStatus.EXPANDED -> true
@@ -42,34 +46,23 @@ internal class PlayerStatusBar(
             close()
             return
         }
-        if (restore != null || !layoutRestored()) return
+        if (restore != null) return
         val wasVisible = visible() ?: return
         val previousBehavior = behavior()
-        if (wasVisible) beforeHide()
-        restore = {
-            restoringVisibility = wasVisible
-            try { setVisible(wasVisible) } finally { setBehavior(previousBehavior) }
-        }
+        val frozen = freezeInsets?.invoke(wasVisible) { restoreWindow(true, previousBehavior) }
+        if (wasVisible && freezeInsets != null && frozen == null) return
+        restore = frozen ?: AutoCloseable { restoreWindow(wasVisible, previousBehavior) }
         setBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE)
         setVisible(false)
     }
 
-    /** Read in pre-draw, after the host has laid out with its restored insets. */
-    fun layoutRestored(): Boolean {
-        val expected = restoringVisibility ?: return true
-        if (visible() != expected) return false
-        restoringVisibility = null
-        return true
+    private fun restoreWindow(wasVisible: Boolean, previousBehavior: Int) {
+        try { setVisible(wasVisible) } finally { setBehavior(previousBehavior) }
     }
 
     override fun close() {
         val action = restore
         restore = null
-        action?.invoke()
+        action?.close()
     }
-}
-
-/** Retain the pre-hide player and Mini positions in window pixels during an inset-only layout. */
-internal data class PlayerStatusBarViewport(val window: IntRect, val layerOrigin: IntOffset) {
-    fun layerOffset(origin: IntOffset): IntOffset = layerOrigin - origin
 }

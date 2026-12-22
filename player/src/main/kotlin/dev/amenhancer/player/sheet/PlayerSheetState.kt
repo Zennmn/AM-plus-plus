@@ -34,7 +34,6 @@ class PlayerSheetState(
     initialGeometry: StandalonePlayerChromeGeometry,
     initiallyExpanded: Boolean = false,
     private val onFrame: (Float, PlayerSheetStatus) -> Unit = { _, _ -> },
-    private val awaitCollapsedHandoff: suspend () -> Unit = {},
     private val onTargetChanged: (Boolean) -> Unit = {},
 ) : PlayerMotionBridge {
     var geometry by mutableStateOf(initialGeometry)
@@ -247,11 +246,7 @@ class PlayerSheetState(
             }
             p = end
             shell?.join()
-            if (!open) {
-                pressMotion?.join()
-                // Keep the shared artwork on the Mini endpoint until the host can draw there.
-                awaitCollapsedHandoff()
-            }
+            if (!open) pressMotion?.join()
             release = null
             settling = false
             onFrame(p, status)
