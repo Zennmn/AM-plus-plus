@@ -32,7 +32,7 @@ import org.robolectric.annotation.LooperMode
 @Config(sdk = [33], manifest = Config.NONE)
 @LooperMode(LooperMode.Mode.PAUSED)
 class LyricsResultSubmissionBridgeTest {
-    private enum class PronunciationLayout { PRONUNCIATION }
+    private enum class PronunciationLayout { LYRICS, TRANSLITERATION, PRONUNCIATION }
 
     @Test
     fun `device overrides global before source and local ec3 compensation`() {
@@ -211,7 +211,15 @@ class LyricsResultSubmissionBridgeTest {
                 base.copy(song = base.song.copy(lines = listOf(line.copy(main = line.main.copy(pronunciation = "hello")))))
             }
             StandaloneLyricsReceiver(activity, fixture.bridge, null, TtmlTimingObservationRegistry(), { false }, {}, {
-                val read = persisted.get()
+                val prefs = persisted.get()
+                val read = readLyricSelection(PronunciationLayout.LYRICS) { key, default ->
+                    when (key) {
+                        "lyricDisplayKey" -> prefs.layout?.ordinal ?: default
+                        "translationKey" -> prefs.translation
+                        "pronunciationKey" -> prefs.pronunciation
+                        else -> error(key)
+                    }
+                }
                 if (delayRead.getAndSet(false)) {
                     readStarted.countDown()
                     check(releaseRead.await(3, TimeUnit.SECONDS))
@@ -244,6 +252,16 @@ class LyricsResultSubmissionBridgeTest {
                 assertEquals(initial.copy(pronunciation = false), persisted.get())
                 assertFalse(next.pronunciation)
                 assertTrue(next.pronunciationAsPrimary)
+                // The settings list writes only the layout ordinal, without a native Fragment observer.
+                for (layout in listOf(PronunciationLayout.LYRICS, PronunciationLayout.TRANSLITERATION)) {
+                    persisted.set(persisted.get().copy(layout = layout))
+                    val refresh = receiver.refreshSelection()
+                    awaitMain { refresh.isCompleted }
+                    val refreshed = receiver.state(SONG_ID + 1, null) as PlaybackLyrics.Available
+                    assertEquals(layout != PronunciationLayout.LYRICS, refreshed.pronunciationAsPrimary)
+                    assertFalse(refreshed.pronunciation)
+                    assertEquals(persisted.get(), receiver.selection)
+                }
             }
         }
     }

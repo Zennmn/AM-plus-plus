@@ -1,10 +1,15 @@
 package dev.amenhancer.player.background
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 internal const val MeshRestOverscan = .25f
 
@@ -29,6 +34,15 @@ internal class PlayerMeshGeometry(
     val compactVariant: Int = 0,
     val wideVariant: Int = 0,
 ) {
+    // The fading albums share one field. Only the drawing thread updates its positions.
+    var viewport by mutableStateOf<PlayerMeshViewport?>(null)
+        private set
+
+    suspend fun prepareViewport(size: IntSize) {
+        if (viewport?.size == size || size.width <= 0 || size.height <= 0) return
+        viewport = withContext(Dispatchers.Default) { PlayerMeshViewport(this@PlayerMeshGeometry, size) }
+    }
+
     val cells = subdivision.coerceIn(4, 50)
     val indices = ShortArray(cells * cells * 6).also { indices ->
         var index = 0
@@ -59,7 +73,7 @@ internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSiz
     private val restingPositions by lazy(LazyThreadSafetyMode.NONE) {
         FloatArray(flatPositions.size).also { writePositions(it, 0f, 0f) }
     }
-    private val interpolated by lazy(LazyThreadSafetyMode.NONE) { FloatArray(flatPositions.size) }
+    private val interpolated = FloatArray(flatPositions.size)
     private var lastWarpMix = -1f
     private var lastPinchMix = -1f
 

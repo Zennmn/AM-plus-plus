@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -26,6 +27,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.player.backgroundProgress
@@ -235,6 +238,9 @@ internal class PlayerBackgroundMotion {
 
 internal fun lyricsPinchDuration(distance: Float): Int = (400 * distance).roundToInt().coerceAtLeast(1)
 
+internal fun emitLyricsPinch(now: Long, last: Long, finished: Boolean) =
+    finished || last == Long.MIN_VALUE || now - last >= 15_000_000L
+
 private suspend fun prepareBackground(
     source: Bitmap?, tier: BackgroundTier, warm: Boolean, motion: PlayerBackgroundMotion,
 ): BackgroundRenderer? = withContext(Dispatchers.Default) {
@@ -340,11 +346,21 @@ internal fun PlayerFluidBackground(
     }
     val target = if (behindLyrics) 1f else 0f
     val pinch = remember { Animatable(target) }
+    var pinchMix by remember { mutableFloatStateOf(target) }
     LaunchedEffect(target, active, pauseMotion) {
         val distance = abs(target - pinch.value)
-        if (!active) pinch.snapTo(target)
-        else if (!pauseMotion && distance > 0f) {
-            pinch.animateTo(target, tween(lyricsPinchDuration(distance), easing = LinearEasing))
+        if (!active || distance == 0f) {
+            pinch.snapTo(target)
+            pinchMix = target
+        } else if (!pauseMotion) {
+            var last = Long.MIN_VALUE
+            pinch.animateTo(target, tween(lyricsPinchDuration(distance), easing = LinearEasing)) {
+                val now = System.nanoTime()
+                if (emitLyricsPinch(now, last, value == target)) {
+                    last = now
+                    pinchMix = EaseInOut.transform(value)
+                }
+            }
         }
     }
     if (!active) return
@@ -361,7 +377,15 @@ internal fun PlayerFluidBackground(
     val blur = if (tier == BackgroundTier.Blur && Build.VERSION.SDK_INT >= 31) {
         BlurBackground.effect()
     } else Modifier
-    Canvas(modifier.fillMaxSize().clipToBounds().then(surface).then(blur)) {
+    val viewport = if (tier == BackgroundTier.Mesh) {
+        val view = LocalView.current
+        var work by remember { mutableStateOf(IntSize.Zero) }
+        LaunchedEffect(motion, work) {
+            if (work != IntSize.Zero) motion.geometry.prepareViewport(work)
+        }
+        Modifier.onSizeChanged { work = if (view.isHardwareAccelerated) meshWorkingSize(it) else it }
+    } else Modifier
+    Canvas(modifier.fillMaxSize().then(viewport).clipToBounds().then(surface).then(blur)) {
         val sheetOpacity = meshOpacity?.invoke() ?: 1f
         if (size.isEmpty() || sheetOpacity <= 0f) return@Canvas
         drawBackgroundFrame(
@@ -370,7 +394,7 @@ internal fun PlayerFluidBackground(
             canvas = drawContext.canvas.nativeCanvas,
             viewport = IntSize(size.width.toInt(), size.height.toInt()),
             nanos = motion.elapsedNanos,
-            pinchMix = EaseInOut.transform(pinch.value),
+            pinchMix = pinchMix,
             fadeMix = if (frames.current === current) mix.value else 0f,
             sheetOpacity = sheetOpacity,
             retainFrame = retainFrame,

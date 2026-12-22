@@ -34,7 +34,8 @@ internal class QueuePosition(private val fraction: State<Float>) {
     var visible by mutableFloatStateOf(1f)
     var viewport by mutableStateOf<LayoutCoordinates?>(null)
     val progress get() = fraction.value
-    val settled get() = fraction.value == 1f
+    val settled by derivedStateOf { fraction.value == 1f }
+    val headerVisible by derivedStateOf { opacity > 0f }
     val offset get() = top * fraction.value
     val opacity get() = 1f - (1f - visible) * fraction.value
 }
@@ -54,13 +55,13 @@ internal fun Modifier.queueHeaderClip(queue: QueuePosition, viewportTop: Dp, ent
 }
 
 @Composable
-internal fun PlayerUi.rememberQueuePosition(entry: Float): QueuePosition {
+internal fun PlayerUi.rememberQueuePosition(atCover: Boolean): QueuePosition {
     val fraction = remember { Animatable(if (detail == PlayerDetail.Queue) 1f else 0f) }
     val position = remember { QueuePosition(fraction.asState()) }
-    LaunchedEffect(detail, entry == 0f) {
+    LaunchedEffect(detail, atCover) {
         if (detail == null) return@LaunchedEffect
         val target = if (detail == PlayerDetail.Queue) 1f else 0f
-        if (entry == 0f) fraction.snapTo(target)
+        if (atCover) fraction.snapTo(target)
         else fraction.animateTo(target, spring(1.2f, 800f, visibilityThreshold = .0001f))
     }
     return position

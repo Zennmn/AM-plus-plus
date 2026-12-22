@@ -8,6 +8,7 @@ import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
 import dev.amenhancer.player.background.PlayerBackgroundMotion
+import dev.amenhancer.player.background.emitLyricsPinch
 import dev.amenhancer.player.background.lyricsPinchDuration
 import dev.amenhancer.player.background.meshUnderlayOpacity
 import dev.amenhancer.player.background.meshWorkingSize
@@ -15,10 +16,30 @@ import dev.amenhancer.player.sheet.PlayerSheetCaptures
 import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
 import dev.amenhancer.player.sheet.playerArtworkRect
 import dev.amenhancer.player.sheet.playerContainerRect
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerVisualTest {
+    @Test fun lyricsPinchReusesPreparedGeometryAndAlwaysPublishesTheEndpoint() = runBlocking {
+        val field = PlayerBackgroundMotion().geometry
+        val size = meshWorkingSize(IntSize(1080, 2400))
+        field.prepareViewport(size)
+        val prepared = checkNotNull(field.viewport)
+        assertEquals(size, prepared.size)
+        field.prepareViewport(size)
+        assertSame(prepared, field.viewport)
+        field.prepareViewport(IntSize(size.height, size.width))
+        assertNotSame(prepared, field.viewport)
+
+        var last = Long.MIN_VALUE
+        val emitted = (0..5).filter { frame ->
+            val now = frame * 8_333_333L
+            emitLyricsPinch(now, last, finished = frame == 5).also { if (it) last = now }
+        }
+        assertEquals(listOf(0, 2, 4, 5), emitted)
+    }
+
     @Test fun reopeningTheMeshKeepsItsFieldAndPlayingPhase() {
         val motion = PlayerBackgroundMotion()
         val field = motion.geometry

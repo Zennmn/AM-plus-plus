@@ -50,7 +50,6 @@ internal class MeshGradientRenderer(
     }
     private val paint = Paint().also { it.shader = shader }
     private var resting: RestingMeshQuad? = null
-    private var viewport: PlayerMeshViewport? = null
     private var recordedFrame: Frame? = null
 
     private data class Frame(val size: IntSize, val nanos: Long, val pinch: Float)
@@ -124,21 +123,22 @@ internal class MeshGradientRenderer(
     }
 
     override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean) {
-        val work = meshWorkingSize(size)
+        val work = if (canvas.isHardwareAccelerated) meshWorkingSize(size) else size
+        val mesh = if (pinch == 0f) null else geometry.viewport?.takeIf { it.size == work }
         if ((!retainFrame && work == size) || !canvas.isHardwareAccelerated) {
-            render(canvas, size, nanos, pinch, opacity)
+            render(canvas, size, nanos, pinch, opacity, mesh)
             return
         }
         // Force rasterization before scaling. A canvas transform alone still shades every display pixel.
         layer.setPosition(0, 0, work.width, work.height)
         layer.scaleX = size.width.toFloat() / work.width
         layer.scaleY = size.height.toFloat() / work.height
-        val frame = if (retainFrame) Frame(work, nanos, pinch) else null
+        val frame = if (retainFrame && (pinch == 0f || mesh != null)) Frame(work, nanos, pinch) else null
         if (frame == null || frame != recordedFrame || !layer.hasDisplayList()) {
             val recording = layer.beginRecording()
             try {
                 if (retainFrame) recording.drawColor(PlayerBackgroundBase.toArgb())
-                render(recording, work, nanos, pinch, if (retainFrame) 1f else opacity)
+                render(recording, work, nanos, pinch, if (retainFrame) 1f else opacity, mesh)
             } finally {
                 layer.endRecording()
             }
@@ -148,17 +148,17 @@ internal class MeshGradientRenderer(
         canvas.drawRenderNode(layer)
     }
 
-    private fun render(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float) {
+    private fun render(
+        canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, mesh: PlayerMeshViewport? = null,
+    ) {
         // Composite the incoming mesh over the still-animating outgoing album.
         paint.alpha = (255 * opacity).toInt()
         shader.setFloatUniform("textureMix", pinch)
         updateArtworkUniforms(shader, meshMotionSeconds(nanos, DefaultMeshFlowSpeed), pinch)
-        if (pinch == 0f) {
+        if (mesh == null) {
             val quad = resting?.takeIf { it.size == size } ?: RestingMeshQuad(size).also { resting = it }
             drawTriangles(canvas, quad.positions, quad.textureCoordinates, RestingMeshQuad.Indices)
         } else {
-            val mesh = viewport?.takeIf { it.size == size }
-                ?: PlayerMeshViewport(geometry, size).also { viewport = it }
             val positions = mesh.positions(meshCreasePhase(nanos, DefaultMeshFlowSpeed), pinch)
             drawTriangles(canvas, positions, mesh.textureCoordinates, mesh.indices)
         }

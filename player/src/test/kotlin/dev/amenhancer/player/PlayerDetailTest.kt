@@ -190,6 +190,28 @@ class PlayerDetailTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class LyricHostLifecycleTest {
+    @Test fun preloadedPortraitLyricsInstallWithoutReadingPlaybackOrEnablingInput() {
+        val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
+        val song = NativeLyricsView.prepareSong(LyricSong(timing = "Line",
+            lines = listOf(LyricLine(0, 2_000, LyricVoice("line")))))
+        val noClock = { error("Hidden lyric page read the clock") }
+        try {
+            assertTrue(view.install(song, 1L, noClock, playing = true, active = false))
+            assertFalse(view.acceptsInput)
+            var samples = 0
+            assertFalse(view.install(song, 1L, { samples++; 1_000L }, playing = true))
+            assertEquals(1, samples)
+            assertFalse(view.install(song, 1L, noClock, playing = true))
+            view.updateInput(true, 1L)
+            assertTrue(view.acceptsInput)
+            view.updateInput(false, 1L)
+            assertTrue(view.install(song, 2L, noClock, playing = true, active = false))
+            assertFalse(view.acceptsInput)
+        } finally {
+            view.release()
+        }
+    }
+
     @Test fun onlyTheInstalledPlaybackItemAcceptsTouchAndRefreshesInPlace() {
         val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
         val track = StandalonePlayerState(mediaId = "song", queue = PlayerQueueSnapshot(currentQueueId = 21L))

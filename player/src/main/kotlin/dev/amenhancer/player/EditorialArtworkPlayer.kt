@@ -260,9 +260,9 @@ class EditorialArtworkPlayer(
     }
 
     fun pauseForDetail() {
+        // PortraitArtwork keeps the paused texture through the flight, with its still/preview underneath.
+        texture?.removeCallbacks(cacheFrame)
         pause()
-        val view = texture ?: return
-        if (view.source.portrait) captureStill(view)
     }
 
     fun captureForHandoff(leadId: Long?) {

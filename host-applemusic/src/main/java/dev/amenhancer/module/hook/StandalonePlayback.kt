@@ -764,10 +764,9 @@ internal class StandalonePlayback(
 
         private val receiver = lyrics.newStandaloneReceiver(activity, { main.post(tick) }) {
             val store = call("lyricPreferences", null)
-            fun selected(key: String, default: Boolean) =
-                call("readLyricPreference", store, members.field(key).get(null), default) == true
-            LyricSelection(selected("translationKey", true), selected("pronunciationKey", false),
-                call("lyricDisplayOption", null) as? Enum<*>)
+            readLyricSelection(members.field("lyricDisplayDefault").get(null) as Enum<*>) { key, default ->
+                call("readLyricPreference", store, members.field(key).get(null), default)
+            }
         }
         private var identity: HostSubscription? = null
         private var catalogMetadata: HostSubscription? = null
@@ -1424,7 +1423,7 @@ internal class StandalonePlayback(
         val inventory = FragmentMemberRequirements(
             methods = setOf(
                 "canEditPlaybackQueue", "moveQueueItemWithId", "getAllQueueItems", "getContinuousPlaybackState", "canSetContinuousPlaybackMode", "setContinuousPlaybackState",
-                "lyricPreferences", "readLyricPreference", "lyricDisplayOption",
+                "lyricPreferences", "readLyricPreference",
                 "getCurrentItem", "getQueueItems", "getPlaybackQueueIndex", "getPlaybackQueueItemCount",
                 "canSkipToQueueItem", "skipToQueueItemWithId", "canSkipToNextItem", "canSkipToPreviousItem",
                 "skipToNextItem", "skipToPreviousItem", "play", "getItem", "getPlaybackQueueId", "isInQueueSection",
@@ -1441,7 +1440,8 @@ internal class StandalonePlayback(
                 "dragState", "artworkView", "canFavorite", "setLikeState",
             ),
             constructors = setOf("artworkBuilder", "artworkDecoder"),
-            fields = setOf("translationKey", "pronunciationKey", "metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
+            fields = setOf("translationKey", "pronunciationKey", "lyricDisplayKey", "lyricDisplayDefault",
+                "metadataExtras", "eventName", "manager", "handler", "controller", "song", "container",
                 "actions", "coverModel", "artworkLimit", "backOwner", "backProgressValue", "pane", "dragHelper",
                 "dragScroller", "settleHelper", "settleRunning", "settleRunnable"),
         )

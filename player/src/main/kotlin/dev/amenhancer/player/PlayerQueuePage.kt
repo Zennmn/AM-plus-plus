@@ -89,7 +89,7 @@ private fun PlayerUi.QueueHeading(tablet: Boolean, active: Boolean) {
 @Composable
 private fun PlayerUi.QueueSongRow(
     track: PlayerQueueItem, tablet: Boolean, divider: Boolean, modifier: Modifier,
-    normal: Modifier, additive: Modifier, handle: Modifier?, interactive: Boolean = true, select: (Long) -> Unit,
+    normal: Modifier, additive: Modifier, handle: Modifier?, interactive: Boolean, placed: Boolean, select: (Long) -> Unit,
 ) {
     val cover = if (tablet) 48.dp else 46.dp
     Box(modifier) {
@@ -100,7 +100,7 @@ private fun PlayerUi.QueueSongRow(
                 select(requireNotNull(track.queueId))
             } else Modifier
             Row(Modifier.weight(1f).then(click), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(track.artwork, Modifier.size(cover).then(normal), 5.dp, cover)
+                Artwork(track.artwork.takeIf { placed }, Modifier.size(cover).then(normal), 5.dp, cover)
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = if (tablet) 0.dp else 12.dp).then(additive)) {
                     Row {
                         BasicText(track.title, Modifier.weight(1f, fill = false).alignByBaseline(),
@@ -324,7 +324,7 @@ internal fun PlayerUi.PlayerQueuePage(
                     }
                     itemsIndexed(history, key = { i, _ -> historyKey(i) }) { i, track ->
                         QueueSongRow(track, tablet, i < history.lastIndex, Modifier.animateItem(
-                            placementSpec = tween(400, easing = rowEasing)), normal, additive, null, active, ::select)
+                            placementSpec = tween(400, easing = rowEasing)), normal, additive, null, active, placed, ::select)
                     }
                     item("history_gap") { Spacer(Modifier.height(gap)) }
                     stickyHeader(key = "boundary") { Spacer(Modifier.height(0.dp)) }
@@ -414,7 +414,7 @@ internal fun PlayerUi.PlayerQueuePage(
                             Modifier.animateItem(placementSpec = tween(400, easing = rowEasing))
                                 .graphicsLayer { translationY = shift; alpha = if (moving) 0f else 1f }
                                 .then(if (moving) Modifier.clearAndSetSemantics {} else Modifier),
-                            normal, additive, handle, active, ::select)
+                            normal, additive, handle, active, placed, ::select)
                     }
                 }
                 songs(0, autoIndex)
@@ -441,7 +441,7 @@ internal fun PlayerUi.PlayerQueuePage(
                     Modifier.fillMaxWidth().padding(horizontal = horizontal - 5.dp)
                         .offset { IntOffset(0, (dragCenter - row / 2f).roundToInt()) }
                         .clearAndSetSemantics {},
-                    normal, additive, Modifier, interactive = false, select = {})
+                    normal, additive, Modifier, interactive = false, placed = placed, select = {})
             }
             val before = historyHeight + slotPx + controlsHeight
             val fullList = layout != PlayerLayout.Portrait

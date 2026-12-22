@@ -21,6 +21,13 @@ import kotlinx.coroutines.withContext
 
 internal data class LyricSelection(val translation: Boolean, val pronunciation: Boolean, val layout: Enum<*>?)
 
+// The host's cached getter stays stale without a collector of lyricsLargerTextOptionFlow.
+internal fun readLyricSelection(defaultLayout: Enum<*>, read: (String, Any) -> Any?): LyricSelection {
+    val ordinal = read("lyricDisplayKey", defaultLayout.ordinal) as Int
+    val layout = defaultLayout.declaringJavaClass.enumConstants?.getOrNull(ordinal) ?: defaultLayout
+    return LyricSelection(read("translationKey", true) == true, read("pronunciationKey", false) == true, layout)
+}
+
 internal fun LyricsDocumentSelection.emptyState(nativeObserved: Boolean): PlaybackLyrics =
     if (waitingForSource || !nativeObserved) PlaybackLyrics.Pending else PlaybackLyrics.Missing
 

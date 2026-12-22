@@ -474,8 +474,13 @@ class StandalonePlaybackTest {
             val key = if (newer) "dkg\$a" else "O2.e\$a"
             signature("lyricPreferences", prefs, "h", "", store, true)
             signature("readLyricPreference", store, "d", "$key,java.lang.Object", "java.lang.Object", false)
-            signature("lyricDisplayOption", prefs, "c", "", if (newer) "z6c" else "$music.player.L", true)
-            for ((role, name) in listOf("translationKey" to "l", "pronunciationKey" to "k")) {
+            val layout = if (newer) "z6c" else "$music.player.L"
+            val default = fields.getJSONObject("lyricDisplayDefault")
+            assertEquals(layout, default.getString("owner"))
+            assertEquals(layout, default.getString("type"))
+            assertEquals("LYRICS", default.getString("name"))
+            assertTrue(default.getBoolean("static"))
+            for ((role, name) in listOf("translationKey" to "l", "pronunciationKey" to "k", "lyricDisplayKey" to "i")) {
                 val field = fields.getJSONObject(role)
                 assertEquals(prefs, field.getString("owner"))
                 assertEquals(key, field.getString("type"))

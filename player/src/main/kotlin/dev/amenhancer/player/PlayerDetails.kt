@@ -94,6 +94,7 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
     var installed: PreparedSong? = null
         private set
     private var installedPlaybackId: Any? = null
+    private var playbackActive = true
     var acceptsInput = false
         private set
     var tabletStage: TabletLyricsStage? = null
@@ -187,14 +188,23 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
         }
     }
 
-    fun install(prepared: PreparedSong?, playbackId: Any?, positionMs: () -> Long, playing: Boolean): Boolean {
-        if (installed === prepared && installedPlaybackId == playbackId) return false
+    fun install(
+        prepared: PreparedSong?, playbackId: Any?, positionMs: () -> Long, playing: Boolean, active: Boolean = true,
+    ): Boolean {
         val sameTrack = hasInstalledSong(playbackId)
+        if (active != playbackActive) {
+            // Align a preloaded document while motion is still paused, before its first visible frame.
+            if (active && sameTrack && prepared != null) syncPlayback(positionMs(), playing)
+            setMotionPaused(!active)
+            playbackActive = active
+        }
+        if (installed === prepared && installedPlaybackId == playbackId) return false
         if (!sameTrack || prepared == null) updateInput(false, null)
         when {
             prepared == null -> setSong(null)
             sameTrack -> replacePreparedSong(prepared)
-            else -> setPreparedSong(prepared, positionMs(), playing)
+            active -> setPreparedSong(prepared, positionMs(), playing)
+            else -> setPreparedSong(prepared)
         }
         installed = prepared
         installedPlaybackId = playbackId
@@ -407,7 +417,8 @@ internal fun PlayerUi.LyricsPage(
                 if (stage?.canInstall == false) return@AndroidView
                 view.touch = onChildTouch
                 view.swipe = if (gestures) actions::setControlsVisible else null
-                view.playbackPositionReader = { seek.framePosition(clock::positionMs) }
+                val active = layout != PlayerLayout.Portrait || interactive
+                view.playbackPositionReader = if (!active) null else { { seek.framePosition(clock::positionMs) } }
                 view.lyricOffsetMs = lyrics.offsetMs
                 view.onSeek = if (caps.canSeek) { target ->
                     if (view.acceptsInput) seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
@@ -424,7 +435,7 @@ internal fun PlayerUi.LyricsPage(
                     view.refreshTypeface()
                 }
                 // A cold open or a song change can miss preparation. Install it at the endpoint.
-                val installChanged = view.install(prepared?.second, playbackId, clock::positionMs, playing)
+                val installChanged = view.install(prepared?.second, playbackId, clock::positionMs, playing, active)
                 view.updateInput(touchEnabled, playbackId)
                 if (container is TabletLyricViewport && stage == TabletLyricsStage.Prepare && prepare) {
                     container.prepare(constraints.maxWidth, constraints.maxHeight, refreshLayer = stageChanged || installChanged)

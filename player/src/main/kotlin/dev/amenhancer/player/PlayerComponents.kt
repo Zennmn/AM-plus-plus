@@ -16,12 +16,14 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -35,7 +37,6 @@ import dev.amenhancer.player.background.readBitmap
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.RepeatMode
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -204,7 +205,8 @@ internal fun PlayerUi.Button(
 internal fun PlayerUi.TitleRow(
     modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp,
     textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
-    portraitEntry: Float? = null, onAlbumSize: ((IntSize) -> Unit)? = null, onHeaderSize: ((IntSize) -> Unit)? = null,
+    portraitEntry: State<Float>? = null, widthDelta: Dp = 0.dp, heightDelta: Dp = 0.dp,
+    inlineHeaderVisible: Boolean = false, onAlbumSize: ((IntSize) -> Unit)? = null, onHeaderSize: ((IntSize) -> Unit)? = null,
 ) {
     val mix = state.autoMix
     val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
@@ -213,35 +215,49 @@ internal fun PlayerUi.TitleRow(
         if (portraitEntry == null) {
             TitleMetadata(Modifier.weight(1f), font, textSize, lineHeight, marqueeEdge, controlsActive, incoming)
         } else {
-            val p = portraitEntry.coerceIn(0f, 1f)
+            val headerActive by remember(portraitEntry) { derivedStateOf { portraitEntry.value >= .5f } }
+            val active = controlsActive && !inlineHeaderVisible
             Layout(content = {
-                TitleMetadata(Modifier.onSizeChanged { onAlbumSize?.invoke(it) },
-                    18, 18.sp, null, 28.dp, controlsActive && p < .5f, incoming)
+                TitleMetadata(Modifier.onSizeChanged { onAlbumSize?.invoke(it) }.drawWithContent {
+                    // Clip long album text at the moving buttons without resizing its marquee.
+                    val progress = portraitEntry.value
+                    if (progress == 0f) drawContent() else {
+                        val edge = (size.width - widthDelta.roundToPx() * progress).coerceAtLeast(0f)
+                        clipRect(left = -28.dp.toPx(), right = edge) { this@drawWithContent.drawContent() }
+                    }
+                }, 18, 18.sp, null, 28.dp, active && !headerActive, incoming)
                 TitleMetadata(Modifier.onSizeChanged { onHeaderSize?.invoke(it) },
-                    16, 16.sp, null, 12.dp, controlsActive && p >= .5f, incoming)
+                    16, 16.sp, null, 12.dp, active && headerActive, incoming)
             }, modifier = Modifier.weight(1f)) { slots, constraints ->
                 val album = slots[0].measure(constraints)
-                val header = slots[1].measure(constraints)
-                val height = (album.height + (header.height - album.height) * p).roundToInt()
-                layout(maxOf(album.width, header.width), height) {
-                    if (p < 1f) album.placeWithLayer(0, 0) {
-                        alpha = 1f - p
+                val header = slots[1].measure(constraints.offset(horizontal = -widthDelta.roundToPx()))
+                layout(album.width, album.height) {
+                    album.placeWithLayer(0, 0) {
+                        alpha = 1f - portraitEntry.value
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
-                    if (p > 0f) header.placeWithLayer(0, 0) {
-                        alpha = p
+                    header.placeWithLayer(0, 0) {
+                        alpha = portraitEntry.value
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                 }
             }
         }
         val foreground = LocalPlayerForeground.current
-        if (caps.canFavorite) {
-            FavoriteButton(actionsEnabled && controlsActive, target, foreground)
-            Spacer(Modifier.width(actionGap))
+        val ltr = LocalLayoutDirection.current == LayoutDirection.Ltr
+        val buttons = if (portraitEntry == null) Modifier else Modifier.graphicsLayer {
+            val progress = portraitEntry.value
+            translationX = if (ltr) -widthDelta.roundToPx() * progress else 0f
+            translationY = heightDelta.toPx() * .5f * progress
         }
-        Button(PLAYER_MORE, actionsEnabled && controlsActive && caps.canShowMore, target, actions::showMore) {
-            Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
+        Row(buttons) {
+            if (caps.canFavorite) {
+                FavoriteButton(actionsEnabled && controlsActive, target, foreground)
+                Spacer(Modifier.width(actionGap))
+            }
+            Button(PLAYER_MORE, actionsEnabled && controlsActive && caps.canShowMore, target, actions::showMore) {
+                Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
+            }
         }
     }
 }

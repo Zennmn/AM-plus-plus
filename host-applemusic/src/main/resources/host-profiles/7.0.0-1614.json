@@ -3655,13 +3655,6 @@
         "returns": "java.lang.Object",
         "static": false
       },
-      "lyricDisplayOption": {
-        "owner": "ja.i0",
-        "name": "c",
-        "parameters": [],
-        "returns": "com.apple.android.music.player.L",
-        "static": true
-      },
       "getQueueItems": {
         "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
         "name": "getQueueItems",
@@ -4324,6 +4317,18 @@
         "owner": "ja.i0",
         "name": "l",
         "type": "O2.e$a",
+        "static": true
+      },
+      "lyricDisplayKey": {
+        "owner": "ja.i0",
+        "name": "i",
+        "type": "O2.e$a",
+        "static": true
+      },
+      "lyricDisplayDefault": {
+        "owner": "com.apple.android.music.player.L",
+        "name": "LYRICS",
+        "type": "com.apple.android.music.player.L",
         "static": true
       },
       "pronunciationKey": {
