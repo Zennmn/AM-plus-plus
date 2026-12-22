@@ -19,8 +19,16 @@ import org.robolectric.annotation.Config
 @Config(sdk = [33], manifest = Config.NONE)
 class StandaloneVocalAttenuationTest {
     @Test
-    fun resolvesBothProfilesAndOnlySendsTheDeclaredBrowserCommand() {
-        for ((version, build, method) in listOf(Triple("7.0.0", 1614L, "q0"), Triple("7.1.0", 1635L, "p0"))) {
+    fun resolvesAllProfilesAndOnlySendsTheDeclaredBrowserCommand() {
+        for ((version, build, method) in listOf(
+            Triple("7.0.0", 1614L, "q0"),
+            Triple("7.0.1", 1622L, "q0"),
+            Triple("7.0.2", 1624L, "q0"),
+            Triple("7.0.3", 1626L, "q0"),
+            Triple("7.1.0-beta", 1629L, "p0"),
+            Triple("7.1.0-beta", 1631L, "p0"),
+            Triple("7.1.0", 1635L, "p0"),
+        )) {
             val bridge = bridge(version, build)
             val browser = Browser()
             bridge.setEnabled(browser, true, null)
@@ -86,9 +94,9 @@ class StandaloneVocalAttenuationTest {
     private fun resolve(player: JSONObject): StandaloneVocalAttenuation? {
         val loader = object : ClassLoader(Browser::class.java.classLoader) {
             override fun loadClass(name: String): Class<*> = when (name) {
-                "J4.B", "d1d" -> Browser::class.java
-                "J4.o4", "a5j" -> Command::class.java
-                "ag.q", "qyb" -> Result::class.java
+                "J4.B", "b0d", "s1d", "d1d" -> Browser::class.java
+                "J4.o4", "J4.r4", "y3j", "b5j", "a5j" -> Command::class.java
+                "ag.q", "Zf.q", "pyb", "nzb", "qyb" -> Result::class.java
                 else -> super.loadClass(name)
             }
         }

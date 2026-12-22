@@ -399,25 +399,72 @@ class StandalonePlaybackTest {
     }
 
     @Test fun onlyExactReleaseEndpointsHaveTheCompletePlayerContract() {
-        val expected = mapOf(1614L to "7.0.0", 1635L to "7.1.0")
+        data class Spec(
+            val versionName: String,
+            val openSettings: String,
+            val decoder: String,
+            val loadMethod: String,
+            val loadReturn: String,
+            val navigationOwner: String,
+            val openTitle: String,
+            val pendingAction: String,
+            val prefs: String,
+            val store: String,
+            val key: String,
+            val layout: String,
+            val canFavorite: String,
+            val dragHelper: String,
+            val settleHelper: String,
+            val progressOwner: String,
+            val modelOwner: String,
+            val modelParams: Pair<String, String>,
+            val dolbyAudio: Boolean,
+            val favorite: String,
+            val more: String,
+            val reflectionFactory: Triple<String, String, String>? = null,
+        )
+        val expected = mapOf(
+            1614L to Spec("7.0.0", "M9.p", "F3.k", "b", "ag.q", "com.apple.android.music.player.b1", "G0", "Z",
+                "ja.i0", "ja.E0", "O2.e\$a", "com.apple.android.music.player.L", "F9.m", "o0", "c0", "i",
+                "u3.d", "java.lang.String" to "wi.d", false, "A0", "B0"),
+            1622L to Spec("7.0.1", "M9.p", "F3.j", "b", "Zf.q", "com.apple.android.music.player.e1", "G0", "a0",
+                "ja.i0", "ja.E0", "O2.e\$a", "com.apple.android.music.player.O", "F9.o", "p0", "d0", "i",
+                "u3.d", "java.lang.String" to "vi.d", false, "A0", "B0"),
+            1624L to Spec("7.0.2", "M9.p", "F3.j", "b", "Zf.q", "com.apple.android.music.player.e1", "G0", "Z",
+                "ja.i0", "ja.E0", "O2.e\$a", "com.apple.android.music.player.O", "F9.o", "o0", "c0", "i",
+                "u3.d", "java.lang.String" to "vi.d", false, "A0", "B0"),
+            1626L to Spec("7.0.3", "M9.p", "F3.j", "b", "Zf.q", "com.apple.android.music.player.e1", "G0", "Z",
+                "ja.i0", "ja.E0", "O2.e\$a", "com.apple.android.music.player.O", "F9.o", "o0", "c0", "i",
+                "u3.d", "java.lang.String" to "vi.d", false, "A0", "B0"),
+            1629L to Spec("7.1.0-beta", "vge", "pd5", "a", "pyb", "qxf", "F0", "W",
+                "h7c", "akg", "rjg\$a", "s6c", "d9d", "l0", "Z", "k",
+                "pmm", "vea" to "java.lang.String", true, "z0", "A0", Triple("mhh", "a", "nhh")),
+            1631L to Spec("7.1.0-beta", "she", "ne5", "a", "nzb", "yyf", "F0", "W",
+                "k8c", "ilg", "wkg\$a", "v7c", "uad", "l0", "Z", "k",
+                "bom", "vfa" to "java.lang.String", true, "z0", "A0", Triple("fjh", "a", "gjh")),
+            1635L to Spec("7.1.0", "wge", "ke5", "a", "qyb", "hyf", "F0", "T",
+                "o7c", "okg", "dkg\$a", "z6c", "gad", "i0", "W", "k",
+                "mom", "zfa" to "java.lang.String", true, "z0", "A0", Triple("pih", "a", "qih")),
+        )
         for (profile in AppleMusicHostProfiles.all) {
             val build = TargetBuild(profile.packageName, profile.versionName, profile.versionCode)
-            val enabled = expected[build.versionCode] == build.versionName
+            val spec = expected[build.versionCode]?.takeIf { it.versionName == build.versionName }
+            val enabled = spec != null
             assertEquals(build.displayName, enabled, FragmentChromeFactory.supportsPlayer(build))
             assertEquals(enabled, profile.capability("standalonePlayer"))
-            if (!enabled) continue
+            if (spec == null) continue
             assertFalse(FragmentChromeFactory.supportsPlayer(build.copy(versionName = "7.0.0-beta")))
+            assertFalse(FragmentChromeFactory.supportsPlayer(build.copy(versionName = "${build.versionName}-spoofed")))
             val player = profile.document.getJSONObject("standalonePlayer")
             val methods = player.getJSONObject("methods")
             val fields = player.getJSONObject("fields")
             assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
             assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
-            val newer = build.versionCode == 1635L
             val audioQuality = player.getJSONObject("audioQualitySettings")
             assertEquals("com.apple.android.music.common.MainActivity", audioQuality.getString("activity"))
             assertEquals("settings_audio_quality", audioQuality.getJSONObject("resources").getString("destination"))
             val openSettings = audioQuality.getJSONObject("methods").getJSONObject("open")
-            assertEquals(if (newer) "wge" else "M9.p", openSettings.getString("owner"))
+            assertEquals(spec.openSettings, openSettings.getString("owner"))
             assertEquals("a", openSettings.getString("name"))
             val parameters = openSettings.getJSONArray("parameters")
             assertEquals(listOf("android.content.Context", "int"), (0 until parameters.length()).map(parameters::getString))
@@ -425,7 +472,7 @@ class StandalonePlaybackTest {
             assertTrue(openSettings.getBoolean("static"))
             val constructors = player.getJSONObject("constructors")
             assertEquals(StandalonePlayback.inventory.constructors, constructors.keys().asSequence().toSet())
-            val decoder = if (newer) "ke5" else "F3.k"
+            val decoder = spec.decoder
             assertFalse(fields.has("imageLoader"))
             assertEquals(decoder + "\$a", constructors.getJSONObject("artworkBuilder").getString("owner"))
             assertEquals(decoder, constructors.getJSONObject("artworkDecoder").getString("owner"))
@@ -451,16 +498,15 @@ class StandalonePlaybackTest {
             val navigation = player.getJSONObject("titleNavigation")
             val openTitle = navigation.getJSONObject("methods").getJSONObject("open")
             val pending = navigation.getJSONObject("fields").getJSONObject("pendingAction")
-            val navigationOwner = if (newer) "hyf" else "$music.player.b1"
-            assertEquals(navigationOwner, openTitle.getString("owner"))
-            assertEquals(if (newer) "F0" else "G0", openTitle.getString("name"))
+            assertEquals(spec.navigationOwner, openTitle.getString("owner"))
+            assertEquals(spec.openTitle, openTitle.getString("name"))
             assertEquals("void", openTitle.getString("returns"))
             assertFalse(openTitle.getBoolean("static"))
             val titleParameters = openTitle.getJSONArray("parameters")
             assertEquals(listOf("$music.model.PlaybackItem", "$music.model.CollectionItemView", "java.lang.String",
                 "android.content.Context", "android.view.View"), (0 until titleParameters.length()).map(titleParameters::getString))
-            assertEquals(navigationOwner, pending.getString("owner"))
-            assertEquals(if (newer) "T" else "Z", pending.getString("name"))
+            assertEquals(spec.navigationOwner, pending.getString("owner"))
+            assertEquals(spec.pendingAction, pending.getString("name"))
             assertEquals("java.lang.Runnable", pending.getString("type"))
             val controller = "$music.playback.controller.MediaPlayerController"
             signature("getAllQueueItems", controller, "getAllQueueItems", "", "java.util.List", false)
@@ -469,27 +515,23 @@ class StandalonePlaybackTest {
             signature("canSetContinuousPlaybackMode", controller, "canSetContinuousPlaybackMode", "", "boolean", false)
             signature("getContinuousPlaybackState", controller, "getContinuousPlaybackState", "", "int", false)
             signature("setContinuousPlaybackState", controller, "setContinuousPlaybackState", "boolean", "void", false)
-            val prefs = if (newer) "o7c" else "ja.i0"
-            val store = if (newer) "okg" else "ja.E0"
-            val key = if (newer) "dkg\$a" else "O2.e\$a"
-            signature("lyricPreferences", prefs, "h", "", store, true)
-            signature("readLyricPreference", store, "d", "$key,java.lang.Object", "java.lang.Object", false)
-            val layout = if (newer) "z6c" else "$music.player.L"
+            signature("lyricPreferences", spec.prefs, "h", "", spec.store, true)
+            signature("readLyricPreference", spec.store, "d", "${spec.key},java.lang.Object", "java.lang.Object", false)
             val default = fields.getJSONObject("lyricDisplayDefault")
-            assertEquals(layout, default.getString("owner"))
-            assertEquals(layout, default.getString("type"))
+            assertEquals(spec.layout, default.getString("owner"))
+            assertEquals(spec.layout, default.getString("type"))
             assertEquals("LYRICS", default.getString("name"))
             assertTrue(default.getBoolean("static"))
             for ((role, name) in listOf("translationKey" to "l", "pronunciationKey" to "k", "lyricDisplayKey" to "i")) {
                 val field = fields.getJSONObject(role)
-                assertEquals(prefs, field.getString("owner"))
-                assertEquals(key, field.getString("type"))
+                assertEquals(spec.prefs, field.getString("owner"))
+                assertEquals(spec.key, field.getString("type"))
                 assertEquals(name, field.getString("name"))
                 assertTrue(field.getBoolean("static"))
             }
-            signature("load", decoder, if (newer) "a" else "b", "android.net.Uri", if (newer) "qyb" else "ag.q", false)
+            signature("load", decoder, spec.loadMethod, "android.net.Uri", spec.loadReturn, false)
             signature("libraryArtwork", "$music.provider.ArtworkContentProvider", "a", "int,long,long,java.lang.String", "java.lang.String", true)
-            signature("canFavorite", if (newer) "gad" else "F9.m", "s", "$music.model.BaseContentItem", "boolean", true)
+            signature("canFavorite", spec.canFavorite, "s", "$music.model.BaseContentItem", "boolean", true)
             signature("setLikeState", "$music.model.BasePlaybackItem", "setLikeState", "int", "void", false)
             signature("getMediaType", "$music.playback.model.PlayerMediaItem", "getType", "", "int", false)
             signature("isMediaKindVideo", "$music.playback.model.PlayerMediaItem", "isMediaKindVideo", "", "boolean", false)
@@ -507,26 +549,38 @@ class StandalonePlaybackTest {
                 assertEquals(name, methods.getJSONObject(role).getString("name"))
             }
             assertEquals("[I", methods.getJSONObject("nestedPreScroll").getJSONArray("parameters").getString(5))
-            assertEquals(if (newer) "i0" else "o0", fields.getJSONObject("dragHelper").getString("name"))
-            assertEquals(if (newer) "W" else "c0", fields.getJSONObject("settleHelper").getString("name"))
+            assertEquals(spec.dragHelper, fields.getJSONObject("dragHelper").getString("name"))
+            assertEquals(spec.settleHelper, fields.getJSONObject("settleHelper").getString("name"))
             val chrome = profile.document.getJSONObject("fragmentChrome").getJSONObject("members")
             val visual = chrome.getJSONObject("methods").getJSONObject("progress")
             assertEquals("d", visual.getString("name"))
-            assertEquals(if (newer) "k" else "i", visual.getString("owner").substringAfterLast('$'))
+            assertEquals(spec.progressOwner, visual.getString("owner").substringAfterLast('$'))
             val lyrics = player.getJSONObject("lyrics")
             val model = lyrics.getJSONObject("methods").getJSONObject("model")
-            assertEquals(if (newer) "mom" else "u3.d", model.getString("owner"))
+            assertEquals(spec.modelOwner, model.getString("owner"))
             val arguments = model.getJSONArray("parameters")
-            assertEquals(if (newer) "zfa" else "java.lang.String", arguments.getString(0))
-            assertEquals(if (newer) "java.lang.String" else "wi.d", arguments.getString(1))
+            assertEquals(spec.modelParams.first, arguments.getString(0))
+            assertEquals(spec.modelParams.second, arguments.getString(1))
+            val rf = spec.reflectionFactory
+            if (rf == null) {
+                assertFalse(lyrics.optJSONObject("fields")?.has("reflectionFactory") == true)
+            } else {
+                val rfField = lyrics.getJSONObject("fields").getJSONObject("reflectionFactory")
+                assertEquals(rf.first, rfField.getString("owner"))
+                assertEquals(rf.second, rfField.getString("name"))
+                assertEquals(rf.third, rfField.getString("type"))
+                assertTrue(rfField.getBoolean("static"))
+            }
             assertEquals("androidx.lifecycle.ViewModelProvider.DefaultKey:com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
                 lyrics.getString("defaultKey"))
-            assertEquals(newer, player.getBoolean("dolbyAudio"))
-            assertEquals(if (newer) "z0" else "A0", methods.getJSONObject("favorite").getString("name"))
-            assertEquals(if (newer) "A0" else "B0", methods.getJSONObject("more").getString("name"))
+            assertEquals(spec.dolbyAudio, player.getBoolean("dolbyAudio"))
+            assertEquals(spec.favorite, methods.getJSONObject("favorite").getString("name"))
+            assertEquals(spec.more, methods.getJSONObject("more").getString("name"))
             assertEquals(fields.getJSONObject("actions").getString("type"), methods.getJSONObject("more").getString("owner"))
             assertEquals(fields.getJSONObject("backOwner").getString("owner"), methods.getJSONObject("back").getString("owner"))
             assertEquals("long", methods.getJSONObject("skipToQueueItemWithId").getJSONArray("parameters").getString(0))
+            assertTrue(profile.document.getJSONObject("fragmentChrome").getJSONObject("phone")
+                .getJSONObject("presentation").getBoolean("hideCollapsedPlayerBackground"))
         }
     }
 

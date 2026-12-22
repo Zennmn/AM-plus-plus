@@ -5,18 +5,36 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneEditorialVideoTest {
-    @Test fun only1614And1635DeclareTheExactEditorialVideoContract() {
+    @Test fun allCompletePlayerProfilesDeclareTheExactEditorialVideoContract() {
+        data class Spec(
+            val helper: String,
+            val prefs: String,
+            val network: String,
+            val canLoad: String,
+            val registry: String,
+            val listener: String,
+            val p5: String,
+            val p6: String,
+        )
+        val music = "com.apple.android.music"
+        val expected = mapOf(
+            "apple-music-7.0.0-1614" to Spec("$music.player.d1", "ja.u0", "lb.b", "h", "Y7.a", "Y7.d", "pi.a", "M.b"),
+            "apple-music-7.0.1-1622" to Spec("$music.player.g1", "ja.u0", "mb.b", "h", "Y7.a", "Y7.d", "oi.a", "Rb.g"),
+            "apple-music-7.0.2-1624" to Spec("$music.player.g1", "ja.u0", "mb.b", "h", "Y7.a", "Y7.d", "oi.a", "Rb.g"),
+            "apple-music-7.0.3-1626" to Spec("$music.player.g1", "ja.u0", "mb.b", "h", "Y7.a", "Y7.d", "oi.a", "Rb.g"),
+            "apple-music-7.1.0-beta-1629" to Spec("txf", "fsf", "ox9", "i", "fi", "p89", "um8", "nwf"),
+            "apple-music-7.1.0-beta-1631" to Spec("bzf", "ftf", "qy9", "i", "ci", "x99", "go8", "xm2"),
+            "apple-music-7.1.0-1635" to Spec("jyf", "tsf", "sy9", "i", "ci", "x99", "ao8", "exf"),
+        )
         val profiles = AppleMusicHostProfiles.all.filter { it.document.optJSONObject("standalonePlayer")?.has("editorialVideo") == true }
-        assertEquals(setOf("apple-music-7.0.0-1614", "apple-music-7.1.0-1635"),
-            profiles.map { it.document.getString("id") }.toSet())
+        assertEquals(expected.keys, profiles.map { it.document.getString("id") }.toSet())
         for (profile in profiles) {
-            val newer = profile.document.getInt("versionCode") == 1635
-            val music = "com.apple.android.music"
-            val helper = if (newer) "jyf" else "$music.player.d1"
-            val prefs = if (newer) "tsf" else "ja.u0"
-            val network = if (newer) "sy9" else "lb.b"
-            val registry = if (newer) "ci" else "Y7.a"
-            val listener = if (newer) "x99" else "Y7.d"
+            val spec = expected.getValue(profile.document.getString("id"))
+            val helper = spec.helper
+            val prefs = spec.prefs
+            val network = spec.network
+            val registry = spec.registry
+            val listener = spec.listener
             val video = "$music.mediaapi.models.internals.EditorialVideo"
             val song = "$music.model.Song"
             val texture = "android.view.TextureView"
@@ -33,12 +51,12 @@ class StandaloneEditorialVideoTest {
             }
             assertEquals(StandaloneEditorialVideo.inventory.methods, methods.keys().asSequence().toSet())
             check("attach", helper, "h", "void", true, "java.lang.String", texture, registry, "java.lang.String",
-                "android.util.Size", if (newer) "ao8" else "pi.a", if (newer) "exf" else "M.b")
+                "android.util.Size", spec.p5, spec.p6)
             check("detach", helper, "b", "void", true, texture)
             check("selectUrl", helper, "e", "java.lang.String", true, song, "float", "[L$video\$Flavor;")
             check("motionEnabled", prefs, "c", "boolean", true)
             check("reduceMotion", prefs, "e", "boolean", true)
-            check("canLoadContent", network, if (newer) "i" else "h", "boolean", false, "android.content.Context")
+            check("canLoadContent", network, spec.canLoad, "boolean", false, "android.content.Context")
             check("registry", "$music.player.viewmodel.PlayerCoverArtViewModel", "getMotionMgrRegistry", registry)
             check("mediaVideos", "$music.playback.model.PlayerMediaItem", "getEditorialVideos", "java.util.Map")
             assertTrue(methods.getJSONObject("mediaVideos").getBoolean("invocationOnly"))

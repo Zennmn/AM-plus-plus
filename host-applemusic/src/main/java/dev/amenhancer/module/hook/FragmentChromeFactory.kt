@@ -27,11 +27,9 @@ object FragmentChromeFactory {
     }
 
     fun supportsPlayer(build: TargetBuild): Boolean =
-        ((build.versionCode == 1635L && build.versionName == "7.1.0") ||
-            (build.versionCode == 1614L && build.versionName == "7.0.0")) &&
-            AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)?.let {
-                it.productionEnabled && it.capability("standalonePlayer") && it.document.has("standalonePlayer")
-            } == true
+        AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)?.let {
+            it.productionEnabled && it.capability("standalonePlayer") && it.document.has("standalonePlayer")
+        } == true
 
     fun supports(build: TargetBuild): Boolean = AppleMusicHostProfiles.find(
         build.packageName, build.versionName, build.versionCode,

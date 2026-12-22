@@ -11,10 +11,17 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 class StandaloneMusicVideoTest {
-    @Test fun bothProfilesDeclareTheVerifiedMusicVideoMembersAndLaunchParameters() {
+    @Test fun allCompletePlayerProfilesDeclareTheVerifiedMusicVideoMembersAndLaunchParameters() {
         val profiles = AppleMusicHostProfiles.all.filter { it.document.optJSONObject("standalonePlayer")?.has("musicVideo") == true }
-        assertEquals(setOf("apple-music-7.1.0-1635", "apple-music-7.0.0-1614"),
-            profiles.map { it.document.getString("id") }.toSet())
+        assertEquals(setOf(
+            "apple-music-7.0.0-1614",
+            "apple-music-7.0.1-1622",
+            "apple-music-7.0.2-1624",
+            "apple-music-7.0.3-1626",
+            "apple-music-7.1.0-beta-1629",
+            "apple-music-7.1.0-beta-1631",
+            "apple-music-7.1.0-1635",
+        ), profiles.map { it.document.getString("id") }.toSet())
         val music = "com.apple.android.music"
         val controller = "$music.playback.controller.LocalMediaPlayerController"
         val fullScreen = "$music.player2.FullScreenVideoActivity"
