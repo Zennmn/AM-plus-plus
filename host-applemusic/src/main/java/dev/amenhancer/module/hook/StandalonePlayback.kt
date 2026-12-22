@@ -340,16 +340,22 @@ internal class StandalonePlayback(
             return sessions.firstOrNull { it.owner === owner }
         }
         try {
-            after("onCreate") { owner, _ -> service = owner }
+            after("onCreate") { owner, _ ->
+                service = owner
+                sessions.toList().forEach(Session::serviceChanged)
+            }
             after("onDestroy") { owner, _ ->
                 if (owner === service) {
                     service = null
-                    main.post { sessions.toList().forEach(Session::refresh) }
+                    sessions.toList().forEach(Session::serviceChanged)
                 }
             }
             after("event") { _, args ->
-                if (field("eventName", checkNotNull(args[0])) == AUDIO_EVENT)
-                    main.post { sessions.toList().forEach(Session::refresh) }
+                val audioChanged = field("eventName", checkNotNull(args[0])) == AUDIO_EVENT
+                val notify = Runnable {
+                    sessions.toList().forEach { if (audioChanged) it.refresh() else it.validateClock() }
+                }
+                if (Looper.myLooper() === main.looper) notify.run() else main.post(notify)
             }
             after("setLikeState") { item, _ ->
                 main.post { sessions.toList().forEach { it.likeChanged(item) } }
@@ -674,7 +680,11 @@ internal class StandalonePlayback(
             motionPlayer = nativePlayer
             motionTarget = onTarget
             replayNativeLyrics = null
-            autoMix.observeVisual(coordinator, onMix)
+            autoMix.observeVisual(coordinator) { sample ->
+                val lead = sample.leadId.takeIf { sample.handoffMs != null }
+                if (localPosition?.handoff(lead) == true) refresh()
+                onMix(sample)
+            }
             receiver.refreshSelection()
             queueTicks = 0
             motionSync.reset()
@@ -692,6 +702,7 @@ internal class StandalonePlayback(
             val pending = pendingTitleNavigation
             pendingTitleNavigation = null
             autoMix.observeVisual(coordinator, null)
+            localPosition?.handoff(null)
             val endpoint: Float
             try {
                 if (!sheet.isAttachedToWindow || nativePlayer !== player) return
@@ -844,6 +855,7 @@ internal class StandalonePlayback(
 
         private fun onPlaybackItem(item: Any?) {
             val expected = epoch
+            localPosition?.invalidateSupplier()
             main.post {
                 if (!active || expected != epoch) return@post
                 publishedItem = item
@@ -864,6 +876,27 @@ internal class StandalonePlayback(
 
         private var catalogMetadata: HostSubscription? = null
         private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
+
+        private fun connectedBrowser() = modes.connectedBrowser().also { localPosition?.observeBrowser(it) }
+
+        fun serviceChanged() {
+            localPosition?.reset()
+            if (active) main.post(tick)
+        }
+
+        fun validateClock() {
+            if (!active || localPosition == null) return
+            runCatching {
+                connectedBrowser()
+                validateCurrentTrack()
+            }.onFailure { localPosition.invalidateSupplier() }
+        }
+
+        private fun validateCurrentTrack() {
+            localPosition?.validate { browser, id ->
+                !metadataLag && state?.track?.queueId == id && metadataForQueue(browser, id) != null
+            }
+        }
 
         override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
             this.update = update
@@ -935,7 +968,7 @@ internal class StandalonePlayback(
         private fun clock(role: String): Long? {
             if (!active) return null
             return runCatching {
-                val browser = modes.connectedBrowser() ?: return null
+                val browser = connectedBrowser() ?: return null
                 (call(role, browser) as Long).takeIf { it >= 0 }
             }.onFailure(failure).getOrNull()
         }
@@ -944,16 +977,8 @@ internal class StandalonePlayback(
 
         override fun positionMs(): Long {
             if (!active) return 0L
-            return runCatching {
-                val browser = modes.connectedBrowser()
-                if (browser == null) {
-                    localPosition?.reset()
-                    return 0L
-                }
-                localPosition?.positionMs(browser) {
-                    state?.track?.queueId?.let { metadataForQueue(browser, it) != null } == true
-                } ?: browserPosition(browser)
-            }.onFailure(failure).getOrNull() ?: 0L
+            if (!metadataLag) localPosition?.positionMs()?.let { return it }
+            return clock("getCurrentPosition") ?: 0L
         }
         override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
 
@@ -985,7 +1010,9 @@ internal class StandalonePlayback(
             if (!active) return
             scheduleTick(500)
             runCatching {
-                if (service == null || modes.connectedBrowser() == null) return unavailable()
+                val browser = connectedBrowser()
+                if (service == null || browser == null) return unavailable()
+                validateCurrentTrack()
                 if (!refreshes.request()) return
                 val expected = epoch
                 val source = service
@@ -1042,7 +1069,7 @@ internal class StandalonePlayback(
         }
 
         private fun accept(next: QueueState?, controller: Any) {
-            val browser = modes.connectedBrowser()
+            val browser = connectedBrowser()
             val metadata = if (next != null && browser != null) metadataForQueue(browser, next.track.queueId) else null
             if (next == null || browser == null || metadata == null) {
                 val now = SystemClock.uptimeMillis()
@@ -1111,7 +1138,7 @@ internal class StandalonePlayback(
             if (!active || metadataLag || motionPlayer == null) return
             runCatching {
                 val now = state?.takeIf { it.track.queueId == queueId && !it.isVideo } ?: return
-                val browser = modes.connectedBrowser() ?: return
+                val browser = connectedBrowser() ?: return
                 val metadata = metadataForQueue(browser, queueId) ?: return
                 val current = currentLyricsSong(now) ?: return
                 val menu = lyricsMenuFor(current) ?: return
@@ -1277,7 +1304,7 @@ internal class StandalonePlayback(
                 native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
             val mode = modes.state(browser)
             val extras = call("extras", browser) as? Bundle
-            localPosition?.sync(browser, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
+            localPosition?.sync(browser, now.track.queueId, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
@@ -1341,7 +1368,7 @@ internal class StandalonePlayback(
             val snapshot = lastSnapshot ?: return
             if (!active || metadataLag || snapshot.queue.currentId != queueId || snapshot.vocalAttenuation == null) return
             runCatching {
-                val browser = modes.connectedBrowser()
+                val browser = connectedBrowser()
                 if (browser == null || metadataForQueue(browser, queueId) == null) return clearVocalAttenuation()
                 val extras = call("extras", browser) as? Bundle
                 val current = bridge.state(extras, snapshot.lyrics, snapshot.isVideo) ?: return clearVocalAttenuation()
@@ -1384,7 +1411,7 @@ internal class StandalonePlayback(
                 requestingTitleNavigation != null || pendingTitleNavigation != null) return
             runCatching {
                 val nativePlayer = motionPlayer?.takeIf { it === player && expanded } ?: return
-                val browser = modes.connectedBrowser() ?: return
+                val browser = connectedBrowser() ?: return
                 val metadata = metadataForQueue(browser, queueId) ?: return
                 val actions = field("actions", nativePlayer) ?: return
                 requestingTitleNavigation = actions
@@ -1400,7 +1427,7 @@ internal class StandalonePlayback(
         override fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit) {
             closeMoreActions()
             if (!active || metadataLag) return onReady(null)
-            if (modes.connectedBrowser() == null) {
+            if (connectedBrowser() == null) {
                 onReady(null)
                 return unavailable()
             }
@@ -1456,7 +1483,7 @@ internal class StandalonePlayback(
                 return
             }
             runCatching {
-                val browser = modes.connectedBrowser() ?: return unavailable()
+                val browser = connectedBrowser() ?: return unavailable()
                 if (action == PlaybackAction.TOGGLE) {
                     if (!modes.command(browser, 1)) return refresh()
                     val buffering = call("getPlaybackState", browser) == 2
@@ -1478,7 +1505,10 @@ internal class StandalonePlayback(
                     }
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
-                    PlaybackAction.OUTPUT -> PlatformAudioOutputSwitcher.open(activity)
+                    PlaybackAction.OUTPUT -> {
+                        localPosition?.invalidateSupplier()
+                        PlatformAudioOutputSwitcher.open(activity)
+                    }
                     PlaybackAction.FAVORITE -> {
                         val item = song(now) ?: return
                         val player = checkNotNull(player)
@@ -1488,7 +1518,10 @@ internal class StandalonePlayback(
                         }
                     }
                     else -> {
-                        if (action != PlaybackAction.AUTOPLAY) playToggle.clear()
+                        if (action != PlaybackAction.AUTOPLAY) {
+                            localPosition?.invalidateSupplier()
+                            playToggle.clear()
+                        }
                         val posted = controller { target ->
                             when (action) {
                                 PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }

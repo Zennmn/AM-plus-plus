@@ -8,9 +8,13 @@ import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
 import dev.amenhancer.player.background.PlayerBackgroundMotion
+import dev.amenhancer.player.background.PlayerMeshGeometry
 import dev.amenhancer.player.background.emitLyricsPinch
 import dev.amenhancer.player.background.lyricsPinchDuration
+import dev.amenhancer.player.background.meshMidpointWeight
+import dev.amenhancer.player.background.meshOverscan
 import dev.amenhancer.player.background.meshUnderlayOpacity
+import dev.amenhancer.player.background.meshVertices
 import dev.amenhancer.player.background.meshWorkingSize
 import dev.amenhancer.player.sheet.PlayerSheetCaptures
 import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
@@ -38,6 +42,35 @@ class PlayerVisualTest {
             emitLyricsPinch(now, last, finished = frame == 5).also { if (it) last = now }
         }
         assertEquals(listOf(0, 2, 4, 5), emitted)
+    }
+
+    @Test fun retainedVertexAttributesReproduceTheFallbackGridThroughBothFolds() = runBlocking {
+        val geometry = PlayerMeshGeometry(8)
+        for (size in listOf(IntSize(160, 90), IntSize(90, 160))) {
+            geometry.prepareViewport(size)
+            val viewport = checkNotNull(geometry.viewport)
+            assertNull(viewport.retained)
+            val vertices = viewport.meshVertices()
+            assertTrue(vertices.isDirect)
+            for (phase in listOf(0f, .5f, 1f)) for (pinch in listOf(0f, .4f, 1f)) {
+                val positions = viewport.positions(phase, pinch)
+                vertices.rewind()
+                for (i in positions.indices step 2) {
+                    val base = vertices.position()
+                    for (axis in 0..1) {
+                        val center = (if (axis == 0) size.width else size.height) * .5f
+                        val pos = vertices[base + axis]
+                        assertEquals(viewport.textureCoordinates[i + axis], vertices[base + 2 + axis], 0f)
+                        val offset = vertices[base + 4 + axis] * (1f - phase) + vertices[base + 6 + axis] * phase +
+                            vertices[base + 8 + axis] * meshMidpointWeight(phase)
+                        val gpu = pos + (pos - center) * meshOverscan(pinch) + offset * pinch
+                        assertEquals(positions[i + axis], gpu, .0001f)
+                    }
+                    vertices.position(base + 10)
+                }
+                assertFalse(vertices.hasRemaining())
+            }
+        }
     }
 
     @Test fun reopeningTheMeshKeepsItsFieldAndPlayingPhase() {

@@ -212,6 +212,30 @@ class LyricHostLifecycleTest {
         }
     }
 
+    @Test fun lyricsArrivingDuringDragInstallLiveAndResyncAfterHidingWithoutReinstalling() {
+        val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
+        val song = NativeLyricsView.prepareSong(LyricSong(timing = "Line",
+            lines = listOf(LyricLine(0, 5_000, LyricVoice("line")))))
+        val paused = NativeLyricsView::class.java.getDeclaredField("motionPaused").apply { isAccessible = true }
+        val samples = mutableListOf<Long>()
+        fun bind(active: Boolean, position: Long) = view.install(song, 1L, { samples.add(position); position }, true, active)
+        try {
+            view.install(null, 1L, { error("No lyrics") }, true, false)
+            assertTrue(paused.getBoolean(view))
+            assertTrue(bind(true, 1_000L))
+            assertFalse(paused.getBoolean(view))
+            assertFalse(view.acceptsInput)
+            assertFalse(bind(false, 2_000L))
+            assertTrue(paused.getBoolean(view))
+            assertSame(song, view.installed)
+            assertFalse(bind(true, 3_000L))
+            assertFalse(paused.getBoolean(view))
+            assertEquals(listOf(1_000L, 3_000L), samples)
+        } finally {
+            view.release()
+        }
+    }
+
     @Test fun onlyTheInstalledPlaybackItemAcceptsTouchAndRefreshesInPlace() {
         val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
         val track = StandalonePlayerState(mediaId = "song", queue = PlayerQueueSnapshot(currentQueueId = 21L))

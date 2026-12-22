@@ -380,8 +380,8 @@ internal fun PlayerFluidBackground(
     val viewport = if (tier == BackgroundTier.Mesh) {
         val view = LocalView.current
         var work by remember { mutableStateOf(IntSize.Zero) }
-        LaunchedEffect(motion, work) {
-            if (work != IntSize.Zero) motion.geometry.prepareViewport(work)
+        LaunchedEffect(motion, work, view) {
+            if (work != IntSize.Zero) motion.geometry.prepareViewport(work, view.isHardwareAccelerated)
         }
         Modifier.onSizeChanged { work = if (view.isHardwareAccelerated) meshWorkingSize(it) else it }
     } else Modifier

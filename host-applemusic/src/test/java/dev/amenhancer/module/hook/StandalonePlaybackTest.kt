@@ -26,11 +26,13 @@ class StandaloneLyricsClockTest {
     private class Browser {
         var extras = Bundle()
         var matchesTrack = true
-        fun routeExtras(): Bundle = extras
+        var routeReads = 0
+        fun routeExtras(): Bundle { routeReads++; return extras }
     }
 
     private class Supplier(var positionUs: Long) {
-        fun position(): Any = positionUs
+        var fail = false
+        fun position(): Any { check(!fail); return positionUs }
 
         companion object { @JvmField var current: Supplier? = null }
     }
@@ -52,57 +54,113 @@ class StandaloneLyricsClockTest {
         return StandaloneLyricsClock(checkNotNull(AppleMusicLyricsLocalClock.resolve(AppleMusicHostProfile(document), loader)))
     }
 
-    private fun StandaloneLyricsClock.positionMs(browser: Browser) = positionMs(browser) { browser.matchesTrack }
+    private fun StandaloneLyricsClock.refresh(browser: Browser) {
+        observeBrowser(browser)
+        validate { owner, id -> owner === browser && id == 1L && browser.matchesTrack }
+    }
 
     @Test fun aNewSupplierOrRouteMustValidateAgainstTheCurrentBrowser() {
         val clock = clock()
         val browser = Browser()
         Supplier.current = Supplier(10_500_999)
-        clock.sync(browser, browser.extras, 0) { 10_000 }
-        assertEquals(10_500L, clock.positionMs(browser))
+        clock.sync(browser, 1L, browser.extras, 0) { 10_000 }
+        assertEquals(10_500L, clock.positionMs())
         Supplier.current = Supplier(14_000_000)
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 100) { 13_499 }
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 200) { 13_500 }
-        assertEquals(14_000L, clock.positionMs(browser))
+        clock.refresh(browser)
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 100) { 13_499 }
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 200) { 13_500 }
+        assertEquals(14_000L, clock.positionMs())
 
         browser.extras.putBoolean("com.apple.android.music.IS_REMOTE_PLAYBACK", true)
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 300) { error("Remote playback uses the browser directly") }
+        clock.refresh(browser)
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 300) { error("Remote playback uses the browser directly") }
         browser.extras = Bundle()
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 400) { 14_000 }
-        assertEquals(14_000L, clock.positionMs(browser))
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 400) { 14_000 }
+        assertEquals(14_000L, clock.positionMs())
         browser.matchesTrack = false
-        assertNull(clock.positionMs(browser))
+        clock.refresh(browser)
+        assertNull(clock.positionMs())
         browser.matchesTrack = true
-        assertNull(clock.positionMs(browser))
+        assertNull(clock.positionMs())
         clock.reset()
-        clock.sync(browser, browser.extras, 500) { 0 }
-        assertNull(clock.positionMs(browser))
+        clock.sync(browser, 1L, browser.extras, 500) { 0 }
+        assertNull(clock.positionMs())
+    }
+
+    @Test fun framesSampleOnlyTheValidatedSupplierAndDropItOnFailureOrBrowserChange() {
+        val clock = clock()
+        val browser = Browser()
+        val supplier = Supplier(0).also { Supplier.current = it }
+        fun sync() = clock.sync(browser, 1L, browser.extras, 0) { 0 }
+        sync()
+        repeat(30) {
+            supplier.positionUs = it * 8_333L
+            assertEquals(it * 8_333L / 1000, clock.positionMs())
+        }
+        assertEquals(0, browser.routeReads)
+        clock.refresh(browser)
+        assertEquals(1, browser.routeReads)
+        supplier.positionUs = -1
+        assertNull(clock.positionMs())
+        supplier.positionUs = 0
+        assertNull(clock.positionMs())
+        sync()
+        supplier.fail = true
+        assertNull(clock.positionMs())
+        supplier.fail = false
+        assertNull(clock.positionMs())
+        sync()
+        clock.refresh(Browser())
+        assertNull(clock.positionMs())
+        sync()
+        clock.sync(browser, 2L, browser.extras, 10) { 2_000 }
+        assertNull(clock.positionMs())
+    }
+
+    @Test fun autoMixHandoffBlocksTheLeadUntilTheFollowDeckIsVerified() {
+        val browser = Browser()
+        val clock = clock()
+        val supplier = Supplier(4_000_000L).also { Supplier.current = it }
+        clock.sync(browser, 1L, browser.extras, 0) { 4_000 }
+        assertEquals(4_000L, clock.positionMs())
+        assertTrue(clock.handoff(1L))
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 10) { error("Lead has already handed off") }
+        assertNull(clock.positionMs())
+        clock.sync(browser, 2L, browser.extras, 20) { 200 }
+        assertNull(clock.positionMs())
+        supplier.positionUs = 210_000
+        clock.sync(browser, 2L, browser.extras, 30) { 210 }
+        assertFalse(clock.handoff(1L))
+        assertEquals(210L, clock.positionMs())
+        clock.observeBrowser(null)
+        assertNull(clock.positionMs())
     }
 
     @Test fun seekWaitsForBothClocksEvenWhenTheOldPositionIsWithinTheSkewLimit() {
         val clock = clock()
         val browser = Browser()
         val supplier = Supplier(10_000_000).also { Supplier.current = it }
-        clock.sync(browser, browser.extras, 0) { 10_000 }
+        clock.sync(browser, 1L, browser.extras, 0) { 10_000 }
         clock.seekTo(10_200, 10_000, 100)
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 200) { 10_000 }
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 300) { 10_200 }
-        assertNull(clock.positionMs(browser))
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 200) { 10_000 }
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 300) { 10_200 }
+        assertNull(clock.positionMs())
         supplier.positionUs = 10_200_000
-        clock.sync(browser, browser.extras, 400) { 10_200 }
-        assertEquals(10_200L, clock.positionMs(browser))
+        clock.sync(browser, 1L, browser.extras, 400) { 10_200 }
+        assertEquals(10_200L, clock.positionMs())
 
         clock.seekTo(20_000, 10_200, 500)
-        clock.sync(browser, browser.extras, 2_999) { 10_200 }
-        assertNull(clock.positionMs(browser))
-        clock.sync(browser, browser.extras, 3_000) { 10_200 }
-        assertEquals(10_200L, clock.positionMs(browser))
+        clock.sync(browser, 1L, browser.extras, 2_999) { 10_200 }
+        assertNull(clock.positionMs())
+        clock.sync(browser, 1L, browser.extras, 3_000) { 10_200 }
+        assertEquals(10_200L, clock.positionMs())
     }
 }
 

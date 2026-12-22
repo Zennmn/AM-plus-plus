@@ -254,6 +254,7 @@ internal class StandalonePlayerSession(
         override fun cancel() { back?.cancelPredictiveBack() }
         override fun commit() { back?.commitPredictiveBack() }
     }
+    private var wasExpanded = false
     private var syncedSheetTop: Int? = null
     private var motionEndpoints = IntOffset.Zero
     private var geometryDirty = true
@@ -505,7 +506,6 @@ internal class StandalonePlayerSession(
         if (open) refreshEditorialArtwork() else {
             replayOpenOnFailure = false
             closeMoreOverlay()
-            editorialPlayer.pause()
         }
         // A track or window change can invalidate the opening pixels while the sheet is expanded.
         if (!open && sheet.geometry.miniRecording == null) {
@@ -548,7 +548,8 @@ internal class StandalonePlayerSession(
             sheet.releaseMiniPress(pressed)
         }
         playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
-        if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+        wasExpanded = sheet.status == PlayerSheetStatus.EXPANDED
+        if (wasExpanded) ownMusicVideoCard()
         playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
     }
 
@@ -561,8 +562,10 @@ internal class StandalonePlayerSession(
     }
 
     private fun syncMotion(progress: Float, status: PlayerSheetStatus) {
-        if (status != PlayerSheetStatus.EXPANDED) editorialPlayer.pause()
         if (!ownership.owned || failing) return
+        val expanded = status == PlayerSheetStatus.EXPANDED
+        if (wasExpanded && !expanded) editorialPlayer.pause()
+        wasExpanded = expanded
         val code = when (status) {
             PlayerSheetStatus.DRAGGING -> 1
             PlayerSheetStatus.SETTLING -> 2
@@ -571,9 +574,9 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.HIDDEN -> return
         }
         runCatching {
-            if (status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+            if (expanded) ownMusicVideoCard()
             playback.syncMotion(progress, code)
-            if (status == PlayerSheetStatus.EXPANDED) {
+            if (expanded) {
                 syncedSheetTop = nativeSheet.top
                 refreshEditorialArtwork()
             }
@@ -829,10 +832,7 @@ internal class StandalonePlayerSession(
     private fun publish(next: PlaybackSnapshot) {
         if (closed || failing) return
         val settings = config.settings()
-        if (next == last && settings == lastPublishedSettings) {
-            refreshEditorialArtwork()
-            return
-        }
+        if (next == last && settings == lastPublishedSettings) return
         lastPublishedSettings = settings
         if (this.settings != settings) geometryDirty = true
         this.settings = settings

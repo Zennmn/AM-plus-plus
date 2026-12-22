@@ -17,6 +17,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandalonePlayerSessionTest {
+    @Test fun tabletGlassSkipsOnlyHiddenCleanFramesAndResumesAtTheFirstClosingFrame() {
+        fun skip(progress: Float? = 1f, moving: Boolean = false, sampling: Boolean = false,
+            dirty: Boolean = false, navHidden: Boolean = true, miniHidden: Boolean = true) =
+            tabletGlassAtRest(progress, moving, sampling, dirty, navHidden, miniHidden)
+        assertTrue(skip())
+        assertFalse(skip(moving = true))
+        assertFalse(skip(.999f))
+        assertFalse(skip(sampling = true))
+        assertFalse(skip(dirty = true))
+        assertFalse(skip(navHidden = false))
+        assertFalse(skip(miniHidden = false))
+        assertFalse(skip(null))
+        assertFalse(skip(0f))
+    }
+
     @Test fun preDrawOnlyResyncsAnOwnedExpandedEndpointAfterNativeLayout() {
         for (endpoints in listOf(IntOffset(1460, 32), IntOffset(768, 0), IntOffset(298, 18))) {
             val syncedTop = endpoints.y

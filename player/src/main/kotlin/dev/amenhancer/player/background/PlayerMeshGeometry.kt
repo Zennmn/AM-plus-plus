@@ -1,5 +1,6 @@
 package dev.amenhancer.player.background
 
+import android.os.Build
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -38,9 +39,11 @@ internal class PlayerMeshGeometry(
     var viewport by mutableStateOf<PlayerMeshViewport?>(null)
         private set
 
-    suspend fun prepareViewport(size: IntSize) {
-        if (viewport?.size == size || size.width <= 0 || size.height <= 0) return
-        viewport = withContext(Dispatchers.Default) { PlayerMeshViewport(this@PlayerMeshGeometry, size) }
+    suspend fun prepareViewport(size: IntSize, hardware: Boolean = false) {
+        if (size.width <= 0 || size.height <= 0) return
+        val retained = hardware && Build.VERSION.SDK_INT >= 34
+        if (viewport?.let { it.size == size && it.prepareMesh == retained } == true) return
+        viewport = withContext(Dispatchers.Default) { PlayerMeshViewport(this@PlayerMeshGeometry, size, retained) }
     }
 
     val cells = subdivision.coerceIn(4, 50)
@@ -62,7 +65,7 @@ internal class PlayerMeshGeometry(
 }
 
 /** Authored deformation fields over a grid that continues to cover the viewport. */
-internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSize) {
+internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSize, val prepareMesh: Boolean = false) {
     val indices = geometry.indices
     private val side = geometry.cells + 1
     val flatPositions = FloatArray(side * side * 2)
@@ -121,6 +124,8 @@ internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSiz
             }
         }
     }
+
+    val retained = if (prepareMesh && Build.VERSION.SDK_INT >= 34) RetainedPlayerMesh.prepare(this) else null
 
     fun positions(warpMix: Float, pinchMix: Float): FloatArray {
         if (pinchMix == 0f) return restingPositions

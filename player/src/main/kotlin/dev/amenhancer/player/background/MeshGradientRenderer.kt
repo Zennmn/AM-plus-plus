@@ -10,6 +10,7 @@ import android.graphics.RenderNode
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.media.ImageReader
+import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.unit.IntSize
@@ -159,8 +160,10 @@ internal class MeshGradientRenderer(
             val quad = resting?.takeIf { it.size == size } ?: RestingMeshQuad(size).also { resting = it }
             drawTriangles(canvas, quad.positions, quad.textureCoordinates, RestingMeshQuad.Indices)
         } else {
-            val positions = mesh.positions(meshCreasePhase(nanos, DefaultMeshFlowSpeed), pinch)
-            drawTriangles(canvas, positions, mesh.textureCoordinates, mesh.indices)
+            val phase = meshCreasePhase(nanos, DefaultMeshFlowSpeed)
+            if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated &&
+                mesh.retained?.draw(canvas, paint, phase, pinch) == true) return
+            drawTriangles(canvas, mesh.positions(phase, pinch), mesh.textureCoordinates, mesh.indices)
         }
     }
 

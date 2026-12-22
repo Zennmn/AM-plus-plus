@@ -18,13 +18,24 @@ float gradientNoise(float2 position) {
     return fract(52.9829189 * fract(dot(position, float2(0.06711056, 0.00583715))));
 }
 
+half4 sampleCurrent(float2 texel) {
+    if (textureMix >= 1.0) return blendTexture.eval(texel);
+    half4 cover = albumTexture.eval(texel);
+    if (textureMix <= 0.0) return cover;
+    return mix(cover, blendTexture.eval(texel), half(textureMix));
+}
+
+half4 sampleIncoming(float2 texel) {
+    if (textureMix >= 1.0) return incomingLyrics.eval(texel);
+    half4 cover = incomingTexture.eval(texel);
+    if (textureMix <= 0.0) return cover;
+    return mix(cover, incomingLyrics.eval(texel), half(textureMix));
+}
+
 half4 sampleSource(float2 texel) {
-    half4 primary = albumTexture.eval(texel);
-    if (textureMix > 0.0) primary = mix(primary, blendTexture.eval(texel), half(textureMix));
-    if (incomingMix <= 0.0) return primary;
-    half4 next = incomingTexture.eval(texel);
-    if (textureMix > 0.0) next = mix(next, incomingLyrics.eval(texel), half(textureMix));
-    return mix(primary, next, half(incomingMix));
+    if (incomingMix <= 0.0) return sampleCurrent(texel);
+    if (incomingMix >= 1.0) return sampleIncoming(texel);
+    return mix(sampleCurrent(texel), sampleIncoming(texel), half(incomingMix));
 }
 
 half4 sampleOrbit(float2 position, float2 basis) {

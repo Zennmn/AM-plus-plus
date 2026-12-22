@@ -83,9 +83,6 @@ private fun controlsSpring(shown: Boolean) = spring<Float>(1f, if (shown) 405f e
 internal val PlayerUi.coverGesturesEnabled get() =
     artwork.sheet.status == PlayerSheetStatus.EXPANDED && controlsActive && state.page.overlay == null
 
-internal fun keepTabletLyricsPrepared(layout: PlayerLayout, detail: PlayerDetail?) =
-    layout == PlayerLayout.Tablet && detail == PlayerDetail.Lyrics
-
 @Composable
 private fun PlayerUi.DetailPages(
     modifier: Modifier, entry: () -> Float, layout: PlayerLayout, header: Dp = 0.dp,
@@ -93,7 +90,6 @@ private fun PlayerUi.DetailPages(
     coverCenter: Float? = null, queuePosition: QueuePosition? = null, controlsHeight: Dp = 0.dp,
     lyricInset: Dp = 0.dp, queueControlsTop: Dp = 0.dp,
 ) {
-    val prepareLyrics = keepTabletLyricsPrepared(layout, detail)
     var visited by remember { mutableStateOf(setOfNotNull(detail)) }
     var last by remember { mutableStateOf(detail) }
     if (detail != null && detail != last) SideEffect {
@@ -114,11 +110,12 @@ private fun PlayerUi.DetailPages(
     }
     val page = detail ?: last
     if (page == null && visited.isEmpty()) return
-    val entered by remember(entry) { derivedStateOf { entry() > .08f } }
-    val settled by remember(entry) { derivedStateOf { entry() == 1f } }
-    val showPages = artwork.fullActive && entered
-    val density = LocalDensity.current
     val tablet = layout == PlayerLayout.Tablet
+    val entryThreshold = if (tablet) 0f else .08f
+    val entered by remember(entry, entryThreshold) { derivedStateOf { entry() > entryThreshold } }
+    val settled by remember(entry) { derivedStateOf { entry() == 1f } }
+    val showPages = entered && (tablet || artwork.fullActive)
+    val density = LocalDensity.current
     val inset = when (layout) {
         PlayerLayout.Portrait -> header - 2.dp
         PlayerLayout.Narrow -> header + 16.dp
@@ -134,7 +131,8 @@ private fun PlayerUi.DetailPages(
             }) { if (it == type) 1f else 0f } ?: remember { mutableFloatStateOf(0f) }
             val visible by remember(opacity) { derivedStateOf { opacity.value > 0f } }
             val placed = showPages && visible
-            val interactive = placed && detail == type
+            val selected = placed && detail == type
+            val interactive = selected && artwork.fullActive
             val layer = Modifier.fillMaxSize().zIndex(if (page == type) 1f else 0f)
                 .then(if (interactive) Modifier else Modifier.clearAndSetSemantics {})
                 .layout { measurable, constraints ->
@@ -154,7 +152,7 @@ private fun PlayerUi.DetailPages(
             if (type == PlayerDetail.Lyrics) {
                 key(lyrics.theme) {
                     LyricsPage(layer.padding(top = inset), layout, coverCenter, with(density) { controlsHeight.toPx() },
-                        interactive = interactive, prepare = prepareLyrics, lyricInset = lyricInset) { h ->
+                        selected = selected, lyricInset = lyricInset) { h ->
                         with(density) {
                             controlsFadeRange(h, shift(), travel().toPx(), (controlsTop() - inset).toPx())
                         }
@@ -515,15 +513,19 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
     val status = artwork.sheet.status
     LaunchedEffect(targetPane, status, artwork.sheet.transitioning) {
         when {
-            status == PlayerSheetStatus.COLLAPSED -> pane.snapTo(targetPane)
+            status == PlayerSheetStatus.COLLAPSED || (artwork.sheet.transitioning && targetPane == 1f && pane.value == 0f) ->
+                pane.snapTo(targetPane)
             status == PlayerSheetStatus.EXPANDED && !artwork.sheet.transitioning ->
                 pane.animateTo(targetPane, tween(280, easing = tabletPaneEasing))
         }
     }
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val g = TabletArtworkLayoutPolicy.songColumn(constraints.maxWidth, constraints.maxHeight,
-            nativeProgressLabelHeightPx = 24.dp.roundToPx()) ?: return@BoxWithConstraints
+        val labelHeight = 24.dp.roundToPx()
+        val g = remember(constraints, labelHeight) {
+            TabletArtworkLayoutPolicy.songColumn(constraints.maxWidth, constraints.maxHeight,
+                nativeProgressLabelHeightPx = labelHeight)
+        } ?: return@BoxWithConstraints
         val split = (constraints.maxWidth * TabletArtworkLayoutPolicy.SONG_WIDTH_FRACTION).toInt().toDp()
         val width = g.contentWidth.toDp()
         val centered = (maxWidth - width) / 2

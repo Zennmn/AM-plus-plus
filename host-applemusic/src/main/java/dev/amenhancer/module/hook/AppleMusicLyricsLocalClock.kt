@@ -54,7 +54,9 @@ internal class AppleMusicLyricsLocalClock private constructor(
 
 /** A process-wide supplier can only be used after this playback session has verified its position. */
 internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClock) {
-    private var verified: Pair<Any, Any>? = null
+    private class Verified(val browser: Any, val queueId: Long, val supplier: Any)
+    @Volatile private var verified: Verified? = null
+    private var handedOffLead: Long? = null
     private var seek: PendingLyricSeek? = null
 
     fun reset() {
@@ -64,19 +66,27 @@ internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClo
 
     fun invalidateSupplier() { verified = null }
 
+    fun handoff(leadId: Long?): Boolean {
+        if (handedOffLead == leadId) return false
+        handedOffLead = leadId
+        invalidateSupplier()
+        return true
+    }
+
     fun seekTo(targetMs: Long, originMs: Long?, now: Long) {
         verified = null
         seek = originMs?.let { PendingLyricSeek(targetMs, it, now) }
     }
 
-    fun sync(browser: Any, extras: Bundle?, now: Long, browserPosition: () -> Long?) {
-        if (!AppleMusicLyricsLocalClock.isLocalRoute(extras)) {
+    fun sync(browser: Any, queueId: Long, extras: Bundle?, now: Long, browserPosition: () -> Long?) {
+        if (queueId == handedOffLead || !AppleMusicLyricsLocalClock.isLocalRoute(extras)) {
             invalidateSupplier()
             return
         }
         val supplier = clock.supplier()
         val current = verified
-        if (current != null && current.first === browser && current.second === supplier) return
+        if (current != null && current.browser === browser && current.queueId == queueId &&
+            current.supplier === supplier) return
         verified = null
         if (supplier == null) return
         val reference = browserPosition() ?: return
@@ -88,15 +98,27 @@ internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClo
             if (!landed(reference) || !landed(position)) return
         }
         seek = null
-        verified = browser to supplier
+        verified = Verified(browser, queueId, supplier)
     }
 
-    fun positionMs(browser: Any, matchesTrack: () -> Boolean): Long? {
-        val (owner, supplier) = verified ?: return null
-        if (owner === browser && matchesTrack() && clock.localExtras(browser) != null && clock.supplier() === supplier) {
-            clock.positionMs(supplier)?.let { return it }
-        }
-        verified = null
-        return null
+    // Refresh and host events run on the browser looper. Frames only sample the verified source.
+    fun observeBrowser(browser: Any?) {
+        val current = verified ?: return
+        if (current.browser !== browser) invalidateSupplier()
+    }
+
+    fun validate(matchesTrack: (Any, Long) -> Boolean) {
+        val current = verified ?: return
+        if (!matchesTrack(current.browser, current.queueId) || clock.localExtras(current.browser) == null ||
+            clock.supplier() !== current.supplier) invalidateSupplier()
+    }
+
+    fun positionMs(): Long? {
+        val current = verified ?: return null
+        val position = clock.positionMs(current.supplier)
+        // A metadata publication can invalidate the supplier from the service thread.
+        if (verified !== current) return null
+        if (position == null) invalidateSupplier()
+        return position
     }
 }
