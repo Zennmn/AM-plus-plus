@@ -83,7 +83,7 @@ private fun MarqueeLine(
     var width by remember(value) { mutableIntStateOf(0) }
     BasicText(value, modifier.layoutMarqueeInset(edge).onSizeChanged { viewport = it.width }
         .graphicsLayer {
-            compositingStrategy = if (width + edge.toPx() > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            compositingStrategy = if (width + edge.roundToPx() > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             clip = true
         }.drawWithCache {
             val f = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
@@ -100,7 +100,7 @@ private fun MarqueeLine(
             )
             onDrawWithContent {
                 drawContent()
-                if (width + edge.toPx() > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
+                if (width + edge.roundToPx() > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
             }
         }.basicMarquee(iterations = if (active && viewport > 0) Int.MAX_VALUE else 0, repeatDelayMillis = 3000, initialDelayMillis = 3000,
             spacing = MarqueeSpacing(30.dp - edge),

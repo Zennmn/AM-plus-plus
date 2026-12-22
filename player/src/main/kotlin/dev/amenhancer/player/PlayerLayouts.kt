@@ -117,13 +117,14 @@ private fun PlayerUi.DetailPages(
             val opacity = transition.animateFloat(transitionSpec = {
                 if (targetState == type) tween(250, delayMillis = 50) else tween(250)
             }) { if (it == type) 1f else 0f }
-            val interactive = showPages && detail == type && opacity.value > 0f
+            val placed = showPages && opacity.value > 0f
+            val interactive = placed && detail == type
             val layer = Modifier.fillMaxSize().zIndex(if (page == type) 1f else 0f)
                 .then(if (interactive) Modifier else Modifier.clearAndSetSemantics {})
                 .layout { measurable, constraints ->
                     val child = measurable.measure(constraints)
                     layout(child.width, child.height) {
-                        if (showPages && opacity.value > 0f) child.place(0, 0)
+                        if (placed) child.place(0, 0)
                     }
                 }.graphicsLayer {
                     translationY = travel.toPx()
@@ -149,7 +150,7 @@ private fun PlayerUi.DetailPages(
                     queuePosition?.settled == true && interactive && entry() == 1f,
                     if (tablet) null else with(density) {
                         controlsFadeRange(height.toPx(), 0f, 0f, queueControlsTop.toPx())
-                    }, active = interactive)
+                    }, active = interactive, placed = placed)
             }
         }
     }

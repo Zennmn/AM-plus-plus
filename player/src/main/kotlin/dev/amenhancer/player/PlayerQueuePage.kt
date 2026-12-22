@@ -138,7 +138,7 @@ internal fun queueDropTarget(visible: List<LazyListItemInfo>, movable: Set<Long>
 @Composable
 internal fun PlayerUi.PlayerQueuePage(
     modifier: Modifier, layout: PlayerLayout, header: Dp, position: QueuePosition?,
-    ownsTitle: Boolean, fade: ClosedFloatingPointRange<Float>?, active: Boolean,
+    ownsTitle: Boolean, fade: ClosedFloatingPointRange<Float>?, active: Boolean, placed: Boolean = active,
 ) {
     val tablet = layout == PlayerLayout.Tablet
     val queue = state.queue
@@ -274,8 +274,16 @@ internal fun PlayerUi.PlayerQueuePage(
         LaunchedEffect(list, anchor) {
             snapshotFlow { list.layoutInfo }.collect { restoreLatest(it) }
         }
-        LaunchedEffect(list, currentIndex, position, coverPx) {
-            if (position == null) return@LaunchedEffect
+        LaunchedEffect(list, currentIndex, placed, position) {
+            if (placed) return@LaunchedEffect
+            requested = null
+            anchor.cancel()
+            list.scrollToItem(currentIndex, 0)
+            position?.top = 0f
+            position?.visible = 1f
+        }
+        LaunchedEffect(list, currentIndex, position, coverPx, placed) {
+            if (position == null || !placed) return@LaunchedEffect
             snapshotFlow { (headerTop() + pull.offset) to list.layoutInfo.viewportEndOffset.toFloat() }.collect { (y, end) ->
                 val top = y.coerceIn(-coverPx, end)
                 position.top = top
@@ -335,7 +343,7 @@ internal fun PlayerUi.PlayerQueuePage(
                                     Spacer(Modifier.width(12.dp))
                                     CompositionLocalProvider(LocalLayoutDirection provides titleDirection) {
                                         TitleRow(Modifier.weight(1f).then(Modifier.queueViewportFade(viewport, list,
-                                            additive = true, controlsFadeRange = { fade })), 16, 34.dp)
+                                            additive = true, controlsFadeRange = { fade })), 16, 34.dp, marqueeEdge = 12.dp)
                                     }
                                 }
                             }
