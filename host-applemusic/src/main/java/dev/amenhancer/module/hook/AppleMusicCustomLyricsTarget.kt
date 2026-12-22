@@ -40,15 +40,9 @@ internal class AppleMusicCustomLyricsTarget(
 ) : CustomLyricsTarget {
     lateinit var standaloneBridge: LyricsResultSubmissionBridge
         private set
-    private var standalone = false
     @Volatile private var manualLookup: TargetCurrentSong? = null
 
-    fun installStandalone() {
-        standalone = true
-        val result = install()
-        check(registration.isActive && parserObserver != null) { result.message }
-        standaloneBridge.installStandalone(registration)
-    }
+    @Synchronized fun installStandalone(): TargetCapabilityInstall = installFeed(standalone = true)
 
     fun newStandaloneReceiver(activity: android.app.Activity, changed: () -> Unit, selection: () -> LyricSelection) =
         StandaloneLyricsReceiver(activity, standaloneBridge, autoLyricsRuntime?.playback, timingObservations,
@@ -192,12 +186,14 @@ internal class AppleMusicCustomLyricsTarget(
         sink.onInstalled(fragment, currentSongId, pointer, ttml)
     }
 
-    @Synchronized override fun install(): TargetCapabilityInstall {
+    @Synchronized override fun install(): TargetCapabilityInstall = installFeed(standalone = false)
+
+    private fun installFeed(standalone: Boolean): TargetCapabilityInstall {
         installedResult?.let { return it }
         return try {
-            installOnce().also { result ->
+            installOnce(standalone).also { result ->
                 if (result is TargetCapabilityInstall.Active) registration.activate()
-                else if (result.message.startsWith("Custom lyric ViewModel submission installed")) registration.activate()
+                else if (!standalone && result.message.startsWith("Custom lyric ViewModel submission installed")) registration.activate()
                 else registration.close()
                 installedResult = result
             }
@@ -216,22 +212,17 @@ internal class AppleMusicCustomLyricsTarget(
         if (param.extras[NATIVE_INSTALL_TRACE] == true) Trace.endSection()
     }
 
-    private fun installOnce(): TargetCapabilityInstall {
+    private fun installOnce(standalone: Boolean): TargetCapabilityInstall {
         if (!standalone && !legacyLyrics && lyricsDocumentSink?.supportsDirect() != true) {
             return TargetCapabilityInstall.Unsupported("Custom lyrics require direct component delivery")
         }
-        val installMethodResolution = symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
-        val installMethod = installMethodResolution.valueOrNull()
-            ?: return TargetCapabilityInstall.Degraded(installMethodResolution.summary)
-        if (!runCatching {
-                installMethod.isAccessible = true
-                true
-            }.getOrDefault(false)
-        ) {
-            return TargetCapabilityInstall.Degraded(
-                "PlayerLyricsViewFragment.I2 could not be made accessible; " +
-                    installMethodResolution.summary,
-            )
+        val installMethodResolution = if (standalone) null else symbols.resolve(AppleMusicSymbols.LyricsInstallMethod)
+        val installMethod = installMethodResolution?.let { resolution ->
+            val method = resolution.valueOrNull() ?: return TargetCapabilityInstall.Degraded(resolution.summary)
+            if (runCatching { method.isAccessible = true }.isFailure) {
+                return TargetCapabilityInstall.Degraded("PlayerLyricsViewFragment.I2 could not be made accessible; " + resolution.summary)
+            }
+            method
         }
         val ptrResolution = symbols.resolve(AppleMusicSymbols.SongInfoPtr)
         val ptrClass = ptrResolution.valueOrNull()
@@ -245,9 +236,10 @@ internal class AppleMusicCustomLyricsTarget(
         val parseMethodResolution = symbols.resolve(AppleMusicSymbols.TtmlSongInfoFromTtml)
         val parseMethod = parseMethodResolution.valueOrNull()
             ?: return TargetCapabilityInstall.Degraded(parseMethodResolution.summary)
-        val seam = CurrentItemIdentitySeam(symbols)
-        seam.resolve(installMethod)?.let { diagnostic ->
-            return TargetCapabilityInstall.Degraded(diagnostic)
+        val seam = installMethod?.let { method ->
+            CurrentItemIdentitySeam(symbols).also { identity ->
+                identity.resolve(method)?.let { return TargetCapabilityInstall.Degraded(it) }
+            }
         }
         val nativeParser = TtmlNativeParser.create(
             parserClass = parserClass,
@@ -275,6 +267,7 @@ internal class AppleMusicCustomLyricsTarget(
             { runnable -> Thread(runnable, "ampp-custom-lyrics").apply { isDaemon = true } },
             ThreadPoolExecutor.AbortPolicy(),
         )
+        registration.onClose { preparationExecutor.shutdownNow() }
         val parser = OpaqueTtmlParser(
             native = nativeParser,
             allowNativeSubmission = legacyLyrics,
@@ -287,19 +280,18 @@ internal class AppleMusicCustomLyricsTarget(
             logger = ModernXposedRuntime::log,
         )
         var refreshDirectEntry: () -> Unit = {}
-        val useDirect = if (lyricsDocumentSink?.supportsDirect() == true) {
+        val useDirect = if (!standalone && lyricsDocumentSink?.supportsDirect() == true) {
             val entry = installDirectEntry?.invoke(registration, ::isDirectLyricsReady) { refreshDirectEntry = it }
             if (entry != null && entry !is TargetCapabilityInstall.Active) {
                 ModernXposedRuntime.log("Direct lyrics entry unavailable: ${entry.message}")
             }
             entry is TargetCapabilityInstall.Active
         } else false
-        if (config.settings().customLyricsEnabled) {
+        if (!standalone && config.settings().customLyricsEnabled) {
             installMenu?.invoke(registration)?.also {
                 if (it !is TargetCapabilityInstall.Active) ModernXposedRuntime.log("Lyric menu unavailable: ${it.message}")
             }
         }
-        registration.onClose { preparationExecutor.shutdownNow() }
         if (!standalone && !useDirect && !legacyLyrics) {
             return TargetCapabilityInstall.Unsupported("Direct lyrics entry is unavailable")
         }
@@ -525,9 +517,9 @@ internal class AppleMusicCustomLyricsTarget(
             symbols = symbols,
             registration = registration,
             currentSong = currentSong,
-            fragmentSongId = { seam.currentItemCanonicalIdOf(it, currentSong.current()) },
-            nativeFragmentSongId = seam::currentItemAdamIdOf,
-            itemSongId = { seam.canonicalAdamIdOf(it, currentSong.current()) },
+            fragmentSongId = { seam?.currentItemCanonicalIdOf(it, currentSong.current()) },
+            nativeFragmentSongId = { seam?.currentItemAdamIdOf(it) },
+            itemSongId = { seam?.canonicalAdamIdOf(it, currentSong.current()) },
             selectDocument = selectDocument,
             allowNativeSubmission = legacyLyrics,
             forNativeSubmission = parser::forSubmission,
@@ -548,9 +540,9 @@ internal class AppleMusicCustomLyricsTarget(
             documentOf = parser::documentOf,
             directDocumentOf = parser::directDocumentOf,
             logger = ModernXposedRuntime::log,
+            standalone = standalone,
         ) ?: return TargetCapabilityInstall.Degraded("Lyric ViewModel result contract unavailable")
         standaloneBridge = resultBridge
-        registration.onClose(resultBridge::close)
         var observedManual: CustomLyricsEntry? = null
         var observedCacheGeneration = playback?.cacheGeneration()
         playback?.let { controls ->
@@ -585,6 +577,10 @@ internal class AppleMusicCustomLyricsTarget(
         }
 
         val parserHooked = installParserRepair() is TargetCapabilityInstall.Active
+        if (standalone) {
+            if (!parserHooked) return TargetCapabilityInstall.Degraded("Standalone native TTML observation unavailable")
+            registration.onClose(parserRegistration::close)
+        }
         if (parserHooked) {
             val previousObserver = parserObserver
             parserObserver = { ttml, pointer ->
@@ -615,41 +611,43 @@ internal class AppleMusicCustomLyricsTarget(
             }
             registration.onClose { parserObserver = previousObserver }
         }
-        // Attach the exact host ViewModel and guard an empty native fallback.
-        // Selection and recovery still publish through the upstream result channel.
-        val hooked = hook(installMethod, object : ModernMethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val fragment = param.thisObject ?: return
-                val emptyInstall = param.args.isNotEmpty() && param.args[0] == null
-                resultBridge.attach(fragment, publish = !emptyInstall)
-                val pointer = param.args.getOrNull(0)
-                if (resultBridge.deferNativeInstall(fragment, pointer) ||
-                    (emptyInstall && resultBridge.suppressEmptyInstall(fragment))) {
-                    param.extras[SUPPRESSED_EMPTY_INSTALL] = true
-                    param.result = null
-                } else if (lyricsDocumentSink != null) beginNativeInstallTrace(param)
-            }
-            override fun afterHookedMethod(param: MethodHookParam) {
-                endNativeInstallTrace(param)
-                if (param.throwable != null || param.extras[SUPPRESSED_EMPTY_INSTALL] == true) return
-                val fragment = param.thisObject ?: return
-                val pointer = param.args.getOrNull(0)
-                val sink = lyricsDocumentSink
-                if (sink == null) {
-                    resultBridge.onInstalled(fragment, pointer)
-                    return
+        if (installMethod != null && seam != null) {
+            // Attach the exact host ViewModel and guard an empty native fallback.
+            // Selection and recovery still publish through the upstream result channel.
+            val hooked = hook(installMethod, object : ModernMethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val fragment = param.thisObject ?: return
+                    val emptyInstall = param.args.isNotEmpty() && param.args[0] == null
+                    resultBridge.attach(fragment, publish = !emptyInstall)
+                    val pointer = param.args.getOrNull(0)
+                    if (resultBridge.deferNativeInstall(fragment, pointer) ||
+                        (emptyInstall && resultBridge.suppressEmptyInstall(fragment))) {
+                        param.extras[SUPPRESSED_EMPTY_INSTALL] = true
+                        param.result = null
+                    } else if (lyricsDocumentSink != null) beginNativeInstallTrace(param)
                 }
-                resultBridge.onInstalled(fragment, pointer) { currentId, installed ->
-                    val ttml = installed?.let { parser.documentOf(it) ?: timingObservations.nativeTtmlOf(it) }
-                    sink.onInstalled(fragment, currentId, installed, ttml)
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    endNativeInstallTrace(param)
+                    if (param.throwable != null || param.extras[SUPPRESSED_EMPTY_INSTALL] == true) return
+                    val fragment = param.thisObject ?: return
+                    val pointer = param.args.getOrNull(0)
+                    val sink = lyricsDocumentSink
+                    if (sink == null) {
+                        resultBridge.onInstalled(fragment, pointer)
+                        return
+                    }
+                    resultBridge.onInstalled(fragment, pointer) { currentId, installed ->
+                        val ttml = installed?.let { parser.documentOf(it) ?: timingObservations.nativeTtmlOf(it) }
+                        sink.onInstalled(fragment, currentId, installed, ttml)
+                    }
                 }
-            }
-        })
-        if (!hooked) return TargetCapabilityInstall.Degraded("Lyric ViewModel owner hook unavailable")
+            })
+            if (!hooked) return TargetCapabilityInstall.Degraded("Lyric ViewModel owner hook unavailable")
+        }
         fun replacementReady(id: Long): Boolean = session.replacementOrPrepareFor(id) != null ||
             autoSession?.replacementFor(id) != null || playback?.hasReadyLyrics(id) == true
 
-        if (useDirect) {
+        if (useDirect && seam != null) {
             directReadiness = readiness@{ item ->
                 if (!config.settings().customLyricsEnabled) return@readiness false
                 val current = currentSong.current() ?: return@readiness false
@@ -659,9 +657,10 @@ internal class AppleMusicCustomLyricsTarget(
             }
             registration.onClose { directReadiness = null }
         }
-        val availabilityResolution = symbols.resolve(AppleMusicSymbols.LyricsAvailabilityPredicate)
-        val availabilityMethod = availabilityResolution.valueOrNull()
-        val availabilityHooked = availabilityMethod != null && runCatching {
+        // Standalone lookups are driven by the current song, parser, and selection above.
+        val availabilityResolution = if (standalone) null else symbols.resolve(AppleMusicSymbols.LyricsAvailabilityPredicate)
+        val availabilityMethod = availabilityResolution?.valueOrNull()
+        val availabilityHooked = availabilityMethod != null && seam != null && runCatching {
             availabilityMethod.isAccessible = true
             hook(availabilityMethod, object : ModernMethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
@@ -734,7 +733,7 @@ internal class AppleMusicCustomLyricsTarget(
             }
         }
         registration.onClose(identitySubscription::close)
-        if (!availabilityHooked) {
+        if (availabilityResolution != null && !availabilityHooked) {
             return TargetCapabilityInstall.Degraded(
                 "Custom lyric ViewModel submission installed, but unavailable-lyrics entry could not be enabled; " +
                     availabilityResolution.summary,
@@ -746,19 +745,20 @@ internal class AppleMusicCustomLyricsTarget(
                     parseMethodResolution.summary,
             )
         }
+        if (standalone) return TargetCapabilityInstall.Active("Standalone lyrics data installed")
         return TargetCapabilityInstall.Active(
             "Custom lyric ViewModel submission installed" +
                 (if (autoSession != null) " with automatic Word-TTML fallback" else "") + "; " +
                 listOf(
-                    installMethodResolution.summary,
-                    availabilityResolution.summary,
+                    checkNotNull(installMethodResolution).summary,
+                    checkNotNull(availabilityResolution).summary,
                     if (useDirect) "delivery=Fantastic" else "delivery=ViewModel-result",
                     ptrResolution.summary,
                     nativeResolution.summary,
                     parserResolution.summary,
                     parseMethodResolution.summary,
                     "timingHooked=$parserHooked",
-                    seam.fieldSummary.orEmpty(),
+                    seam?.fieldSummary.orEmpty(),
                 ).joinToString("; "),
         )
     }

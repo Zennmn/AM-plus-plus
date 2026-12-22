@@ -87,7 +87,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
     onOpenOffset: () -> Unit,
 ) {
     val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
-    if (!usesLegacyLyrics && !nativeBridge.supportsLyricsComponent(activity)) {
+    if (!usesLegacyLyrics && !nativeBridge.supportsLyricsEffects(activity)) {
         EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE))
         return
     }

@@ -159,7 +159,7 @@ class TabletLiquidGlassStructuralRegressionTest {
     fun `keeps existing glass configuration keys across schema upgrades`() {
         val schema = source("dev/amenhancer/module/config/ModuleSettingsSchema.kt")
 
-        // Include the retired radius key and the inactive tablet-collapse compatibility key.
+        // Include both obsolete keys so saved values can still be cleaned up.
         // Tablet forms share the material and diffusion settings with phone.
         val glassKeys = Regex("\"(phone_liquid_glass[a-z_]*)\"").findAll(schema)
             .map { it.groupValues[1] }.toSet()

@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import org.json.JSONObject
 import java.lang.reflect.Array as ReflectArray
 import java.net.URI
+import java.util.WeakHashMap
 
 /** Editorial Video is optional for standalone playback and uses the host's own catalog data. */
 internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject) {
@@ -22,6 +23,8 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
     private val previewImage = members.method("previewImage")
     private val registry = members.method("registry")
     private val listenerRegistry = members.field("listenerRegistry")
+    private val nativeAttachments = WeakHashMap<TextureView, Array<Any?>>()
+    private var detaching: TextureView? = null
 
     private class Flavor(val key: String, val ratio: Float, val argument: Any)
 
@@ -35,15 +38,24 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
     private val tall = flavor("DETAIL_TALL", .75f)
     private val square = flavor("DETAIL_SQUARE", 1f)
 
-    fun install(scope: HookRegistrationScope, ownsRegistry: (Any) -> Boolean): Boolean =
-        ModernXposedRuntime.hookMethod(attach, object : ModernMethodHook() {
+    fun install(scope: HookRegistrationScope, ownsRegistry: (Any) -> Boolean): Boolean {
+        if (!ModernXposedRuntime.hookMethod(detach, object : ModernMethodHook() {
+            override fun afterHookedMethod(param: MethodHookParam) {
+                val view = param.args[0] as? TextureView ?: return
+                if (view !== detaching && param.throwable == null) nativeAttachments.remove(view)
+            }
+        }, scope)) return false
+        return ModernXposedRuntime.hookMethod(attach, object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
+                val view = param.args[1] as? TextureView ?: return
                 val candidate = param.args[2] ?: return
                 runCatching {
+                    nativeAttachments[view] = param.args.copyOf().also { it[1] = null }
                     if (ownsRegistry(candidate)) param.result = null
                 }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video ownership lookup failed", it) }
             }
         }, scope)
+    }
 
     fun allowed(context: Context): Boolean = runCatching {
         editorialVideoAllowed(
@@ -88,11 +100,24 @@ internal class StandaloneEditorialVideo(loader: ClassLoader, profile: JSONObject
             is TextureView -> {
                 val listener = view.surfaceTextureListener ?: return
                 if (listenerRegistry.declaringClass.isInstance(listener) &&
-                    ownsEditorialRegistry(owner, listenerRegistry.get(listener))) {
-                    detach.invoke(null, view)
+                    ownsEditorialRegistry(owner, listenerRegistry.get(listener)) && nativeAttachments[view]?.get(2) === owner) {
+                    detaching = view
+                    try { detach.invoke(null, view) } finally { detaching = null }
                 }
             }
             is ViewGroup -> for (index in 0 until view.childCount) detachNativeCover(view.getChildAt(index), owner)
+        }
+    }
+
+    fun restoreNativeCover(view: View, owner: Any) {
+        when (view) {
+            is TextureView -> {
+                val args = nativeAttachments[view] ?: return
+                if (args[2] === owner && view.isAttachedToWindow && view.surfaceTextureListener == null) {
+                    attach.invoke(null, *args.copyOf().also { it[1] = view })
+                }
+            }
+            is ViewGroup -> for (index in 0 until view.childCount) restoreNativeCover(view.getChildAt(index), owner)
         }
     }
 

@@ -27,7 +27,8 @@ internal object FeatureInstallation {
      * instance. Embedded callers invoke this from the Application onCreate
      * before-hook so LayoutInflater hooks are live before the host body runs.
      */
-    fun registerResources(config: TargetConfigClient) {
+    fun registerResources(config: TargetConfigClient, build: TargetBuild) {
+        if (!FragmentChromeFactory.supportsPlayer(build)) AppleMusicHostFactory.registerDualPaneResources()
         module.registerResources(config)
     }
 
@@ -51,6 +52,9 @@ internal object FeatureInstallation {
                     settingsController = settingsController,
                 ),
             )
+        }
+        if (FragmentChromeFactory.playerInstalled()) {
+            FragmentContentRuntime.install(application, targetClassLoader, targetBuild(application), config)
         }
     }
 }
@@ -235,10 +239,7 @@ private fun productionFeatureInstallationModule(
         plans = listOf(
             FeatureInstallationPlan(feature = PlayerRecoveryFeature()),
             FeatureInstallationPlan(feature = AutoMixFeature(), replacementTitle = ModuleText.AUTO_MIX),
-            FeatureInstallationPlan(
-                feature = DualPaneFeature(),
-                registerResources = { AppleMusicHostFactory.registerDualPaneResources() },
-            ),
+            FeatureInstallationPlan(feature = DualPaneFeature()),
             FeatureInstallationPlan(feature = EditorialVideoFeature()),
             FeatureInstallationPlan(feature = CellularDataEntryFeature(), replacementTitle = ModuleText.CELLULAR_SETTINGS),
             FeatureInstallationPlan(feature = StartupPagePrewarmFeature(), replacementTitle = ModuleText.STARTUP_PAGE_PREWARM),

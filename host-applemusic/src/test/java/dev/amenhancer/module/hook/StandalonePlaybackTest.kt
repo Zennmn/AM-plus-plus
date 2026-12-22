@@ -287,6 +287,39 @@ class StandaloneTitleNavigationTest {
 }
 
 class StandalonePlaybackTest {
+    private enum class Pane { SONG, LYRICS }
+
+    @Test fun nativeLyricsSelectionIsOnlyConsumedByAnAcceptingSession() {
+        val type = ModernMethodHook.MethodHookParam::class.java
+        val constructor = type.getDeclaredConstructor(java.lang.reflect.Executable::class.java, Any::class.java,
+            Array<Any?>::class.java).apply { isAccessible = true }
+        val original = Any::class.java.getMethod("toString")
+        val returnsEarly = type.getDeclaredField("returnEarly").apply { isAccessible = true }
+        val lyrics = constructor.newInstance(original, this, arrayOf<Any?>(Pane.LYRICS, null))
+        lyrics.interceptStandaloneLyrics { false }
+        assertFalse(returnsEarly.getBoolean(lyrics))
+        lyrics.interceptStandaloneLyrics { true }
+        assertTrue(returnsEarly.getBoolean(lyrics))
+        val song = constructor.newInstance(original, this, arrayOf<Any?>(Pane.SONG, null))
+        song.interceptStandaloneLyrics { error("SONG must use the original method") }
+        assertFalse(returnsEarly.getBoolean(song))
+    }
+
+    @Test fun removesOnlyTheRetiredRightPaneChildrenFromRestoredState() {
+        data class Child(val tag: String, val id: Int)
+        val stock = Child("LYRICS", 0x7f0a0001)
+        val restored = mutableListOf(stock, Child("old-queue", 0x00a71606), Child("old-lyrics", 0x00a71606))
+        var commits = 0
+        fun recover() = RetiredFragmentPane.removeChildren(restored.toList() + null, Child::id) {
+            commits++
+            restored.removeAll(it.toSet())
+        }
+        recover()
+        assertEquals(listOf(stock), restored)
+        recover()
+        assertEquals(1, commits)
+    }
+
     private interface MediaItem { fun isExplicitContent(): Boolean }
 
     @Test fun explicitReaderCallsTheMediaItemImplementationAndAllowsAnAbsentContract() {
@@ -458,7 +491,7 @@ class StandalonePlaybackTest {
             val player = profile.document.getJSONObject("standalonePlayer")
             val methods = player.getJSONObject("methods")
             val fields = player.getJSONObject("fields")
-            assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet())
+            assertEquals(StandalonePlayback.inventory.methods, methods.keys().asSequence().toSet() - "initialize")
             assertEquals(StandalonePlayback.inventory.fields, fields.keys().asSequence().toSet())
             val audioQuality = player.getJSONObject("audioQualitySettings")
             assertEquals("com.apple.android.music.common.MainActivity", audioQuality.getString("activity"))

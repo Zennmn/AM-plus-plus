@@ -44,10 +44,16 @@ internal class AppleMusicAutoMixTarget(
         return runCatching {
             val standalone = profile.document.optJSONObject("standalonePlayer")?.takeIf { it.has("musicVideo") }
             val members = FragmentProfileMembers(loader, contract, "autoMix", FragmentMemberRequirements())
-            val visual = AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"))
+            val main = Handler(Looper.getMainLooper())
+            val visual = AutoMixVisualSamples { main.post(it) }
+            val overlay = if (profile.supportsPlayer) null
+                else AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"), visual)
             val videoKind = standalone?.let { members.method("isMediaKindVideo") }
-            session = AutoMixPlayback(members, scope, visual, initialEnabled, videoKind).also { it.install() }
+            val playback = AutoMixPlayback(members, scope, visual, initialEnabled, videoKind)
+            if (overlay != null) scope.onClose(overlay::close)
+            playback.install(overlay)
             scope.activate()
+            session = playback
             TargetCapabilityInstall.Active("AutoMix installed for ${profile.id}")
         }.getOrElse {
             scope.close()
@@ -65,7 +71,7 @@ internal class AppleMusicAutoMixTarget(
 private class AutoMixPlayback(
     private val members: FragmentProfileMembers,
     private val scope: HookRegistrationScope,
-    val visual: AutoMixProgressOverlay,
+    val visual: AutoMixVisualSamples,
     @Volatile private var enabled: Boolean,
     private val videoKind: Method?,
 ) {
@@ -128,14 +134,16 @@ private class AutoMixPlayback(
     private val completed = read("phaseComplete", null)
     private val neutral = members.constructor("playbackParameters").newInstance(1f, 1f)
 
-    fun install() {
+    fun install(overlay: AutoMixProgressOverlay?) {
         scope.onClose { worker.shutdownNow() }
-        scope.onClose(visual::close)
-        after("progressCreate") { p ->
-            (p.result as? ViewGroup)?.let { visual.created(p.thisObject!!, it) }
+        scope.onClose(visual::clear)
+        if (overlay != null) {
+            after("progressCreate") { p ->
+                (p.result as? ViewGroup)?.let { overlay.created(p.thisObject!!, it) }
+            }
+            before("progressDestroy") { p -> overlay.destroyed(p.thisObject!!) }
+            after("progressPaneCreated") { p -> overlay.paneCreated(call("progressPaneParent", p.thisObject)) }
         }
-        before("progressDestroy") { p -> visual.destroyed(p.thisObject!!) }
-        after("progressPaneCreated") { p -> visual.paneCreated(call("progressPaneParent", p.thisObject)) }
         after("createFadeControl") { p ->
             val control = p.result ?: return@after
             players[control] = Player(p.args[0]!!, control, p.args[1]!!)

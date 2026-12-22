@@ -10,9 +10,6 @@ data class ModuleSettings(
     val dualPaneEnabled: Boolean = true,
     /** Hide only the status bar while the tablet dual-pane player is expanded. */
     val dualPaneHideStatusBarEnabled: Boolean = false,
-    /** Legacy storage key; Editorial Video suppression now follows dualPaneEnabled. */
-    val disableEditorialVideoOnTablet: Boolean = true,
-    val standalonePlayerEnabled: Boolean = false,
     val phoneLiquidGlassEnabled: Boolean = false,
     /** Chooses black or white glass foregrounds from the sampled material. */
     val glassAdaptiveForegroundEnabled: Boolean = true,
@@ -26,11 +23,6 @@ data class ModuleSettings(
      * search tab into its own control. Read live, so it needs no host restart.
      */
     val phoneLiquidGlassCollapseEnabled: Boolean = true,
-    /**
-     * Retained for configuration compatibility with earlier builds. Tablet forms do not use
-     * scroll collapse, regardless of this stored value, and expose no tablet collapse switch.
-     */
-    val phoneLiquidGlassTabletCollapseEnabled: Boolean = false,
     /**
      * Rebound amplitude while **collapsing**, as a percentage of the spring's own overshoot.
      *

@@ -92,18 +92,18 @@ internal class LyricsResultSubmissionBridge private constructor(
         if (synchronized(reportedFailures) { reportedFailures.add(reason) }) logger("$reason: $error")
     }
 
-    private val pairConstructor: Constructor<*>? = runCatching {
-        contract.loader.loadClass("kotlin.Pair").getConstructor(Any::class.java, Any::class.java)
-    }.getOrNull()
+    private val pairConstructor: Constructor<*>? by lazy {
+        runCatching { contract.loader.loadClass("kotlin.Pair").getConstructor(Any::class.java, Any::class.java) }.getOrNull()
+    }
 
     private val itemIdMethod: Method? = runCatching {
         contract.loadLyricsMethod.parameterTypes.first().getMethod("getId")
     }.getOrNull()
 
     /** Public Fragment API; used only to avoid adopting destroyed pending views. */
-    private val fragmentViewMethod: Method? = runCatching {
-        contract.fragmentResumeMethod.declaringClass.getMethod("getView")
-    }.getOrNull()
+    private val fragmentViewMethod: Method? by lazy {
+        runCatching { contract.fragmentResumeMethod.declaringClass.getMethod("getView") }.getOrNull()
+    }
 
     private val fragmentResumedMethod = contract.unavailableFallbackMethod?.let {
         runCatching { it.declaringClass.getMethod("isResumed") }.getOrNull()
@@ -153,18 +153,18 @@ internal class LyricsResultSubmissionBridge private constructor(
 
     private lateinit var standalone: StandaloneLyricsContract
     private class Request(
-        val receiver: StandaloneLyricsReceiver, val instance: Any, val result: Any,
+        val receiver: StandaloneLyricsReceiver, val instance: Any, result: Any,
         val id: Long, val nativeId: Long, val queueId: Long, val language: String,
     ) {
-        val token = Any()
+        val token = WeakReference(result)
         var observed = false
         var original: Any? = null
     }
     @Volatile private var request: Request? = null
-    private val loading = ThreadLocal<Any>()
-    private val jobs = WeakIdentityMap<Any, Any>()
+    private val loading = ThreadLocal<WeakReference<Any>>()
+    private val jobs = WeakIdentityMap<Any, WeakReference<Any>>()
 
-    fun installStandalone(registration: HookRegistrationScope) {
+    private fun installStandalone(registration: HookRegistrationScope) {
         standalone = contract.standalone()
         // loadLyrics can write synchronously or from a resumed coroutine. Tag its continuation
         // at creation, so even Pair(null, error) and A -> B -> A have a request identity.
@@ -180,8 +180,16 @@ internal class LyricsResultSubmissionBridge private constructor(
                 loading.set(param.thisObject?.let { jobs[it] })
             }
             override fun afterHookedMethod(param: MethodHookParam) {
-                val previous = param.extras["previousLoad"]
+                @Suppress("UNCHECKED_CAST")
+                val previous = param.extras.remove("previousLoad") as? WeakReference<Any>
                 if (previous == null) loading.remove() else loading.set(previous)
+            }
+        }, registration))
+        check(ModernXposedRuntime.hookMethod(contract.setValueMethod, standaloneWriteHook, registration))
+        check(ModernXposedRuntime.hookMethod(contract.postValueMethod, standaloneWriteHook, registration))
+        check(ModernXposedRuntime.hookMethod(contract.clearedMethod, object : ModernMethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                request?.takeIf { it.instance === param.thisObject }?.receiver?.reset()
             }
         }, registration))
     }
@@ -223,16 +231,14 @@ internal class LyricsResultSubmissionBridge private constructor(
         publishStandalone(next)
     }
 
-    private fun receiveStandalone(param: ModernMethodHook.MethodHookParam): Boolean {
-        val current = request ?: return false
-        if (param.thisObject !== current.result) return true
-        // A share/static panel can use the same Activity VM. Let its native write through
-        // without adopting either its load or its result as the main player's request.
-        val token = loading.get() ?: return true
-        // A restored lyrics Fragment may already observe this Activity VM. Keep tagged
-        // writes out of both setValue and postValue's shared pending slot.
+    private fun receiveStandalone(param: ModernMethodHook.MethodHookParam) {
+        val token = loading.get() ?: return
+        val result = token.get() ?: return
+        if (param.thisObject !== result) return
+        // A retired module request still owns its tagged write. Native loads sharing
+        // the Activity model reach the stock LiveData path with no tag.
         param.result = null
-        if (token !== current.token) return true
+        val current = request?.takeIf { it.token === token } ?: return
         val value = param.args.firstOrNull()
         mainHandler.post {
             if (request !== current || verifiedCurrentId() != current.id) return@post
@@ -248,7 +254,10 @@ internal class LyricsResultSubmissionBridge private constructor(
                 if (pointer != null || !current.receiver.hasDocument) publishStandalone(current)
             }.onFailure { report("standalone native lyric result failed", it) }
         }
-        return true
+    }
+
+    private val standaloneWriteHook = object : ModernMethodHook() {
+        override fun beforeHookedMethod(param: MethodHookParam) = receiveStandalone(param)
     }
 
     private fun publishStandalone(current: Request) {
@@ -278,7 +287,6 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val setValueHook = object : ModernMethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val receiver = param.thisObject ?: return
-            if (receiveStandalone(param)) return
             if (!isResultContainer(receiver)) return
             if (publishing.get() == true) return
             if (closed || Looper.myLooper() != Looper.getMainLooper()) return
@@ -459,7 +467,6 @@ internal class LyricsResultSubmissionBridge private constructor(
     private val postValueHook = object : ModernMethodHook() {
         override fun beforeHookedMethod(param: MethodHookParam) {
             val target = param.thisObject ?: return
-            if (receiveStandalone(param)) return
             if (closed || !isResultContainer(target)) return
             val value = param.args.firstOrNull() ?: return
             // Observe only: LiveData owns its pending slot, coalescing and main
@@ -683,6 +690,7 @@ internal class LyricsResultSubmissionBridge private constructor(
                     .onFailure { report("standalone lyric selection failed", it) }
                 return@postDelayed
             }
+            if (::standalone.isInitialized) return@postDelayed
             refreshDirectEntry()
             retryPendingAttachment(appleMusicId)
             if (!closed && verifiedCurrentId() == appleMusicId) {
@@ -734,7 +742,7 @@ internal class LyricsResultSubmissionBridge private constructor(
                 // panel or an ownerless load must not strand a new candidate.
                 val activeModel = vmSnapshot()
                 val activeOwner = attachedFragment.get()
-                val activeView = activeOwner?.let { fragmentViewMethod.invoke(it) as? View }
+                val activeView = activeOwner?.let { fragmentViewMethod?.invoke(it) as? View }
                 val activeOwnerLives = activeView != null && activeView.isAttachedToWindow &&
                     contract.fragmentViewModelField.get(activeOwner) === activeModel &&
                     fragmentSongId(activeOwner) == appleMusicId
@@ -1199,14 +1207,9 @@ internal class LyricsResultSubmissionBridge private constructor(
             documentOf: (Any) -> String?,
             directDocumentOf: (Any) -> OpaqueTtmlParser.Document?,
             logger: (String) -> Unit,
+            standalone: Boolean = false,
         ): LyricsResultSubmissionBridge? {
-            val contract = LyricsResultSubmissionContract.create(symbols, logger) ?: return null
-            val itemUpdate = symbols.resolve(AppleMusicSymbols.LyricsItemUpdateMethod)
-            if (itemUpdate !is TargetResolution.Found || itemUpdate.match != SymbolMatch.VERSION_PROFILE ||
-                itemUpdate.profileId != contract.profileId) {
-                logger("lyric result submission requires the exact item-update entry: ${itemUpdate.summary}")
-                return null
-            }
+            val contract = LyricsResultSubmissionContract.create(symbols, logger, standalone) ?: return null
             val bridge = LyricsResultSubmissionBridge(
                 contract = contract,
                 currentSong = currentSong,
@@ -1229,6 +1232,18 @@ internal class LyricsResultSubmissionBridge private constructor(
                 logger = logger,
                 mainHandler = Handler(Looper.getMainLooper()),
             )
+            if (standalone) {
+                if (bridge.itemIdMethod == null) return null
+                registration.onClose(bridge::close)
+                bridge.installStandalone(registration)
+                return bridge
+            }
+            val itemUpdate = symbols.resolve(AppleMusicSymbols.LyricsItemUpdateMethod)
+            if (itemUpdate !is TargetResolution.Found || itemUpdate.match != SymbolMatch.VERSION_PROFILE ||
+                itemUpdate.profileId != contract.profileId) {
+                logger("lyric result submission requires the exact item-update entry: ${itemUpdate.summary}")
+                return null
+            }
             if (bridge.pairConstructor == null || bridge.itemIdMethod == null || bridge.fragmentViewMethod == null) {
                 logger("lyric result submission public Pair, item ID or Fragment view API unavailable")
                 return null

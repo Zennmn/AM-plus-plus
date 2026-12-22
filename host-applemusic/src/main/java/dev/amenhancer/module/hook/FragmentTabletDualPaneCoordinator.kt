@@ -20,7 +20,7 @@ internal object FragmentTabletDualPaneCoordinator {
     fun eligible(context: Context): Boolean {
         val c = context.resources.configuration
         val settings = dev.amenhancer.module.config.TargetConfigClient.currentSettings()
-        if (!nativeDualPaneEnabled(settings.dualPaneEnabled, FragmentChromeFactory.playback != null)) return false
+        if (!nativeDualPaneEnabled(settings.dualPaneEnabled, FragmentChromeFactory.supportsPlayer(targetBuild(context)))) return false
         val drawer = context.resources.getIdentifier("useNavigationDrawer", "bool", ModuleConstants.TARGET_PACKAGE)
         return c.screenWidthDp >= 600 && c.screenWidthDp > c.screenHeightDp && drawer != 0 && context.resources.getBoolean(drawer)
     }
@@ -80,7 +80,7 @@ internal object FragmentTabletDualPaneCoordinator {
                 val root = param.result as? ViewGroup ?: return
                 roots[owner] = root
                 // Saved right-pane fragments must find the same container before view restoration.
-                if (eligible(root.context) || param.args.getOrNull(2) != null && FragmentChromeFactory.playback == null) guarded(owner) {
+                if (eligible(root.context) || param.args.getOrNull(2) != null) guarded(owner) {
                     sessions.getOrPut(owner) { newSession(owner, root) }.prepare()
                 }
                 root.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB ->
@@ -178,11 +178,6 @@ internal object FragmentTabletDualPaneCoordinator {
                 session.install()
             }
         }
-    }
-
-    fun refreshSettings() {
-        failed.clear()
-        roots.keys.toList().forEach { owner -> roots[owner]?.post { reconcile(owner) } }
     }
 
     fun onSlide(sheet: View, progress: Float) {

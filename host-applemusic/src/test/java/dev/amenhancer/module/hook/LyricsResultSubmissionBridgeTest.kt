@@ -184,6 +184,14 @@ class LyricsResultSubmissionBridgeTest {
                 main.idle()
                 assertSame(PlaybackLyrics.Missing, state())
                 assertTrue(fixture.fragment.installs.isEmpty())
+                val unmodifiedNative = model.result.getValue()
+                val retiredWrite = fixture.standaloneLoad()
+                load(7) { fixture.captureStandaloneLoad() }
+                receiver.reset()
+                retiredWrite { fixture.submit(original) }
+                assertSame(unmodifiedNative, model.result.getValue())
+                fixture.submit(original)
+                assertSame(original, model.result.getValue()?.first)
             }
         }
     }
@@ -267,7 +275,9 @@ class LyricsResultSubmissionBridgeTest {
     }
 
     @Test fun restoredFragmentDoesNotInstallStandaloneWritesToItsSharedModel() {
-        LookupFixture(allowNativeSubmission = false) { _, native -> LyricsDocumentSelection(native, false) }.use { fixture ->
+        LookupFixture(allowNativeSubmission = false, standalone = true) { _, native ->
+            LyricsDocumentSelection(native, false)
+        }.use { fixture ->
             val activity = Robolectric.buildActivity(Activity::class.java).create().get()
             val song = TargetCurrentSong(Any(), CurrentSongDetails(SONG_ID))
             fixture.cache.publish(song.item, song.details)
@@ -333,6 +343,7 @@ class LyricsResultSubmissionBridgeTest {
         allowNativeSubmission: Boolean,
         hit: Boolean = false,
         attach: Boolean = true,
+        standalone: Boolean = !attach,
         select: LookupFixture.(Long, Any?) -> LyricsDocumentSelection,
     ) : AutoCloseable {
         val fragment = Fragment()
@@ -399,19 +410,32 @@ class LyricsResultSubmissionBridgeTest {
             Handler(Looper.getMainLooper()),
         )
         private val resultSetMethod = Result::class.java.getDeclaredMethod("setValue", Pair::class.java)
-        private val resultHook = LyricsResultSubmissionBridge::class.java.getDeclaredField("setValueHook")
+        private val resultHook = LyricsResultSubmissionBridge::class.java.getDeclaredField(
+            if (standalone) "standaloneWriteHook" else "setValueHook",
+        )
             .apply { isAccessible = true }.get(bridge) as ModernMethodHook
+
+        @Suppress("UNCHECKED_CAST")
+        private val loading = LyricsResultSubmissionBridge::class.java.getDeclaredField("loading")
+            .apply { isAccessible = true }.get(bridge) as ThreadLocal<Any>
+        private var retiredLoad: Any? = null
+        fun captureStandaloneLoad() { retiredLoad = checkNotNull(loading.get()) }
+        fun standaloneLoad(): (() -> Unit) -> Unit = { write ->
+            loading.set(checkNotNull(retiredLoad))
+            try { write() } finally { loading.remove() }
+        }
 
         init {
             session.onSongChanged(SONG_ID)
             if (attach) fragment.model.result.observe = { (pointer) ->
-                if (!bridge.deferNativeInstall(fragment, pointer)) {
+                if (standalone) fragment.installs += pointer
+                else if (!bridge.deferNativeInstall(fragment, pointer)) {
                     fragment.installs += pointer
                     if (allowNativeSubmission) bridge.onInstalled(fragment, pointer)
                     else bridge.onInstalled(fragment, pointer) { _, _ -> fragment.nativeHeld = false }
                 }
             }
-            if (attach) bridge.attach(fragment, publish = false)
+            if (attach && !standalone) bridge.attach(fragment, publish = false)
         }
 
         fun lookupFor(id: Long): Any? {

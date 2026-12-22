@@ -18,6 +18,9 @@ import org.json.JSONObject
 object ModuleSettingsSchema {
     /** Retired keys removed when loading preferences. */
     val obsoleteKeys: Set<String> = setOf(
+        KEY_STANDALONE_PLAYER,
+        KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
+        KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE,
         KEY_TITLE_CORRECTION_TARGET_LANGUAGE,
         KEY_AUTOMATIC_LYRICS_PREFER_NATIVE,
         KEY_PHONE_LIQUID_GLASS_PANEL_BLUR_DP,
@@ -38,11 +41,6 @@ object ModuleSettingsSchema {
     private fun decode(values: Map<String, *>, customLyricsManifest: CustomLyricsManifest): ModuleSettings = ModuleSettings(
         dualPaneEnabled = values.boolean(KEY_DUAL_PANE, default = true),
         dualPaneHideStatusBarEnabled = values.boolean(KEY_DUAL_PANE_HIDE_STATUS_BAR, default = false),
-        disableEditorialVideoOnTablet = values.boolean(
-            KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
-            default = true,
-        ),
-        standalonePlayerEnabled = values.boolean(KEY_STANDALONE_PLAYER, default = false),
         phoneLiquidGlassEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS,
             default = false,
@@ -62,10 +60,6 @@ object ModuleSettingsSchema {
         phoneLiquidGlassCollapseEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS_COLLAPSE,
             default = true,
-        ),
-        phoneLiquidGlassTabletCollapseEnabled = values.boolean(
-            KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE,
-            default = false,
         ),
         phoneLiquidGlassCollapseReboundPercent = values.number(KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT)
             ?.coerceIn(
@@ -155,8 +149,6 @@ object ModuleSettingsSchema {
         val values = linkedMapOf<String, Any>(
             KEY_DUAL_PANE to settings.dualPaneEnabled,
             KEY_DUAL_PANE_HIDE_STATUS_BAR to settings.dualPaneHideStatusBarEnabled,
-            KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET to settings.disableEditorialVideoOnTablet,
-            KEY_STANDALONE_PLAYER to settings.standalonePlayerEnabled,
             KEY_PHONE_LIQUID_GLASS to settings.phoneLiquidGlassEnabled,
             KEY_GLASS_ADAPTIVE_FOREGROUND to settings.glassAdaptiveForegroundEnabled,
             KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP to
@@ -167,7 +159,6 @@ object ModuleSettingsSchema {
                 ModuleSettings.normalizePhoneLiquidGlassDiffusionPercent(settings.phoneLiquidGlassDiffusionPercent),
             KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE to settings.phoneLiquidGlassMaterialStyle.storageValue,
             KEY_PHONE_LIQUID_GLASS_COLLAPSE to settings.phoneLiquidGlassCollapseEnabled,
-            KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE to settings.phoneLiquidGlassTabletCollapseEnabled,
             KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT to
                 ModuleSettings.normalizePhoneLiquidGlassCollapseReboundPercent(
                     settings.phoneLiquidGlassCollapseReboundPercent,
@@ -489,15 +480,12 @@ object ModuleSettingsSchema {
     private val settingKeys = setOf(
         KEY_DUAL_PANE,
         KEY_DUAL_PANE_HIDE_STATUS_BAR,
-        KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
-        KEY_STANDALONE_PLAYER,
         KEY_PHONE_LIQUID_GLASS,
         KEY_GLASS_ADAPTIVE_FOREGROUND,
         KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
         KEY_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
         KEY_PHONE_LIQUID_GLASS_MATERIAL_STYLE,
         KEY_PHONE_LIQUID_GLASS_COLLAPSE,
-        KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE,
         KEY_PHONE_LIQUID_GLASS_COLLAPSE_REBOUND_PERCENT,
         KEY_PHONE_LIQUID_GLASS_EXPAND_REBOUND_PERCENT,
         KEY_PHONE_LIQUID_GLASS_MINI_REBOUND_PERCENT,

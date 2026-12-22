@@ -24,6 +24,7 @@ internal class FragmentSurfaceBinding(
     private val root: ViewGroup,
     private val contract: FragmentContentContract,
     callbacks: IdentityHashMap<Any, Any>,
+    private val legacyPlayerLayers: Boolean,
     private val fail: (Throwable) -> Unit,
 ) : FragmentPlayerSurfacePort, ViewTreeObserver.OnPreDrawListener {
     private val ids = HashMap<String, Int>()
@@ -45,8 +46,6 @@ internal class FragmentSurfaceBinding(
     private var materialParent: ViewGroup? = null
     private var playerContent: View? = null
     private var playerBackground: View? = null
-    private var playerMotion: View? = null
-    private var playerOutline: OwnedHostProperty<Boolean>? = null
     private val accentId = root.resources.getIdentifier(contract.names.getString("accentColor"), "color", ModuleConstants.TARGET_PACKAGE)
     private val observers = LinkedHashSet<(FragmentPlayerSurfaceSnapshot) -> Unit>()
     private val chrome = contract as? FragmentChromeContract
@@ -83,7 +82,7 @@ internal class FragmentSurfaceBinding(
                 TabletChromeRegion.SHEET -> sheet
                 TabletChromeRegion.PLAYER -> materialParent
             }
-        }, ::find, { FragmentTabletDualPaneCoordinator.coverReady(materialParent) }, chrome,
+        }, ::find, if (legacyPlayerLayers) ({ FragmentTabletDualPaneCoordinator.coverReady(materialParent) }) else null, chrome,
             { playerIdentity?.let(contract.playerBehavior::get) })
     }
     override fun resetPhoneChrome() { phone?.close(); phone = null }
@@ -189,11 +188,6 @@ internal class FragmentSurfaceBinding(
         materialParent = find("playerRoot") as? ViewGroup
         playerContent = find("playerContent")
         playerBackground = find("playerBackground")
-        playerMotion = find("playerMotion")
-        listOfNotNull(playerBackground, playerMotion, playerContent).forEach { alphas.getOrPut(it) { alphaLease(it) } }
-        if (playerOutline == null) materialParent?.let { player ->
-            playerOutline = OwnedHostProperty({ player.clipToOutline }, { player.clipToOutline = it })
-        }
     }
 
     override fun regions() = PlayerRegions(nav, placement, mini, sheet, true)
@@ -277,32 +271,6 @@ internal class FragmentSurfaceBinding(
         if (closed || miniReady == ready) return
         miniReady = ready
         applyOwnership()
-        if (!ready) {
-            writing = true
-            try {
-                listOfNotNull(playerBackground, playerMotion, playerContent).forEach { alphas[it]?.scale(1f) }
-                materialParent?.let { backgrounds.remove(it)?.close() }
-                playerOutline?.close()
-            } finally { writing = false }
-        }
-    }
-
-    override fun setPlayerGlassProgress(materialExpansion: Float, motionAlpha: Float) {
-        if (closed || placement != NavigationPlacement.TOP || !miniReady) return
-        writing = true
-        try {
-            val factor = materialExpansion.coerceIn(0f, 1f)
-            playerBackground?.let { alphas.getValue(it).scale(factor) }
-            playerMotion?.let { alphas.getValue(it).scale(motionAlpha.coerceIn(0f, 1f)) }
-            val readyCover = FragmentTabletDualPaneCoordinator.coverReady(materialParent)
-            playerContent?.let { alphas.getValue(it).scale(if (expansion > 0f && readyCover) 1f else factor) }
-            materialParent?.let { player ->
-                if (factor < 1f) {
-                    backgrounds.getOrPut(player) { OwnedHostProperty({ player.background }, { player.background = it }) }.set(null)
-                    playerOutline?.set(false)
-                } else { backgrounds.remove(player)?.close(); playerOutline?.close() }
-            }
-        } finally { writing = false }
     }
 
     private fun applyOwnership() {
@@ -365,7 +333,7 @@ internal class FragmentSurfaceBinding(
             updatePlayerOwnership()
             alphas.values.forEach { it.hide(false) }
             backgrounds.values.forEach { it.close() }
-            clip.close(); accessibility.close(); playerOutline?.close()
+            clip.close(); accessibility.close()
         } finally { writing = false }
         mini = null; miniTouch = null
     }

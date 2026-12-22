@@ -116,30 +116,19 @@ internal class PlayerOwnership(
         if (status == PlayerSheetStatus.HIDDEN) return false
         if (!owned) {
             handoff = GlassFirstFrame()
-            takeOver()
+            try {
+                takeOver()
+            } catch (error: Throwable) {
+                try { clear() } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
+                throw error
+            }
         }
         return true
-    }
-
-    // A host request can precede resume, the first queue snapshot, or the composition.
-    var pending = false
-        private set
-    private var lyrics = false
-
-    fun request(showLyrics: Boolean) {
-        pending = true
-        lyrics = lyrics || showLyrics
-    }
-
-    fun consumeRequest(): Boolean {
-        pending = false
-        return lyrics.also { lyrics = false }
     }
 
     fun clear() = clear(null)
 
     private fun clear(keepExpanded: (() -> Unit)?) {
-        consumeRequest()
         if (!owned) return
         try { keepExpanded?.invoke() } finally {
             handoff = null
@@ -159,13 +148,12 @@ internal fun videoTransition(
     wasVideo: Boolean,
     isVideo: Boolean,
     owned: Boolean,
-    pending: Boolean,
     hostExpanded: Boolean,
     hasTrack: Boolean,
     supportsMusicVideo: Boolean = false,
 ): VideoTransition = when {
     supportsMusicVideo -> VideoTransition.NONE
-    isVideo && (!wasVideo || owned || pending) -> VideoTransition.RELEASE_TO_VIDEO
+    isVideo && (!wasVideo || owned) -> VideoTransition.RELEASE_TO_VIDEO
     wasVideo && !isVideo && !owned && hostExpanded && hasTrack -> VideoTransition.RETAKE_EXPANDED
     else -> VideoTransition.NONE
 }
@@ -212,10 +200,11 @@ internal fun PlayerSheetState.dropGlass() {
 
 internal class StandalonePlayerSession(
     private val surface: FragmentPlayerSurfacePort,
+    private val playback: StandalonePlaybackPort,
     private val config: TargetConfigClient,
     private val glass: () -> FragmentGlassSessionLifecycle?,
     private val ready: () -> Unit,
-    private val fallback: (Throwable?) -> Unit,
+    private val fallback: (Throwable) -> Unit,
 ) : AutoCloseable, StandalonePlayerActions, StandalonePlayerClock {
     val activity = surface.activity
     private val root: ViewGroup
@@ -230,7 +219,6 @@ internal class StandalonePlayerSession(
         navigationBlur = snapshot.navigationBlur
     }
     private val topNavigation = surface.regions().navigationPlacement == NavigationPlacement.TOP
-    private val playback = surface.standalonePlayback()
     private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
     private val scope = CoroutineScope(AndroidUiDispatcher.CurrentThread + SupervisorJob())
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
@@ -255,6 +243,7 @@ internal class StandalonePlayerSession(
     private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { geometryDirty = true }
     private val ownership = PlayerOwnership(::handBackEditorialArtwork, ::releaseNativePlayer)
+    private val statusBar = PlayerStatusBar(activity.window)
 
     private var settings by mutableStateOf(config.settings())
     private var lastPublishedSettings: ModuleSettings? = null
@@ -263,6 +252,7 @@ internal class StandalonePlayerSession(
     private var active by mutableStateOf(true)
     private var started by mutableStateOf(true)
     private var failing = false
+    private var replayOpenOnFailure = false
     private var last: PlaybackSnapshot? = null
     private val isVideo get() = last?.isVideo == true
     private val usesNativeVideoPlayer get() = isVideo && !playback.supportsMusicVideo
@@ -278,7 +268,7 @@ internal class StandalonePlayerSession(
     private var cancelling = false
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
         if (!closed && active && layer.isLaidOut && state.currentQueueId != null && !usesNativeVideoPlayer) runCatching {
-            if (ownership.pending || !ownership.owned && playback.expanded) open(false)
+            if (!ownership.owned && playback.expanded) open(playback.nativeLyricsSelected)
             if (!ownership.owned) {
                 if (sheet.status == PlayerSheetStatus.HIDDEN || layer.width.toFloat() != sheet.geometry.hostBounds.width ||
                     layer.height.toFloat() != sheet.geometry.hostBounds.height) {
@@ -286,6 +276,7 @@ internal class StandalonePlayerSession(
                     updateGeometry(surface.snapshot())
                 }
             } else refreshOwnedGeometry()
+            syncStatusBar()
         }.onFailure(::fail)
         // An expand request can arrive in pre-draw, after the resting mini was composed.
         val frame = ownership.handoff
@@ -306,23 +297,30 @@ internal class StandalonePlayerSession(
     }
 
     private fun open(lyrics: Boolean): Boolean {
-        if (closed || failing || usesNativeVideoPlayer) return false
-        ownership.request(lyrics)
-        if (!active || state.currentQueueId == null || !layer.isLaidOut) return true
-        if (!ownership.owned) {
-            val snapshot = surface.snapshot()
-            sheet.reset(playback.expanded)
-            updateGeometry(snapshot)
-            if (sheet.status == PlayerSheetStatus.HIDDEN) return true
-            if (back == null) {
-                root.postInvalidateOnAnimation()
-                return true
+        if (closed || failing || !active || !started || usesNativeVideoPlayer ||
+            state.currentQueueId == null || back == null || !root.isAttachedToWindow || !layer.isLaidOut) return false
+        return try {
+            if (!ownership.owned) {
+                val snapshot = surface.snapshot()
+                sheet.reset(playback.expanded)
+                updateGeometry(snapshot)
+                if (!ownership.acquire(sheet.status) { takeOver(snapshot) }) return false
             }
-            ownership.acquire(sheet.status) { takeOver(snapshot) }
+            if (lyrics) selectDetail(PlayerDetail.Lyrics)
+            sheet.expand()
+            if (failing) {
+                ownership.clear()
+                return false
+            }
+            replayOpenOnFailure = true
+            true
+        } catch (error: Throwable) {
+            fail(error)
+            runCatching { ownership.clear() }.onFailure {
+                ModernXposedRuntime.log("Could not release failed player open", it)
+            }
+            false
         }
-        if (ownership.consumeRequest()) selectDetail(PlayerDetail.Lyrics)
-        sheet.expand()
-        return true
     }
 
     private fun releaseTouch() {
@@ -336,7 +334,7 @@ internal class StandalonePlayerSession(
         if (cancelling || closed || !active || failing || usesNativeVideoPlayer) return null
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             releaseTouch()
-            if (ownership.owned || ownership.pending || state.currentQueueId == null || back == null) return null
+            if (ownership.owned || state.currentQueueId == null || back == null || !layer.isLaidOut) return null
             val content = surface.snapshot().miniContent ?: return null
             val touch = Offset(event.x - layer.left, event.y - layer.top)
             if (!content.isShown || !localBounds(content).contains(touch)) return null
@@ -358,12 +356,13 @@ internal class StandalonePlayerSession(
                     sheet.reset(false)
                     val snapshot = surface.snapshot()
                     updateGeometry(snapshot)
-                    if (sheet.status == PlayerSheetStatus.HIDDEN) { releaseTouch(); return null }
+                    val acquired = runCatching { ownership.acquire(sheet.status) { takeOver(snapshot) } }
+                        .onFailure(::fail).getOrDefault(false)
+                    if (!acquired) { releaseTouch(); return null }
                     // Cancel through the original parent so its entire touch-target chain is cleared.
                     val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
                     cancelling = true
                     try { root.dispatchTouchEvent(cancel) } finally { cancelling = false; cancel.recycle() }
-                    ownership.acquire(sheet.status) { takeOver(snapshot) }
                     draggingMini = true
                     // The native lens already followed this gesture up to the handoff frame.
                     lastY = event.y
@@ -387,20 +386,28 @@ internal class StandalonePlayerSession(
     }
 
     private fun releaseNativePlayer() {
+        statusBar.close()
+        handBackEditorialArtwork()
         closeMoreOverlay()
         syncedSheetTop = null
         motionEndpoints = IntOffset.Zero
         state = state.copy(autoMix = null)
-        surface.ownPredictiveBack(null)
-        runCatching { playback.releaseMotion() }.onFailure {
-            ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
+        try {
+            surface.ownPredictiveBack(null)
+            runCatching { playback.releaseMotion() }.onFailure {
+                ModernXposedRuntime.log("Failed to restore native sheet endpoint", it)
+            }
+            surface.ownPlayer(null)
+        } finally {
+            try {
+                playback.releaseMusicVideoCard(restoreMini = started && !playback.expanded)
+            } finally {
+                releaseTouch()
+                layer.visibility = View.INVISIBLE
+                syncGlass(false)
+                sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
+            }
         }
-        surface.ownPlayer(null)
-        playback.releaseMusicVideoCard(restoreMini = started && sheet.status == PlayerSheetStatus.COLLAPSED)
-        releaseTouch()
-        syncGlass(false)
-        layer.visibility = View.INVISIBLE
-        sheet.updateGeometry(sheet.geometry.copy(miniRecording = null, miniDarkFraction = null))
     }
 
     private fun syncGlass(owned: Boolean) {
@@ -464,6 +471,8 @@ internal class StandalonePlayerSession(
 
     private fun onTargetChanged(open: Boolean) {
         if (open) refreshEditorialArtwork(opening = true) else {
+            replayOpenOnFailure = false
+            statusBar.close()
             closeMoreOverlay()
             editorialPlayer.pause()
         }
@@ -497,28 +506,25 @@ internal class StandalonePlayerSession(
     }
 
     private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
-        if (closed) return
-        runCatching {
-            refreshEditorialArtwork()
-            val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
-            if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
-            val pressed = sheet.geometry
-            syncGlass(true)
-            if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
-                // Keep the return slot unpressed, including the content and artwork matrices.
-                updateGeometry(snapshot, returning = true) { artworkView }
-                sheet.releaseMiniPress(pressed)
-            }
-            playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
-            if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
-            playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
-        }.onFailure(::fail)
+        val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
+        if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
+        val pressed = sheet.geometry
+        syncGlass(true)
+        if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
+            // Keep the return slot unpressed, including the content and artwork matrices.
+            updateGeometry(snapshot, returning = true) { artworkView }
+            sheet.releaseMiniPress(pressed)
+        }
+        playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
+        if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
+        playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
     }
 
     private fun showPlayer() {
         surface.ownPlayer { back?.handleBack() == true }
         surface.ownPredictiveBack(predictiveBack)
         layer.visibility = View.VISIBLE
+        refreshEditorialArtwork(opening = true)
         if (!reported) { reported = true; ready() }
     }
 
@@ -533,14 +539,24 @@ internal class StandalonePlayerSession(
             PlayerSheetStatus.HIDDEN -> return
         }
         runCatching {
+            syncStatusBar()
             if (status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
             playback.syncMotion(progress, code)
-            if (status == PlayerSheetStatus.EXPANDED) syncedSheetTop = nativeSheet.top
+            if (status == PlayerSheetStatus.EXPANDED) {
+                syncedSheetTop = nativeSheet.top
+                refreshEditorialArtwork(opening = true)
+            }
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
                 if (!qualityDetailsOpen) ownership.clear()
             } else syncGlass(true)
         }.onFailure(::fail)
+    }
+
+    private fun syncStatusBar() {
+        statusBar.update(settings.dualPaneHideStatusBarEnabled, sheet.geometry.playerLayout(dualPane), sheet.status,
+            shown = active && started && !closed && !failing && ownership.handoff?.pending == false,
+            fullScreen = playback.musicVideoFullScreen)
     }
 
     private fun ownMusicVideoCard(resuming: Boolean = false) {
@@ -759,7 +775,7 @@ internal class StandalonePlayerSession(
             if (mix.sample.handoffMs != null && queueId == mix.followId) editorialPlayer.captureForHandoff(mix.leadId)
         }
         editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait,
-            prepareNow = active, opening = opening)
+            prepareNow = canPlayEditorialArtwork(), opening = opening)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
@@ -769,7 +785,7 @@ internal class StandalonePlayerSession(
     private fun prepareEditorialArtwork(queueId: Long, url: String): Boolean {
         val artwork = state.editorialPlaybackArtwork ?: return false
         val art = artwork.editorialArtwork ?: return false
-        return !closed && !failing && started && active && !isVideo &&
+        return canPlayEditorialArtwork() &&
             root.isAttachedToWindow && root.windowVisibility == View.VISIBLE &&
             artwork.queueId == queueId && (url == art.tallUrl || url == art.squareUrl) &&
             playback.prepareEditorialArtwork()
@@ -783,8 +799,6 @@ internal class StandalonePlayerSession(
     private fun publish(next: PlaybackSnapshot) {
         if (closed || failing) return
         val settings = config.settings()
-        if (!settings.standalonePlayerEnabled) return disable()
-        if (!next.isVideo && next.queue.currentId != null) playback.ownEditorialArtwork(true)
         if (next == last && settings == lastPublishedSettings) {
             refreshEditorialArtwork()
             return
@@ -847,7 +861,7 @@ internal class StandalonePlayerSession(
         if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
-        when (videoTransition(wasVideo, next.isVideo, ownership.owned, ownership.pending,
+        when (videoTransition(wasVideo, next.isVideo, ownership.owned,
                 playback.expanded, queue.currentQueueId != null, playback.supportsMusicVideo)) {
             VideoTransition.RELEASE_TO_VIDEO -> ownership.releaseForVideo {
                 runCatching { playback.syncMotion(1f, 3) }.onFailure {
@@ -866,6 +880,7 @@ internal class StandalonePlayerSession(
                 }
             }
         }
+        syncStatusBar()
         refreshEditorialArtwork()
     }
 
@@ -922,8 +937,10 @@ internal class StandalonePlayerSession(
         playback.musicVideoTextureChanged(texture, available)
     }
     override fun launchMusicVideoFullScreen() {
-        if (active && !closed && !failing && ownership.owned && isVideo && sheet.status == PlayerSheetStatus.EXPANDED)
+        if (active && !closed && !failing && ownership.owned && isVideo && sheet.status == PlayerSheetStatus.EXPANDED) {
+            statusBar.close()
             playback.launchMusicVideoFullScreen()
+        }
     }
     override fun showQualityDetails() {
         if (!active || closed || failing || sheet.status != PlayerSheetStatus.EXPANDED ||
@@ -964,7 +981,15 @@ internal class StandalonePlayerSession(
         state = state.copy(page = state.page.selectDetail(detail, layout == PlayerLayout.Tablet))
     }
 
-    fun refreshSettings() = playback.refresh()
+    fun refreshSettings() {
+        val latest = config.settings()
+        if (settings != latest) geometryDirty = true
+        settings = latest
+        dualPane = latest.dualPaneEnabled
+        syncStatusBar()
+        playback.refresh()
+        root.invalidate()
+    }
 
     fun updateMaterial(settings: ModuleSettings) {
         this.settings = settings
@@ -1000,6 +1025,7 @@ internal class StandalonePlayerSession(
             root.invalidate()
             refreshEditorialArtwork()
         } else {
+            statusBar.close()
             closeMoreOverlay()
             editorialPlayer.release()
             playback.releaseMusicVideoCard()
@@ -1010,6 +1036,7 @@ internal class StandalonePlayerSession(
         if (active) started = true
         this.active = active
         if (!active) {
+            statusBar.close()
             closeMoreOverlay()
             editorialPlayer.pause()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
@@ -1026,14 +1053,21 @@ internal class StandalonePlayerSession(
         playback.foreground(active)
     }
 
-    fun disable() { if (!closed) fallback(null) }
     private fun fail(error: Throwable) {
         if (closed || failing) return
         failing = true
-        closeMoreOverlay()
-        handBackEditorialArtwork()
-        playback.releaseMusicVideoCard()
-        root.post { if (!closed) fallback(error) }
+        statusBar.close()
+        root.post {
+            if (closed) return@post
+            restoreNativeAfterFailure(error)
+            fallback(error)
+        }
+    }
+
+    fun restoreNativeAfterFailure(error: Throwable) {
+        if (closed) return
+        runCatching { close() }.onFailure(error::addSuppressed)
+        if (replayOpenOnFailure) runCatching { playback.restoreNativeOpen() }.onFailure(error::addSuppressed)
     }
 
     private fun detachLayer() {
@@ -1047,15 +1081,15 @@ internal class StandalonePlayerSession(
     override fun close() {
         if (closed) return
         closed = true
-        closeMoreOverlay()
-        handBackEditorialArtwork()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
             it.removeOnPreDrawListener(preDraw)
             it.removeOnGlobalLayoutListener(layout)
         }
         releaseTouch()
         scope.cancel()
-        try { ownership.clear() } finally {
+        try {
+            if (ownership.owned) ownership.clear() else handBackEditorialArtwork()
+        } finally {
             try { playback.close() } finally { detachLayer() }
         }
     }

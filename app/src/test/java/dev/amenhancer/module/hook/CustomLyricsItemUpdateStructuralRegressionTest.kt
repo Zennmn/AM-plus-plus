@@ -37,7 +37,11 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
             target.indexOf("AppleMusicSymbols.LyricsInstallMethod") <
                 target.indexOf("LyricsResultSubmissionBridge.create("),
         )
-        assertTrue(target.contains("registration.onClose(resultBridge::close)"))
+        val bridge = projectFile("host-applemusic/src/main/java/dev/amenhancer/module/hook/LyricsResultSubmissionBridge.kt")
+        assertTrue(bridge.contains("registration.onClose(bridge::close)"))
+        assertTrue(bridge.contains("registration.onClose { close() }"))
+        assertTrue(target.contains("installMethodResolution = if (standalone) null"))
+        assertTrue(target.contains("availabilityResolution = if (standalone) null"))
         assertFalse(target.contains("AppleMusicSymbols.LyricsItemUpdateMethod"))
         assertFalse(target.contains("LyricsItemUpdateCoordinator("))
         assertFalse(target.contains("CustomLyricsReadyReapply("))
@@ -70,7 +74,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         assertFalse(installHook.contains("parseTtml"))
         assertFalse(installHook.contains("HttpLyricTransport"))
         assertFalse(target.contains("installMethod.invoke"))
-        val installPath = target.substringAfter("private fun installOnce(): TargetCapabilityInstall {")
+        val installPath = target.substringAfter("private fun installOnce(")
         assertFalse(Regex("""param\.args\[0\]\s*=(?!=)""").containsMatchIn(installPath))
         assertFalse(target.contains("ampp-installed-lyrics"))
     }
@@ -179,7 +183,7 @@ class CustomLyricsItemUpdateStructuralRegressionTest {
         val observerStart = "parserObserver = { ttml, pointer ->"
         val nativeObserver = target.substringAfter("fun installLyricsData()")
             .substringAfter(observerStart).substringBefore("val parserResult = installParserRepair()")
-        val customInstaller = target.substringAfter("private fun installOnce(): TargetCapabilityInstall {")
+        val customInstaller = target.substringAfter("private fun installOnce(")
         val observerEnd = "registration.onClose { parserObserver = previousObserver }"
         assertTrue(nativeObserver.contains("timingObservations.record("))
         assertTrue(customInstaller.contains(observerStart))

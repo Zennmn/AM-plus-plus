@@ -40,6 +40,10 @@ internal fun isVideoMediaType(type: Int): Boolean =
 internal fun isVideoMediaItem(type: Int, mediaKindVideo: Boolean): Boolean =
     isVideoMediaType(type) || mediaKindVideo
 
+internal inline fun MethodHookParam.interceptStandaloneLyrics(open: () -> Boolean) {
+    if ((args.firstOrNull() as? Enum<*>)?.name == "LYRICS" && open()) result = null
+}
+
 internal fun isExplicitContent(method: Method?, media: Any): Boolean = method?.let {
     runCatching { it.invoke(media) == true }
         .onFailure { error -> ModernXposedRuntime.log("Standalone Explicit content read failed", error) }
@@ -259,12 +263,7 @@ internal class StandalonePlayback(
     // submitBitmap can precede the first queue snapshot or even the content view.
     private data class NativeCover(val id: Long, val queueId: Long, val image: WeakReference<Bitmap>)
     private val nativeCovers = WeakHashMap<Any, NativeCover>()
-    private val fallback = WeakHashMap<Activity, Boolean>()
-
-    private fun intercept(player: Any): Boolean {
-        val activity = lyrics.standaloneBridge.activityOf(player) ?: return false
-        return fallback[activity] != true && TargetConfigClient.currentSettings().standalonePlayerEnabled
-    }
+    private fun intercept(player: Any): Session? = sessions.firstOrNull { it.isPlayer(player) }
     @Volatile private var service: Any? = null
     private val scope = HookRegistrationScope()
 
@@ -340,21 +339,17 @@ internal class StandalonePlayback(
                     }
                 }
             }
-            val songPane = checkNotNull(members.field("pane").type.enumConstants).single { (it as Enum<*>).name == "SONG" }
-            for (role in listOf("initialize", "selectPane")) {
-                check(ModernXposedRuntime.hookMethod(members.method(role), object : ModernMethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val owner = param.thisObject ?: return
-                        runCatching {
-                            if (!intercept(owner) || musicVideo == null && isVideoPlayer(owner)) return
-                            if (role == "initialize") members.field("pane").set(owner, songPane)
-                            else if ((param.args[0] as? Enum<*>)?.name == "LYRICS") {
-                                sessions.firstOrNull { it.isPlayer(owner) }?.expand(true)
-                                param.result = null
-                            }
-                        }.onFailure { ModernXposedRuntime.log("Standalone pane guard failed", it) }
+            before("selectPane") { param ->
+                val owner = param.thisObject ?: return@before
+                val session = intercept(owner) ?: return@before
+                if (!session.supportsMusicVideo && isVideoPlayer(owner)) return@before
+                param.interceptStandaloneLyrics {
+                    if (!session.expand(true)) false else {
+                        val args = param.args.copyOf()
+                        session.replayNativeLyrics = { if (session.isPlayer(owner)) call("selectPane", owner, *args) }
+                        true
                     }
-                }, scope))
+                }
             }
             before("back") { param ->
                 val session = callbackSession(param) ?: return@before
@@ -372,8 +367,7 @@ internal class StandalonePlayback(
                 val state = param.args[0] as Int
                 val session = motionSession(behavior)
                 if (session != null) {
-                    param.result = null
-                    session.requestMotionTarget(state)
+                    if (session.requestMotionTarget(state)) param.result = null
                 } else if (state == 3) {
                     val target = sessions.firstOrNull { it.isBehavior(behavior) }
                     if (target != null && (!target.isVideo || target.supportsMusicVideo) && target.expand(false))
@@ -423,11 +417,7 @@ internal class StandalonePlayback(
     }
 
     fun close() {
-        sessions.forEach {
-            it.closeCatalogMetadata()
-            it.closeMoreActions()
-            it.closeMusicVideo()
-        }
+        sessions.toList().forEach(Session::close)
         actionSheet?.close()
         actionSheet = null
         scope.close()
@@ -501,9 +491,10 @@ internal class StandalonePlayback(
         private val behavior get() = player?.let(chrome.playerBehavior::get)
         private var requestExpand: ((Boolean) -> Boolean)? = null
         override fun onExpand(request: (Boolean) -> Boolean) { requestExpand = request }
+        var replayNativeLyrics: (() -> Unit)? = null
         private var audioQualitySettings = resolveAudioQualitySettings(loader, audioQualitySettingsProfile, activity)
         override val canOpenAudioQualitySettings get() = audioQualitySettings != null
-        fun expand(lyrics: Boolean) = requestExpand?.invoke(lyrics) == true
+        fun expand(lyrics: Boolean) = active && requestExpand?.invoke(lyrics) == true
         fun isPlayer(candidate: Any) = player === candidate
         fun isBehavior(candidate: Any) = behavior === candidate
         private val artworkId = activity.resources.getIdentifier(resources.getString("artwork"), "id", activity.packageName)
@@ -527,6 +518,7 @@ internal class StandalonePlayback(
         private val videoBridge = musicVideo
         private val videoSurface = videoBridge?.newSurface()
         override val supportsMusicVideo get() = videoSurface != null
+        override val musicVideoFullScreen get() = videoSurface?.owner == MusicVideoSurface.Owner.FullScreen
 
         override fun ownMusicVideoCard(resuming: Boolean) {
             val video = videoSurface ?: return
@@ -538,7 +530,7 @@ internal class StandalonePlayback(
             // The host window stops underneath its full-screen Activity. That Activity owns its output.
             if (video.owner == MusicVideoSurface.Owner.FullScreen && !video.launchPending && !restoreMini) return
             val bridge = checkNotNull(videoBridge)
-            bridge.release(video)
+            bridge.release(video, restoreNative = !restoreMini && expanded && sheet.isAttachedToWindow)
             if (restoreMini && isVideo) bridge.restoreMini(video) {
                 miniRoot()?.let { miniArtworkChild(it, bridge.miniVideoDisplay) }
             }
@@ -560,6 +552,18 @@ internal class StandalonePlayback(
         }
 
         override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
+        override val nativeLyricsSelected get() = (player?.let { field("pane", it) } as? Enum<*>)?.name == "LYRICS"
+
+        override fun restoreNativeOpen() {
+            if (!sheet.isAttachedToWindow) return
+            val replay = replayNativeLyrics
+            replayNativeLyrics = null
+            try {
+                if (!expanded) behavior?.let { call("requestState", it, 3) }
+            } finally {
+                replay?.invoke()
+            }
+        }
         private var motionBehavior: Any? = null
         private var motionPlayer: Any? = null
         private var motionTarget: ((Boolean) -> Unit)? = null
@@ -596,16 +600,17 @@ internal class StandalonePlayback(
                 ownsEditorialRegistry(editorialRegistry(editorial), candidate)
 
         override fun ownEditorialArtwork(owned: Boolean) {
-            val editorial = editorialVideo
-            if (!owned || editorial == null || state?.isVideo != false) {
-                editorialOwner = null
-                return
-            }
-            editorialOwner = runCatching {
-                val registry = editorialRegistry(editorial)
-                if (registry != null && registry !== editorialOwner) editorial.detachNativeCover(sheet, registry)
-                registry
-            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video native detach failed", it) }.getOrNull()
+            val editorial = editorialVideo ?: return
+            val previous = editorialOwner
+            if (!owned) editorialOwner = null
+            runCatching {
+                val current = editorialRegistry(editorial)
+                val next = current.takeIf { owned && state?.isVideo == false }
+                if (previous === next) return
+                editorialOwner = next
+                if (previous != null && previous === current) editorial.restoreNativeCover(sheet, previous)
+                if (next != null) editorial.detachNativeCover(sheet, next)
+            }.onFailure { ModernXposedRuntime.log("Standalone Editorial Video ownership change failed", it) }
         }
 
         override fun prepareEditorialArtwork(): Boolean {
@@ -621,6 +626,7 @@ internal class StandalonePlayback(
             motionBehavior = current
             motionPlayer = nativePlayer
             motionTarget = onTarget
+            replayNativeLyrics = null
             autoMix.observeVisual(coordinator, onMix)
             receiver.refreshSelection()
             queueTicks = 0
@@ -657,8 +663,8 @@ internal class StandalonePlayback(
             try {
                 // d(float) was suppressed during ownership. Repaint even when N kept the same state.
                 chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
-                reconcileMini(endpoint)
             } finally {
+                reconcileMini(endpoint)
                 if (endpoint == 0f && pending != null) {
                     val expected = epoch
                     // Let the app release the Compose layer and restore the native player first.
@@ -678,9 +684,9 @@ internal class StandalonePlayback(
             restoreMini(endpoint, behavior?.let(chrome.behaviorState::getInt))
         }
 
-        fun requestMotionTarget(state: Int) {
-            val target = motionTarget ?: return
-            runCatching {
+        fun requestMotionTarget(state: Int): Boolean {
+            val target = motionTarget ?: return false
+            return runCatching {
                 motionSync.request(state) { expanded ->
                     if (expanded) pendingTitleNavigation = null
                     else requestingTitleNavigation?.let { actions ->
@@ -690,7 +696,7 @@ internal class StandalonePlayback(
                     }
                     target(expanded)
                 }
-            }.onFailure(failure)
+            }.onFailure(failure).isSuccess
         }
 
         private fun cancelNativeSettle(current: Any) {
@@ -775,7 +781,6 @@ internal class StandalonePlayback(
         override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
             this.update = update
             this.failure = failure
-            fallback.remove(activity)
             sessions += this
             identity = cache.addListener { main.post(tick) }
             catalogMetadata = PlaybackManager.observeCatalogMetadata(
@@ -815,6 +820,7 @@ internal class StandalonePlayback(
         }
 
         override fun close() {
+            requestExpand = null
             closeCatalogMetadata()
             closeMusicVideo()
             ownEditorialArtwork(false)
@@ -822,11 +828,9 @@ internal class StandalonePlayback(
             thumbnails.close()
             fullCovers.close()
             artScope.cancel()
-            requestExpand = null
             try { releaseMotion() } finally {
                 sessions -= this
                 identity?.close()
-                fallback[activity] = true
                 receiver.close()
             }
         }
@@ -1434,7 +1438,7 @@ internal class StandalonePlayback(
                 "extras", "metadata", "readPlaybackFormat", "getBitDepth", "getSampleRate", "getCodecMimeType",
                 "capability", "event", "onCreate", "onDestroy", "favorite", "more", "getLikeState", "title",
                 "artist", "album", "storeId", "persistentId", "submitBitmap", "load", "libraryArtwork", "back",
-                "backStart", "backProgress", "backCancel", "itemQueueId", "library", "libraryReady", "initialize",
+                "backStart", "backProgress", "backCancel", "itemQueueId", "library", "libraryReady",
                 "selectPane", "requestState", "motionStateToTop", "motionSyncProgress", "motionSyncState",
                 "settleSheet", "touchIntercept", "touchEvent", "nestedStart", "nestedPreScroll", "nestedStop",
                 "dragState", "artworkView", "canFavorite", "setLikeState",

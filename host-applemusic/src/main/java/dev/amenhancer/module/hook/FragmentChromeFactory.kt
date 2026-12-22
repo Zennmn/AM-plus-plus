@@ -19,17 +19,11 @@ object FragmentChromeFactory {
     private const val PLAYER_EXPAND_TRACE = "playerSheet.expandTrace"
     private const val SKIP_PLAYER_VISUAL = "playerSheet.skipVisual"
 
-    internal var playback: StandalonePlayback? = null
-    fun disablePlayer() {
-        playback?.close()
-        playback = null
-        FragmentTabletDualPaneCoordinator.refreshSettings()
-    }
+    @Volatile internal var playback: StandalonePlayback? = null
+    fun playerInstalled(): Boolean = playback != null
 
     fun supportsPlayer(build: TargetBuild): Boolean =
-        AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)?.let {
-            it.productionEnabled && it.capability("standalonePlayer") && it.document.has("standalonePlayer")
-        } == true
+        AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)?.supportsPlayer == true
 
     fun supports(build: TargetBuild): Boolean = AppleMusicHostProfiles.find(
         build.packageName, build.versionName, build.versionCode,
@@ -68,14 +62,15 @@ object FragmentChromeFactory {
         fun fail(owner: Any?, error: Throwable, expectedRoot: ViewGroup? = null) {
             if (expectedRoot != null && (owner == null || !bindings.current(owner, expectedRoot))) return
             val identity = owner?.let(bindings::root)
-            if (owner != null) destroy(owner)
-            observer.onFailure(identity, error)
+            // The observer returns any claimed intent while this view still has its host binding.
+            try { observer.onFailure(identity, error) } finally { if (owner != null) destroy(owner) }
         }
         fun bind(owner: Any, root: ViewGroup) {
             if (!scope.isActive || !root.isAttachedToWindow) return
             val binding = bindings.bind(owner, root) {
                 FragmentSurfaceBinding(owner, activityOf.invoke(owner) as Activity, root, contract,
-                    callbacks.getOrPut(owner) { IdentityHashMap() }, { fail(owner, it, root) })
+                    callbacks.getOrPut(owner) { IdentityHashMap() }, legacyPlayerLayers = !profile.supportsPlayer,
+                    fail = { fail(owner, it, root) })
             } ?: return
             contract.playerOf.invoke(owner)?.let { player -> playerProgress[player]?.let(binding::slide) }
             observer.onCreated(binding)

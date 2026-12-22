@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.player.PlayerLayout
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerInsets
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -145,18 +146,64 @@ class StandalonePlayerSessionTest {
         assertEquals(listOf("acquire", "release", "restored"), events)
     }
 
-    @Test fun externalLyricsSurvivesAnExpandRequestBeforeLayoutAndClearsOnTeardown() {
-        val ownership = PlayerOwnership { fail() }
-        ownership.request(true)
-        ownership.request(false)
-        assertTrue(ownership.pending)
+    @Test fun failedTakeoverReleasesOwnershipBeforeTheOriginalRequestCanProceed() {
+        val events = mutableListOf<String>()
+        val ownership = PlayerOwnership { events += "release" }
+        val error = IllegalStateException("native coordinator failed")
+        assertFalse(ownership.acquire(PlayerSheetStatus.HIDDEN) { fail() })
+        assertTrue(events.isEmpty())
+        assertSame(error, runCatching {
+            ownership.acquire(PlayerSheetStatus.COLLAPSED) { events += "takeover"; throw error }
+        }.exceptionOrNull())
+        assertEquals(listOf("takeover", "release"), events)
         assertFalse(ownership.owned)
-        assertTrue(ownership.consumeRequest())
-        assertFalse(ownership.pending)
-        ownership.request(true)
         ownership.clear()
-        assertFalse(ownership.pending)
-        assertFalse(ownership.consumeRequest())
+        assertEquals(2, events.size)
+    }
+
+    @Test fun onlyTheShownExpandedTabletPlayerOwnsTheStatusBar() {
+        var visible = true
+        var behavior = 1
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { visible = it })
+        fun update(
+            enabled: Boolean = true,
+            layout: PlayerLayout = PlayerLayout.Tablet,
+            status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED,
+            shown: Boolean = true,
+            fullScreen: Boolean = false,
+        ) = statusBar.update(enabled, layout, status, shown, fullScreen)
+
+        update(enabled = false)
+        assertTrue(visible)
+        update()
+        assertFalse(visible)
+        assertEquals(2, behavior)
+        update(status = PlayerSheetStatus.COLLAPSED)
+        assertTrue(visible)
+        assertEquals(1, behavior)
+        update()
+        update(layout = PlayerLayout.Portrait)
+        assertTrue(visible)
+        update()
+        update(fullScreen = true)
+        assertTrue(visible)
+        update()
+        update(enabled = false)
+        assertTrue(visible)
+        update()
+        update(shown = false)
+        assertTrue(visible)
+        update()
+        statusBar.close()
+        statusBar.close()
+        assertTrue(visible)
+        assertEquals(1, behavior)
+
+        visible = false
+        update()
+        statusBar.close()
+        assertFalse(visible)
+        assertEquals(1, behavior)
     }
 
     @Test fun onlyVerticalUpwardSlopClaimsNativeGesture() {
@@ -196,7 +243,7 @@ class StandalonePlayerSessionTest {
     @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {
         val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
         val mount = source.substringAfter("private fun mountGlass(").substringBefore("override fun onDestroyed")
-        val glassFailure = source.substringAfter("private fun glassFailed(").substringBefore("}, glass = glass)")
+        val glassFailure = source.substringAfter("private fun glassFailed(").substringBefore("installation = try")
         val release = source.substringAfter("private fun releaseGlass(").substringBefore("fun updateGlassMaterial(")
         assertEquals(2, Regex("glassFailed[(]identity, error[)]").findAll(mount).count())
         assertFalse(mount.contains("onFailure("))
@@ -204,6 +251,7 @@ class StandalonePlayerSessionTest {
         assertTrue(release.contains("players[identity]?.dropGlass()"))
         assertTrue(release.contains("sessions.remove(identity)?.close()"))
         assertFalse((release + glassFailure).contains("players.remove"))
+        assertTrue(source.contains("FragmentChromeFactory.install(loader, build, observer, glass = false)"))
     }
 
     @Test fun plainMaterialKeepsExpandedSheet() = runBlocking {
@@ -255,44 +303,38 @@ class StandalonePlayerSessionTest {
 
     @Test fun videoTransitionsCoverCollapsedReleaseRetakeAndMiniReturn() {
         // The collapsed audio session can already have a warm decoder.
-        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
-        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = true, owned = false, pending = false, hostExpanded = false, hasTrack = true))
-        // Pending expand request on MV cancels without keeping expanded endpoint.
-        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, pending = true, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = true, owned = false, hostExpanded = false, hasTrack = true))
         // Expanded standalone player switching to MV releases while keeping native sheet expanded.
-        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = true, pending = false, hostExpanded = true, hasTrack = true))
+        assertEquals(VideoTransition.RELEASE_TO_VIDEO, videoTransition(wasVideo = false, isVideo = true, owned = true, hostExpanded = true, hasTrack = true))
         // Expanded native MV player switching back to audio retakes ownership expanded.
-        assertEquals(VideoTransition.RETAKE_EXPANDED, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = true))
+        assertEquals(VideoTransition.RETAKE_EXPANDED, videoTransition(wasVideo = true, isVideo = false, owned = false, hostExpanded = true, hasTrack = true))
         // Collapsed return to mini or empty queue never forces expansion.
-        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = false, hasTrack = true))
-        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, pending = false, hostExpanded = true, hasTrack = false))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, hostExpanded = false, hasTrack = true))
+        assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = false, hostExpanded = true, hasTrack = false))
     }
 
     @Test fun musicVideoContractKeepsTheCurrentSheetAcrossTrackChanges() {
         assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = true,
-            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+            hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
         assertEquals(VideoTransition.NONE, videoTransition(wasVideo = false, isVideo = true, owned = false,
-            pending = true, hostExpanded = false, hasTrack = true, supportsMusicVideo = true))
+            hostExpanded = false, hasTrack = true, supportsMusicVideo = true))
         assertEquals(VideoTransition.NONE, videoTransition(wasVideo = true, isVideo = false, owned = true,
-            pending = false, hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
+            hostExpanded = true, hasTrack = true, supportsMusicVideo = true))
     }
 
     @Test fun releaseForVideoStopsEditorialPlaybackBeforeReturningTheExpandedNativeSheet() {
         val events = mutableListOf<String>()
         val ownership = PlayerOwnership({ events += "stopEditorial" }) { events += "release" }
-        // Pending-only release clears request without touching native sheet motion.
-        ownership.request(true)
+        // An unowned player still releases any editorial warmup without moving the sheet.
         ownership.releaseForVideo { events += "keepExpanded" }
-        assertFalse(ownership.pending)
         assertFalse(ownership.owned)
         assertEquals(listOf("stopEditorial"), events)
         events.clear()
         // Release the decoder before the native player can attach again.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "acquire" })
-        ownership.request(true)
         ownership.releaseForVideo { events += "keepExpanded" }
         assertFalse(ownership.owned)
-        assertFalse(ownership.pending)
         assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release"), events)
         // Switching back to audio can re-acquire cleanly at EXPANDED.
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })

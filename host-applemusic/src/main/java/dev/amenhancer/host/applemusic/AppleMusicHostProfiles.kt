@@ -48,10 +48,12 @@ object AppleMusicHostProfiles {
                 val source = roles.getJSONObject(group)
                 source.keys().forEach { role -> destination.put(role, source.getJSONObject(role)) }
             }
-            val paneMethods = profile.document.getJSONObject("fragmentDualPane").getJSONObject("methods")
-            val progressMethods = contract.getJSONObject("progressUi").getJSONObject("paneMethods")
-            progressMethods.keys().forEach { role ->
-                contract.getJSONObject("methods").put(role, paneMethods.getJSONObject(progressMethods.getString(role)))
+            if (!profile.supportsPlayer) {
+                val paneMethods = profile.document.getJSONObject("fragmentDualPane").getJSONObject("methods")
+                val progressMethods = contract.getJSONObject("progressUi").getJSONObject("paneMethods")
+                progressMethods.keys().forEach { role ->
+                    contract.getJSONObject("methods").put(role, paneMethods.getJSONObject(progressMethods.getString(role)))
+                }
             }
             contract
         } else null
@@ -107,8 +109,11 @@ class AppleMusicHostProfile internal constructor(val document: JSONObject) {
     val versionCode: Long = document.getLong("versionCode")
     val productionEnabled: Boolean = document.getBoolean("productionEnabled")
     val family: String = document.getString("family")
-    val usesLegacyLyrics: Boolean get() = family == "legacy-activity" || !document.has("lyricsComponent")
-    val supportsLyricsComponent: Boolean get() = productionEnabled && !usesLegacyLyrics
+    val supportsPlayer: Boolean get() = productionEnabled && versionCode >= 1614 && family == "fragment-content" &&
+        capability("standalonePlayer") && document.has("standalonePlayer")
+    val usesLegacyLyrics: Boolean get() = !supportsPlayer &&
+        (family == "legacy-activity" || !document.has("lyricsComponent"))
+    val supportsLyricsComponent: Boolean get() = productionEnabled && !supportsPlayer && !usesLegacyLyrics
     fun capability(key: String): Boolean = document.getJSONObject("capabilities").optBoolean(key, false)
 }
 

@@ -91,7 +91,6 @@ class OrdinarySettingsWritePolicyTest {
         val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
             ModuleSettings(
                 dualPaneEnabled = false,
-                disableEditorialVideoOnTablet = false,
                 phoneLiquidGlassEnabled = true,
                 glassAdaptiveForegroundEnabled = false,
                 futureBlurEnabled = false,
@@ -104,15 +103,12 @@ class OrdinarySettingsWritePolicyTest {
             mapOf(
                 "dual_pane_enabled" to false,
                 "dual_pane_hide_status_bar_enabled" to false,
-                "disable_editorial_video_on_tablet" to false,
-                "standalone_player_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to false,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
                 "phone_liquid_glass_diffusion_percent" to 50,
                 "phone_liquid_glass_material_style" to "regular",
                 "phone_liquid_glass_collapse_enabled" to true,
-                "phone_liquid_glass_tablet_collapse_enabled" to false,
                 "phone_liquid_glass_collapse_rebound_percent" to 35,
                 "phone_liquid_glass_expand_rebound_percent" to 100,
                 "phone_liquid_glass_mini_rebound_percent" to 100,

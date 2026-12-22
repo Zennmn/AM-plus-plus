@@ -45,10 +45,13 @@ internal object FragmentSettingsNativeFactory {
             override val supportsViewFallback = false
             override fun supportsStartupPagePrewarm(activity: Activity): Boolean =
                 FragmentStartupPagePrewarmTarget.supports(activity)
-            override fun supportsLyricsComponent(activity: Activity): Boolean {
+            override fun supportsStandalonePlayer(activity: Activity): Boolean =
+                FragmentChromeFactory.supportsPlayer(targetBuild(activity))
+
+            override fun supportsLyricsEffects(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 val profile = AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)
-                return profile?.supportsLyricsComponent == true
+                return profile?.let { it.supportsPlayer || it.supportsLyricsComponent } == true
             }
             override fun usesLegacyLyrics(activity: Activity): Boolean = AppleMusicHostFactory.usesLegacyLyrics(activity)
             override fun supportsGlassScrollCollapse(activity: Activity): Boolean {

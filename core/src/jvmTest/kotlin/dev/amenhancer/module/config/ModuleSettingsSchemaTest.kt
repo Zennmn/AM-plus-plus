@@ -13,12 +13,21 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModuleSettingsSchemaTest {
-    @Test fun standalonePlayerIsOptInAndSurvivesOrdinaryWrites() {
-        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).standalonePlayerEnabled)
-        val settings = ModuleSettings(standalonePlayerEnabled = true)
-        val values = ModuleSettingsSchema.encodeOrdinarySettings(settings)
-        assertEquals(true, values["standalone_player_enabled"])
-        assertEquals(settings, ModuleSettingsSchema.decodeOrdinarySettings(values))
+    @Test fun retiredPlayerKeysAreRemovedOnUpgradeAndIgnoredOnRead() {
+        val retired = mapOf(
+            "standalone_player_enabled" to false,
+            "disable_editorial_video_on_tablet" to false,
+            "phone_liquid_glass_tablet_collapse_enabled" to true,
+        )
+        assertEquals(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()),
+            ModuleSettingsSchema.decodeOrdinarySettings(retired))
+        assertEquals(retired.keys, ModuleSettingsSchema.obsoleteKeys.intersect(retired.keys))
+        val upgraded = checkNotNull(ModuleSettingsSchema.upgrade(
+            storedValues = retired + ("dual_pane_enabled" to false),
+            legacyValues = emptyMap<String, Any>(),
+        ))
+        assertEquals(false, upgraded["dual_pane_enabled"])
+        assertFalse(upgraded.keys.any { it in retired })
     }
 
     @Test
@@ -109,7 +118,6 @@ class ModuleSettingsSchemaTest {
         assertEquals(
             ModuleSettings(
                 dualPaneEnabled = true,
-                disableEditorialVideoOnTablet = true,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = true,
                 navigationCompensationEnabled = false,
@@ -126,7 +134,6 @@ class ModuleSettingsSchemaTest {
         val encoded = ModuleSettingsSchema.encode(
             ModuleSettings(
                 dualPaneEnabled = false,
-                disableEditorialVideoOnTablet = false,
                 phoneLiquidGlassEnabled = true,
                 futureBlurEnabled = false,
                 lyricBlurRadiusOffsetPx = 6,
@@ -138,15 +145,12 @@ class ModuleSettingsSchemaTest {
             mapOf(
                 "dual_pane_enabled" to false,
                 "dual_pane_hide_status_bar_enabled" to false,
-                "disable_editorial_video_on_tablet" to false,
-                "standalone_player_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
                 "phone_liquid_glass_diffusion_percent" to 50,
                 "phone_liquid_glass_material_style" to "regular",
                 "phone_liquid_glass_collapse_enabled" to true,
-                "phone_liquid_glass_tablet_collapse_enabled" to false,
                 "phone_liquid_glass_collapse_rebound_percent" to 35,
                 "phone_liquid_glass_expand_rebound_percent" to 100,
                 "phone_liquid_glass_mini_rebound_percent" to 100,
@@ -209,15 +213,12 @@ class ModuleSettingsSchemaTest {
             mapOf(
                 "dual_pane_enabled" to false,
                 "dual_pane_hide_status_bar_enabled" to false,
-                "disable_editorial_video_on_tablet" to true,
-                "standalone_player_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
                 "phone_liquid_glass_diffusion_percent" to 50,
                 "phone_liquid_glass_material_style" to "regular",
                 "phone_liquid_glass_collapse_enabled" to true,
-                "phone_liquid_glass_tablet_collapse_enabled" to false,
                 "phone_liquid_glass_collapse_rebound_percent" to 35,
                 "phone_liquid_glass_expand_rebound_percent" to 100,
                 "phone_liquid_glass_mini_rebound_percent" to 100,
@@ -460,7 +461,6 @@ class ModuleSettingsSchemaTest {
         val decoded = ModuleSettingsSchema.decode(
             mapOf(
                 "dual_pane_enabled" to "not-a-boolean",
-                "disable_editorial_video_on_tablet" to false,
                 "phone_liquid_glass_enabled" to 1,
                 "future_blur_enabled" to false,
                 "lyric_blur_radius_offset_px" to "too-strong",
@@ -471,7 +471,6 @@ class ModuleSettingsSchemaTest {
         assertEquals(
             ModuleSettings(
                 dualPaneEnabled = true,
-                disableEditorialVideoOnTablet = false,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = false,
                 navigationCompensationEnabled = false,

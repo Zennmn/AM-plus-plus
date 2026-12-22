@@ -28,22 +28,20 @@ import android.widget.TextView
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.automix.AutoMixProgressMorph
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
-import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.hook.tabletmedia.TabletProgressContent
 import java.util.IdentityHashMap
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
 import kotlin.math.cos
 import kotlin.math.roundToInt
 
-/** Only the latest playback sample crosses threads. All view ownership stays on main. */
-internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: JSONObject) {
+/** Native player visuals for host profiles that use the stock expanded sheet. */
+internal class AutoMixProgressOverlay(
+    members: FragmentProfileMembers,
+    profile: JSONObject,
+    private val samples: AutoMixVisualSamples,
+) {
     private val main = Handler(Looper.getMainLooper())
-    private val serial = AtomicLong()
-    private val samples = AtomicReference(AutoMixVisualSample(Stamp(0, Phase.Idle, 0)))
-    private val latest get() = samples.get()
+    private val latest get() = samples.latest
     private val seekBarType = members.type(profile.getString("seekBarClass"))
     private val qualityType = members.type(profile.getString("qualityTextClass"))
     private val coverType = members.type(profile.getString("coverImageClass"))
@@ -57,39 +55,11 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
     private val visibleRect = Rect()
     private val track = RectF()
 
-    // Subscription and view ownership have the same lifetime. Never consult a hidden bar for samples.
-    private val listeners = IdentityHashMap<View, (AutoMixVisualSample) -> Unit>()
-    @Volatile private var observed = false
-    private val queued = AtomicBoolean()
-    private val deliver = Runnable {
-        queued.set(false)
-        val sample = latest
-        listeners.values.toList().forEach { it(sample) }
-    }
-
-    fun observe(coordinator: View, listener: ((AutoMixVisualSample) -> Unit)?) {
-        if (listener == null) listeners.remove(coordinator) else listeners[coordinator] = listener
-        observed = listeners.isNotEmpty()
-        refresh()
-        listener?.invoke(latest)
-    }
-
-    fun nextSerial(): Long = serial.incrementAndGet()
-
-    fun publish(sample: AutoMixVisualSample) {
-        while (true) {
-            val previous = latest
-            if (!sample.stamp.follows(previous.stamp)) return
-            if (!samples.compareAndSet(previous, sample)) continue
-            if (observed && queued.compareAndSet(false, true)) main.post(deliver)
-            if (sample.stamp.serial != previous.stamp.serial || sample.stamp.phase != previous.stamp.phase) {
-                if (Looper.myLooper() == main.looper) refresh() else main.post(refreshTask)
-            }
-            return
+    init {
+        samples.onPresentationChanged = {
+            if (Looper.myLooper() === main.looper) refresh() else main.post(refreshTask)
         }
     }
-
-    fun clear() = publish(AutoMixVisualSample(Stamp(nextSerial(), Phase.Idle, SystemClock.uptimeMillis())))
 
     fun created(owner: Any, view: ViewGroup) {
         destroyed(owner)
@@ -108,11 +78,9 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
     }
 
     fun close() {
-        clear()
+        samples.onPresentationChanged = null
         main.post {
             main.removeCallbacks(refreshTask)
-            observed = false
-            listeners.clear()
             stop()
             roots.values.forEach(PlayerRoot::close)
             roots.clear()
@@ -242,7 +210,7 @@ internal class AutoMixProgressOverlay(members: FragmentProfileMembers, profile: 
         val sample = latest
         val stamp = sample.stamp
         val active = stamp.phase.visible && stamp.serial != suppressedSerial
-        fun covered(root: PlayerRoot) = listeners.keys.any { it.rootView === root.view.rootView }
+        fun covered(root: PlayerRoot) = samples.observedBy { it.rootView === root.view.rootView }
         roots.values.forEach { it.watch(active && !covered(it)) }
         if (binding?.serial != stamp.serial || !active || binding?.root?.let(::covered) == true) stop()
         if (!active || binding != null) return

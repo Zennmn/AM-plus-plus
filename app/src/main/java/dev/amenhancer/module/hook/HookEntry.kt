@@ -133,7 +133,7 @@ class HookEntry : XposedModule() {
                                 application = application,
                                 configuredDpi = config.settings().appleMusicDpiOverrideDpi,
                             )
-                            runCatching { FeatureInstallation.registerResources(config) }
+                            runCatching { FeatureInstallation.registerResources(config, build) }
                                 .getOrElse { error ->
                                     resourcePreparationFailed.set(true)
                                     throw error

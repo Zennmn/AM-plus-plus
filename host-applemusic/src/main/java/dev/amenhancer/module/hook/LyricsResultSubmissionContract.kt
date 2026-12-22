@@ -87,6 +87,7 @@ internal class LyricsResultSubmissionContract private constructor(
         fun create(
             symbols: TargetSymbolResolver,
             logger: (String) -> Unit,
+            standalone: Boolean = false,
         ): LyricsResultSubmissionContract? {
             val resolved = symbols.resolve(AppleMusicSymbols.LyricsViewModel)
             if (resolved !is TargetResolution.Found) {
@@ -115,11 +116,14 @@ internal class LyricsResultSubmissionContract private constructor(
             val vmClass = resolved.value
             val loader = vmClass.classLoader ?: ClassLoader.getSystemClassLoader()
             return runCatching {
-                val required = if (profile.usesLegacyLyrics) requirements else requirements.copy(
+                val required = if (standalone) FragmentMemberRequirements(
+                    methods = setOf("resultSet", "resultPost", "loadLyrics", "pointerGet", "pointerAdamId", "clear"),
+                    fields = setOf("lyricsResult"),
+                ) else if (profile.usesLegacyLyrics) requirements else requirements.copy(
                     methods = requirements.methods - setOf("systemLyricsLanguage", "pointerScript"),
                 )
                 val members = FragmentProfileMembers(loader, section, SECTION, required)
-                val fallback = if (section.optJSONObject("methods")?.has("unavailableFallback") == true) {
+                val fallback = if (!standalone && section.optJSONObject("methods")?.has("unavailableFallback") == true) {
                     members.method("unavailableFallback").also {
                         check(it.declaringClass == members.method("fragmentResume").declaringClass &&
                             it.parameterCount == 0 && it.returnType == Void.TYPE)

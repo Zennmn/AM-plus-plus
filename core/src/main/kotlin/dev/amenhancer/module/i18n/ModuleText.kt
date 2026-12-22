@@ -8,8 +8,6 @@ import java.util.Locale
  * installed as a package. English is the fallback; zh locales use Chinese.
  */
 enum class ModuleText(internal val english: String, internal val chinese: String) {
-    STANDALONE_PLAYER("Standalone player (experimental)", "独立播放器（实验性）"),
-    STANDALONE_PLAYER_SUMMARY("Restart Apple Music to enable on builds 1614 and 1635. Turn off to restore the native player.", "仅支持 1614 和 1635。开启后重启 Apple Music 生效，关闭后恢复原生播放器。"),
     STANDALONE_ACTIVE("Standalone player is ready", "独立播放器已就绪"),
     STANDALONE_FAILED("Restored the native player", "已恢复原生播放器"),
     PLAYER_PLAY("Play", "播放"),
@@ -240,8 +238,10 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     SHORT_DUAL_PANE_STATUS_SUMMARY("Applies while the dual-pane player is expanded", "在双栏播放器展开时生效"),
     TABLET_DUAL_PANE("Tablet dual-pane player", "平板双栏播放器"),
     TABLET_DUAL_PANE_SUMMARY("Enable two panes on tablets in landscape", "平板横屏启用双栏"),
+    STANDALONE_DUAL_PANE_SUMMARY("Use two columns in the standalone player when there is room in tablet landscape", "平板横屏宽度足够时，独立播放器采用双栏布局"),
     TABLET_DUAL_PANE_HIDE_STATUS_BAR("Hide status bar in dual-pane player", "双栏播放器隐藏状态栏"),
     TABLET_DUAL_PANE_HIDE_STATUS_BAR_SUMMARY("Hide the status bar while the dual-pane player is expanded · Restart to apply", "双栏播放器展开时隐藏状态栏 · 重启应用后生效"),
+    STANDALONE_DUAL_PANE_STATUS_SUMMARY("Hide the status bar while the standalone player is expanded in two columns", "独立播放器以双栏展开时隐藏状态栏"),
     CELLULAR_SETTINGS("Show cellular data settings", "强制显示蜂窝数据入口"),
     CELLULAR_SETTINGS_SUMMARY("Restore native cellular data settings · Restart to apply", "恢复原生蜂窝数据设置 · 重开应用后显示"),
     TABLET_BOTTOM_BAR_FIX("Tablet bottom bar compensation", "平板底栏补偿"),

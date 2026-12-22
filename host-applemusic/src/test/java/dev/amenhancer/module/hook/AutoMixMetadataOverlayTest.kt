@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.os.Handler
 import android.os.Looper
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
@@ -33,11 +34,13 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33], manifest = Config.NONE)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class AutoMixMetadataOverlayTest {
-    private fun progressOverlay(resources: JSONObject = JSONObject()): AutoMixProgressOverlay {
+    private fun visualSamples() = Handler(Looper.getMainLooper()).let { main -> AutoMixVisualSamples { main.post(it) } }
+
+    private fun progressOverlay(resources: JSONObject, samples: AutoMixVisualSamples): AutoMixProgressOverlay {
         val members = FragmentProfileMembers(javaClass.classLoader!!, JSONObject(), "test", FragmentMemberRequirements())
         return AutoMixProgressOverlay(members, JSONObject()
             .put("seekBarClass", "android.widget.SeekBar").put("qualityTextClass", "android.widget.TextView")
-            .put("coverImageClass", "android.widget.ImageView").put("resources", resources))
+            .put("coverImageClass", "android.widget.ImageView").put("resources", resources), samples)
     }
 
     @Test fun nativeRootStopsWatchingOnlyDuringStandaloneOwnership() {
@@ -61,30 +64,31 @@ class AutoMixMetadataOverlayTest {
             "qualityIconOnly", "coverContainer", "coverCard", "coverImage", "coverVideo", "player")) {
             resources.put(role, "android:id/button1")
         }
-        val overlay = progressOverlay(resources)
+        val samples = visualSamples()
+        val overlay = progressOverlay(resources, samples)
         overlay.created(activity, root)
         val baseline = root.watches
-        overlay.publish(AutoMixVisualSample(Stamp(overlay.nextSerial(), Phase.Active, 100)))
+        samples.publish(AutoMixVisualSample(Stamp(samples.nextSerial(), Phase.Active, 100)))
         assertEquals(baseline + 1, root.watches)
-        overlay.observe(coordinator) { }
+        samples.observe(coordinator) { }
         assertEquals(baseline, root.watches)
-        overlay.observe(coordinator, null)
+        samples.observe(coordinator, null)
         assertEquals(baseline + 1, root.watches)
-        overlay.clear()
+        samples.clear()
         assertEquals(baseline, root.watches)
         overlay.close()
     }
 
     @Test fun standaloneReceivesOrderedSamplesWithoutNativeViewsAndStopsOnRelease() {
-        val overlay = progressOverlay()
+        val samples = visualSamples()
         val coordinator = View(Robolectric.buildActivity(Activity::class.java).setup().get()).apply { alpha = 0f }
         val received = mutableListOf<AutoMixVisualSample>()
         val active = AutoMixVisualSample(Stamp(1, Phase.Active, 100), leadId = 2, followId = 9)
-        overlay.publish(active)
-        overlay.observe(coordinator) { received += it }
+        samples.publish(active)
+        samples.observe(coordinator) { received += it }
         assertEquals(active, received.single())
         fun publish(sample: AutoMixVisualSample) {
-            overlay.publish(sample)
+            samples.publish(sample)
             shadowOf(Looper.getMainLooper()).idle()
         }
         val next = active.copy(stamp = Stamp(1, Phase.Active, 140), progress = .48f)
@@ -102,11 +106,10 @@ class AutoMixMetadataOverlayTest {
             publish(active.copy(stamp = Stamp(id, Phase.HandedOff, 300)))
             assertEquals(phase, received.last().stamp.phase)
         }
-        overlay.observe(coordinator, null)
+        samples.observe(coordinator, null)
         val count = received.size
         publish(active.copy(stamp = Stamp(10, Phase.Active, 400)))
         assertEquals(count, received.size)
-        overlay.close()
     }
 
     @Test fun sharedCoverWaitsForDeliveryAndOnlyReleasesPrivatePixels() {

@@ -121,6 +121,7 @@ object AppleMusicHostFactory {
         )
         val typefaceSession = lyricsTypefaceSession as LyricsTypefaceSession
         val settings = config.settings()
+        val standalone = profile.supportsPlayer
         val legacyLyrics = profile.usesLegacyLyrics
         LyricsPronunciationMatching.install(profile, classLoader)
         val lyricsMenuTarget = AppleMusicLyricsMenuTarget(
@@ -143,7 +144,7 @@ object AppleMusicHostFactory {
             autoLyricsRuntime = autoLyricsRuntime,
             legacyLyrics = legacyLyrics,
             installMenu = if (legacyLyrics) { registration -> installLyricsMenu(registration, null) } else null,
-            installDirectEntry = { registration, ready, onRefreshAvailable ->
+            installDirectEntry = if (standalone) null else { registration, ready, onRefreshAvailable ->
                 installDirectLyricsEntry(profile, classLoader, resolver, registration, ready, onRefreshAvailable)
             },
             lyricsDocumentSink = lyricsComponent?.let { component ->
@@ -172,22 +173,35 @@ object AppleMusicHostFactory {
         )
         val autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled)
         val metadataRuntime = AtomicReference<HleMetadataRuntime?>()
-        if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
+        val standaloneLyrics = if (standalone) {
+            runCatching { RetiredFragmentPane.install(classLoader, profile) }.onFailure {
+                ModernXposedRuntime.log("Could not install retired player pane cleanup", it)
+            }
             runCatching {
-                customLyrics.installStandalone()
-                FragmentChromeFactory.playback = StandalonePlayback(
+                val playback = StandalonePlayback(
                     classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix, lyricsMenuTarget,
                     metadataRuntime::get,
-                ).also { it.install() }
-            }.onFailure { error ->
+                )
+                try {
+                    playback.install()
+                    val feed = customLyrics.installStandalone()
+                    check(feed is TargetCapabilityInstall.Active) { feed.message }
+                    FragmentChromeFactory.playback = playback
+                    feed
+                } catch (error: Throwable) {
+                    playback.close()
+                    throw error
+                }
+            }.getOrElse { error ->
                 ModernXposedRuntime.log("Standalone player installation failed", error)
                 config.reportHealth(dev.amenhancer.module.model.FeatureHealth(
                     dev.amenhancer.module.ModuleConstants.FEATURE_STANDALONE_PLAYER,
                     dev.amenhancer.module.model.FeatureState.FAILED,
                     dev.amenhancer.module.i18n.ModuleText.STANDALONE_FAILED.text(
                         locale = application.resources.configuration.locales[0]), build.displayName))
+                TargetCapabilityInstall.Degraded("Standalone lyric data unavailable: ${error.message ?: error.javaClass.simpleName}")
             }
-        }
+        } else null
         val karaokeAnimation = AppleMusicCjkKaraokeAnimationTarget(
             symbols = resolver,
             foregroundTextField = profile.document.optJSONObject("cjk")
@@ -220,12 +234,16 @@ object AppleMusicHostFactory {
             if (component !is TargetCapabilityInstall.Active) return@lazy component
             customLyrics.installLyricsData()
         }
-        val nativeOnly = TargetCapabilityInstall.Unsupported("The lyrics component renders its own effects")
+        val nativeOnly = TargetCapabilityInstall.Unsupported(
+            if (standalone) "The standalone player renders its own lyric effects" else "The lyrics component renders its own effects",
+        )
         return TargetAdaptation(
             identity = build.displayName,
             build = build,
             currentSong = currentSong,
-            playerRecovery = FragmentPlayerRecoveryTarget(resolver, build),
+            playerRecovery = if (standalone) PlayerRecoveryTarget {
+                TargetCapabilityInstall.Unsupported("The standalone player owns expanded artwork and background")
+            } else FragmentPlayerRecoveryTarget(resolver, build),
             autoMix = autoMix,
             startupPagePrewarm = FragmentStartupPagePrewarmTarget(
                 application, classLoader, { config.settings().startupPagePrewarmEnabled },
@@ -236,13 +254,18 @@ object AppleMusicHostFactory {
                     build.displayName,
                 )) },
             ),
-            dualPane = if (profile.family == "fragment-content") FragmentDualPaneTarget(
+            dualPane = when {
+                standalone -> DualPaneTarget {
+                    TargetCapabilityInstall.Unsupported("The standalone player owns the tablet layout")
+                }
+                profile.family == "fragment-content" -> FragmentDualPaneTarget(
                 resolver, build, directLyricsReady = customLyrics::isDirectLyricsReady,
                 translationActive = { lyricsComponent?.translationActive(it) == true },
                 lyricsMenu = { lyricsMenuTarget },
                 createTranslationGlass = createTabletTranslationGlass,
-            )
-                else AppleMusicDualPaneTarget(resolver, build),
+                )
+                else -> AppleMusicDualPaneTarget(resolver, build)
+            },
             editorialVideo = editorialVideoTargetForFamily(profile.family) {
                 AppleMusicEditorialVideoTarget(application, resolver)
             },
@@ -273,7 +296,7 @@ object AppleMusicHostFactory {
             lyricsTypeface = LyricsTypefaceTarget {
                 if (legacyLyrics) AppleMusicLyricsTypefaceTarget(resolver, typefaceSession).install() else nativeOnly
             },
-            customLyrics = customLyrics,
+            customLyrics = if (standaloneLyrics == null) customLyrics else CustomLyricsTarget { standaloneLyrics },
             lyricsParser = LyricsParserTarget {
                 when {
                     !legacyLyrics -> nativeOnly

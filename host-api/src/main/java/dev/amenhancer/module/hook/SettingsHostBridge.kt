@@ -16,7 +16,8 @@ interface SettingsViewBridge {
     /** Host eligibility for the collapse setting; unregistered host forms stay unavailable. */
     fun supportsGlassScrollCollapse(activity: Activity): Boolean = false
     fun supportsStartupPagePrewarm(activity: Activity): Boolean = false
-    fun supportsLyricsComponent(activity: Activity): Boolean = false
+    fun supportsLyricsEffects(activity: Activity): Boolean = false
+    fun supportsStandalonePlayer(activity: Activity): Boolean = false
     fun usesLegacyLyrics(activity: Activity): Boolean = false
     fun fragmentView(fragment: Any): ViewGroup?
     fun findSettingsListOverlayContainer(root: View): ViewGroup?

@@ -35,7 +35,7 @@ class EditorialVideoFeatureStructuralRegressionTest {
         ?: error("$relativePath was not found from the unit-test working directory")
 
     @Test
-    fun `keeps the legacy tablet editorial video key for compatibility`() {
+    fun `retires the unused tablet editorial video key`() {
         val models = source("dev/amenhancer/module/model/ModuleModels.kt")
         val session = source("dev/amenhancer/module/config/EmbeddedConfigurationSession.kt")
         val schema = source("dev/amenhancer/module/config/ModuleSettingsSchema.kt")
@@ -43,9 +43,9 @@ class EditorialVideoFeatureStructuralRegressionTest {
         val storage = source("dev/amenhancer/module/config/HostPrivateEmbeddedStorage.kt")
         val settings = source("dev/amenhancer/module/ui/EmbeddedSettingsPages.kt")
 
-        assertTrue(models.contains("val disableEditorialVideoOnTablet: Boolean = true"))
+        assertFalse(models.contains("disableEditorialVideoOnTablet"))
         assertTrue(schema.contains("\"disable_editorial_video_on_tablet\""))
-        assertTrue(schema.contains("settings.disableEditorialVideoOnTablet"))
+        assertFalse(schema.contains("settings.disableEditorialVideoOnTablet"))
         assertTrue(session.contains("ModuleSettingsSchema.encodeOrdinarySettings(settings)"))
         assertTrue(session.contains("ModuleSettingsSchema.encodeFontManifest(manifest)"))
         listOf(

@@ -40,7 +40,7 @@ object TabletModeQualifier {
 
     fun isEligible(context: Context): Boolean =
         isOfficialTabletLandscape(context) && nativeDualPaneEnabled(
-            TargetConfigClient.currentSettings().dualPaneEnabled, FragmentChromeFactory.playback != null,
+            TargetConfigClient.currentSettings().dualPaneEnabled, FragmentChromeFactory.supportsPlayer(targetBuild(context)),
         )
 }
 

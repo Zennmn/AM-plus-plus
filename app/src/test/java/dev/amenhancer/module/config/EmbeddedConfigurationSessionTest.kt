@@ -18,6 +18,19 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbeddedConfigurationSessionTest {
+    @Test fun removesTheFormerPlayerSwitchFromAnAlreadyCurrentStore() {
+        val storage = InMemoryEmbeddedStorage(mapOf(
+            "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+            "standalone_player_enabled" to false,
+            "navigation_compensation_enabled" to true,
+        ))
+        val session = EmbeddedConfigurationSession(storage)
+        assertFalse(storage.values().containsKey("standalone_player_enabled"))
+        assertTrue(session.settings().navigationCompensationEnabled)
+        assertTrue(session.saveSettings(session.settings()))
+        assertFalse(storage.values().containsKey("standalone_player_enabled"))
+    }
+
     @Test
     fun `ordinary draft cannot undo menu edits and deleting a device preserves other offsets`() {
         val session = EmbeddedConfigurationSession(InMemoryEmbeddedStorage())

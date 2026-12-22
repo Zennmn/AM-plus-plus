@@ -12,7 +12,7 @@ internal class FragmentTabletChromeBinding(
     private val root: ViewGroup,
     private val region: (TabletChromeRegion) -> View?,
     private val layer: (String) -> View?,
-    private val coverReady: () -> Boolean,
+    private val coverReady: (() -> Boolean)?,
     private val contract: FragmentChromeContract,
     private val behavior: () -> Any?,
 ) : FragmentTabletChromePort {
@@ -137,7 +137,7 @@ internal class FragmentTabletChromeBinding(
 
     override fun playerLayers(frame: FragmentTabletGlassFrame, slide: Float) {
         layer("playerBackground")?.let { alpha(it, frame.expansion) }
-        layer("playerContent")?.let { alpha(it, if (slide > 0f && coverReady()) 1f else frame.expansion) }
+        layer("playerContent")?.let { alpha(it, if (slide > 0f && coverReady?.invoke() == true) 1f else frame.expansion) }
         layer("playerMotion")?.let { alpha(it, frame.motion) }
         region(TabletChromeRegion.PLAYER)?.let { player ->
             if (frame.expansion < 1f) {

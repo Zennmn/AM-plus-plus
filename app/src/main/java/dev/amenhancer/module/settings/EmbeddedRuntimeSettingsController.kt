@@ -79,11 +79,7 @@ internal class EmbeddedRuntimeSettingsController(
         if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
             before.customLyricsEnabled != settings.customLyricsEnabled
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
-        if (before.standalonePlayerEnabled && !settings.standalonePlayerEnabled) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.disablePlayer() }
-        } else if (settings.standalonePlayerEnabled) {
-            android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
-        }
+        android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
             PhoneGlassRuntime.updateGlassMaterial(settings)
             FragmentGlassRuntime.updateGlassMaterial(settings)

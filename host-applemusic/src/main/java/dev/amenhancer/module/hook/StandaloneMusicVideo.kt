@@ -8,6 +8,9 @@ import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
 import android.view.View
+import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import org.json.JSONObject
 
 /** Main-thread ownership. The setter hook can also observe a call from another looper. */
@@ -30,6 +33,8 @@ internal class MusicVideoSurface(
 
     fun blocksWrite(receiver: Any?) =
         owner == Owner.StandaloneCard && controller === receiver && writeback.get() != true
+
+    fun writesOutput(receiver: Any) = controller === receiver && writeback.get() == true
 
     fun controllerChanged(next: Any?) {
         if (controller === next) return
@@ -135,11 +140,18 @@ internal class StandaloneMusicVideo(loader: ClassLoader, profile: JSONObject) {
     private val exitAnimation = profile.getInt("exitAnimation")
     private val requestCode = profile.getInt("requestCode")
     @Volatile private var card: MusicVideoSurface? = null
+    private val nativeOutputs = Collections.synchronizedMap(WeakHashMap<Any, WeakReference<Surface>>())
 
     fun install(scope: HookRegistrationScope) {
         check(ModernXposedRuntime.hookMethod(setter, object : ModernMethodHook() {
             override fun beforeHookedMethod(param: MethodHookParam) {
-                if (card?.blocksWrite(param.thisObject) == true) param.result = null
+                val controller = param.thisObject ?: return
+                val active = card
+                if (active?.writesOutput(controller) == true) return
+                val output = param.args[0] as? Surface
+                if (output == null) nativeOutputs.remove(controller)
+                else nativeOutputs[controller] = WeakReference(output)
+                if (active?.blocksWrite(controller) == true) param.result = null
             }
         }, scope)) { "Could not guard the local MV Surface setter" }
         check(ModernXposedRuntime.hookMethod(members.method("fullScreenStop"), object : ModernMethodHook() {
@@ -169,9 +181,15 @@ internal class StandaloneMusicVideo(loader: ClassLoader, profile: JSONObject) {
         surface.showCard()
     }
 
-    fun release(surface: MusicVideoSurface) {
+    fun release(surface: MusicVideoSurface, restoreNative: Boolean = false) {
+        val controller = surface.controller
         surface.showMini()
         if (card === surface) card = null
+        if (restoreNative && controller != null) {
+            nativeOutputs[controller]?.get()?.takeIf(Surface::isValid)?.let { output ->
+                runCatching { setOutput(controller, output) }.onFailure { logFailure("restore native MV output", it) }
+            }
+        }
     }
 
     fun restoreMini(surface: MusicVideoSurface, findDisplay: () -> View?) {

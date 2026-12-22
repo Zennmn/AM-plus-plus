@@ -12,6 +12,7 @@ import kotlin.math.abs
 interface StandalonePlaybackPort : AutoCloseable {
     val coordinator: View
     val expanded: Boolean
+    val nativeLyricsSelected: Boolean get() = false
     val collapsedTop: Int
     val expandedTop: Int
     fun ownMotion(onMix: (AutoMixVisualSample) -> Unit, onTarget: (Boolean) -> Unit)
@@ -20,6 +21,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun ownEditorialArtwork(owned: Boolean) {}
     fun prepareEditorialArtwork(): Boolean = false
     val supportsMusicVideo: Boolean get() = false
+    val musicVideoFullScreen: Boolean get() = false
     fun ownMusicVideoCard(resuming: Boolean = false) {}
     fun releaseMusicVideoCard(restoreMini: Boolean = false) {}
     fun musicVideoTextureChanged(texture: SurfaceTexture, available: Boolean) {}
@@ -41,6 +43,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     val miniArtworkRadius: Float
     fun miniArtwork(content: View): View?
     fun onExpand(request: (lyrics: Boolean) -> Boolean)
+    fun restoreNativeOpen() = Unit
     fun positionMs(): Long
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)

@@ -46,7 +46,7 @@ class HookEntryStructuralRegressionTest {
         val afterHook = source.substringAfter("override fun afterHookedMethod")
 
         assertTrue(beforeHook.contains("val config = TargetConfigClient(bootstrap.reader)"))
-        assertTrue(beforeHook.contains("FeatureInstallation.registerResources(config)"))
+        assertTrue(beforeHook.contains("FeatureInstallation.registerResources(config, build)"))
         assertTrue(beforeHook.contains("migrateRemoteConfiguration(storage)"))
         assertTrue(beforeHook.contains("val migrationDeferred"))
         assertTrue(beforeHook.contains("writable = !migrationDeferred"))
