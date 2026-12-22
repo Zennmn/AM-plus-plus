@@ -35,6 +35,7 @@ internal class FragmentTabletChromeBinding(
     private var writing = false
     private var navigationReady = false
     private var miniReady = false
+    private var miniPlayerHidden = false
     private val peekField = contract.peek
     private val autoPeekField = contract.autoPeek
     private val writePeek = contract.writePeek
@@ -94,8 +95,19 @@ internal class FragmentTabletChromeBinding(
     override fun contentBackdropNode(source: View): Any? =
         if (closed) null else contract.liveContentBackdropNode(source)
 
-    fun alphaWrite(view: View, value: Float): Float? =
-        if (writing) null else alphas[view]?.write(value)
+    fun alphaWrite(view: View, value: Float): Float? {
+        if (writing) return null
+        val state = alphas[view] ?: return null
+        val previous = state.native
+        val written = state.write(value)
+        // Android skips invalidation when a suppressed setAlpha() rewrites 0f onto 0f,
+        // so wake pre-draw when miniBlur's native opacity crosses the visibility threshold.
+        if (state.factor == 0f && view === region(TabletChromeRegion.MINI_MATERIAL) &&
+            (previous > 0.001f) != (value > 0.001f)) {
+            root.invalidate()
+        }
+        return written
+    }
     fun replacesBlur(view: View): Boolean =
         (navigationReady && view === region(TabletChromeRegion.NAVIGATION_MATERIAL)) ||
             (miniReady && view === region(TabletChromeRegion.MINI_MATERIAL))
@@ -126,9 +138,19 @@ internal class FragmentTabletChromeBinding(
         region(TabletChromeRegion.NAVIGATION_MATERIAL)?.let { alpha(it, if (ready) 0f else 1f) }
     }
 
+    private fun updateMiniMaterialAlpha() {
+        region(TabletChromeRegion.MINI_MATERIAL)?.let { alpha(it, if (miniReady || miniPlayerHidden) 0f else 1f) }
+    }
+
+    fun setMiniHidden(hidden: Boolean) {
+        if (closed || miniPlayerHidden == hidden) return
+        miniPlayerHidden = hidden
+        updateMiniMaterialAlpha()
+    }
+
     override fun replaceMini(ready: Boolean) {
         miniReady = ready
-        region(TabletChromeRegion.MINI_MATERIAL)?.let { alpha(it, if (ready) 0f else 1f) }
+        updateMiniMaterialAlpha()
         region(TabletChromeRegion.MINI)?.let { content ->
             if (ready) backgrounds.getOrPut(content) { OwnedHostProperty({ content.background }, { content.background = it }) }.set(null)
             else backgrounds.remove(content)?.close()
@@ -194,10 +216,12 @@ internal class FragmentTabletChromeBinding(
         clips.values.forEach { it.first.close(); it.second.close() }; clips.clear()
         navigationVisibility?.close(); navigationAccessibility?.close()
         navigationVisibility = null; navigationAccessibility = null; nativeNavigationVisibility = null
+        if (miniPlayerHidden && !closed) updateMiniMaterialAlpha()
     }
 
     fun close() {
         closed = true
+        miniPlayerHidden = false
         restore()
     }
 }

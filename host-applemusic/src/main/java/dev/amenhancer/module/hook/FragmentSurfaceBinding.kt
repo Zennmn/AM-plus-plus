@@ -51,6 +51,7 @@ internal class FragmentSurfaceBinding(
     private val accentId = root.resources.getIdentifier(contract.names.getString("accentColor"), "color", ModuleConstants.TARGET_PACKAGE)
     private val observers = LinkedHashSet<(FragmentPlayerSurfaceSnapshot) -> Unit>()
     private val chrome = contract as? FragmentChromeContract
+    private val hasTabletChrome = chrome != null && placement == NavigationPlacement.TOP
     private val chromeNavigation = chrome?.let { FragmentChromeNavigation(owner, nav, placement, it, callbacks) }
     override val navigation get() = checkNotNull(chromeNavigation)
     override val pageFamily = HostPageFamily.FRAGMENT_VIEW
@@ -74,7 +75,7 @@ internal class FragmentSurfaceBinding(
     }
     private val miniStartup = if (chrome == null || miniBlur == null) null else FragmentMiniStartup(owner, root, miniBlur, chrome)
     override val tabletChrome: FragmentTabletChromeBinding? by lazy {
-        if (chrome == null || placement != NavigationPlacement.TOP) null else FragmentTabletChromeBinding(root, { region ->
+        if (!hasTabletChrome || chrome == null) null else FragmentTabletChromeBinding(root, { region ->
             when (region) {
                 TabletChromeRegion.NAVIGATION -> nav
                 TabletChromeRegion.NAVIGATION_MATERIAL -> navBlur
@@ -144,13 +145,16 @@ internal class FragmentSurfaceBinding(
             // The coordinator already contains both the mini and full player. Leave descendant
             // alpha factors with the phone/tablet glass session so they survive a round trip.
             for (view in listOfNotNull(coordinator, miniBlur)) {
-                alphas.getOrPut(view) { alphaLease(view) }.hide(true)
+                if (view !== miniBlur || !hasTabletChrome) {
+                    alphas.getOrPut(view) { alphaLease(view) }.hide(true)
+                }
                 val access = hidden.getOrPut(view) {
                     OwnedHostProperty({ view.importantForAccessibility }, { view.importantForAccessibility = it })
                 }
                 if (view.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
                     access.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             }
+            if (hasTabletChrome) tabletChrome?.setMiniHidden(true)
             // Pause native LyricsBackgroundLayerView frame callbacks while the standalone player owns the sheet.
             playerBackground?.let { view ->
                 if (view.visibility == View.VISIBLE) {
@@ -161,9 +165,10 @@ internal class FragmentSurfaceBinding(
             }
         } else {
             if (hidden.isNotEmpty()) {
-                hidden.forEach { (view, access) -> alphas.getValue(view).hide(false); access.close() }
+                hidden.forEach { (view, access) -> alphas[view]?.hide(false); access.close() }
                 hidden.clear()
             }
+            if (hasTabletChrome) tabletChrome?.setMiniHidden(false)
             if (hiddenBackgrounds.isNotEmpty()) {
                 hiddenBackgrounds.values.forEach { it.close() }
                 hiddenBackgrounds.clear()
@@ -173,7 +178,8 @@ internal class FragmentSurfaceBinding(
 
     init {
         check(root !== sheet && root !== source) { "Glass requires a content-root sibling island" }
-        listOfNotNull(nav, navBlur, miniBlur).forEach { alphas[it] = alphaLease(it) }
+        val initialAlphas = if (hasTabletChrome) listOf(nav) else listOfNotNull(nav, navBlur, miniBlur)
+        initialAlphas.forEach { alphas[it] = alphaLease(it) }
         resolveMini()
         tree.addOnPreDrawListener(this)
         tree.addOnGlobalLayoutListener(layout)
@@ -285,9 +291,9 @@ internal class FragmentSurfaceBinding(
             alphas.getValue(nav).hide(navReady)
             if (navReady) accessibility.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
             else accessibility.close()
-            navBlur?.let { alphas.getValue(it).hide(navReady) }
+            if (!hasTabletChrome) navBlur?.let { alphas.getValue(it).hide(navReady) }
             updatePlayerOwnership()
-            miniBlur?.let { alphas.getValue(it).hide(miniReady || back != null) }
+            if (!hasTabletChrome) miniBlur?.let { alphas.getValue(it).hide(miniReady || back != null) }
             mini?.let { view ->
                 if (miniReady) backgrounds.getOrPut(view) {
                     OwnedHostProperty({ view.background }, { view.background = it })
