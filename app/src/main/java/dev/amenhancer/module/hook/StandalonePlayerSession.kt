@@ -126,6 +126,26 @@ internal class PlayerOwnership(
         return true
     }
 
+    inline fun applyGeometry(
+        sheet: PlayerSheetState, candidate: StandalonePlayerChromeGeometry, returning: Boolean,
+        qualityDetailsOpen: Boolean, afterUpdate: () -> Unit,
+    ): Boolean {
+        // EXPANDED already implies a usable previous geometry in PlayerSheetState.
+        if (owned && !returning && sheet.status == PlayerSheetStatus.EXPANDED &&
+            sheet.geometry.hostBounds == candidate.hostBounds && !candidate.hasUsableAnchors()) return false
+        sheet.updateGeometry(candidate)
+        afterUpdate()
+        if (owned && sheet.status == PlayerSheetStatus.HIDDEN && !qualityDetailsOpen) clear()
+        return true
+    }
+
+    private fun StandalonePlayerChromeGeometry.hasUsableAnchors(): Boolean {
+        fun valid(bounds: Rect) = bounds.isFinite && !bounds.isEmpty && hostBounds.intersect(bounds) == bounds
+        val travel = collapsedSheetTop - expandedSheetTop
+        return travel.isFinite() && travel > 0f && valid(collapsedMiniBounds) && valid(miniContentBounds) &&
+            valid(miniMaterialBounds) && valid(miniTouchBounds)
+    }
+
     fun clear() = clear(null)
 
     private fun clear(keepExpanded: (() -> Unit)?) {
@@ -594,7 +614,7 @@ internal class StandalonePlayerSession(
         if (!geometryDirty && !movedAtRest && configuration == root.resources.configuration &&
             chrome.playerBackdrop() === geometryBackdrop && slotRevision == phoneMiniSlotRevision) return
 
-        val endpoints = updateGeometry(surface.snapshot())
+        val endpoints = updateGeometry(surface.snapshot()) ?: return
         if (!ownership.owned) return
         if (playerMotionNeedsResync(sheet.status, syncedSheetTop, nativeSheet.top, motionEndpoints, endpoints)) {
             motionEndpoints = endpoints
@@ -626,11 +646,11 @@ internal class StandalonePlayerSession(
     private fun updateGeometry(
         snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false,
         findArtwork: () -> View? = { snapshot.miniContent?.let(playback::miniArtwork) },
-    ): IntOffset {
+    ): IntOffset? {
         geometryDirty = false
         if (layer.width <= 0 || layer.height <= 0) {
             if (ownership.owned) ownership.clear()
-            return IntOffset.Zero
+            return null
         }
         val resources = root.resources
         val configurationChanged = configuration != resources.configuration
@@ -729,7 +749,7 @@ internal class StandalonePlayerSession(
                 }
                 nativePlayerMini(host, density, bottom, nav.top.takeUnless { topNavigation }, safe)
             } ?: Rect.Zero
-        sheet.updateGeometry(StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
+        val candidate = StandalonePlayerChromeGeometry(host, mini, collapsedTop, expandedTop,
             miniContentBounds = contentBounds ?: mini,
             miniRecording = previous.miniRecording?.takeIf {
                 !configurationChanged && previous.hostBounds == host && previous.layoutDirection == layoutDirection &&
@@ -745,10 +765,15 @@ internal class StandalonePlayerSession(
             collapseContent = frozen?.collapseContent ?: slot?.content ?: 0f, nativeArtwork = native,
             isDark = configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES,
             regular = !settings.clearGlass, diffusion = settings.glassDiffusion,
-            adaptiveForeground = settings.glassAdaptiveForegroundEnabled))
-        refreshEditorialArtwork()
-        updateLayerZ(sheet.status)
-        if (ownership.owned && sheet.status == PlayerSheetStatus.HIDDEN && !qualityDetailsOpen) ownership.clear()
+            adaptiveForeground = settings.glassAdaptiveForegroundEnabled)
+        val applied = ownership.applyGeometry(sheet, candidate, returning, qualityDetailsOpen) {
+            refreshEditorialArtwork()
+            updateLayerZ(sheet.status)
+        }
+        if (!applied) {
+            geometryDirty = true
+            return null
+        }
         return endpoints
     }
 

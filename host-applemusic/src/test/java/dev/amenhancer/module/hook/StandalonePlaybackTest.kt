@@ -409,6 +409,45 @@ class StandalonePlaybackTest {
         assertEquals(3, requests)
     }
 
+    @Test fun repeatedQueueReadsWaitForBrowserMetadataByElapsedTime() {
+        val reads = PlaybackRefresh()
+        val toggle = PendingPlaybackToggle()
+        fun retry(now: Long) = reads.retryDelayMs(now, connected = true, hasCurrent = true,
+            queueEmpty = false, awaitingToggle = toggle.awaitingConfirmation(now))
+
+        assertTrue(reads.request())
+        assertFalse(reads.request())
+        assertTrue(reads.finish())
+        assertEquals(120L, retry(0))
+        assertTrue(reads.request())
+        assertFalse(reads.finish())
+        assertEquals(120L, retry(3))
+        assertEquals(1L, retry(1_199))
+        assertNull(retry(1_200))
+
+        reads.resetGrace()
+        assertFalse(reads.waiting)
+        assertEquals(120L, retry(1_210))
+        toggle.submit(actual = false, buffering = false, nowMs = 1_310, snapshot = null) {}
+        assertEquals(120L, retry(2_410))
+        assertNull(retry(2_510))
+    }
+
+    @Test fun emptyQueueOnlyKeepsAnExistingConnectedTrackForSixHundredMillis() {
+        val reads = PlaybackRefresh()
+        fun retry(now: Long, connected: Boolean = true, hasCurrent: Boolean = true) =
+            reads.retryDelayMs(now, connected, hasCurrent, queueEmpty = true, awaitingToggle = false)
+
+        assertNull(retry(0, hasCurrent = false))
+        assertFalse(reads.waiting)
+        assertEquals(120L, retry(100))
+        assertNull(retry(101, connected = false))
+        reads.resetGrace()
+        assertEquals(120L, retry(800))
+        assertEquals(1L, retry(1_399))
+        assertNull(retry(1_400))
+    }
+
     @Test fun autoplayOnlyTogglesSupportedModes() {
         assertEquals(false, continuousPlaybackEnabled(1, true))
         assertEquals(true, continuousPlaybackEnabled(2, true))

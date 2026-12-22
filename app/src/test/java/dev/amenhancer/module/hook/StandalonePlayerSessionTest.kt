@@ -32,6 +32,39 @@ class StandalonePlayerSessionTest {
         }
     }
 
+    @Test fun expandedOwnerKeepsUsableAnchorsUntilTheNextValidLayout() = runBlocking {
+        val host = Rect(0f, 0f, 400f, 800f)
+        val initial = StandalonePlayerChromeGeometry(host, Rect(16f, 640f, 384f, 683f), 640f, 32f)
+        val sheet = PlayerSheetState(this, initial, initiallyExpanded = true)
+        var releases = 0
+        val ownership = PlayerOwnership { releases++ }
+        fun applyFrame(frame: StandalonePlayerChromeGeometry, returning: Boolean = false) =
+            ownership.applyGeometry(sheet, frame, returning, qualityDetailsOpen = false) {}
+        val missing = StandalonePlayerChromeGeometry(host, Rect.Zero, 640f, 32f)
+        assertTrue(ownership.acquire(sheet.status) {})
+        for (frame in listOf(missing, initial.copy(miniContentBounds = Rect(0f, 780f, 400f, 830f)),
+                initial.copy(collapsedSheetTop = initial.expandedSheetTop))) {
+            assertFalse(applyFrame(frame))
+            assertTrue(ownership.owned)
+            assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+            assertSame(initial, sheet.geometry)
+        }
+        val moved = initial.copy(collapsedSheetTop = 612f)
+        assertTrue(applyFrame(moved))
+        assertEquals(612f, sheet.geometry.collapsedSheetTop, 0f)
+        assertEquals(0, releases)
+
+        assertTrue(applyFrame(missing, returning = true))
+        assertFalse(ownership.owned)
+        assertEquals(1, releases)
+        applyFrame(initial)
+        assertTrue(ownership.acquire(sheet.status) {})
+        assertTrue(applyFrame(missing.copy(hostBounds = Rect(0f, 0f, 800f, 400f))))
+        assertEquals(PlayerSheetStatus.HIDDEN, sheet.status)
+        assertFalse(ownership.owned)
+        assertEquals(2, releases)
+    }
+
     @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {
         val lead = PlaybackTrack(11, "same", "A", "one", false, false, "coverA", explicit = true)
         val follow = PlaybackTrack(33, "same", "B", "two", false, true, "coverB")

@@ -118,6 +118,30 @@ internal class PlaybackRefresh {
     var pending = false
         private set
     private var queued = false
+    private var metadataSince: Long? = null
+    private var emptySince: Long? = null
+    val waiting get() = metadataSince != null || emptySince != null
+
+    // Repeated callbacks from either looper must not restart the grace period.
+    fun retryDelayMs(
+        nowMs: Long, connected: Boolean, hasCurrent: Boolean, queueEmpty: Boolean, awaitingToggle: Boolean,
+    ): Long? {
+        if (!connected || !hasCurrent) return null
+        val remaining = if (queueEmpty) {
+            val start = emptySince ?: nowMs.also { emptySince = it }
+            600L - (nowMs - start)
+        } else {
+            val start = metadataSince ?: nowMs.also { metadataSince = it }
+            if (awaitingToggle) return 120L
+            1_200L - (nowMs - start)
+        }
+        return remaining.takeIf { it > 0L }?.coerceAtMost(120L)
+    }
+
+    fun resetGrace() {
+        metadataSince = null
+        emptySince = null
+    }
 
     fun request(): Boolean {
         if (pending) {
@@ -754,7 +778,7 @@ internal class StandalonePlayback(
             } else receiver.refreshSelection()
         }
 
-        private var metadataLag = false
+        private val metadataLag get() = refreshes.waiting
         private var moreRequest: StandaloneActionSheet.Request? = null
         private val refreshes = PlaybackRefresh()
         @Volatile private var epoch = 0L
@@ -804,6 +828,7 @@ internal class StandalonePlayback(
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
                 epoch++
                 refreshes.finish()
+                refreshes.resetGrace()
                 playToggle.clear()
                 pendingTitleNavigation = null
                 artwork.detach()
@@ -885,10 +910,14 @@ internal class StandalonePlayback(
             }
         }
 
+        private fun scheduleTick(delayMs: Long) {
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, delayMs)
+        }
+
         override fun refresh() {
             if (!active) return
-            main.removeCallbacks(tick)
-            main.postDelayed(tick, 500)
+            scheduleTick(500)
             runCatching {
                 if (service == null || modes.connectedBrowser() == null) return unavailable()
                 if (!refreshes.request()) return
@@ -903,7 +932,9 @@ internal class StandalonePlayback(
                     main.post {
                         if (!active || epoch != expected) return@post
                         val again = refreshes.finish()
-                        runCatching { accept(next.takeIf { source === service }, controller) }.onFailure(failure)
+                        runCatching {
+                            if (source !== service) unavailable() else accept(next, controller)
+                        }.onFailure(failure)
                         if (again && active && epoch == expected) refresh()
                     }
                 }
@@ -915,7 +946,8 @@ internal class StandalonePlayback(
             localPosition?.reset()
             if (refreshes.pending) { epoch++; refreshes.finish() }
             playToggle.clear()
-            metadataLag = false
+            if (active && refreshes.waiting) scheduleTick(500)
+            refreshes.resetGrace()
             lastSnapshot = null
             catalogIds = emptySet()
             if (state == null) return
@@ -939,21 +971,19 @@ internal class StandalonePlayback(
         }
 
         private fun accept(next: QueueState?, controller: Any) {
-            if (next == null) return unavailable()
-            val browser = modes.connectedBrowser() ?: return unavailable()
+            val browser = modes.connectedBrowser()
+            val metadata = if (next != null && browser != null) metadataForQueue(browser, next.track.queueId) else null
+            if (next == null || browser == null || metadata == null) {
+                val now = SystemClock.uptimeMillis()
+                val delay = refreshes.retryDelayMs(now, connected = browser != null, hasCurrent = state != null,
+                    queueEmpty = next == null, awaitingToggle = playToggle.awaitingConfirmation(now)) ?: return unavailable()
+                localPosition?.invalidateSupplier()
+                return scheduleTick(delay)
+            }
+            refreshes.resetGrace()
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             if (changed) localPosition?.reset()
-            val metadata = metadataForQueue(browser, next.track.queueId)
-            if (metadata == null) {
-                localPosition?.invalidateSupplier()
-                clearVocalAttenuation()
-                // Keep one coherent frame across the two loopers, including a pending toggle's confirmation window.
-                if (metadataLag && !playToggle.awaitingConfirmation(SystemClock.uptimeMillis())) return unavailable()
-                metadataLag = true
-                return
-            }
-            metadataLag = false
             val wasVideo = state?.isVideo == true
             if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
@@ -1365,8 +1395,7 @@ internal class StandalonePlayback(
                     val optimistic = playToggle.submit(actual, buffering && actual, SystemClock.uptimeMillis(), lastSnapshot) {
                         call(if (it) "resume" else "pause", browser)
                     }
-                    main.removeCallbacks(tick)
-                    main.postDelayed(tick, 120)
+                    scheduleTick(120)
                     optimistic?.let(update)
                     return
                 }
@@ -1391,7 +1420,7 @@ internal class StandalonePlayback(
                     }
                     else -> {
                         if (action != PlaybackAction.AUTOPLAY) playToggle.clear()
-                        controller { target ->
+                        val posted = controller { target ->
                             when (action) {
                                 PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
                                 PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
@@ -1404,13 +1433,15 @@ internal class StandalonePlayback(
                             }
                             main.post(tick)
                         }
+                        if (!posted) return unavailable()
                     }
                 }
                 if (action != PlaybackAction.SEEK && action != PlaybackAction.OUTPUT &&
                     action != PlaybackAction.FAVORITE) {
                     queueTicks = 0
                 }
-                refresh()
+                if (action != PlaybackAction.PREVIOUS && action != PlaybackAction.NEXT &&
+                    action != PlaybackAction.PLAY_QUEUE) refresh()
             }.onFailure(failure)
         }
     }
