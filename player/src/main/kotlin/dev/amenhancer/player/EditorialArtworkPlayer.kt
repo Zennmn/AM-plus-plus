@@ -14,15 +14,14 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -400,31 +399,37 @@ internal class EditorialTextureView(
     }
 }
 
+// Only the raw texture gets the bootstrap alpha. Its opaque reflection must wait for a real frame.
+internal fun editorialTextureAlpha(needsSurface: Boolean, fade: Float) =
+    if (needsSurface) 1f / 255f else fade
+
+@Composable
+internal fun rememberEditorialFade(
+    playback: EditorialArtworkPlayer?, source: EditorialArtworkSource?,
+): State<Float> {
+    val ready = source != null && playback?.source == source && playback.ready
+    val fade = animateFloatAsState(if (ready) 1f else 0f, tween(if (ready) 300 else 0))
+    return remember(playback, source, ready) {
+        derivedStateOf {
+            if (ready && playback.ready && playback.source == source && !playback.needsSurface)
+                fade.value else 0f
+        }
+    }
+}
+
 @Composable
 internal fun EditorialArtworkTexture(
-    playback: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, modifier: Modifier, shade: Brush?,
+    playback: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, modifier: Modifier,
 ) {
     var mounted by remember(playback) { mutableStateOf(false) }
     if (!mounted) {
         if (source == null) return
         SideEffect { mounted = true }
     }
-    val ready = source != null && playback.source == source && playback.ready
-    val fade = animateFloatAsState(if (ready) 1f else 0f, tween(if (ready) 300 else 0))
     AndroidView(
         factory = { EditorialTextureView(it, playback) },
         update = { it.showPlayback(play && source != null) },
         onRelease = playback::unbind,
-        modifier = modifier.graphicsLayer {
-            // A zero-alpha parent can prevent the first hardware draw that creates the SurfaceTexture.
-            alpha = when {
-                playback.needsSurface -> 1f / 255f
-                ready && playback.ready && playback.source == source -> fade.value
-                else -> 0f
-            }
-        }.drawWithContent {
-            drawContent()
-            if (shade != null) drawRect(shade)
-        },
+        modifier = modifier,
     )
 }

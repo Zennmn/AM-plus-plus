@@ -1,7 +1,17 @@
 package dev.amenhancer.player
 
+import android.app.Activity
+import android.graphics.Canvas
+import android.graphics.SurfaceTexture
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
@@ -15,9 +25,18 @@ import dev.amenhancer.player.sheet.playerBackgroundAlpha
 import dev.amenhancer.player.sheet.playerContainerRect
 import dev.amenhancer.player.sheet.playerSharedArtworkFrame
 import dev.amenhancer.player.sheet.shellDrawBounds
+import dev.amenhancer.player.sheet.SheetArtwork
+import java.time.Duration
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
 
 class EditorialArtworkTest {
     @Test fun staleFramesCannotRevealTheNextMediaItemOrReboundOutput() {
@@ -171,14 +190,30 @@ class EditorialArtworkTest {
         assertEquals(mini, sharedCover())
     }
 
+    @Test fun surfaceBootstrapDrawsOnlyTheTextureUntilTheFirstFrameFadesIn() {
+        assertEquals(1f / 255f, editorialTextureAlpha(true, 0f), 0f)
+        assertEquals(0f, editorialTextureAlpha(false, 0f), 0f)
+        assertEquals(.5f, editorialTextureAlpha(false, .5f), 0f)
+        assertFalse(portraitVideoBlurVisible(true, 0f, true, 1f))
+        assertFalse(portraitVideoBlurVisible(true, 0f, false, 0f))
+        assertTrue(portraitVideoBlurVisible(true, 0f, false, .01f))
+        assertTrue(portraitVideoBlurVisible(true, .75f, false, 1f))
+        assertFalse(portraitVideoBlurVisible(true, 1f, false, 1f))
+        assertFalse(portraitVideoBlurVisible(false, 0f, false, 1f))
+    }
+
     @Test fun portraitBandBlendsBeforeTheJoinAndFitsAboveTheTitle() {
         for (height in listOf(500f, 1_000f, 1_600f)) {
             val band = portraitArtworkBand(375f, height, 305f)
             assertEquals(500f, band.videoHeight, 0f)
-            assertTrue(band.shadeTop in 0f..band.opaqueTop)
+            assertTrue(band.blurTop in 0f..band.opaqueTop)
             assertTrue(band.opaqueTop < band.videoHeight)
             assertTrue(band.opaqueTop <= 305f)
             assertTrue(band.opaqueTop <= height)
+            assertTrue(band.blurEnd in band.opaqueTop..height)
+            assertEquals(215f, band.blurTop, .001f)
+            assertEquals(267.5f, band.opaqueTop, .001f)
+            assertEquals(455f, band.blurEnd, .001f)
         }
     }
 
@@ -200,5 +235,71 @@ class EditorialArtworkTest {
         assertEquals(Size(1f, 4f / 3f), editorialCenterCrop(Size(300f, 300f), .75f))
         assertEquals(Size(2f, 1f), editorialCenterCrop(Size(300f, 400f), 1.5f))
         assertEquals(Size(1f, 1f), editorialCenterCrop(Size(300f, 400f), .75f))
+    }
+}
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class EditorialOverlayTest {
+    @Test fun portraitSquareAndStaticTracksShareOneMountedTexture() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val host = GlassHostView(activity, bleedDp = 0)
+        val player = EditorialArtworkPlayer(activity, { _, _ -> error("Unexpected prepare") }, { false })
+        val sheet = PlayerSheetState(CoroutineScope(EmptyCoroutineContext),
+            StandalonePlayerChromeGeometry(Rect(0f, 0f, 300f, 600f), Rect(0f, 540f, 300f, 600f), 540f, 0f),
+            initiallyExpanded = true)
+        val artwork = SheetArtwork(sheet)
+        val tall = EditorialArtworkSource(1, "tall", true)
+        val source = mutableStateOf<EditorialArtworkSource?>(tall)
+        val progress = mutableStateOf(0f)
+        val fade = mutableStateOf(0f)
+        fun findTexture(view: View): EditorialTextureView? {
+            if (view is EditorialTextureView) return view
+            if (view is ViewGroup) for (index in 0 until view.childCount) {
+                findTexture(view.getChildAt(index))?.let { return it }
+            }
+            return null
+        }
+        var composed: EditorialArtworkSource? = null
+        fun render(): EditorialTextureView {
+            Snapshot.sendApplyNotifications()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+            assertEquals(source.value, composed)
+            // Dispatch drawing to flush Compose child placement. Robolectric has no GPU TextureLayer.
+            host.draw(Canvas())
+            return checkNotNull(findTexture(host))
+        }
+        try {
+            host.content {
+                val item = source.value
+                EditorialOverlay(player, item, false, artwork, 300f, null, progress, fade)
+                SideEffect { composed = item }
+            }
+            activity.setContentView(host, ViewGroup.LayoutParams(300, 600))
+            val texture = render()
+            assertEquals(300, texture.width)
+            assertEquals(400, texture.height)
+            val surface = SurfaceTexture(0)
+            texture.setSurfaceTexture(surface)
+            texture.showPlayback(false)
+            fade.value = 1f
+            assertSame(texture, render())
+            progress.value = 1f
+            assertSame(texture, render())
+            progress.value = 0f
+            source.value = EditorialArtworkSource(2, "square", false)
+            assertSame(texture, render())
+            assertEquals(300, texture.height)
+            source.value = null
+            assertSame(texture, render())
+            source.value = tall.copy(queueId = 3)
+            assertSame(texture, render())
+            assertEquals(400, texture.height)
+            assertSame(surface, texture.surfaceTexture)
+        } finally {
+            player.release()
+            controller.pause().stop().destroy()
+        }
     }
 }

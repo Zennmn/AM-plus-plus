@@ -347,7 +347,7 @@ fun StandalonePlayerRoot(
         }
     }
     val titleTop = with(density) { portraitGeometry?.let { (it.titleTop + top).toPx() } ?: 0f }
-    val shade = if (portraitSource != null) rememberPortraitShade(host.size, titleTop, portraitColor) else null
+    val editorialFade = rememberEditorialFade(editorialPlayer, editorialSource)
     val toolsVisible = menuVisible || singVisible
     val toolsGlass = toolsVisible && lyricsGlassEnabled
     PlayerSheetContainer(
@@ -377,13 +377,16 @@ fun StandalonePlayerRoot(
                     val poster = preview ?: editorialArt?.bitmap ?: artwork.bitmap.takeIf {
                         artwork.track?.first == portraitSource.queueId
                     }
-                    PortraitArtwork(poster, artwork, portraitProgress, opacity, shade)
+                    PortraitArtwork(poster, artwork, portraitProgress, opacity = {
+                        // Both layers share portraitFrame, so a fully faded-in video replaces the poster.
+                        if (editorialFade.value == 1f && playerContentAlpha(sheet.morphProgress) == 1f) 0f else opacity()
+                    }, titleTop = titleTop, color = portraitColor)
                 }
                 val outgoing = mixArtwork?.outgoing
                 if (outgoing?.portrait == true) {
                     PortraitArtwork(outgoing.image, artwork, portraitProgress,
                         opacity = { opacity() * (1f - mixArtwork.progress.value) },
-                        shade = rememberPortraitShade(host.size, titleTop, outgoing.color))
+                        titleTop = titleTop, color = outgoing.color)
                 }
             }
         },
@@ -391,7 +394,7 @@ fun StandalonePlayerRoot(
             if (editorialPlayer != null && !state.isVideo && sheetShown) {
                 EditorialOverlay(editorialPlayer, editorialSource,
                     editorialTarget == EditorialArtworkTarget.Playing && detailSettled, artwork,
-                    shade, portraitProgress)
+                    titleTop, portraitColor, portraitProgress, editorialFade)
             }
             val safe = with(density) {
                 val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
