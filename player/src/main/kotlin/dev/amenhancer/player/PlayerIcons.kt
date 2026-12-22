@@ -16,6 +16,13 @@ import androidx.compose.ui.graphics.vector.PathParser
  * Skip reuses play.fill for each triangle. Output retains its original viewBox units.
  */
 internal enum class Glyph(val ink: Rect, val data: String) {
+    // Microphone and sparkles, sized for the 21dp Sing control.
+    Sing(Rect(180f, 180f, 2079f, 2070f),
+        "M810 225C630 225 517.5 360 517.5 522V1035A292.5 292.5 0 0 0 1102.5 1035V522C1102.5 360 990 225 810 225Z" +
+            "M180 1035A94.5 94.5 0 0 1 369 1035A441 441 0 0 0 1251 1035A94.5 94.5 0 0 1 1440 1035" +
+            "A630 630 0 0 1 904.5 1657.8V1881H1080A94.5 94.5 0 0 1 1080 2070H540A94.5 94.5 0 0 1 540 1881H715.5V1657.8A630 630 0 0 1 180 1035Z" +
+            "M1651.5 180L1759.5 490.5L2070 598.5L1759.5 706.5L1651.5 1017L1543.5 706.5L1233 598.5L1543.5 490.5Z" +
+            "M1854 1080L1912.5 1246.5L2079 1305L1912.5 1363.5L1854 1530L1795.5 1363.5L1629 1305L1795.5 1246.5Z"),
     FullScreen(Rect(0f, 0f, 1760f, 1760f),
         "M0 0H640V200H200V640H0ZM1120 0H1760V640H1560V200H1120Z" +
             "M0 1120H200V1560H640V1760H0ZM1560 1120H1760V1760H1120V1560H1560Z"),

@@ -305,6 +305,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
             if (lyricsMenu != null) {
                 DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
                 Spacer(Modifier.align(AbsoluteAlignment.BottomLeft)
+                    .fillMaxWidth()
                     .absoluteOffset(y = -(bottom + target + 8.dp))
                     .onGloballyPositioned { lyricsMenu.place(it, visibility = visibility) })
             }

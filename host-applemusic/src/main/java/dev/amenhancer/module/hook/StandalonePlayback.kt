@@ -224,6 +224,7 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val vocalAttenuation = StandaloneVocalAttenuation.resolve(loader, names, members.method("extras").declaringClass)
     private val titleNavigation = names.optJSONObject("titleNavigation")?.let {
         runCatching { StandaloneTitleNavigation(loader, it, members.method("itemQueueId")) }
             .onFailure { error -> ModernXposedRuntime.log("Standalone title navigation contract unavailable", error) }
@@ -495,6 +496,8 @@ internal class StandalonePlayback(
         private val restoreMini: (Float, Int?) -> Unit,
     ) : StandalonePlaybackPort {
         private val player get() = chrome.playerOf.invoke(owner)
+        private var sing = vocalAttenuation
+        private var rememberedVocalLevel: Float? = null
         private val behavior get() = player?.let(chrome.playerBehavior::get)
         private var requestExpand: ((Boolean) -> Boolean)? = null
         override fun onExpand(request: (Boolean) -> Boolean) { requestExpand = request }
@@ -941,6 +944,7 @@ internal class StandalonePlayback(
             val metadata = metadataForQueue(browser, next.track.queueId)
             if (metadata == null) {
                 localPosition?.invalidateSupplier()
+                clearVocalAttenuation()
                 // Keep one coherent frame across the two loopers, including a pending toggle's confirmation window.
                 if (metadataLag && !playToggle.awaitingConfirmation(SystemClock.uptimeMillis())) return unavailable()
                 metadataLag = true
@@ -1182,6 +1186,10 @@ internal class StandalonePlayback(
             val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
             val nativePlayer = player
             val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
+            val vocalState = sing?.let { bridge ->
+                runCatching { bridge.state(extras, lyrics, now.isVideo) }
+                    .onFailure(::vocalAttenuationFailed).getOrNull()
+            }
             val catalogId = now.track.catalogMetadataId(now.persistent, cached)
             val aliases = catalogAliases(now, catalogId)
             val current = now.track.copy(
@@ -1205,9 +1213,53 @@ internal class StandalonePlayback(
                 lyrics, artwork.pending,
                 canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
                 lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor),
-                explicit = current.explicit, canNavigateTitle = canNavigateTitle)
+                explicit = current.explicit, canNavigateTitle = canNavigateTitle, vocalAttenuation = vocalState)
             lastSnapshot = snapshot
             update(snapshot)
+        }
+
+        private fun clearVocalAttenuation() {
+            val snapshot = lastSnapshot ?: return
+            if (snapshot.vocalAttenuation == null) return
+            val next = snapshot.copy(vocalAttenuation = null)
+            lastSnapshot = next
+            update(next)
+        }
+
+        private fun vocalAttenuationFailed(error: Throwable) {
+            ModernXposedRuntime.log("Standalone Sing bridge failed", error)
+            sing = null
+            clearVocalAttenuation()
+        }
+
+        private fun withVocalAttenuation(
+            queueId: Long, action: (StandaloneVocalAttenuation, Any, PlaybackVocalAttenuation) -> Unit,
+        ) {
+            val bridge = sing ?: return
+            val snapshot = lastSnapshot ?: return
+            if (!active || metadataLag || snapshot.queue.currentId != queueId || snapshot.vocalAttenuation == null) return
+            runCatching {
+                val browser = modes.connectedBrowser()
+                if (browser == null || metadataForQueue(browser, queueId) == null) return clearVocalAttenuation()
+                val extras = call("extras", browser) as? Bundle
+                val current = bridge.state(extras, snapshot.lyrics, snapshot.isVideo) ?: return clearVocalAttenuation()
+                action(bridge, browser, current)
+            }.onFailure(::vocalAttenuationFailed)
+        }
+
+        override fun setVocalAttenuationEnabled(queueId: Long, enabled: Boolean) =
+            withVocalAttenuation(queueId) { bridge, browser, current ->
+                if (enabled != current.enabled) {
+                    if (!enabled && rememberedVocalLevel == null) rememberedVocalLevel = current.level
+                    bridge.setEnabled(browser, enabled, rememberedVocalLevel)
+                }
+            }
+
+        override fun setVocalAttenuationLevel(queueId: Long, level: Float) {
+            if (!level.isFinite()) return
+            withVocalAttenuation(queueId) { bridge, browser, current ->
+                if (current.enabled) rememberedVocalLevel = bridge.setLevel(browser, level)
+            }
         }
 
         override fun moveQueueItem(id: Long, target: Long) {

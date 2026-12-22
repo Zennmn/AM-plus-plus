@@ -3011,6 +3011,29 @@
     }
   },
   "standalonePlayer": {
+    "vocalAttenuation": {
+      "constructors": {
+        "customCommand": {
+          "owner": "a5j",
+          "parameters": [
+            "java.lang.String",
+            "android.os.Bundle"
+          ]
+        }
+      },
+      "methods": {
+        "sendCustomCommand": {
+          "owner": "d1d",
+          "name": "p0",
+          "parameters": [
+            "a5j",
+            "android.os.Bundle"
+          ],
+          "returns": "qyb",
+          "static": false
+        }
+      }
+    },
     "actionSheet": {
       "refreshError": "s12",
       "containerResult": "a22",

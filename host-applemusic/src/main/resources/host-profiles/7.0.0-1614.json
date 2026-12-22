@@ -3055,6 +3055,29 @@
     }
   },
   "standalonePlayer": {
+    "vocalAttenuation": {
+      "constructors": {
+        "customCommand": {
+          "owner": "J4.o4",
+          "parameters": [
+            "java.lang.String",
+            "android.os.Bundle"
+          ]
+        }
+      },
+      "methods": {
+        "sendCustomCommand": {
+          "owner": "J4.B",
+          "name": "q0",
+          "parameters": [
+            "J4.o4",
+            "android.os.Bundle"
+          ],
+          "returns": "ag.q",
+          "static": false
+        }
+      }
+    },
     "actionSheet": {
       "refreshError": "com.apple.android.music.common.l",
       "containerResult": "com.apple.android.music.common.r",

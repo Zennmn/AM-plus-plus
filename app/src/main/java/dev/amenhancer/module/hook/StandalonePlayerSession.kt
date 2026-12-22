@@ -833,7 +833,7 @@ internal class StandalonePlayerSession(
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo,
             videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
-            explicit = next.explicit)
+            explicit = next.explicit, vocalAttenuation = next.vocalAttenuation)
         if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
@@ -870,6 +870,14 @@ internal class StandalonePlayerSession(
     override fun toggleAutoMix() {
         val enabled = state.autoMixEnabled ?: return
         if (playback.setAutoMix(!enabled)) state = state.copy(autoMixEnabled = !enabled)
+    }
+    override fun setVocalAttenuationEnabled(queueId: Long, enabled: Boolean) {
+        if (active && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED && state.page.overlay == null)
+            playback.setVocalAttenuationEnabled(queueId, enabled)
+    }
+    override fun setVocalAttenuationLevel(queueId: Long, level: Float) {
+        if (active && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED && state.page.overlay == null)
+            playback.setVocalAttenuationLevel(queueId, level)
     }
     override fun cycleRepeat() = playback.perform(PlaybackAction.REPEAT)
     override fun toggleFavorite() = playback.perform(PlaybackAction.FAVORITE)

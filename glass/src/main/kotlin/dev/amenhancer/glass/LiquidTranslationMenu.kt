@@ -76,6 +76,8 @@ import kotlin.math.roundToInt
 
 data class LiquidTranslationRow(val label: String, val icon: Drawable? = null)
 
+val LiquidTranslationFallbackColor = Color(0xA6242428)
+
 data class LiquidTranslationBounds(
     val touch: IntRect, val circle: IntRect, val menu: IntRect, val envelope: IntRect,
     val anchor: Anchor = Anchor.TopEnd,
@@ -326,7 +328,7 @@ private fun Modifier.plainMaterial(lobes: () -> GlassLobeUnion): Modifier = draw
         path.rewind()
         path.addRoundRect(RoundRect(union.primary.bounds, CornerRadius(union.primary.radii.x, union.primary.radii.y)))
         union.secondary?.let { path.addRoundRect(RoundRect(it.bounds, CornerRadius(it.radii.x, it.radii.y))) }
-        drawPath(path, union.tint.compositeOver(Color(0xA6242428)))
+        drawPath(path, union.tint.compositeOver(LiquidTranslationFallbackColor))
     }
 }
 

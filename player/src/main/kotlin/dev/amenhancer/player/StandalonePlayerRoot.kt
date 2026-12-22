@@ -17,12 +17,15 @@ import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.regular.recordTransitionGlassWarmup
@@ -248,6 +251,15 @@ fun StandalonePlayerRoot(
     }
     val focused = foreground && LocalWindowInfo.current.isWindowFocused
     LaunchedEffect(focused, menuState) { if (!focused) menuState.expanded = false }
+    val queueId = track.first
+    val vocal = state.vocalAttenuation?.takeIf {
+        queueId != null && expanded && visible && focused && detail == PlayerDetail.Lyrics && state.page.overlay == null
+    }
+    val sing = if (vocal != null && queueId != null) remember(sheet, track, layout, actions) {
+        PlayerSingGesture { actions.setVocalAttenuationLevel(queueId, it) }
+    } else null
+    if (sing != null) DisposableEffect(sing) { onDispose(sing::cancel) }
+    val singVisible by remember(sing, menuState) { derivedStateOf { sing != null && menuState.controlsVisible } }
     val backgroundActive = playerBackgroundVisible(visible, sheet.status)
     val mix = state.autoMix.takeIf { backgroundActive }
     val art = state.artwork
@@ -309,14 +321,14 @@ fun StandalonePlayerRoot(
         onBackHandlerChanged?.invoke(back)
         onDispose { onBackHandlerChanged?.invoke(null) }
     }
-    val blocked = page.overlay != null || !focused || (menuActive && menuState.blocking)
+    val blocked = page.overlay != null || !focused || (menuActive && menuState.blocking) || sing?.pressed == true
     val autoHide = canHideLyricsControls(layout, detail, expanded, state.isPlaying, blocked)
     LaunchedEffect(layout, detail, expanded, state.isPlaying, blocked, page.controlsVisible) {
         if (!expanded || detail != PlayerDetail.Lyrics || layout == PlayerLayout.Tablet) {
             if (!page.controlsVisible) actions.setControlsVisible(true)
         } else if (autoHide && page.controlsVisible) {
             delay(LyricsHideDelayMs)
-            if (!(menuActive && menuState.blocking)) actions.setControlsVisible(false)
+            if (!(menuActive && menuState.blocking) && sing?.pressed != true) actions.setControlsVisible(false)
         }
     }
     val bottom = with(density) { maxOf(bars.bottom, cutout.bottom, 0).toDp() }
@@ -327,6 +339,8 @@ fun StandalonePlayerRoot(
         PortraitGeometry((host.width.toDp() - left - right).coerceAtLeast(0.dp),
             (host.height.toDp() - top).coerceAtLeast(0.dp), bottom)
     } else null
+    val toolsVisible = menuVisible || singVisible
+    val toolsGlass = toolsVisible && lyricsGlassEnabled
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
@@ -337,7 +351,9 @@ fun StandalonePlayerRoot(
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
-        verticalDragEnabled = { !childTouchActive && !qualityOpen && !moreOpen && !(menuActive && menuState.blocking) },
+        verticalDragEnabled = {
+            !childTouchActive && sing?.pressed != true && !qualityOpen && !moreOpen && !(menuActive && menuState.blocking)
+        },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
@@ -380,18 +396,49 @@ fun StandalonePlayerRoot(
             }
         },
         overlayGlassEnabled = when {
-            qualityOpen -> chrome.glassEnabled || (menuVisible && lyricsGlassEnabled)
-            moreOpen -> (chrome.glassEnabled && state.moreActions != null) || (menuVisible && lyricsGlassEnabled)
-            else -> lyricsGlassEnabled
+            qualityOpen -> chrome.glassEnabled || toolsGlass
+            moreOpen -> (chrome.glassEnabled && state.moreActions != null) || toolsGlass
+            else -> toolsGlass
         },
-        overlay = if (!moreOpen && !(menuVisible && translationMenu != null)) null else { backdrop ->
-            if (menuVisible && translationMenu != null) {
-                PlayerLyricsMenu(menuState, translationMenu, layout, chrome,
-                    if (lyricsGlassEnabled) backdrop else null, hostResourceContext,
-                    controlsActive = expanded && focused && page.overlay == null && (tablet || page.controlsVisible),
-                    contentOpacity = { playerContentAlpha(sheet.morphProgress) }, onSelect = {
-                        actions.performLyricsMenuAction(checkNotNull(track.first), translationMenu.songId, it)
-                    })
+        overlay = if (!moreOpen && !toolsVisible) null else { backdrop ->
+            if (toolsVisible) {
+                DisposableEffect(menuState) {
+                    onDispose {
+                        menuState.placeContainer(null)
+                        menuState.expanded = false
+                        menuState.usesEnvelope = false
+                    }
+                }
+                Box(Modifier.fillMaxSize().onGloballyPositioned { menuState.placeContainer(it) },
+                    contentAlignment = AbsoluteAlignment.TopLeft) {
+                    val size = menuState.containerSize ?: return@Box
+                    val viewport = IntRect(maxOf(bars.left, cutout.left), maxOf(bars.top, cutout.top),
+                        size.width - maxOf(bars.right, cutout.right), size.height - maxOf(bars.bottom, cutout.bottom))
+                    val corner = if (tablet) menuState.position else menuState.endPosition
+                    val singBounds = if (singVisible && sing != null && vocal != null && corner != null)
+                        playerSingPresentation(corner, viewport, tablet, menuVisible, vocal, sing) else null
+                    val toolsBackdrop = if (toolsGlass) backdrop else null
+                    val controlsActive = expanded && focused && page.overlay == null && (tablet || page.controlsVisible)
+                    val opacity = { playerContentAlpha(sheet.morphProgress) }
+                    if (menuVisible && translationMenu != null) {
+                        PlayerLyricsMenu(menuState, translationMenu, layout, chrome, toolsBackdrop, hostResourceContext,
+                            controlsActive, viewport, if (tablet) singBounds?.visual?.bottom else null, opacity,
+                            onOpen = { sing?.cancel() }, onSelect = {
+                                actions.performLyricsMenuAction(checkNotNull(queueId), translationMenu.songId, it)
+                            })
+                    }
+                    if (singBounds != null && sing != null && vocal != null && queueId != null) {
+                        val visibility = menuState.visibility
+                        PlayerSingControl(vocal, sing, singBounds, toolsBackdrop, chrome,
+                            interactive = controlsActive && (visibility?.value ?: 1f) >= 1f,
+                            label = ui.text(ModuleText.PLAYER_SING),
+                            toggleLabel = ui.text(if (vocal.enabled) ModuleText.PLAYER_SING_DISABLE else ModuleText.PLAYER_SING_ENABLE),
+                            opacity = { opacity() * (visibility?.value ?: 1f) },
+                            onStart = { menuState.expanded = false },
+                            onToggle = { actions.setVocalAttenuationEnabled(queueId, !vocal.enabled) },
+                            onSetLevel = { actions.setVocalAttenuationLevel(queueId, it) })
+                    }
+                }
             }
             if (moreOpen) {
                 val rows = state.moreActions

@@ -33,6 +33,8 @@ interface StandalonePlaybackPort : AutoCloseable {
     val canOpenAudioQualitySettings: Boolean get() = false
     fun showQueue(visible: Boolean)
     fun setAutoMix(enabled: Boolean): Boolean
+    fun setVocalAttenuationEnabled(queueId: Long, enabled: Boolean) {}
+    fun setVocalAttenuationLevel(queueId: Long, level: Float) {}
     fun cachedQueueArtwork(uri: String): Bitmap? = null
     suspend fun queueArtwork(uri: String): Bitmap?
     suspend fun editorialPreviewArtwork(uri: String): Bitmap? = null
@@ -121,6 +123,14 @@ data class PlaybackEditorialArtwork(
     val tallUrl: String?, val squareUrl: String?, val bgColor: Int? = null, val tallPreviewUrl: String? = null,
 )
 
+/** A null snapshot field means the host has no Sing control for the current playback. */
+data class PlaybackVocalAttenuation(val enabled: Boolean, val level: Float) {
+    companion object {
+        const val MIN_LEVEL = 0.064f
+        const val DEFAULT_LEVEL = 0.1f
+    }
+}
+
 data class PlaybackSnapshot(
     val queue: PlaybackQueue, val title: String, val artist: String, val album: String,
     val mediaId: String?, val playing: Boolean, val buffering: Boolean,
@@ -137,4 +147,5 @@ data class PlaybackSnapshot(
     val lyricsMenu: TabletTranslationMenu? = null,
     val explicit: Boolean = false,
     val canNavigateTitle: Boolean = false,
+    val vocalAttenuation: PlaybackVocalAttenuation? = null,
 )
