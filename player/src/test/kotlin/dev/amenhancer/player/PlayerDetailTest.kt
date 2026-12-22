@@ -6,6 +6,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.hook.*
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
@@ -25,8 +26,11 @@ import org.robolectric.annotation.Config
 
 class PlayerDetailTest {
     @Test fun tabletLyricsFadeUsesMirroredLinearStopsAtBothEdges() {
-        assertEquals(listOf(0f, .15f, .85f, 1f), tabletLyricsFadeStops.map { it.first })
-        assertEquals(listOf(0f, 1f, 1f, 0f), tabletLyricsFadeStops.map { it.second.alpha })
+        val edge = with(Density(2f)) { 100.dp.toPx() }
+        val fade = tabletLyricsFadeStops(1000f, edge)
+        assertEquals(listOf(0f, .2f, .8f, 1f), fade.map { it.first })
+        assertEquals(listOf(0f, 1f, 1f, 0f), fade.map { it.second.alpha })
+        assertEquals(listOf(0f, .5f, .5f, 1f), tabletLyricsFadeStops(300f, edge).map { it.first })
     }
 
     @Test fun lyricsTapToleratesConsumedMovesButRejectsDragsLongPressAndOtherFingers() {
@@ -155,6 +159,7 @@ class PlayerDetailTest {
         assertEquals(-84f, playerQueueSnapTarget(-50f, 84f, 400f, 1, true, true))
         assertEquals(0f, playerQueueSnapTarget(-50f, 84f, 400f, 1, true, false))
         assertEquals(220f, playerQueueTailHeight(400f, 180f, 56f, 60f, 84f))
+        assertEquals(95f, playerQueueTailHeight(400f, 1200f, 56f, 95f, 84f))
     }
 
     @Test fun queueDropCrossesMeasuredAutoplayGapAndClampsToMovableSongRows() {
@@ -168,11 +173,17 @@ class PlayerDetailTest {
             Row(11L, 5, 208, 56), Row(12L, 6, 264, 56), Row("tail", 7, 320, 100),
         )
         val movable = setOf(10L, 11L, 12L)
-        assertEquals(10L, queueDropTarget(visible, movable, 10L, -300f))
-        assertEquals(10L, queueDropTarget(visible, movable, 10L, 50f))
-        assertEquals(11L, queueDropTarget(visible, movable, 10L, 128f))
-        assertEquals(12L, queueDropTarget(visible, movable, 10L, 300f))
-        assertEquals(10L, queueDropTarget(visible, movable, 11L, -130f))
+        assertEquals(10L, queueDropTarget(visible, movable, -192f))
+        assertEquals(10L, queueDropTarget(visible, movable, 158f))
+        assertEquals(11L, queueDropTarget(visible, movable, 236f))
+        assertEquals(12L, queueDropTarget(visible, movable, 408f))
+        // Edge scrolling can move the dragging row entirely out of the measured viewport.
+        assertEquals(11L, queueDropTarget(visible.drop(2), movable, 140f))
+        assertEquals(-56f, queueSectionTop(visible, mapOf<Any, Int>(9L to 1), 56f))
+        assertEquals(80f, queueSectionTop(visible.drop(2), mapOf<Any, Int>(11L to 1, 12L to 2), 56f) { 72f })
+        assertEquals(0f, queueReorderScrollSpeed(210f, 60f, 360f, 56f, 900f))
+        assertEquals(-225f, queueReorderScrollSpeed(88f, 60f, 360f, 56f, 900f))
+        assertEquals(900f, queueReorderScrollSpeed(361f, 60f, 360f, 56f, 900f))
     }
 }
 

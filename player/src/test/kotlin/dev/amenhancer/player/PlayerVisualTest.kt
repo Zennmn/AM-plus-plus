@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
+import dev.amenhancer.player.background.PlayerBackgroundMotion
+import dev.amenhancer.player.background.lyricsPinchDuration
 import dev.amenhancer.player.background.meshUnderlayOpacity
 import dev.amenhancer.player.background.meshWorkingSize
 import dev.amenhancer.player.sheet.PlayerSheetCaptures
@@ -17,6 +19,27 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerVisualTest {
+    @Test fun reopeningTheMeshKeepsItsFieldAndPlayingPhase() {
+        val motion = PlayerBackgroundMotion()
+        val field = motion.geometry
+        motion.frame(5_000_000_000L)
+        motion.frame(5_030_000_000L)
+        assertEquals(30_000_000L, motion.elapsedNanos)
+        motion.resetFrameClock()
+        motion.frame(30_000_000_000L)
+        assertEquals(30_000_000L, motion.elapsedNanos)
+        motion.frame(30_035_000_000L)
+        assertEquals(65_000_000L, motion.elapsedNanos)
+        assertSame(field, motion.geometry)
+        assertEquals(400, lyricsPinchDuration(1f))
+        assertEquals(140, lyricsPinchDuration(.35f))
+    }
+
+    @Test fun drawerEdgeRampsOnlyAfterTheListMoves() {
+        assertEquals(0f, moreSheetEdgeProgress(0, 48f))
+        assertEquals(.5f, moreSheetEdgeProgress(24, 48f))
+        assertEquals(1f, moreSheetEdgeProgress(100, 48f))
+    }
     @Test fun sheetAndAlbumFadesComposeWithTheSameWeightsAsAnOpaqueBackgroundLayer() {
         for (sheet in listOf(0f, .36f, 1f)) {
             for (album in listOf(0f, .4f, 1f)) {

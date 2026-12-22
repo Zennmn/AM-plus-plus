@@ -12,7 +12,7 @@ class MusicVideoCardTest {
     @Test fun eachCoverRegionFitsWideAndVerticalVideoAtRest() {
         val portrait = PortraitGeometry(390.dp, 790.dp, 24.dp)
         val tablet = checkNotNull(TabletArtworkLayoutPolicy.songColumn(1280, 800, 24f))
-        val tabletSide = minOf(tablet.contentWidth, tablet.metadataTop - tablet.coverTop).toFloat()
+        val tabletSide = tablet.coverSize.toFloat()
         val coverRegions = mapOf(
             PlayerLayout.Portrait to portrait.size.value,
             PlayerLayout.Tablet to tabletSide,

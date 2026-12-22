@@ -1,5 +1,6 @@
 package dev.amenhancer.player
 
+import android.os.Build
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
@@ -26,12 +27,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.zIndex
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.contract.RepeatMode
 import kotlin.math.roundToInt
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
 
 private const val Current = "queue_current_song"
@@ -42,13 +43,13 @@ private val rowEasing = CubicBezierEasing(.34f, .52f, .07f, 1f)
 
 @Composable
 private fun PlayerUi.QueueMode(
-    modifier: Modifier, glyph: Glyph, label: ModuleText, value: Boolean?, click: () -> Unit,
+    modifier: Modifier, glyph: Glyph, label: ModuleText, value: Boolean?, active: Boolean, click: () -> Unit,
 ) {
     val selected = value == true
     Box(modifier.height(36.dp).playerAdditiveBlend().clip(CircleShape)
         .background(Color.White.copy(alpha = if (selected) .45f else .1f))
         .semantics { contentDescription = text(label); this.selected = selected }
-        .playerClick(value != null, click), contentAlignment = Alignment.Center) {
+        .then(if (active) Modifier.playerClick(value != null, click) else Modifier), contentAlignment = Alignment.Center) {
         Icon(glyph, Modifier.size(22.dp),
             Color.White.copy(alpha = if (selected) 1f else if (value != null) .8f else .3f),
             if (selected) BlendMode.DstOut else BlendMode.SrcOver)
@@ -56,20 +57,20 @@ private fun PlayerUi.QueueMode(
 }
 
 @Composable
-private fun PlayerUi.QueueHeading(tablet: Boolean) {
+private fun PlayerUi.QueueHeading(tablet: Boolean, active: Boolean) {
     @Composable fun RowScope.AutomaticModes() {
         val button = if (tablet) Modifier.width(76.dp) else Modifier.weight(1f)
-        QueueMode(button, Glyph.Infinity, PLAYER_AUTOPLAY, state.autoplay, actions::toggleAutoplay)
-        QueueMode(button, Glyph.AutoMix, AUTO_MIX, state.autoMixEnabled, actions::toggleAutoMix)
+        QueueMode(button, Glyph.Infinity, PLAYER_AUTOPLAY, state.autoplay, active, actions::toggleAutoplay)
+        QueueMode(button, Glyph.AutoMix, AUTO_MIX, state.autoMixEnabled, active, actions::toggleAutoMix)
     }
     if (!tablet) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             QueueMode(Modifier.weight(1f), Glyph.ShuffleMedium, PLAYER_SHUFFLE,
-                state.shuffleEnabled.takeIf { caps.canShuffle }, actions::toggleShuffle)
+                state.shuffleEnabled.takeIf { caps.canShuffle }, active, actions::toggleShuffle)
             val one = state.repeatMode == RepeatMode.One
             QueueMode(Modifier.weight(1f), if (one) Glyph.OneMedium else Glyph.RepeatMedium,
                 if (one) PLAYER_REPEAT_ONE else PLAYER_REPEAT,
-                (state.repeatMode != RepeatMode.Off).takeIf { caps.canRepeat }, actions::cycleRepeat)
+                (state.repeatMode != RepeatMode.Off).takeIf { caps.canRepeat }, active, actions::cycleRepeat)
             AutomaticModes()
         }
     }
@@ -88,16 +89,17 @@ private fun PlayerUi.QueueHeading(tablet: Boolean) {
 @Composable
 private fun PlayerUi.QueueSongRow(
     track: PlayerQueueItem, tablet: Boolean, divider: Boolean, modifier: Modifier,
-    normal: Modifier, additive: Modifier, handle: Modifier?, select: (Long) -> Unit,
+    normal: Modifier, additive: Modifier, handle: Modifier?, interactive: Boolean = true, select: (Long) -> Unit,
 ) {
     val cover = if (tablet) 48.dp else 46.dp
     Box(modifier) {
         Row(Modifier.fillMaxWidth().height(56.dp)
             .padding(horizontal = 5.dp, vertical = if (tablet) 4.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).playerClick(state.queue.canPlay(track)) {
+            val click = if (interactive) Modifier.playerClick(state.queue.canPlay(track)) {
                 select(requireNotNull(track.queueId))
-            }, verticalAlignment = Alignment.CenterVertically) {
+            } else Modifier
+            Row(Modifier.weight(1f).then(click), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(track.artwork, Modifier.size(cover).then(normal), 5.dp, cover)
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = if (tablet) 0.dp else 12.dp).then(additive)) {
                     Row {
@@ -125,32 +127,31 @@ private fun PlayerUi.QueueSongRow(
 internal fun PlayerQueueSnapshot.upcoming() =
     (queued + upNext + autoplay).filter { it.queueId == null || it.queueId != currentQueueId }
 
-internal fun queueDropTarget(
-    visible: List<LazyListItemInfo>, movable: Set<Long>, draggedId: Long, delta: Float,
-): Long? {
-    val source = visible.firstOrNull { it.key == draggedId } ?: return null
-    val center = source.offset + source.size / 2f + delta
-    return visible.asSequence()
+internal fun queueDropTarget(visible: List<LazyListItemInfo>, movable: Set<Long>, center: Float): Long? =
+    visible.asSequence()
         .filter { (it.key as? Long) in movable }
         // In a section gap, use the closest song edge. Headers never become drop targets.
         .minByOrNull { maxOf(it.offset - center, center - (it.offset + it.size), 0f) }
         ?.key as? Long
-}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayerUi.PlayerQueuePage(
     modifier: Modifier, layout: PlayerLayout, header: Dp, position: QueuePosition?,
-    ownsTitle: Boolean, fade: ClosedFloatingPointRange<Float>?,
+    ownsTitle: Boolean, fade: ClosedFloatingPointRange<Float>?, active: Boolean,
 ) {
     val tablet = layout == PlayerLayout.Tablet
-    val active = detail == PlayerDetail.Queue
     val queue = state.queue
     val upcoming = remember(queue) { queue.upcoming() }
     val movable = remember(upcoming) { upcoming.mapNotNull { it.queueId }.toSet() }
     val history = queue.history
+    fun historyKey(index: Int): Any = history[index].queueId ?: "history$index"
+    fun upcomingKey(index: Int): Any = upcoming[index].queueId ?: "next$index"
+    val historyIndices = remember(history) { history.indices.associate { historyKey(it) to it } }
+    val upcomingIndices = remember(upcoming) { upcoming.indices.associate { upcomingKey(it) to it } }
     val currentIndex = if (history.isEmpty()) 0 else history.size + 3
     val list = rememberLazyListState(currentIndex)
+    val anchor = remember(list) { PlayerQueueHeaderAnchor(list, Current) }
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val row = with(density) { 56.dp.roundToPx().toFloat() }
@@ -167,9 +168,11 @@ internal fun PlayerUi.PlayerQueuePage(
     var controlsHeight by remember { mutableIntStateOf(0) }
     var historyHeading by remember { mutableIntStateOf(0) }
     var autoHeight by remember { mutableIntStateOf(0) }
+    var noticeHeight by remember { mutableIntStateOf(0) }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val auto = state.autoplay == true || queue.autoplay.any { it.queueId != queue.currentQueueId }
-    val autoIndex = upcoming.size - queue.autoplay.count { it.queueId != queue.currentQueueId }
+    val autoIndex = upcoming.size - queue.autoplay.count { it.queueId == null || it.queueId != queue.currentQueueId }
+    val notice = queue.isTruncated || upcoming.isEmpty() && !auto
     val inset = when (layout) {
         PlayerLayout.Portrait -> 28.5.dp
         PlayerLayout.Narrow -> 28.dp
@@ -202,10 +205,41 @@ internal fun PlayerUi.PlayerQueuePage(
     val additive = Modifier.queueViewportFade(viewport, list, additive = true,
         controlsFadeRange = { fade }, contentTop = sticky)
     var dragging by remember(queue) { mutableStateOf<Long?>(null) }
-    var delta by remember(queue) { mutableFloatStateOf(0f) }
-    fun destination(id: Long) = queueDropTarget(list.layoutInfo.visibleItemsInfo, movable, id, delta)
-    val from = dragging?.let { id -> upcoming.indexOfFirst { it.queueId == id } } ?: -1
-    val to = dragging?.let(::destination)?.let { id -> upcoming.indexOfFirst { it.queueId == id } } ?: from
+    var dragCenter by remember(queue) { mutableFloatStateOf(0f) }
+    var lastTarget by remember(queue) { mutableStateOf<Long?>(null) }
+    fun visibleDestination() = queueDropTarget(list.layoutInfo.visibleItemsInfo, movable, dragCenter - pull.offset)
+    val dragId = dragging
+    val from = dragId?.let { upcomingIndices[it] } ?: -1
+    val to = if (from >= 0) (visibleDestination() ?: lastTarget)?.let { upcomingIndices[it] } ?: from else from
+    SideEffect { anchor.update(state.lyricsPlaybackId, active && dragId == null && requested == null) }
+    LaunchedEffect(list, queue, dragId, active) {
+        if (!active || dragId == null) return@LaunchedEffect
+        val edge = with(density) { 56.dp.toPx() }
+        val maxSpeed = with(density) { 900.dp.toPx() }
+        list.scroll(MutatePriority.UserInput) {
+            var previous = withFrameNanos { it }
+            while (isActive && dragging == dragId) {
+                val now = withFrameNanos { it }
+                if (dragging != dragId) break
+                val layoutInfo = list.layoutInfo
+                val speed = queueReorderScrollSpeed(dragCenter, maxOf(layoutInfo.viewportStartOffset.toFloat(), sticky()),
+                    layoutInfo.viewportEndOffset.toFloat(), edge, maxSpeed)
+                val seconds = ((now - previous) / 1_000_000_000f).coerceIn(0f, .04f)
+                if (speed != 0f) scrollBy(speed * seconds)
+                previous = now
+            }
+        }
+    }
+    LaunchedEffect(list, queue, dragId, active) {
+        if (!active || dragId == null) return@LaunchedEffect
+        snapshotFlow { visibleDestination().takeIf { dragging == dragId } }.collect { target ->
+            if (target != null && target != lastTarget) {
+                lastTarget = target
+                haptics.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackType.SegmentFrequentTick
+                    else HapticFeedbackType.TextHandleMove)
+            }
+        }
+    }
     val tabletPadding = if (tablet) Modifier.fillMaxSize().padding(top = 32.dp, bottom = 72.dp) else Modifier
     BoxWithConstraints(modifier.then(tabletPadding)) {
         val viewportHeight = constraints.maxHeight.toFloat()
@@ -215,19 +249,43 @@ internal fun PlayerUi.PlayerQueuePage(
         val historyHeight = if (history.isEmpty()) 0f else
             historyHeading + history.size * row + with(density) { gap.toPx() }
         val autoPx = if (auto) autoHeight.toFloat() else 0f
-        val content = slotPx + controlsHeight + upcoming.size * row + autoPx
+        val noticePx = if (notice) noticeHeight else 0
+        val songHeight = upcoming.size * row + autoPx + noticePx
+        val content = slotPx + controlsHeight + songHeight
         val tail = playerQueueTailHeight(height, content, row, fade?.let { height - it.start } ?: row, slotPx,
             keepHeaderCollapsed = requested != null && keepCollapsed)
         val threshold = with(density) { 8.dp.toPx() }
-        LaunchedEffect(list, currentIndex, height, position) {
+        fun songSectionStart(items: List<LazyListItemInfo>): Float? =
+            queueSectionTop(items, upcomingIndices, row) { index -> if (auto && index >= autoIndex) autoPx else 0f }
+                ?: items.firstOrNull { it.key == "autoplay" }?.let { it.offset - autoIndex * row }
+                ?: items.firstOrNull { it.key == "tail" }?.let { it.offset - songHeight }
+        fun historyStart(items: List<LazyListItemInfo>) =
+            queueSectionTop(items, historyIndices, row)?.minus(historyHeading)
+        fun restoreHeader(layoutInfo: LazyListLayoutInfo) {
+            val items = layoutInfo.visibleItemsInfo
+            val headerInfo = items.firstOrNull { it.key == Current }
+            if (headerInfo != null && headerInfo.index != currentIndex) return
+            val measured = headerInfo?.offset?.toFloat()
+                ?: historyStart(items)?.plus(historyHeight)
+                ?: songSectionStart(items)?.minus(slotPx + controlsHeight)
+            anchor.restore(layoutInfo, measured)
+        }
+        val restoreLatest by rememberUpdatedState(::restoreHeader)
+        LaunchedEffect(list, anchor) {
+            snapshotFlow { list.layoutInfo }.collect { restoreLatest(it) }
+        }
+        LaunchedEffect(list, currentIndex, position, coverPx) {
             if (position == null) return@LaunchedEffect
-            snapshotFlow { headerTop() + pull.offset }.collect { y ->
-                val top = y.coerceIn(-coverPx, height)
+            snapshotFlow { (headerTop() + pull.offset) to list.layoutInfo.viewportEndOffset.toFloat() }.collect { (y, end) ->
+                val top = y.coerceIn(-coverPx, end)
                 position.top = top
-                position.visible = ((minOf(top + coverPx, height) - maxOf(top, 0f)) / coverPx).coerceIn(0f, 1f)
+                position.visible = ((minOf(top + coverPx, end) - maxOf(top, 0f)) / coverPx).coerceIn(0f, 1f)
             }
         }
-        PlayerQueueSnapEffect(list, active, { dragging == null }, ::headerTop, onUserDrag = { requested = null }) { top, travel ->
+        PlayerQueueSnapEffect(list, active, { dragging == null }, ::headerTop, onUserDrag = {
+            requested = null
+            anchor.cancel()
+        }) { top, travel ->
             playerQueueSnapTarget(top, slotPx, height,
                 when { travel >= threshold -> 1; travel <= -threshold -> -1; else -> 0 },
                 history.isNotEmpty(), content + tail >= height + slotPx - .5f, historyHeight,
@@ -235,25 +293,30 @@ internal fun PlayerUi.PlayerQueuePage(
         }
         // Keep transparent rows out of hit testing under the controls. The page itself stays full height.
         Box(Modifier.fillMaxSize().padding(bottom = bottom).clipToBounds().nestedScroll(pull)
-            .onGloballyPositioned { viewport = it }) {
+            .onGloballyPositioned {
+                viewport = it
+                position?.viewport = it
+            }) {
             if (history.isEmpty()) {
                 BasicText(text(PLAYER_HISTORY), Modifier.offset { IntOffset(0, pull.offset.roundToInt() - historyHeading) }
                     .onSizeChanged { historyHeading = it.height }.padding(horizontal = horizontal)
                     .padding(top = 4.dp, bottom = 10.dp).playerAdditiveBlend().clearAndSetSemantics {}, heading)
             }
-            LazyColumn(Modifier.fillMaxSize().graphicsLayer { translationY = pull.offset }, state = list,
+            LazyColumn(Modifier.fillMaxSize().graphicsLayer { translationY = pull.offset }
+                .then(anchor).onGloballyPositioned { restoreHeader(list.layoutInfo) }, state = list,
                 userScrollEnabled = active, overscrollEffect = null,
                 contentPadding = PaddingValues(horizontal = horizontal - 5.dp)) {
                 if (history.isNotEmpty()) {
                     stickyHeader(key = History) {
-                        BasicText(text(PLAYER_HISTORY), Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures {} }
+                        val hitBlock = if (active) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier
+                        BasicText(text(PLAYER_HISTORY), Modifier.fillMaxWidth().then(hitBlock)
                             .onSizeChanged { historyHeading = it.height }
                             .padding(horizontal = 5.dp).padding(top = 4.dp, bottom = 10.dp)
                             .playerAdditiveBlend().semantics { heading() }, heading)
                     }
-                    itemsIndexed(history, key = { i, song -> song.queueId ?: "history$i" }) { i, track ->
+                    itemsIndexed(history, key = { i, _ -> historyKey(i) }) { i, track ->
                         QueueSongRow(track, tablet, i < history.lastIndex, Modifier.animateItem(
-                            placementSpec = tween(400, easing = rowEasing)), normal, additive, null, ::select)
+                            placementSpec = tween(400, easing = rowEasing)), normal, additive, null, active, ::select)
                     }
                     item("history_gap") { Spacer(Modifier.height(gap)) }
                     stickyHeader(key = "boundary") { Spacer(Modifier.height(0.dp)) }
@@ -280,12 +343,13 @@ internal fun PlayerUi.PlayerQueuePage(
                     }
                 }
                 stickyHeader(key = Controls) {
-                    Column(Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures {} }
+                    val hitBlock = if (active) Modifier.pointerInput(Unit) { detectTapGestures {} } else Modifier
+                    Column(Modifier.fillMaxWidth().then(hitBlock)
                         .onSizeChanged { controlsHeight = it.height }
-                        .padding(horizontal = 5.dp)) { QueueHeading(tablet) }
+                        .padding(horizontal = 5.dp)) { QueueHeading(tablet, active) }
                 }
                 fun songs(start: Int, end: Int) {
-                    items(end - start, key = { i -> upcoming[start + i].queueId ?: "next${start + i}" }) { i ->
+                    items(end - start, key = { i -> upcomingKey(start + i) }) { i ->
                         val index = start + i
                         val track = upcoming[index]
                         val id = track.queueId
@@ -295,26 +359,54 @@ internal fun PlayerUi.PlayerQueuePage(
                             index < from && index >= to -> row
                             else -> 0f
                         }, spring(1f, 400f))
-                        val handle = if (!queue.canMove || id == null) null else Modifier.pointerInput(queue, id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    requested = null
-                                    dragging = id
-                                    haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                                },
-                                onDragCancel = { dragging = null; delta = 0f },
-                                onDragEnd = {
-                                    destination(id)?.takeIf { it != id }?.let { actions.moveQueueItem(id, it) }
-                                    dragging = null
-                                    delta = 0f
-                                    haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                                },
-                            ) { change, amount -> change.consume(); delta += amount.y }
+                        val pin = LocalPinnableContainer.current
+                        val handle = when {
+                            !queue.canMove || id == null -> null
+                            !active -> Modifier
+                            else -> Modifier.pointerInput(queue, id, pin, actions) {
+                                var pinned: PinnableContainer.PinnedHandle? = null
+                                fun finishDrag() {
+                                    if (dragging == id) dragging = null
+                                    pinned?.release()
+                                    pinned = null
+                                }
+                                try {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            val source = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }
+                                            if (source != null) {
+                                                requested = null
+                                                anchor.cancel()
+                                                pinned = pin?.pin()
+                                                dragCenter = source.offset + source.size / 2f + pull.offset
+                                                lastTarget = id
+                                                dragging = id
+                                                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                                            }
+                                        },
+                                        onDragCancel = ::finishDrag,
+                                        onDragEnd = {
+                                            val target = if (dragging == id) visibleDestination() ?: lastTarget else null
+                                            finishDrag()
+                                            if (target != null && target != id) actions.moveQueueItem(id, target)
+                                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
+                                        },
+                                    ) { change, amount ->
+                                        if (dragging == id) {
+                                            change.consume()
+                                            dragCenter += amount.y
+                                        }
+                                    }
+                                } finally {
+                                    finishDrag()
+                                }
+                            }
                         }
                         QueueSongRow(track, tablet, index < end - 1,
                             Modifier.animateItem(placementSpec = tween(400, easing = rowEasing))
-                                .zIndex(if (moving) 1f else 0f).graphicsLayer { translationY = if (moving) delta else shift },
-                            normal, additive, handle, ::select)
+                                .graphicsLayer { translationY = shift; alpha = if (moving) 0f else 1f }
+                                .then(if (moving) Modifier.clearAndSetSemantics {} else Modifier),
+                            normal, additive, handle, active, ::select)
                     }
                 }
                 songs(0, autoIndex)
@@ -329,27 +421,34 @@ internal fun PlayerUi.PlayerQueuePage(
                     }
                 }
                 songs(autoIndex, upcoming.size)
-                if (queue.isTruncated || upcoming.isEmpty() && !auto) item("notice") {
+                if (notice) item("notice") {
                     BasicText(text(if (queue.isTruncated) PLAYER_TRUNCATED else PLAYER_EMPTY_QUEUE),
-                        additive.padding(horizontal = 5.dp, vertical = 24.dp),
+                        additive.onSizeChanged { noticeHeight = it.height }.padding(horizontal = 5.dp, vertical = 24.dp),
                         TextStyle(Color.White.copy(alpha = .5f), 15.sp))
                 }
                 item("tail") { Spacer(Modifier.height(with(density) { tail.toDp() })) }
             }
+            if (from >= 0) {
+                QueueSongRow(upcoming[from], tablet, divider = false,
+                    Modifier.fillMaxWidth().padding(horizontal = horizontal - 5.dp)
+                        .offset { IntOffset(0, (dragCenter - row / 2f).roundToInt()) }
+                        .clearAndSetSemantics {},
+                    normal, additive, Modifier, interactive = false, select = {})
+            }
             val before = historyHeight + slotPx + controlsHeight
-            val rowsStart = currentIndex + 2
+            val fullList = layout != PlayerLayout.Portrait
             PlayerQueueScrollbar(active, { list.isScrollInProgress },
-                { if (tablet) pull.offset else visible(Controls)?.let { it.offset + it.size + pull.offset } },
+                { if (fullList) pull.offset else visible(Controls)?.let { it.offset + it.size + pull.offset } },
                 {
-                    val rowInfo = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index >= rowsStart }
-                    val start = rowInfo?.let {
-                        val index = it.index - rowsStart
-                        it.offset - index * row - if (auto && index > autoIndex) autoPx - row else 0f
-                    }
-                    if (tablet) (start?.minus(before) ?: (headerTop() - historyHeight)) + pull.offset
-                    else start?.plus(pull.offset)
-                }, upcoming.size * row + autoPx + tail + if (tablet) before else 0f,
-                if (tablet) height else (height - slotPx - controlsHeight).coerceAtLeast(0f),
+                    val items = list.layoutInfo.visibleItemsInfo
+                    val start = songSectionStart(items)
+                    val origin = if (fullList) {
+                        historyStart(items) ?: visible(Current)?.let { it.offset - historyHeight }
+                            ?: start?.minus(before)
+                    } else start
+                    origin?.plus(pull.offset)
+                }, songHeight + tail + if (fullList) before else 0f,
+                if (fullList) height else (height - slotPx - controlsHeight).coerceAtLeast(0f),
                 Modifier.matchParentSize())
         }
     }

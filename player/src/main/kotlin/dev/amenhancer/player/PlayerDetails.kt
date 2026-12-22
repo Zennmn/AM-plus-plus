@@ -26,6 +26,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.*
@@ -111,8 +112,6 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
         if (wasRetained == stage.retained) return
         setMotionPaused(stage.retained)
         if (stage.retained) updateInput(false, null)
-        importantForAccessibility = if (stage.retained) IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            else IMPORTANT_FOR_ACCESSIBILITY_AUTO
         if (stage.retained) setWillNotDraw(false)
         setLayerType(if (stage.retained) LAYER_TYPE_HARDWARE else LAYER_TYPE_NONE, null)
     }
@@ -126,9 +125,10 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
         val mask = retainedFade
         if (fadeHeight != height) {
             fadeHeight = height
+            val stops = tabletLyricsFadeStops(height.toFloat(), TabletLyricsEdgeFade.value * resources.displayMetrics.density)
             mask.shader = LinearGradient(0f, 0f, 0f, height.toFloat(),
-                tabletLyricsFadeStops.map { it.second.toArgb() }.toIntArray(),
-                tabletLyricsFadeStops.map { it.first }.toFloatArray(), Shader.TileMode.CLAMP)
+                stops.map { it.second.toArgb() }.toIntArray(),
+                stops.map { it.first }.toFloatArray(), Shader.TileMode.CLAMP)
         }
         val layer = canvas.saveLayer(0f, 0f, width.toFloat(), height.toFloat(), null)
         try {
@@ -174,6 +174,8 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
 
     fun updateInput(enabled: Boolean, playbackId: Any?) {
         acceptsInput = enabled && playbackId != null && hasInstalledSong(playbackId) && tabletStage?.retained != true
+        importantForAccessibility = if (acceptsInput) IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         if (acceptsInput || !touching) return
         val now = SystemClock.uptimeMillis()
         val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
@@ -252,17 +254,20 @@ private class TabletLyricViewport(val host: LyricHost) : FrameLayout(host.contex
 
 private val View.lyricHost: LyricHost get() = if (this is TabletLyricViewport) host else this as LyricHost
 
-internal val tabletLyricsFadeStops = listOf(
-    0f to Color.Transparent, .15f to Color.White,
-    .85f to Color.White, 1f to Color.Transparent,
-)
-private val tabletFade = Brush.verticalGradient(*tabletLyricsFadeStops.toTypedArray())
+private val TabletLyricsEdgeFade = 100.dp
+
+internal fun tabletLyricsFadeStops(height: Float, edge: Float): List<Pair<Float, Color>> {
+    val fraction = (edge / height.coerceAtLeast(1f)).coerceIn(0f, .5f)
+    return listOf(0f to Color.Transparent, fraction to Color.White,
+        1f - fraction to Color.White, 1f to Color.Transparent)
+}
 
 internal fun Modifier.viewportFade(
     top: Dp, tablet: Boolean = false,
     range: (Float) -> ClosedFloatingPointRange<Float>,
-) = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithCache {
-    val mask = if (tablet) tabletFade else {
+) = drawWithCache {
+    val mask = if (tablet) Brush.verticalGradient(*tabletLyricsFadeStops(size.height, TabletLyricsEdgeFade.toPx()).toTypedArray())
+    else {
         val h = size.height.coerceAtLeast(1f)
         val fade = range(h)
         val start = (fade.start / h).coerceIn(0f, 1f)
@@ -312,6 +317,7 @@ private fun Modifier.lyricsControls(actions: StandalonePlayerActions, visible: B
 @Composable
 internal fun PlayerUi.LyricsPage(
     modifier: Modifier, layout: PlayerLayout, coverCenter: Float?, controlsHeightPx: Float,
+    interactive: Boolean, prepare: Boolean, lyricInset: Dp = 0.dp,
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
@@ -327,7 +333,7 @@ internal fun PlayerUi.LyricsPage(
             }
         }.value
     }
-    val pageInput = controlsActive && artwork.sheet.status == PlayerSheetStatus.EXPANDED &&
+    val pageInput = interactive && controlsActive && artwork.sheet.status == PlayerSheetStatus.EXPANDED &&
         detail == PlayerDetail.Lyrics && state.page.overlay == null && lyricsMenu?.blocking != true
     val gestures = !tablet && pageInput && available && playbackId != null && prepared != null
     val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
@@ -344,15 +350,20 @@ internal fun PlayerUi.LyricsPage(
         val density = LocalDensity.current
         val context = androidx.compose.ui.platform.LocalContext.current
         val handset = remember(context, density) { HandsetLyricInsets(context) }
-        val rightClearance = with(density) {
-            if (tablet && state.lyricsMenu != null && state.lyricsMenu.buttonIconRes != 0) TabletLyricsMenuClearance.roundToPx() else 0
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val toolClearance = with(density) {
+            if (tablet && (state.lyricsMenu?.buttonIconRes?.let { it != 0 } == true || state.vocalAttenuation != null)) {
+                TabletLyricsMenuClearance.roundToPx()
+            } else 0
         }
-        val viewport = remember(bounds, density, constraints, coverCenter, rightClearance) {
+        val viewport = remember(bounds, density, constraints, coverCenter, toolClearance, rtl) {
             if (coverCenter != null) {
                 val metrics = TabletTypographyMetrics(bounds.width.toInt(), bounds.height.toInt(),
-                    constraints.maxWidth, rightClearance, density.density, density.fontScale)
+                    constraints.maxWidth, toolClearance, density.density, density.fontScale)
+                val typography = tabletTypography(metrics, context.resources.displayMetrics)
                 LyricViewport(lyricFocusCenter(coverCenter, constraints.maxHeight),
-                    tabletTypography(metrics, context.resources.displayMetrics))
+                    if (rtl) typography.copy(leftContentInsetDp = typography.rightContentInsetDp,
+                        rightContentInsetDp = typography.leftContentInsetDp) else typography)
             } else handset.viewport(bounds.height.toInt())
         }
         val plain = document?.timing == "None"
@@ -361,7 +372,8 @@ internal fun PlayerUi.LyricsPage(
         val fadeModifier = if (stage?.retained == true) Modifier else
             Modifier.viewportFade(if (layout == PlayerLayout.Narrow) 20.dp else 60.dp, tablet, fade)
         AndroidView(
-            modifier = Modifier.fillMaxSize().then(fadeModifier)
+            modifier = Modifier.fillMaxSize()
+                .playerAdditiveLayer { LayerOutsets(left = 8.dp, right = 8.dp) }.then(fadeModifier)
                 .then(if (waitingForInstall) Modifier.graphicsLayer { alpha = 0f } else Modifier),
             factory = {
                 val view = LyricHost(it, lyrics.theme)
@@ -401,7 +413,8 @@ internal fun PlayerUi.LyricsPage(
                     if (view.acceptsInput) seek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
                 } else null
                 view.onLyricLongPress = lyrics.onLyricLongPress?.let { press -> { view.acceptsInput && press(it) } }
-                view.setViewport(viewport.focusCenter, style, viewport.topInset(plain, 0, handset.staticMargin))
+                val extraTop = with(density) { lyricInset.roundToPx() }
+                view.setViewport(viewport.focusCenter, style, viewport.topInset(plain, extraTop, handset.staticMargin))
                 view.setFontWeight(lyrics.typography.fontWeight)
                 view.setLightweightMode(lyrics.lightweight)
                 view.setDistanceBlur(lyrics.distanceBlur, lyrics.blurOffsetPx)
@@ -413,19 +426,19 @@ internal fun PlayerUi.LyricsPage(
                 // A cold open or a song change can miss preparation. Install it at the endpoint.
                 val installChanged = view.install(prepared?.second, playbackId, clock::positionMs, playing)
                 view.updateInput(touchEnabled, playbackId)
-                if (container is TabletLyricViewport && stage == TabletLyricsStage.Prepare) {
+                if (container is TabletLyricViewport && stage == TabletLyricsStage.Prepare && prepare) {
                     container.prepare(constraints.maxWidth, constraints.maxHeight, refreshLayer = stageChanged || installChanged)
                 }
             },
         )
-        DisposableEffect(host, lyrics.observeTypeface) {
+        DisposableEffect(host, lyrics.observeTypeface, prepare) {
             val observation = host?.let { view ->
                 lyrics.observeTypeface?.invoke {
                     if (view.tabletStage == TabletLyricsStage.Transition) {
                         view.typefaceRefreshPending = true
                     } else {
                         view.refreshTypeface()
-                        if (view.tabletStage == TabletLyricsStage.Prepare) {
+                        if (view.tabletStage == TabletLyricsStage.Prepare && prepare) {
                             (view.parent as? TabletLyricViewport)?.let { viewport ->
                                 viewport.prepare(viewport.width, viewport.height)
                             }
@@ -435,8 +448,8 @@ internal fun PlayerUi.LyricsPage(
             }
             onDispose { observation?.close() }
         }
-        LaunchedEffect(host, clock, playing, stage, seek, seek.receipt) {
-            if (stage?.retained == true) return@LaunchedEffect
+        LaunchedEffect(host, clock, playing, stage, interactive, seek, seek.receipt) {
+            if (stage?.retained == true || !interactive) return@LaunchedEffect
             val view = host ?: return@LaunchedEffect
             while (true) {
                 if (view.hasInstalledSong(playbackId)) {

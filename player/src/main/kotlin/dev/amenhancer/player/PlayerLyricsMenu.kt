@@ -22,8 +22,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.LiquidTranslationBounds
@@ -86,7 +88,7 @@ internal class PlayerLyricsMenuState {
 
 internal fun playerLyricsMenuBounds(
     corner: Offset, viewport: IntRect, density: Float, layout: PlayerLayout, rowCount: Int,
-    tabletSingBottom: Int? = null,
+    tabletSingBottom: Int? = null, rtl: Boolean = false,
 ): LiquidTranslationBounds? {
     val tablet = layout == PlayerLayout.Tablet
     val anchor = if (tablet) Anchor.TopEnd else Anchor.BottomStart
@@ -94,12 +96,19 @@ internal fun playerLyricsMenuBounds(
     val circle = (circleDp * density).roundToInt()
     val touch = (TabletLyricVisualPolicy.TRANSLATION_TOUCH_DP * density).roundToInt()
     val inset = (touch - circle) / 2
-    val left = corner.x.roundToInt() - inset - if (tablet) circle else 0
+    val reflected = tablet && rtl
+    val x = if (reflected) viewport.left + viewport.right - corner.x else corner.x
+    val left = x.roundToInt() - inset - if (tablet) circle else 0
     val anchorY = if (tablet && tabletSingBottom != null)
         tabletSingBottom + (TabletSingToolGapDp * density).roundToInt() else corner.y.roundToInt()
     val top = anchorY - inset - if (tablet) 0 else circle
-    return LiquidTranslationBounds.place(IntRect(left, top, left + touch, top + touch), viewport, density,
-        LiquidTranslationBounds.menuSize(density, rowCount, anchor), anchor, circleDp)
+    val bounds = LiquidTranslationBounds.place(IntRect(left, top, left + touch, top + touch), viewport, density,
+        LiquidTranslationBounds.menuSize(density, rowCount, anchor), anchor, circleDp) ?: return null
+    if (!reflected) return bounds
+    val axis = viewport.left + viewport.right
+    fun IntRect.mirror() = IntRect(axis - this.right, this.top, axis - this.left, this.bottom)
+    return bounds.copy(touch = bounds.touch.mirror(), circle = bounds.circle.mirror(),
+        menu = bounds.menu.mirror(), envelope = bounds.envelope.mirror())
 }
 
 @Composable
@@ -112,7 +121,8 @@ internal fun BoxScope.PlayerLyricsMenu(
     val icon = remember(resourceContext, menu.buttonIconRes) { resourceContext.lyricMenuIcon(menu.buttonIconRes) } ?: return
     val density = LocalDensity.current.density
     val corner = state.position ?: return
-    val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, menu.rows.size, tabletSingBottom)
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, menu.rows.size, tabletSingBottom, rtl)
     if (bounds == null) {
         SideEffect {
             state.expanded = false

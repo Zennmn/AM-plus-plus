@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -135,7 +136,7 @@ internal data class PlayerSingBounds(val visual: IntRect, val touch: IntRect, va
 
 internal fun playerSingBounds(
     corner: Offset, viewport: IntRect, density: Float, tablet: Boolean, translationVisible: Boolean,
-    enabled: Float, lift: Float, press: Float, overflow: Float,
+    enabled: Float, lift: Float, press: Float, overflow: Float, rtl: Boolean = false,
 ): PlayerSingBounds? {
     val circle = (if (tablet) TabletLyricVisualPolicy.TRANSLATION_CIRCLE_DP else 37) * density
     val touchSize = (48 * density).roundToInt()
@@ -167,14 +168,19 @@ internal fun playerSingBounds(
         .roundToInt().coerceAtMost(viewport.width)
     val touchWidth = maxOf(touchSize, width)
     val touchHeight = maxOf(touchSize, visualBottom - visualTop)
-    val touchLeft = (corner.x - circle / 2f - touchWidth / 2f).roundToInt()
+    val reflected = tablet && rtl
+    val x = if (reflected) viewport.left + viewport.right - corner.x else corner.x
+    val touchLeft = (x - circle / 2f - touchWidth / 2f).roundToInt()
         .coerceIn(viewport.left, viewport.right - touchWidth)
     val touchTop = (visualTop - (touchHeight - (visualBottom - visualTop)) / 2)
         .coerceIn(viewport.top, viewport.bottom - touchHeight)
     val left = touchLeft + (touchWidth - width) / 2
+    fun bounds(left: Int, top: Int, right: Int, bottom: Int) =
+        if (reflected) IntRect(viewport.left + viewport.right - right, top, viewport.left + viewport.right - left, bottom)
+        else IntRect(left, top, right, bottom)
     return PlayerSingBounds(
-        IntRect(left, visualTop, left + width, visualBottom),
-        IntRect(touchLeft, touchTop, touchLeft + touchWidth, touchTop + touchHeight),
+        bounds(left, visualTop, left + width, visualBottom),
+        bounds(touchLeft, touchTop, touchLeft + touchWidth, touchTop + touchHeight),
         travel,
     )
 }
@@ -189,7 +195,8 @@ internal fun playerSingPresentation(
     val press by animateFloatAsState(if (gesture.pressed) 1f else 0f, spring(.68f, 450f), label = "Sing press")
     val overflow by animateFloatAsState(gesture.overflow, spring(.68f, 480f), label = "Sing stretch")
     return playerSingBounds(corner, viewport, LocalDensity.current.density, tablet, translationVisible,
-        on.coerceIn(0f, 1f), lift.coerceIn(0f, 1f), press.coerceIn(0f, 1f), overflow)
+        on.coerceIn(0f, 1f), lift.coerceIn(0f, 1f), press.coerceIn(0f, 1f), overflow,
+        rtl = LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl)
 }
 
 @Composable

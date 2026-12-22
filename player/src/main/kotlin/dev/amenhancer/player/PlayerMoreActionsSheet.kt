@@ -1,9 +1,14 @@
 package dev.amenhancer.player
 
 import android.content.Context
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.os.Build
 import androidx.compose.animation.core.Animatable
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -25,12 +30,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -53,6 +61,7 @@ import dev.amenhancer.player.sheet.IosSheetMotion
 import dev.amenhancer.player.sheet.IosSheetPlacement
 import dev.amenhancer.player.sheet.IosSheetPresentationMotion
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -234,7 +243,8 @@ internal fun PlayerMoreActionsSheet(
             }
             val sidePadding = if (floating) 16.dp else with(density) { maxOf(left, right).toDp() } + 16.dp
             val handoff = if (fullScreen) Modifier else Modifier.nestedScroll(nestedScroll)
-            Column(Modifier.weight(1f).fillMaxWidth().then(handoff).verticalScroll(scroll)
+            Column(Modifier.weight(1f).fillMaxWidth().then(handoff)
+                .moreSheetScrollEdge(scroll).verticalScroll(scroll)
                 .padding(start = sidePadding, end = sidePadding, top = 8.dp,
                     bottom = 16.dp + with(density) { layout.safeBottom.toDp() })) {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp)).drawBehind {
@@ -250,6 +260,102 @@ internal fun PlayerMoreActionsSheet(
                 }
             }
         }
+    }
+}
+
+internal fun moreSheetEdgeProgress(scrollPx: Int, rampPx: Float) = unitFraction(scrollPx / rampPx)
+
+@Composable
+private fun Modifier.moreSheetScrollEdge(scroll: ScrollState): Modifier {
+    val strip = rememberGraphicsLayer()
+    val api33 = remember { if (Build.VERSION.SDK_INT >= 33) lazy { MoreSheetEdgeShader() } else null }
+    return drawWithCache {
+        val edge = minOf(34.dp.toPx(), size.height)
+        val progress = moreSheetEdgeProgress(scroll.value, 24.dp.toPx())
+        val radius = 10.dp.toPx() * progress
+        val fade = Brush.verticalGradient(
+            0f to Color.Black.copy(alpha = 1f - progress), .35f to Color.Black.copy(alpha = 1f - progress * .55f),
+            1f to Color.Black, endY = edge,
+        )
+        val blurMask = Brush.verticalGradient(listOf(Color.Black, Color.Transparent), endY = edge)
+        val sample = IntSize(size.width.roundToInt(), ceil(minOf(size.height, edge + radius)).toInt())
+        onDrawWithContent {
+            if (progress <= 0f || edge <= 0f || sample.width <= 0) {
+                drawContent()
+                return@onDrawWithContent
+            }
+            val canvas = drawContext.canvas.nativeCanvas
+            val checkpoint = canvas.saveLayer(0f, 0f, size.width, edge, null)
+            try {
+                clipRect(bottom = edge) {
+                    val scope = this@onDrawWithContent
+                    if (canvas.isHardwareAccelerated && Build.VERSION.SDK_INT >= 31) {
+                        strip.clip = true
+                        strip.renderEffect = if (Build.VERSION.SDK_INT >= 33) {
+                            checkNotNull(api33).value.effect(edge, radius, sample)
+                        } else {
+                            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP).asComposeRenderEffect()
+                        }
+                        strip.record(size = sample) { scope.drawContent() }
+                        if (Build.VERSION.SDK_INT < 33) {
+                            scope.drawContent()
+                            val blur = canvas.saveLayer(0f, 0f, size.width, edge, null)
+                            try {
+                                drawLayer(strip)
+                                drawRect(blurMask, size = Size(size.width, edge), blendMode = BlendMode.DstIn)
+                            } finally {
+                                canvas.restoreToCount(blur)
+                            }
+                        } else drawLayer(strip)
+                    } else scope.drawContent()
+                    drawRect(fade, size = Size(size.width, edge), blendMode = BlendMode.DstIn)
+                }
+            } finally {
+                canvas.restoreToCount(checkpoint)
+            }
+            clipRect(top = edge) { this@onDrawWithContent.drawContent() }
+        }
+    }
+}
+
+@RequiresApi(33)
+private class MoreSheetEdgeShader {
+    private val shader = RuntimeShader("""
+        uniform shader content;
+        uniform float edge;
+        uniform float radius;
+        uniform float2 extent;
+
+        half4 sampleAt(float2 p) {
+            return content.eval(clamp(p, float2(0.5), extent - float2(0.5)));
+        }
+
+        half4 main(float2 p) {
+            float r = radius * (1.0 - smoothstep(0.0, edge, p.y));
+            float2 dx = float2(r, 0.0);
+            float2 dy = float2(0.0, r);
+            float2 a = (dx + dy) * 0.7;
+            float2 b = (dx - dy) * 0.7;
+            return sampleAt(p) * 0.24
+                + (sampleAt(p + dx) + sampleAt(p - dx) + sampleAt(p + dy) + sampleAt(p - dy)) * 0.12
+                + (sampleAt(p + a) + sampleAt(p - a) + sampleAt(p + b) + sampleAt(p - b)) * 0.07;
+        }
+    """.trimIndent())
+    private var effect: androidx.compose.ui.graphics.RenderEffect? = null
+    private var previousEdge = 0f
+    private var previousRadius = 0f
+    private var previousSize = IntSize.Zero
+
+    fun effect(edge: Float, radius: Float, size: IntSize): androidx.compose.ui.graphics.RenderEffect {
+        val cached = effect
+        if (cached != null && previousEdge == edge && previousRadius == radius && previousSize == size) return cached
+        previousEdge = edge
+        previousRadius = radius
+        previousSize = size
+        shader.setFloatUniform("edge", edge)
+        shader.setFloatUniform("radius", radius)
+        shader.setFloatUniform("extent", size.width.toFloat(), size.height.toFloat())
+        return RenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect().also { effect = it }
     }
 }
 

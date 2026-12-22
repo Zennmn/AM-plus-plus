@@ -101,6 +101,24 @@ class PlayerSingControlTest {
     }
 
     @Test
+    fun tabletToolsMirrorAcrossAnAsymmetricSafeViewport() {
+        val viewport = IntRect(66, 30, 1004, 660)
+        val ltr = Offset(viewport.right - 53f, 104f)
+        val rtl = Offset(viewport.left + 53f, ltr.y)
+        fun mirror(rect: IntRect) = IntRect(viewport.left + viewport.right - rect.right,
+            rect.top, viewport.left + viewport.right - rect.left, rect.bottom)
+        val ltrSing = checkNotNull(playerSingBounds(ltr, viewport, 1f, true, true, 1f, .37f, 0f, 0f))
+        val rtlSing = checkNotNull(playerSingBounds(rtl, viewport, 1f, true, true, 1f, .37f, 0f, 0f, rtl = true))
+        assertEquals(mirror(ltrSing.visual), rtlSing.visual)
+        assertEquals(mirror(ltrSing.touch), rtlSing.touch)
+        val ltrMenu = checkNotNull(playerLyricsMenuBounds(ltr, viewport, 1f, PlayerLayout.Tablet, 4, ltrSing.visual.bottom))
+        val rtlMenu = checkNotNull(playerLyricsMenuBounds(rtl, viewport, 1f, PlayerLayout.Tablet, 4, rtlSing.visual.bottom, rtl = true))
+        assertEquals(mirror(ltrMenu.circle), rtlMenu.circle)
+        assertEquals(mirror(ltrMenu.menu), rtlMenu.menu)
+        assertEquals(mirror(ltrMenu.envelope), rtlMenu.envelope)
+    }
+
+    @Test
     fun shortLandscapeFitsTheSafeViewportAndExpandsUpwards() {
         val viewport = IntRect(64, 40, 630, 210)
         val anchor = Offset(620f, 150f)

@@ -5,6 +5,8 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -13,6 +15,8 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Remeasurement
+import androidx.compose.ui.layout.RemeasurementModifier
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.node.*
 import androidx.compose.ui.platform.InspectorInfo
@@ -20,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.unit.*
 import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.sheet.mix
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
@@ -27,9 +32,26 @@ import kotlin.math.abs
 internal class QueuePosition(private val fraction: State<Float>) {
     var top by mutableFloatStateOf(0f)
     var visible by mutableFloatStateOf(1f)
+    var root by mutableStateOf<LayoutCoordinates?>(null)
+    var viewport by mutableStateOf<LayoutCoordinates?>(null)
+    val progress get() = fraction.value
     val settled get() = fraction.value == 1f
     val offset get() = top * fraction.value
     val opacity get() = 1f - (1f - visible) * fraction.value
+}
+
+internal fun Modifier.queueHeaderClip(queue: QueuePosition, entry: () -> Float) = drawWithContent {
+    val root = queue.root
+    val viewport = queue.viewport
+    val p = entry().coerceIn(0f, 1f) * queue.progress
+    if (p == 0f || root?.isAttached != true || viewport?.isAttached != true) {
+        drawContent()
+    } else {
+        val bounds = root.localBoundingBoxOf(viewport, clipBounds = false)
+        val top = mix(0f, bounds.top, p).coerceIn(0f, size.height)
+        val bottom = mix(size.height, bounds.bottom, p).coerceIn(top, size.height)
+        clipRect(top = top, bottom = bottom) { this@drawWithContent.drawContent() }
+    }
 }
 
 @Composable
@@ -37,10 +59,6 @@ internal fun PlayerUi.rememberQueuePosition(entry: Float): QueuePosition {
     val fraction = remember { Animatable(if (detail == PlayerDetail.Queue) 1f else 0f) }
     val position = remember { QueuePosition(fraction.asState()) }
     LaunchedEffect(detail, entry == 0f) {
-        if (entry == 0f) {
-            position.top = 0f
-            position.visible = 1f
-        }
         if (detail == null) return@LaunchedEffect
         val target = if (detail == PlayerDetail.Queue) 1f else 0f
         if (entry == 0f) fraction.snapTo(target)
@@ -61,7 +79,7 @@ internal fun playerQueueTailHeight(
     val hasScrollableUpcoming = contentHeight + minimumTail > viewportHeight
     val targetHeight = viewportHeight + if (hasScrollableUpcoming) coverHeight else 0f
     val tailHeight = if (contentHeight - coverHeight + rowHeight >= viewportHeight) {
-        rowHeight
+        minimumTail
     } else {
         maxOf(minimumTail, targetHeight - contentHeight).coerceAtLeast(0f)
     }
@@ -92,6 +110,60 @@ internal fun playerQueueSnapTarget(
     if (scrollDirection > 0) return -coverHeight
     // Both lines are visible only after their measured upper edge clears the viewport.
     return if (coverTop + headerTextTop.coerceIn(0f, coverHeight) >= 0f) 0f else -coverHeight
+}
+
+/** Preserve the visible current-song slot while the lazy list incorporates a new playing item. */
+internal class PlayerQueueHeaderAnchor(private val list: LazyListState, private val headerKey: String) : RemeasurementModifier {
+    private var playbackId: Any? = null
+    private var before: LazyListLayoutInfo? = null
+    private var top = 0f
+    private var remeasurement: Remeasurement? = null
+
+    override fun onRemeasurementAvailable(remeasurement: Remeasurement) {
+        this.remeasurement = remeasurement
+    }
+
+    fun update(id: Any?, enabled: Boolean) {
+        if (!enabled || id == null || list.isScrollInProgress) {
+            cancel()
+        } else if (playbackId != null && playbackId != id) {
+            val layout = list.layoutInfo
+            val header = layout.visibleItemsInfo.firstOrNull { it.key == headerKey }
+            if (before == null && header != null && header.offset < layout.viewportEndOffset &&
+                header.offset + header.size > layout.viewportStartOffset) {
+                before = layout
+                top = header.offset.toFloat()
+            }
+        }
+        playbackId = id
+    }
+
+    fun cancel() { before = null }
+
+    fun restore(layout: LazyListLayoutInfo, measuredTop: Float?) {
+        val previous = before ?: return
+        if (layout === previous || measuredTop == null) return
+        cancel()
+        if (!list.isScrollInProgress && abs(measuredTop - top) >= .5f) {
+            list.dispatchRawDelta(measuredTop - top)
+            remeasurement?.forceRemeasure()
+        }
+    }
+}
+
+internal fun queueSectionTop(
+    visible: List<LazyListItemInfo>, indices: Map<Any, Int>, rowHeight: Float,
+    precedingSectionHeight: (Int) -> Float = { 0f },
+): Float? = visible.firstNotNullOfOrNull { row ->
+    indices[row.key]?.let { index -> row.offset - index * rowHeight - precedingSectionHeight(index) }
+}
+
+internal fun queueReorderScrollSpeed(center: Float, top: Float, bottom: Float, edge: Float, maxSpeed: Float): Float {
+    val band = minOf(edge, (bottom - top) / 2f)
+    if (band <= 0f) return 0f
+    val up = ((top + band - center) / band).coerceIn(0f, 1f)
+    val down = ((center - bottom + band) / band).coerceIn(0f, 1f)
+    return (down * down - up * up) * maxSpeed
 }
 
 @Composable
@@ -209,7 +281,8 @@ internal fun PlayerQueueScrollbar(
         clipRect(top = top + inset, bottom = size.height - inset) {
             drawRoundRect(
                 color = Color.White.copy(alpha = 0.5f * opacity.value),
-                topLeft = Offset(size.width - inset - width, top + inset + (trackHeight - thumbHeight).coerceAtLeast(0f) * fraction),
+                topLeft = Offset(if (layoutDirection == LayoutDirection.Rtl) inset else size.width - inset - width,
+                    top + inset + (trackHeight - thumbHeight).coerceAtLeast(0f) * fraction),
                 size = Size(width, thumbHeight),
                 cornerRadius = CornerRadius(width / 2f),
             )

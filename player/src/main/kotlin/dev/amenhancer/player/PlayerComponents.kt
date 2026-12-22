@@ -14,10 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -30,7 +35,10 @@ import dev.amenhancer.player.background.readBitmap
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.RepeatMode
+import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal val LocalPlayerForeground = compositionLocalOf { Color.White }
 
@@ -65,6 +73,7 @@ internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier) 
 private fun MarqueeLine(
     value: String, style: TextStyle, mini: Boolean, active: Boolean,
     modifier: Modifier = if (mini) Modifier else Modifier.fillMaxWidth(),
+    edge: Dp = 28.dp,
 ) {
     if (mini) {
         BasicText(value, modifier, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -72,24 +81,42 @@ private fun MarqueeLine(
     }
     var viewport by remember { mutableIntStateOf(0) }
     var width by remember(value) { mutableIntStateOf(0) }
-    val edge = 8.dp
-    BasicText(value, modifier.onSizeChanged { viewport = it.width }
+    BasicText(value, modifier.layoutMarqueeInset(edge).onSizeChanged { viewport = it.width }
         .graphicsLayer {
-            compositingStrategy = if (width > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            compositingStrategy = if (width + edge.toPx() > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             clip = true
         }.drawWithCache {
             val f = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
-            val mask = Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black,
-                1f - f to Color.Black, 1f to Color.Transparent)
+            val mask = Brush.horizontalGradient(
+                0f to Color.Transparent,
+                f * .25f to Color.Black.copy(alpha = .17f),
+                f * .5f to Color.Black.copy(alpha = .35f),
+                f * .75f to Color.Black.copy(alpha = .7f),
+                f to Color.Black, 1f - f to Color.Black,
+                1f - f * .75f to Color.Black.copy(alpha = .7f),
+                1f - f * .5f to Color.Black.copy(alpha = .35f),
+                1f - f * .25f to Color.Black.copy(alpha = .17f),
+                1f to Color.Transparent,
+            )
             onDrawWithContent {
                 drawContent()
-                if (width > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
+                if (width + edge.toPx() > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
             }
-        }.basicMarquee(iterations = if (active) Int.MAX_VALUE else 0, repeatDelayMillis = 3000, initialDelayMillis = 3000,
+        }.basicMarquee(iterations = if (active && viewport > 0) Int.MAX_VALUE else 0, repeatDelayMillis = 3000, initialDelayMillis = 3000,
             spacing = MarqueeSpacing(30.dp - edge),
             velocity = with(LocalDensity.current) { (viewport.toDp() / 13.5f).coerceAtLeast(1.dp) })
-        .then(if (width > viewport) Modifier.padding(start = edge) else Modifier),
+        .padding(start = edge),
         style = style, maxLines = 1, softWrap = false, onTextLayout = { width = it.size.width })
+}
+
+// The leading padding travels with the marquee. Move its viewport back by the same
+// amount so short text, and the resting position of long text, keep the original origin.
+private fun Modifier.layoutMarqueeInset(edge: Dp) = layout { measurable, constraints ->
+    val inset = edge.roundToPx()
+    val text = measurable.measure(constraints.offset(horizontal = inset))
+    layout(constraints.constrainWidth(text.width - inset), text.height) {
+        if (constraints.maxWidth > 0) text.placeRelative(-inset, 0)
+    }
 }
 
 @Composable
@@ -107,6 +134,7 @@ internal fun Metadata(
     title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1,
     marquee: Boolean = false, mini: Boolean = false,
     explicitLabel: String? = null,
+    textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
 ) {
     val foreground = LocalPlayerForeground.current
     val weight = when {
@@ -116,17 +144,20 @@ internal fun Metadata(
     }
     val height = if (mini) font + 2 else if (font == 16) 20 else maxOf(21, font + 3)
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        val titleStyle = TextStyle(foreground, font.sp, weight, lineHeight = height.sp)
+        val titleStyle = TextStyle(foreground, textSize, weight, lineHeight = lineHeight ?: height.sp)
         if (explicitLabel == null) {
-            MarqueeLine(title, titleStyle, mini, marquee)
+            MarqueeLine(title, titleStyle, mini, marquee, edge = marqueeEdge)
         } else {
             Row(Modifier.fillMaxWidth()) {
-                MarqueeLine(title, titleStyle, mini, marquee, Modifier.weight(1f, fill = false).alignByBaseline())
+                MarqueeLine(title, titleStyle, mini, marquee,
+                    Modifier.weight(1f, fill = false).alignByBaseline(), edge = marqueeEdge)
                 ExplicitBadge(font, foreground, explicitLabel)
             }
         }
         MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini) .74f else .4f),
-            secondary.sp, FontWeight.Normal, lineHeight = (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), mini, marquee)
+            (textSize.value + secondary - font).sp, FontWeight.Normal,
+            lineHeight = lineHeight ?: (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), mini, marquee,
+            edge = marqueeEdge)
     }
 }
 
@@ -137,6 +168,7 @@ internal fun Modifier.playerClick(enabled: Boolean = true, onClick: () -> Unit) 
 internal fun PlayerUi.Button(
     label: ModuleText, enabled: Boolean, target: Dp, onClick: () -> Unit, selected: Boolean? = null,
     pageButton: Boolean = false,
+    stateLabel: String? = null,
     content: @Composable (Int) -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -156,6 +188,7 @@ internal fun PlayerUi.Button(
     Box(Modifier.size(target).semantics {
         contentDescription = text(label)
         if (selected != null) this.selected = selected
+        if (stateLabel != null) stateDescription = stateLabel
     }.clickable(interaction, null, enabled, role = Role.Button) {
         clicks++
         onClick()
@@ -168,66 +201,119 @@ internal fun PlayerUi.Button(
 }
 
 @Composable
-internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp) {
-    val anchor = LocalView.current
-    val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
-    fun Modifier.titleClick(displayedQueueId: Long?): Modifier {
-        val id = state.titleNavigationTarget(displayedQueueId)
-        return if (id != null && controlsActive) playerClick { actions.openTitleNavigation(id, anchor) } else this
-    }
+internal fun PlayerUi.TitleRow(
+    modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp,
+    textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
+    portraitEntry: Float? = null, onAlbumSize: ((IntSize) -> Unit)? = null, onHeaderSize: ((IntSize) -> Unit)? = null,
+) {
+    val mix = state.autoMix
+    val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
+    val actionsEnabled = !incoming && (mix == null || state.currentQueueId != mix.followId)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        val mix = state.autoMix
-        val next = mix?.incoming
-        val dominant by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
-        val actionsEnabled = !dominant && (mix == null || state.currentQueueId != mix.followId)
-        if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
-            Metadata(state.title, state.artist, Modifier.weight(1f).titleClick(state.currentQueueId), font,
-                marquee = controlsActive, explicitLabel = explicitLabel.takeIf { state.explicit })
+        if (portraitEntry == null) {
+            TitleMetadata(Modifier.weight(1f), font, textSize, lineHeight, marqueeEdge, controlsActive, incoming)
         } else {
-            val outgoing = mix.outgoing
-            val outgoingId = outgoing?.queueId ?: state.currentQueueId
-            val hide = Modifier.clearAndSetSemantics { }
-            Box(Modifier.weight(1f).titleClick(if (dominant) next.queueId else outgoingId),
-                contentAlignment = Alignment.CenterStart) {
-                Metadata(outgoing?.title ?: state.title, outgoing?.artist ?: state.artist,
-                    Modifier.fillMaxWidth().graphicsLayer {
-                        alpha = 1f - mix.sample.metadataProgress()
+            val p = portraitEntry.coerceIn(0f, 1f)
+            Layout(content = {
+                TitleMetadata(Modifier.onSizeChanged { onAlbumSize?.invoke(it) },
+                    18, 18.sp, null, 28.dp, controlsActive && p < .5f, incoming)
+                TitleMetadata(Modifier.onSizeChanged { onHeaderSize?.invoke(it) },
+                    16, 16.sp, null, 12.dp, controlsActive && p >= .5f, incoming)
+            }, modifier = Modifier.weight(1f)) { slots, constraints ->
+                val album = slots[0].measure(constraints)
+                val header = slots[1].measure(constraints)
+                val height = (album.height + (header.height - album.height) * p).roundToInt()
+                layout(maxOf(album.width, header.width), height) {
+                    if (p < 1f) album.placeWithLayer(0, 0) {
+                        alpha = 1f - p
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                    }.then(if (dominant) hide else Modifier), font, marquee = controlsActive && !dominant,
-                    explicitLabel = explicitLabel.takeIf { outgoing?.explicit ?: state.explicit })
-                Metadata(next.title, next.artist, Modifier.fillMaxWidth().graphicsLayer {
-                    alpha = mix.sample.metadataProgress()
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                    }.then(if (dominant) Modifier else hide), font, marquee = controlsActive && dominant,
-                    explicitLabel = explicitLabel.takeIf { next.explicit })
+                    }
+                    if (p > 0f) header.placeWithLayer(0, 0) {
+                        alpha = p
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
+                    }
+                }
             }
         }
         val foreground = LocalPlayerForeground.current
-        Button(PLAYER_FAVORITE, actionsEnabled && caps.canFavorite, target, actions::toggleFavorite, state.isFavorite) {
-            val scale = remember { Animatable(1f) }
-            var previous by remember { mutableStateOf(state.isFavorite) }
-            val active = controlsActive
-            LaunchedEffect(state.isFavorite, active) {
-                if (!active) {
-                    previous = state.isFavorite
-                    scale.snapTo(1f)
-                }
-                if (state.isFavorite != previous && state.isFavorite != null) {
-                    previous = state.isFavorite
-                    scale.animateTo(if (previous == true) 1.28f else .78f, tween(100))
-                    scale.animateTo(1f, spring(.48f, 450f))
-                }
-            }
-            Box(Modifier.size(target * (24f / 34f)).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
-                if (state.isFavorite == true) Icon(Glyph.StarFill,
-                    Modifier.fillMaxSize().blur(2.dp, BlurredEdgeTreatment.Unbounded), foreground.copy(alpha = .28f))
-                Icon(if (state.isFavorite == true) Glyph.StarFill else Glyph.Star,
-                    Modifier.fillMaxSize(), foreground.copy(alpha = .8f))
-            }
+        if (caps.canFavorite) {
+            FavoriteButton(actionsEnabled && controlsActive, target, foreground)
+            Spacer(Modifier.width(actionGap))
         }
-        Spacer(Modifier.width(actionGap))
-        Button(PLAYER_MORE, actionsEnabled && caps.canShowMore, target, actions::showMore) {
+        Button(PLAYER_MORE, actionsEnabled && controlsActive && caps.canShowMore, target, actions::showMore) {
             Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
+        }
+    }
+}
+
+@Composable
+private fun PlayerUi.TitleMetadata(
+    modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
+    interactive: Boolean, incoming: Boolean,
+) {
+    val anchor = LocalView.current
+    val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
+    val mix = state.autoMix
+    val next = mix?.incoming
+    fun Modifier.titleClick(displayedQueueId: Long?): Modifier {
+        val id = state.titleNavigationTarget(displayedQueueId)
+        return when {
+            !interactive -> clearAndSetSemantics {}
+            id != null -> playerClick { actions.openTitleNavigation(id, anchor) }
+            else -> this
+        }
+    }
+    if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
+        Metadata(state.title, state.artist, modifier.fillMaxWidth().titleClick(state.currentQueueId), font,
+            marquee = interactive, explicitLabel = explicitLabel.takeIf { state.explicit }, textSize = textSize,
+            lineHeight = lineHeight, marqueeEdge = edge)
+    } else {
+        val outgoing = mix.outgoing
+        val hide = Modifier.clearAndSetSemantics {}
+        Box(modifier.fillMaxWidth().titleClick(if (incoming) next.queueId else outgoing?.queueId ?: state.currentQueueId),
+            contentAlignment = Alignment.CenterStart) {
+            Metadata(outgoing?.title ?: state.title, outgoing?.artist ?: state.artist,
+                Modifier.fillMaxWidth().graphicsLayer {
+                    alpha = 1f - mix.sample.metadataProgress()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }.then(if (incoming) hide else Modifier), font, marquee = interactive && !incoming,
+                explicitLabel = explicitLabel.takeIf { outgoing?.explicit ?: state.explicit },
+                textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge)
+            Metadata(next.title, next.artist, Modifier.fillMaxWidth().graphicsLayer {
+                alpha = mix.sample.metadataProgress()
+                compositingStrategy = CompositingStrategy.ModulateAlpha
+            }.then(if (incoming) Modifier else hide), font, marquee = interactive && incoming,
+                explicitLabel = explicitLabel.takeIf { next.explicit },
+                textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge)
+        }
+    }
+}
+
+@Composable
+private fun PlayerUi.FavoriteButton(enabled: Boolean, target: Dp, foreground: Color) {
+    val selected = state.isFavorite == true
+    val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val scale = remember(state.lyricsPlaybackId) { Animatable(1f) }
+    var motion by remember(scale) { mutableStateOf<Job?>(null) }
+    DisposableEffect(scale, enabled) {
+        onDispose { motion?.cancel() }
+    }
+    LaunchedEffect(enabled) { if (!enabled) scale.snapTo(1f) }
+    val restore = { spring<Float>(dampingRatio = .6f, stiffness = 300f) }
+    Button(PLAYER_FAVORITE, enabled, target, onClick = {
+        haptics.performHapticFeedback(if (selected) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)
+        motion?.cancel()
+        motion = scope.launch {
+            if (!selected) scale.animateTo(1.3f, tween(200))
+            scale.animateTo(1f, restore())
+        }
+        actions.toggleFavorite()
+    }, selected = state.isFavorite) {
+        Box(Modifier.size(target * (24f / 34f)).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
+            if (selected) Icon(Glyph.StarFill,
+                Modifier.fillMaxSize().blur(2.dp, BlurredEdgeTreatment.Unbounded), foreground.copy(alpha = .28f))
+            Icon(if (selected) Glyph.StarFill else Glyph.Star, Modifier.fillMaxSize(), foreground.copy(alpha = .8f))
         }
     }
 }
@@ -270,7 +356,8 @@ internal fun PlayerUi.Transport(
             Button(PLAYER_PREVIOUS, caps.canPrevious, target, actions::previous) { SkipIcon(false, it, skip, mini) }
         }
         Slot {
-            Button(if (state.isPlaying) PLAYER_PAUSE else PLAYER_PLAY, caps.canPlayPause, target, actions::togglePlayPause) {
+            Button(if (state.isPlaying) PLAYER_PAUSE else PLAYER_PLAY, caps.canPlayPause, target, actions::togglePlayPause,
+                stateLabel = text(PLAYER_BUFFERING).takeIf { state.isBuffering }) {
                 PlayPauseIcon(play, mini)
             }
         }
@@ -328,21 +415,37 @@ internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = fa
     }
 }
 
-internal fun Modifier.playerAdditiveBlend(): Modifier = composed {
+internal fun Modifier.playerAdditiveBlend(): Modifier = playerAdditiveLayer()
+
+internal fun Modifier.playerAdditiveLayer(
+    layerOutsets: (Density.(Size) -> LayerOutsets)? = null,
+): Modifier = composed {
     val window = LocalView.current.rootView.layoutParams as? android.view.WindowManager.LayoutParams
     if (android.os.Build.VERSION.SDK_INT >= 36 &&
         window?.colorMode == android.content.pm.ActivityInfo.COLOR_MODE_HDR) {
         drawWithCache {
             val paint = android.graphics.Paint().apply { xfermode = PlayerBlendApi36.additiveXfermode }
+            val outsets = layerOutsets?.invoke(this, size) ?: LayerOutsets.Zero
+            val left = -outsets.left.toPx()
+            val top = -outsets.top.toPx()
+            val right = size.width + outsets.right.toPx()
+            val bottom = size.height + outsets.bottom.toPx()
             onDrawWithContent {
                 val canvas = drawContext.canvas.nativeCanvas
-                val checkpoint = canvas.saveLayer(0f, 0f, size.width, size.height, paint)
-                try { drawContent() } finally { canvas.restoreToCount(checkpoint) }
+                val checkpoint = canvas.save()
+                try {
+                    canvas.clipRect(left, top, right, bottom)
+                    canvas.saveLayer(left, top, right, bottom, paint)
+                    drawContent()
+                } finally {
+                    canvas.restoreToCount(checkpoint)
+                }
             }
         }
     } else graphicsLayer {
         compositingStrategy = CompositingStrategy.Offscreen
         blendMode = BlendMode.Plus
+        outsets = layerOutsets?.invoke(this, size) ?: LayerOutsets.Zero
     }
 }
 

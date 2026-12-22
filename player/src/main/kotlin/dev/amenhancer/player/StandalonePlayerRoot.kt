@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.regular.recordTransitionGlassWarmup
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.player.background.PlayerBackgroundMotion
 import dev.amenhancer.player.background.PlayerFluidBackground
 import dev.amenhancer.player.background.readBitmap
 import dev.amenhancer.player.contract.*
@@ -217,7 +218,10 @@ fun StandalonePlayerRoot(
     }
     layout ?: return
     val tablet = layout == PlayerLayout.Tablet
-    val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
+    var previouslyCentered by remember(sheet) { mutableStateOf(true) }
+    val centered = !lyricsEnabled || tabletLyricsCentered(state.page.lyrics, previouslyCentered)
+    SideEffect { previouslyCentered = centered }
+    val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled, centered)
     val bars = chrome.systemBars
     val cutout = chrome.cutout
     val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
@@ -268,6 +272,7 @@ fun StandalonePlayerRoot(
     if (sing != null) DisposableEffect(sing) { onDispose(sing::cancel) }
     val singVisible by remember(sing, menuState) { derivedStateOf { sing != null && menuState.controlsVisible } }
     val backgroundActive = playerBackgroundVisible(visible, sheet.status)
+    val backgroundMotion = remember(sheet) { PlayerBackgroundMotion() }
     val mix = state.autoMix.takeIf { backgroundActive }
     val art = state.artwork
     val pixels = minOf(host.width, host.height).toInt()
@@ -355,10 +360,16 @@ fun StandalonePlayerRoot(
     val top = with(density) { maxOf(bars.top, cutout.top, 0).toDp() }
     val left = with(density) { maxOf(bars.left, cutout.left, 0).toDp() }
     val right = with(density) { maxOf(bars.right, cutout.right, 0).toDp() }
-    val portraitGeometry = if (portraitProgress != null) with(density) {
-        PortraitGeometry((host.width.toDp() - left - right).coerceAtLeast(0.dp),
-            (host.height.toDp() - top).coerceAtLeast(0.dp), bottom)
+    val portraitMeasurements = if (portraitProgress != null) remember(host.size, top, bottom, left, right, density) {
+        PortraitMeasurements()
     } else null
+    val portraitGeometry = portraitMeasurements?.let { measured ->
+        with(density) {
+            PortraitGeometry((host.width.toDp() - left - right).coerceAtLeast(0.dp),
+                (host.height.toDp() - top).coerceAtLeast(0.dp), bottom, measured.titlePx.toDp(), measured.headerPx.toDp(),
+                measured.footerWithoutGapsPx.toDp())
+        }
+    }
     val toolsVisible = menuVisible || singVisible
     val toolsGlass = toolsVisible && lyricsGlassEnabled
     PlayerSheetContainer(
@@ -381,7 +392,7 @@ fun StandalonePlayerRoot(
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity)
+                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused), opacity = opacity, motion = backgroundMotion)
             if (portraitProgress != null && portraitGeometry != null) {
                 val blend = mixArtwork?.portrait
                 val titleTop = with(density) { (portraitGeometry.titleTop + top).toPx() }
@@ -413,7 +424,8 @@ fun StandalonePlayerRoot(
                 )
             }
             when (layout) {
-                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitProgress), top, left, right)
+                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
+                    checkNotNull(portraitProgress), top, left, right)
                 PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
                 PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
             }

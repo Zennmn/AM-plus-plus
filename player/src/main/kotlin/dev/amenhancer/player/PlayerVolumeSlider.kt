@@ -7,6 +7,9 @@ import android.os.Build
 import android.view.View
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -114,18 +117,26 @@ internal fun PlayerUi.PlayerVolumeSlider(modifier: Modifier, tablet: Boolean = f
     val end = (if (compact) 24f else if (tablet) 43f else 34f) * scale
     var raw by remember { mutableStateOf<Float?>(null) }
     val fraction = volumePreview(raw, volume.level, volume.min, volume.max)
+    val enabled = active && volume.enabled
+    val interaction = remember { MutableInteractionSource() }
+    val hovered by interaction.collectIsHoveredAsState()
+    val enlarged = raw != null || tablet && hovered
+    val hover = if (tablet) Modifier.hoverable(interaction, enabled) else Modifier
     val overflow = raw?.takeIf { it.isFinite() }?.let { it - unitFraction(it) } ?: 0f
     val bounce by animateFloatAsState(tanh(overflow * 2f) * 12f, spring(.35f, 300f))
     val thickness by animateFloatAsState(
-        if (raw != null) (if (tablet) 20f else 12f) else if (tablet) 8f else 7f,
-        if (raw == null) spring(.43f, 200f) else tween(280),
+        if (enlarged) (if (tablet) 20f else 12f) else if (tablet) 8f else 7f,
+        if (enlarged) tween(280, easing = EaseOut) else spring(.43f, 200f),
     )
     val pulses = remember { List(4) { Animatable(1f) } }
-    LaunchedEffect(active, volume.level) {
+    var previousLevel by remember(enabled, volume.min, volume.max) { mutableIntStateOf(volume.level) }
+    LaunchedEffect(enabled, volume.level, volume.min, volume.max) {
+        val endpoint = volumeEndpoint(previousLevel, volume.level, volume.min, volume.max)
+        previousLevel = volume.level
         pulses.forEach { it.snapTo(1f) }
-        if (active && volume.enabled && (volume.level == volume.min || volume.level == volume.max)) {
+        if (enabled && endpoint != null) {
             pulses.forEachIndexed { index, pulse ->
-                if (index == 0 || volume.level == volume.max) launch {
+                if (index == 0 || endpoint) launch {
                     delay(index * 50L)
                     pulse.animateTo(1f, keyframes {
                         durationMillis = 600
@@ -136,9 +147,13 @@ internal fun PlayerUi.PlayerVolumeSlider(modifier: Modifier, tablet: Boolean = f
             }
         }
     }
-    Canvas(modifier.onSizeChanged { compact = tablet && it.height < 32f * scale }
-        .playerSlider(text(PLAYER_VOLUME), volume.enabled, fraction, (volume.max - volume.min - 1).coerceAtLeast(0),
-            left, end, dragThreshold = 3f * scale, preview = {
+    Canvas(modifier.onSizeChanged { compact = tablet && it.height < 32f * scale }.then(hover)
+        .playerSlider(text(PLAYER_VOLUME), enabled, fraction, (volume.max - volume.min - 1).coerceAtLeast(0),
+            left, end, dragThreshold = 3f * scale,
+            keyboardStep = if (tablet && enabled) 1f / (volume.max - volume.min) else null,
+            keyboardValue = volumeFraction(volume.level, volume.min, volume.max),
+            trackOffset = { if (tablet) bounce * scale else 0f },
+            preview = {
                 raw = it
                 if (it != null) volume.set(it)
             }, commit = volume::set)) {
@@ -168,6 +183,15 @@ internal fun PlayerUi.PlayerVolumeSlider(modifier: Modifier, tablet: Boolean = f
         }
     }
 }
+
+/** True is the upper endpoint, false is the lower one. The initial sample has no crossing. */
+internal fun volumeEndpoint(previous: Int, current: Int, min: Int, max: Int): Boolean? =
+    when {
+        min >= max || previous !in min..max || previous == current -> null
+        current == max -> true
+        current == min -> false
+        else -> null
+    }
 
 // AMLL VolumeControlSlider, 32x40 and 43x40 viewBoxes.
 internal fun prepareSpeakerPaths() { speakerPaths }

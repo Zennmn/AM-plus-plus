@@ -26,12 +26,23 @@ internal fun playerLayout(widthDp: Float, heightDp: Float, dualPane: Boolean): P
     else -> PlayerLayout.Tablet
 }
 
-internal fun PlayerPageState.visibleDetail(tablet: Boolean, allowLyrics: Boolean, allowQueue: Boolean): PlayerDetail? {
+internal fun tabletLyricsCentered(availability: LyricsAvailability, previouslyCentered: Boolean): Boolean =
+    when (availability) {
+        LyricsAvailability.Pending -> previouslyCentered
+        LyricsAvailability.Missing -> true
+        LyricsAvailability.Available -> false
+    }
+
+internal fun PlayerPageState.visibleDetail(
+    tablet: Boolean, allowLyrics: Boolean, allowQueue: Boolean, tabletCentered: Boolean = false,
+): PlayerDetail? {
     val requested = if (tablet) tabletDetailOpen else detailVisible
     if (!requested) return null
     return when (detail) {
         PlayerDetail.Queue -> if (allowQueue) PlayerDetail.Queue else null
-        PlayerDetail.Lyrics -> if (allowLyrics && lyrics != LyricsAvailability.Missing) PlayerDetail.Lyrics else null
+        PlayerDetail.Lyrics -> PlayerDetail.Lyrics.takeIf {
+            allowLyrics && lyrics != LyricsAvailability.Missing && !(tablet && tabletCentered)
+        }
     }
 }
 

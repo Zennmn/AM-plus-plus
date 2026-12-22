@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
@@ -20,11 +21,12 @@ class PlayerUiTest {
 
     @Test fun portraitInsetsMoveOnlyTheFooterAndHiddenFadeReachesPhysicalBottom() {
         for (height in listOf(540.dp, 840.dp)) {
-            val base = PortraitGeometry(390.dp, height)
-            val inset = PortraitGeometry(390.dp, height, 32.dp)
+            val base = PortraitGeometry(390.dp, height, measuredFooter = 270.dp)
+            val inset = PortraitGeometry(390.dp, height, 32.dp, measuredFooter = 302.dp)
             assertEquals(base.bottom + 32.dp, inset.bottom)
-            assertEquals(base.footer.value + 32f, inset.footer.value, .001f)
-            assertEquals(base.progressTop.value - 32f, inset.progressTop.value, .001f)
+            val recovered = (base.controlGap - inset.controlGap).value * 2f
+            assertEquals(base.footer.value + 32f - recovered, inset.footer.value, .001f)
+            assertEquals(base.progressTop.value - 32f + recovered, inset.progressTop.value, .001f)
             val viewport = (height - inset.detailY).value
             val top = (inset.progressTop - inset.detailY).value
             assertEquals(viewport - inset.footer.value, controlsFadeRange(viewport, 0f, 0f, top).endInclusive, .001f)
@@ -53,6 +55,14 @@ class PlayerUiTest {
         assertNull(queued.visibleDetail(true, true, false))
         val closed = page.selectDetail(null, true)
         assertNull(closed.visibleDetail(true, true, true))
+        val pending = page.copy(lyrics = LyricsAvailability.Pending)
+        val centered = tabletLyricsCentered(LyricsAvailability.Pending, tabletLyricsCentered(LyricsAvailability.Missing, false))
+        assertNull(pending.visibleDetail(true, true, true, centered))
+        assertEquals(PlayerDetail.Queue, pending.selectDetail(PlayerDetail.Queue, true).visibleDetail(true, true, true, centered))
+        assertEquals(PlayerDetail.Lyrics, pending.visibleDetail(true, true, true,
+            tabletLyricsCentered(LyricsAvailability.Pending, tabletLyricsCentered(LyricsAvailability.Available, true))))
+        assertEquals(.1464466f, tabletPaneEasing.transform(.25f), .0001f)
+        assertEquals(.8535534f, tabletPaneEasing.transform(.75f), .0001f)
     }
 
     @Test fun miniRectanglesRespectHostOriginDensityAndSurfaceLimit() {
@@ -76,13 +86,43 @@ class PlayerUiTest {
                     assertEquals(68.dp, header)
                     assertTrue(volume >= 38.dp)
                     assertEquals(width.toFloat(), (controls + inset * 2).value, .001f)
-                    assertEquals(footer.value, (progress + transport + volume + toolbar + bottom).value, .001f)
+                    assertEquals(footer.value, (progress + transport + volume + toolbar + bottom + controlGap * 2).value, .001f)
                 }
             }
         }
-        val normal = PortraitGeometry(390.dp, 760.dp)
-        assertEquals(.878f, normal.size / normal.width, .001f)
+        val normal = PortraitGeometry(390.dp, 860.dp)
+        assertEquals(338.dp, normal.size)
+        assertEquals(34.dp, normal.controlGap)
+        val tighter = PortraitGeometry(390.dp, 805.dp, measuredTitle = 52.dp, measuredFooter = 320.dp)
+        assertEquals(338.dp, tighter.size)
+        assertTrue(tighter.controlGap > 8.dp && tighter.controlGap < 34.dp)
+        val shortest = PortraitGeometry(390.dp, 625.dp, measuredTitle = 52.dp, measuredFooter = 320.dp)
+        assertEquals(8.dp, shortest.controlGap)
+        assertTrue(shortest.size < tighter.size)
         assertEquals(.838f, normal.controls / normal.width, .001f)
+    }
+
+    @Test fun progressKeysAndAnimatedTrackKeepTheRestingAnchorIndependent() {
+        assertEquals(.55f, sliderKeyTarget(Key.DirectionRight, .5f, .05f, false, true)!!, .001f)
+        assertEquals(.45f, sliderKeyTarget(Key.DirectionRight, .5f, .05f, true, true)!!, .001f)
+        assertEquals(0f, sliderKeyTarget(Key.MoveHome, .5f, .05f, true, true))
+        assertEquals(1f, sliderKeyTarget(Key.MoveEnd, .5f, .05f, false, true))
+        assertEquals(8f, progressRailTop(23f, 7f, 1f), .001f)
+        assertEquals(5.2f, progressRailTop(23f, 12f, 1.05f), .001f)
+        assertEquals("Buffering", PLAYER_BUFFERING.text(locale = Locale.US))
+        assertEquals("正在缓冲", PLAYER_BUFFERING.text(locale = Locale.SIMPLIFIED_CHINESE))
+    }
+
+    @Test fun tabletVolumeKeysAndSpringOriginFollowConfirmedVolumeSteps() {
+        assertEquals(.6f, sliderKeyTarget(Key.DirectionLeft, .5f, .1f, true, false)!!, .001f)
+        assertNull(sliderKeyTarget(Key.MoveEnd, .5f, .1f, false, false))
+        assertEquals(.5f, sliderFraction(60f, 100, 10f, 10f, false, 10f), .001f)
+        assertEquals(.5f, sliderFraction(40f, 100, 10f, 10f, true, 10f), .001f)
+        assertNull(volumeEndpoint(-1, 2, 2, 12))
+        assertNull(volumeEndpoint(12, 12, 2, 12))
+        assertNull(volumeEndpoint(7, 8, 2, 12))
+        assertEquals(false, volumeEndpoint(4, 2, 2, 12))
+        assertEquals(true, volumeEndpoint(10, 12, 2, 12))
     }
 
     @Test fun timeLabelsClampOutOfRangePositionsAndUnknownDurations() {

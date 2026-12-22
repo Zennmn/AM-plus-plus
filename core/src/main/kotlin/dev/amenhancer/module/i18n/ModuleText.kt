@@ -16,6 +16,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     PLAYER_COLLAPSE("Collapse player", "收起播放器"),
     PLAYER_VIDEO_FULL_SCREEN("Full-screen music video", "全屏播放音乐视频"),
     PLAYER_PAUSE("Pause", "暂停"),
+    PLAYER_BUFFERING("Buffering", "正在缓冲"),
     PLAYER_PREVIOUS("Previous track", "上一首"),
     PLAYER_NEXT("Next track", "下一首"),
     PLAYER_SHUFFLE("Shuffle", "随机播放"),

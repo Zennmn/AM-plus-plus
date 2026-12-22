@@ -6,7 +6,8 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.os.Build
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,7 +34,10 @@ import dev.amenhancer.player.contract.PlayerAutoMix
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.random.Random
 
 internal enum class BackgroundTier { Mesh, Blur, Bitmap }
 
@@ -211,8 +215,28 @@ internal suspend fun PlayerArtworkState.readBitmap(size: Int): Bitmap? = try {
     null
 }
 
+internal class PlayerBackgroundMotion {
+    val geometry by lazy {
+        PlayerMeshGeometry(subdivision = 50,
+            compactVariant = compactMeshVariantForDraw(Random.nextInt(CompactMeshDrawCount)),
+            wideVariant = Random.nextInt(WideMeshVariantCount))
+    }
+    var elapsedNanos by mutableLongStateOf(0L)
+        private set
+    private var previous: Long? = null
+
+    fun resetFrameClock() { previous = null }
+
+    fun frame(now: Long) {
+        previous?.let { elapsedNanos += (now - it).coerceIn(0L, 100_000_000L) }
+        previous = now
+    }
+}
+
+internal fun lyricsPinchDuration(distance: Float): Int = (400 * distance).roundToInt().coerceAtLeast(1)
+
 private suspend fun prepareBackground(
-    artwork: PlayerArtworkState, source: Bitmap?, tier: BackgroundTier, warm: Boolean,
+    source: Bitmap?, tier: BackgroundTier, warm: Boolean, motion: PlayerBackgroundMotion,
 ): BackgroundRenderer? = withContext(Dispatchers.Default) {
     val texture = try {
         source?.takeUnless { it.isRecycled }?.let(AlbumTextureProcessor::processVariants)
@@ -226,12 +250,7 @@ private suspend fun prepareBackground(
     ) ?: return@withContext null
     val sources = BackgroundTextures(regular, lyrics)
     if (tier == BackgroundTier.Mesh && Build.VERSION.SDK_INT >= 33) {
-        val seed = (artwork.artworkKey ?: artwork.mediaId).hashCode() and Int.MAX_VALUE
-        MeshGradientRenderer(sources, PlayerMeshGeometry(
-            subdivision = 50,
-            compactVariant = compactMeshVariantForDraw(seed % CompactMeshDrawCount),
-            wideVariant = seed % WideMeshVariantCount,
-        )).also { if (warm) it.warmUp() }
+        MeshGradientRenderer(sources, motion.geometry).also { if (warm) it.warmUp() }
     } else BitmapBackground(sources)
 }
 
@@ -245,6 +264,20 @@ fun PlayerFluidBackground(
     autoMix: PlayerAutoMix? = null,
     pauseMotion: Boolean = false,
     opacity: (() -> Float)? = null,
+) = PlayerFluidBackground(artwork, isPlaying, behindLyrics, modifier, active, autoMix, pauseMotion, opacity,
+    remember { PlayerBackgroundMotion() })
+
+@Composable
+internal fun PlayerFluidBackground(
+    artwork: PlayerArtworkState,
+    isPlaying: Boolean,
+    behindLyrics: Boolean,
+    modifier: Modifier = Modifier,
+    active: Boolean = true,
+    autoMix: PlayerAutoMix? = null,
+    pauseMotion: Boolean = false,
+    opacity: (() -> Float)? = null,
+    motion: PlayerBackgroundMotion,
 ) {
     val tier = backgroundTier(Build.VERSION.SDK_INT)
     val latest by rememberUpdatedState(artwork)
@@ -286,35 +319,37 @@ fun PlayerFluidBackground(
             return@LaunchedEffect
         }
         val source = incoming.readBitmap(256) ?: return@LaunchedEffect
-        frames.stage(prepareBackground(incoming, source, tier, false))
+        frames.stage(prepareBackground(source, tier, false, motion))
     }
     LaunchedEffect(artwork) {
         // The controller can switch to B well before the envelope ends. Preserve A until promotion.
         val source = artwork.readBitmap(256)
         // Only a settled miss replaces the previous album with a neutral texture.
         if (source == null && artwork.pending && (frames.current != null || !visible)) return@LaunchedEffect
-        val prepared = prepareBackground(artwork, source, tier, !visible)
+        val prepared = prepareBackground(source, tier, !visible, motion)
         if (prepared == null) return@LaunchedEffect
         if (latest.matches(artwork)) {
             frames.applyArtwork(prepared, artwork.queueId, source != null, latestMix?.followId, visible)
         } else prepared.discardLayer()
     }
 
-    if (!active) return
-    val elapsed = remember { mutableLongStateOf(0L) }
-    val animateMesh = isPlaying && !pauseMotion
-    LaunchedEffect(animateMesh, current) {
-        if (!animateMesh || current == null) return@LaunchedEffect
-        var previous: Long? = null
-        runMeshFrames(33_333_333L, needsAnimation = { true }) { now ->
-            previous?.let { elapsed.longValue += (now - it).coerceAtMost(100_000_000L) }
-            previous = now
+    val animateMesh = active && isPlaying && !pauseMotion && current != null
+    LaunchedEffect(motion, animateMesh) {
+        motion.resetFrameClock()
+        if (animateMesh) runMeshFrames(33_333_333L, needsAnimation = { true }, onFrame = motion::frame)
+    }
+    val target = if (behindLyrics) 1f else 0f
+    val pinch = remember { Animatable(target) }
+    LaunchedEffect(target, active, pauseMotion) {
+        val distance = abs(target - pinch.value)
+        if (!active) pinch.snapTo(target)
+        else if (!pauseMotion && distance > 0f) {
+            pinch.animateTo(target, tween(lyricsPinchDuration(distance), easing = LinearEasing))
         }
     }
-    val pinch by animateFloatAsState(if (behindLyrics) 1f else 0f, tween(400))
+    if (!active) return
     val meshOpacity = opacity.takeIf { tier == BackgroundTier.Mesh }
     val retainFrame = meshOpacity != null
-    val frozenPinch = if (pauseMotion) remember { pinch } else null
     val next = frames.incoming
     val frozenWeight = if (pauseMotion) remember(current, next, pair?.serial) {
         pair?.sample?.backgroundProgress() ?: 0f
@@ -334,8 +369,8 @@ fun PlayerFluidBackground(
             tier = tier,
             canvas = drawContext.canvas.nativeCanvas,
             viewport = IntSize(size.width.toInt(), size.height.toInt()),
-            nanos = elapsed.longValue,
-            pinchMix = frozenPinch ?: pinch,
+            nanos = motion.elapsedNanos,
+            pinchMix = EaseInOut.transform(pinch.value),
             fadeMix = if (frames.current === current) mix.value else 0f,
             sheetOpacity = sheetOpacity,
             retainFrame = retainFrame,
