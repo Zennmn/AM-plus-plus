@@ -15,7 +15,7 @@ class EmbeddedSettingsDraftTest {
             if (writable) stored = next
             writable
         }
-        val pending = stored.copy(dualPaneEnabled = false, lyricBlurRadiusOffsetPx = 4)
+        val pending = stored.copy(dualPaneHideStatusBarEnabled = true, lyricBlurRadiusOffsetPx = 4)
 
         assertFalse(draft.update(pending))
         assertEquals(ModuleSettings(), stored)
@@ -53,7 +53,7 @@ class EmbeddedSettingsDraftTest {
             stored = next
             true
         }
-        val updated = stored.copy(dualPaneEnabled = false, lyricBlurRadiusOffsetPx = 3)
+        val updated = stored.copy(dualPaneHideStatusBarEnabled = true, lyricBlurRadiusOffsetPx = 3)
 
         assertTrue(draft.update(updated))
         assertTrue(draft.updateCellularDataEntry(true))

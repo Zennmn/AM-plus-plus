@@ -79,8 +79,7 @@ internal object StaticCollapsedInterceptGuard {
                     val event = param.args.getOrNull(2) as? MotionEvent ?: return
                     val action = event.actionMasked
                     val settings = TargetConfigClient.currentSettings()
-                    val eligible = TabletModeQualifier.isOfficialTabletLandscape(coordinator.context) &&
-                        settings.dualPaneEnabled
+                    val eligible = TabletModeQualifier.isOfficialTabletLandscape(coordinator.context)
                     val compensationEnabled = settings.navigationCompensationEnabled
                     val bypass = synchronized(bypassedGestures) {
                         when {

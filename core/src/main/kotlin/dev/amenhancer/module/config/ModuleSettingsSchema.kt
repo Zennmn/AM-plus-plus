@@ -19,6 +19,7 @@ object ModuleSettingsSchema {
     /** Retired keys removed when loading preferences. */
     val obsoleteKeys: Set<String> = setOf(
         KEY_STANDALONE_PLAYER,
+        KEY_DUAL_PANE,
         KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET,
         KEY_PHONE_LIQUID_GLASS_TABLET_COLLAPSE,
         KEY_TITLE_CORRECTION_TARGET_LANGUAGE,
@@ -39,7 +40,6 @@ object ModuleSettingsSchema {
     fun decodeOrdinarySettings(values: Map<String, *>): ModuleSettings = decode(values, CustomLyricsManifest.empty())
 
     private fun decode(values: Map<String, *>, customLyricsManifest: CustomLyricsManifest): ModuleSettings = ModuleSettings(
-        dualPaneEnabled = values.boolean(KEY_DUAL_PANE, default = true),
         dualPaneHideStatusBarEnabled = values.boolean(KEY_DUAL_PANE_HIDE_STATUS_BAR, default = false),
         phoneLiquidGlassEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS,
@@ -147,7 +147,6 @@ object ModuleSettingsSchema {
      */
     fun encodeOrdinarySettings(settings: ModuleSettings): Map<String, Any> {
         val values = linkedMapOf<String, Any>(
-            KEY_DUAL_PANE to settings.dualPaneEnabled,
             KEY_DUAL_PANE_HIDE_STATUS_BAR to settings.dualPaneHideStatusBarEnabled,
             KEY_PHONE_LIQUID_GLASS to settings.phoneLiquidGlassEnabled,
             KEY_GLASS_ADAPTIVE_FOREGROUND to settings.glassAdaptiveForegroundEnabled,
@@ -478,7 +477,6 @@ object ModuleSettingsSchema {
     val lyricsOffsetKeys = setOf(KEY_GLOBAL_LYRICS_OFFSET, KEY_DEVICE_LYRICS_OFFSETS)
 
     private val settingKeys = setOf(
-        KEY_DUAL_PANE,
         KEY_DUAL_PANE_HIDE_STATUS_BAR,
         KEY_PHONE_LIQUID_GLASS,
         KEY_GLASS_ADAPTIVE_FOREGROUND,

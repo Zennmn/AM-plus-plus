@@ -50,13 +50,13 @@ class LyricsFontManifestSchemaTest {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to 4,
-                "dual_pane_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
             ),
             legacyValues = emptyMap<String, Any?>(),
         )
 
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded?.get("schema_version"))
-        assertEquals(false, upgraded?.get("dual_pane_enabled"))
+        assertEquals(true, upgraded?.get("dual_pane_hide_status_bar_enabled"))
         assertEquals(false, upgraded?.get("lyrics_font_enabled"))
         assertEquals(0L, upgraded?.get("lyrics_font_size_bytes"))
     }

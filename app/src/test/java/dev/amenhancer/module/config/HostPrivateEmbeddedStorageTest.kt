@@ -22,10 +22,10 @@ class HostPrivateEmbeddedStorageTest {
             val before = session.settings()
             return session.saveWithAutoMix(before, before.copy(autoMixEnabled = enabled)) { calls.add(it) }
         }
-        assertTrue(queue.saveSettings(ModuleSettings(autoMixEnabled = false, dualPaneEnabled = false)))
+        assertTrue(queue.saveSettings(ModuleSettings(autoMixEnabled = false, dualPaneHideStatusBarEnabled = true)))
         assertTrue(change(queue, true))
         assertTrue(settings.settings().autoMixEnabled)
-        assertFalse(settings.settings().dualPaneEnabled)
+        assertTrue(settings.settings().dualPaneHideStatusBarEnabled)
         assertTrue(change(settings, true))
         assertTrue(change(settings, false))
         assertFalse(queue.settings().autoMixEnabled)
@@ -46,13 +46,13 @@ class HostPrivateEmbeddedStorageTest {
         )
         val bytes = "embedded".toByteArray()
 
-        assertTrue(first.saveSettings(ModuleSettings(dualPaneEnabled = false)))
+        assertTrue(first.saveSettings(ModuleSettings(dualPaneHideStatusBarEnabled = true)))
         assertTrue(first.writeFile("lyrics_42", bytes))
 
         val restored = EmbeddedConfigurationSession(
             HostPrivateEmbeddedStorage(preferences, directory),
         )
-        assertFalse(restored.settings().dualPaneEnabled)
+        assertTrue(restored.settings().dualPaneHideStatusBarEnabled)
         assertArrayEquals(bytes, restored.openFile("lyrics_42")?.readBytes())
     }
 

@@ -7,7 +7,6 @@ import dev.amenhancer.module.i18n.ModuleText
 data class LyricsDeviceOffset(val name: String, val offsetMs: Int)
 
 data class ModuleSettings(
-    val dualPaneEnabled: Boolean = true,
     /** Hide only the status bar while the tablet dual-pane player is expanded. */
     val dualPaneHideStatusBarEnabled: Boolean = false,
     val phoneLiquidGlassEnabled: Boolean = false,

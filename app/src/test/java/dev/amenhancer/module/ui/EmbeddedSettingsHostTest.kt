@@ -188,7 +188,7 @@ class EmbeddedSettingsControllerContractTest {
             }
         }
         val updated = stored.copy(
-            dualPaneEnabled = false,
+            dualPaneHideStatusBarEnabled = true,
             lyricBlurRadiusOffsetPx = 4,
             customLyricsEnabled = true,
         )

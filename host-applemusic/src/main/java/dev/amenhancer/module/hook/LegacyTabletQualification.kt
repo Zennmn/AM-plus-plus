@@ -39,9 +39,7 @@ object TabletModeQualifier {
             isOfficialTablet(context)
 
     fun isEligible(context: Context): Boolean =
-        isOfficialTabletLandscape(context) && nativeDualPaneEnabled(
-            TargetConfigClient.currentSettings().dualPaneEnabled, FragmentChromeFactory.supportsPlayer(targetBuild(context)),
-        )
+        isOfficialTabletLandscape(context) && !FragmentChromeFactory.supportsPlayer(targetBuild(context))
 }
 
 internal object FlatLandscapeWindowPolicy {

@@ -175,7 +175,6 @@ fun StandalonePlayerRoot(
     locale: Locale,
     modifier: Modifier = Modifier,
     lyrics: PlayerLyricsState = PlayerLyricsState(),
-    dualPane: Boolean = true,
     lyricsEnabled: Boolean = true,
     queueEnabled: Boolean = true,
     foreground: Boolean = true,
@@ -189,7 +188,7 @@ fun StandalonePlayerRoot(
     val chrome = sheet.geometry
     val host = chrome.hostBounds
     val density = LocalDensity.current
-    val layout = chrome.playerLayout(dualPane)
+    val layout = chrome.playerLayout()
     val expanded = sheet.status == PlayerSheetStatus.EXPANDED
     val track = state.currentQueueId to state.mediaId
     val qualityOpen = state.page.overlay == PlayerOverlay.QualityDetails

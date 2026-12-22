@@ -17,7 +17,7 @@ import org.junit.Test
 class CellularDataEntryFeatureTest {
     @Test
     fun `feature installs while disabled independently of other capabilities and reads live config`() {
-        val values = mutableMapOf<String, Any>("dual_pane_enabled" to false, "title_correction_enabled" to false)
+        val values = mutableMapOf<String, Any>("title_correction_enabled" to false)
         val config = TargetConfigClient(object : ConfigurationReader {
             override fun values(): Map<String, *> = values.toMap()
             override fun openFile(name: String): InputStream? = null

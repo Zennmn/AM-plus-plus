@@ -9,10 +9,6 @@ import dev.amenhancer.module.ModuleConstants
 internal class EditorialVideoFeature : FeatureHook {
     override val key: String = ModuleConstants.FEATURE_EDITORIAL_VIDEO
 
-    override fun install(context: HookContext): FeatureInstallResult {
-        if (!context.config.settings().dualPaneEnabled) {
-            return FeatureInstallResult.disabled()
-        }
-        return context.target.editorialVideo.install().toFeatureInstallResult()
-    }
+    override fun install(context: HookContext): FeatureInstallResult =
+        context.target.editorialVideo.install().toFeatureInstallResult()
 }

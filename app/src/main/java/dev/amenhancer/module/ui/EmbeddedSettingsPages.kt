@@ -683,7 +683,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
         localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontLabel)
     } else localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE)
     val interfaceSummary = buildList {
-        if (settings.dualPaneEnabled) add(localizedText(ModuleText.SUMMARY_DUAL_PANE))
+        if (settings.dualPaneHideStatusBarEnabled) add(localizedText(ModuleText.TABLET_HIDE_STATUS_BAR))
         if (settings.phoneLiquidGlassEnabled) add(localizedText(ModuleText.SUMMARY_GLASS_BAR))
     }.ifEmpty { listOf(localizedText(ModuleText.STATE_OFF)) }.joinToString(" · ")
     val titleRegionSummary = if (settings.titleCorrectionEnabled) {
@@ -777,16 +777,11 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
         EmbeddedSettingsPage.INTERFACE -> {
             val standalone = nativeBridge.supportsStandalonePlayer(activity)
             EmbeddedSettingsGroup {
-                Setting(ModuleText.TABLET_DUAL_PANE,
-                    if (standalone) ModuleText.STANDALONE_DUAL_PANE_SUMMARY else ModuleText.TABLET_DUAL_PANE_SUMMARY,
-                    settings.dualPaneEnabled) { value -> onEdit { it.copy(dualPaneEnabled = value) } }
-                EmbeddedSettingVisibility(visible = settings.dualPaneEnabled) {
-                    Setting(
-                        ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR,
-                        if (standalone) ModuleText.STANDALONE_DUAL_PANE_STATUS_SUMMARY else ModuleText.SHORT_DUAL_PANE_STATUS_SUMMARY,
-                        settings.dualPaneHideStatusBarEnabled,
-                    ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
-                }
+                Setting(
+                    ModuleText.TABLET_HIDE_STATUS_BAR,
+                    if (standalone) ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY else ModuleText.LEGACY_TABLET_HIDE_STATUS_BAR_SUMMARY,
+                    settings.dualPaneHideStatusBarEnabled,
+                ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
                 Setting(ModuleText.LIQUID_GLASS_NAVIGATION, ModuleText.SHORT_GLASS_SUMMARY,
                     settings.phoneLiquidGlassEnabled) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
                 if (nativeBridge.usesLegacyLyrics(activity)) {
@@ -1016,10 +1011,8 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         }
         EmbeddedSettingsPage.INTERFACE -> buildList {
             val standalone = nativeBridge.supportsStandalonePlayer(activity)
-            add(ModuleText.TABLET_DUAL_PANE to
-                if (standalone) ModuleText.STANDALONE_DUAL_PANE_SUMMARY else ModuleText.TABLET_DUAL_PANE_SUMMARY)
-            add(ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR to
-                if (standalone) ModuleText.STANDALONE_DUAL_PANE_STATUS_SUMMARY else ModuleText.TABLET_DUAL_PANE_HIDE_STATUS_BAR_SUMMARY)
+            add(ModuleText.TABLET_HIDE_STATUS_BAR to
+                if (standalone) ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY else ModuleText.LEGACY_TABLET_HIDE_STATUS_BAR_SUMMARY)
             add(ModuleText.LIQUID_GLASS_NAVIGATION to ModuleText.LIQUID_GLASS_NAVIGATION_SUMMARY)
             if (nativeBridge.usesLegacyLyrics(activity)) {
                 add(ModuleText.TABLET_BOTTOM_BAR_FIX to ModuleText.TABLET_BOTTOM_BAR_FIX_SUMMARY)

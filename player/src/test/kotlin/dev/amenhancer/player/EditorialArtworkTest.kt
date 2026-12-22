@@ -95,8 +95,9 @@ class EditorialArtworkTest {
         val host = Rect(0f, 0f, 2400f, 1350f)
         val geometry = StandalonePlayerChromeGeometry(host, Rect(0f, 1000f, 800f, 1100f), 1000f, 0f, density = 2f)
         val artwork = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/square.m3u8")
-        for ((dualPane, layout) in listOf(true to PlayerLayout.Tablet, false to PlayerLayout.Narrow)) {
-            assertEquals(layout, geometry.playerLayout(dualPane))
+        for ((viewport, layout) in listOf(geometry to PlayerLayout.Tablet,
+            geometry.copy(hostBounds = Rect(0f, 0f, 2400f, 1000f)) to PlayerLayout.Narrow)) {
+            assertEquals(layout, viewport.playerLayout())
             assertEquals(artwork.squareUrl, artwork.source(24, layout == PlayerLayout.Portrait)?.url)
             for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
                 assertEquals(EditorialArtworkTarget.Playing, editorialArtworkTarget(PlayerSheetStatus.EXPANDED,

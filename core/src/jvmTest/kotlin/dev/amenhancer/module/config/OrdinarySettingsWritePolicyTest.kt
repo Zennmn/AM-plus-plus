@@ -27,7 +27,7 @@ class OrdinarySettingsWritePolicyTest {
 
     /** Captured before the import: it still holds the disabled default manifest. */
     private val staleSettings = ModuleSettings(
-        dualPaneEnabled = false,
+        dualPaneHideStatusBarEnabled = true,
         futureBlurEnabled = false,
         fontManifest = LyricsFontManifest.disabled(),
     )
@@ -81,7 +81,7 @@ class OrdinarySettingsWritePolicyTest {
         )
         val decoded = ModuleSettingsSchema.decode(merged)
         assertEquals(committedManifest, decoded.fontManifest)
-        assertEquals(false, decoded.dualPaneEnabled)
+        assertEquals(true, decoded.dualPaneHideStatusBarEnabled)
         assertEquals(false, decoded.futureBlurEnabled)
         assertEquals(customLyricsManifest, decoded.customLyricsManifest)
     }
@@ -90,7 +90,7 @@ class OrdinarySettingsWritePolicyTest {
     fun `ordinary settings encode carries exactly the runtime toggles and the current schema version`() {
         val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
             ModuleSettings(
-                dualPaneEnabled = false,
+                dualPaneHideStatusBarEnabled = true,
                 phoneLiquidGlassEnabled = true,
                 glassAdaptiveForegroundEnabled = false,
                 futureBlurEnabled = false,
@@ -101,8 +101,7 @@ class OrdinarySettingsWritePolicyTest {
 
         assertEquals(
             mapOf(
-                "dual_pane_enabled" to false,
-                "dual_pane_hide_status_bar_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to false,
                 "phone_liquid_glass_bottom_gap_dp" to 16,

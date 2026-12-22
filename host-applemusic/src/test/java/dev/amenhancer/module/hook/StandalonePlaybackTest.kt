@@ -929,10 +929,7 @@ class StandalonePlaybackTest {
         assertNull(FavoriteState().confirmed)
     }
 
-    @Test fun standaloneExcludesNativeLayoutAndUnsafeColors() {
-        assertTrue(nativeDualPaneEnabled(true, false))
-        assertFalse(nativeDualPaneEnabled(true, true))
-        assertFalse(nativeDualPaneEnabled(false, false))
+    @Test fun rejectsUnsafeArtworkColors() {
         assertNull(safeArtworkColor(-1))
         assertNull(safeArtworkColor(0))
         assertNull(safeArtworkColor(0xffffdd00.toInt()))

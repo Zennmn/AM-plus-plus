@@ -68,7 +68,7 @@ class EmbeddedBootstrapTest {
     fun `only supported exact builds bind one host reader`() {
         val bootstrap = EmbeddedBootstrap()
         val packageName = "com.apple.android.music.clone"
-        val reader = reader(mapOf("dual_pane_enabled" to false))
+        val reader = reader(mapOf("dual_pane_hide_status_bar_enabled" to false))
 
         assertFalse(
             bootstrap.bind(
@@ -96,7 +96,7 @@ class EmbeddedBootstrapTest {
                 reader,
             ),
         )
-        assertEquals(false, bootstrap.reader.values()["dual_pane_enabled"])
+        assertEquals(false, bootstrap.reader.values()["dual_pane_hide_status_bar_enabled"])
         assertFalse(
             bootstrap.bind(
                 TargetBuild(packageName, "6.5.1", 1583L),
@@ -108,7 +108,7 @@ class EmbeddedBootstrapTest {
     @Test
     fun `652 build is supported while neighboring versions remain rejected`() {
         val bootstrap = EmbeddedBootstrap()
-        val reader = reader(mapOf("dual_pane_enabled" to true))
+        val reader = reader(mapOf("dual_pane_hide_status_bar_enabled" to true))
 
         assertTrue(
             bootstrap.prepare(

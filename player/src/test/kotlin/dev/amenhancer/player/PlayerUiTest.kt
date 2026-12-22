@@ -34,13 +34,13 @@ class PlayerUiTest {
     }
 
     @Test fun routesByOrientationAndShortSideIncludingBoundaries() {
-        assertEquals(PlayerLayout.Portrait, playerLayout(412f, 844f, true))
-        assertEquals(PlayerLayout.Portrait, playerLayout(700f, 700f, true))
-        assertEquals(PlayerLayout.Narrow, playerLayout(1200f, 599.9f, true))
-        assertEquals(PlayerLayout.Tablet, playerLayout(1200f, 600f, true))
-        assertEquals(PlayerLayout.Narrow, playerLayout(1200f, 600f, false))
-        assertNull(playerLayout(0f, 600f, true))
-        assertNull(playerLayout(600f, Float.NaN, true))
+        assertEquals(PlayerLayout.Portrait, playerLayout(412f, 844f))
+        assertEquals(PlayerLayout.Portrait, playerLayout(700f, 700f))
+        assertEquals(PlayerLayout.Narrow, playerLayout(1200f, 599.9f))
+        assertEquals(PlayerLayout.Tablet, playerLayout(1200f, 600f))
+        assertEquals(PlayerLayout.Tablet, playerLayout(1024f, 768f))
+        assertNull(playerLayout(0f, 600f))
+        assertNull(playerLayout(600f, Float.NaN))
     }
 
     @Test fun missingLyricsCenterTheTabletButNeverBlockAnExplicitQueue() {

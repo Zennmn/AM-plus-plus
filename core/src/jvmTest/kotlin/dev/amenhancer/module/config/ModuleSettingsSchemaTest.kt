@@ -16,6 +16,7 @@ class ModuleSettingsSchemaTest {
     @Test fun retiredPlayerKeysAreRemovedOnUpgradeAndIgnoredOnRead() {
         val retired = mapOf(
             "standalone_player_enabled" to false,
+            "dual_pane_enabled" to false,
             "disable_editorial_video_on_tablet" to false,
             "phone_liquid_glass_tablet_collapse_enabled" to true,
         )
@@ -23,10 +24,10 @@ class ModuleSettingsSchemaTest {
             ModuleSettingsSchema.decodeOrdinarySettings(retired))
         assertEquals(retired.keys, ModuleSettingsSchema.obsoleteKeys.intersect(retired.keys))
         val upgraded = checkNotNull(ModuleSettingsSchema.upgrade(
-            storedValues = retired + ("dual_pane_enabled" to false),
-            legacyValues = emptyMap<String, Any>(),
+            storedValues = retired + ("dual_pane_hide_status_bar_enabled" to true),
+            legacyValues = mapOf("dual_pane_enabled" to false),
         ))
-        assertEquals(false, upgraded["dual_pane_enabled"])
+        assertEquals(true, upgraded["dual_pane_hide_status_bar_enabled"])
         assertFalse(upgraded.keys.any { it in retired })
     }
 
@@ -106,10 +107,10 @@ class ModuleSettingsSchemaTest {
     fun `cellular entry alone identifies a legacy configuration during upgrade`() {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf("force_cellular_data_entry_enabled" to true),
-            legacyValues = mapOf("dual_pane_enabled" to false),
+            legacyValues = mapOf("dual_pane_hide_status_bar_enabled" to true),
         )!!
         assertEquals(true, upgraded["force_cellular_data_entry_enabled"])
-        assertEquals(true, upgraded["dual_pane_enabled"])
+        assertEquals(false, upgraded["dual_pane_hide_status_bar_enabled"])
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded["schema_version"])
     }
 
@@ -117,7 +118,6 @@ class ModuleSettingsSchemaTest {
     fun `empty values decode to the documented defaults`() {
         assertEquals(
             ModuleSettings(
-                dualPaneEnabled = true,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = true,
                 navigationCompensationEnabled = false,
@@ -133,7 +133,7 @@ class ModuleSettingsSchemaTest {
     fun `encoding writes every setting with the current schema version`() {
         val encoded = ModuleSettingsSchema.encode(
             ModuleSettings(
-                dualPaneEnabled = false,
+                dualPaneHideStatusBarEnabled = true,
                 phoneLiquidGlassEnabled = true,
                 futureBlurEnabled = false,
                 lyricBlurRadiusOffsetPx = 6,
@@ -143,8 +143,7 @@ class ModuleSettingsSchemaTest {
 
         assertEquals(
             mapOf(
-                "dual_pane_enabled" to false,
-                "dual_pane_hide_status_bar_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
@@ -203,7 +202,7 @@ class ModuleSettingsSchemaTest {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = emptyMap<String, Any?>(),
             legacyValues = mapOf(
-                "dual_pane_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "lyrics_pronunciation_enabled" to false,
             ),
@@ -211,8 +210,7 @@ class ModuleSettingsSchemaTest {
 
         assertEquals(
             mapOf(
-                "dual_pane_enabled" to false,
-                "dual_pane_hide_status_bar_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
@@ -356,9 +354,9 @@ class ModuleSettingsSchemaTest {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
-                "dual_pane_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
             ),
-            legacyValues = mapOf("dual_pane_enabled" to true),
+            legacyValues = mapOf("dual_pane_hide_status_bar_enabled" to false),
         )
 
         assertEquals(null, upgraded)
@@ -369,12 +367,12 @@ class ModuleSettingsSchemaTest {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to 2,
-                "dual_pane_enabled" to false,
+                "dual_pane_hide_status_bar_enabled" to true,
             ),
-            legacyValues = mapOf("dual_pane_enabled" to true),
+            legacyValues = mapOf("dual_pane_hide_status_bar_enabled" to false),
         )
 
-        assertEquals(false, upgraded?.get("dual_pane_enabled"))
+        assertEquals(true, upgraded?.get("dual_pane_hide_status_bar_enabled"))
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded?.get("schema_version"))
     }
 
@@ -383,7 +381,6 @@ class ModuleSettingsSchemaTest {
         val upgraded = ModuleSettingsSchema.upgrade(
             storedValues = mapOf(
                 "schema_version" to 18,
-                "dual_pane_enabled" to false,
                 "lyric_effects_optimization_enabled" to false,
                 "llm_lyrics_enabled" to true,
                 "llm_lyrics_base_url" to "https://example.test/v1",
@@ -398,7 +395,6 @@ class ModuleSettingsSchemaTest {
         )!!
 
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded["schema_version"])
-        assertEquals(false, upgraded["dual_pane_enabled"])
         assertEquals(false, upgraded["lyric_effects_optimization_enabled"])
         assertEquals(true, upgraded["llm_lyrics_enabled"])
         assertEquals("https://example.test/v1", upgraded["llm_lyrics_base_url"])
@@ -460,7 +456,7 @@ class ModuleSettingsSchemaTest {
     fun `malformed values safely fall back without changing valid values`() {
         val decoded = ModuleSettingsSchema.decode(
             mapOf(
-                "dual_pane_enabled" to "not-a-boolean",
+                "dual_pane_hide_status_bar_enabled" to "not-a-boolean",
                 "phone_liquid_glass_enabled" to 1,
                 "future_blur_enabled" to false,
                 "lyric_blur_radius_offset_px" to "too-strong",
@@ -470,7 +466,6 @@ class ModuleSettingsSchemaTest {
 
         assertEquals(
             ModuleSettings(
-                dualPaneEnabled = true,
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = false,
                 navigationCompensationEnabled = false,
@@ -491,7 +486,7 @@ class ModuleSettingsSchemaTest {
                 "llm_lyrics_thinking_enabled" to true,
                 "llm_lyrics_thinking_effort" to "high",
             ),
-            legacyValues = mapOf("dual_pane_enabled" to false),
+            legacyValues = mapOf("dual_pane_hide_status_bar_enabled" to true),
         )
 
         assertEquals(null, upgraded)

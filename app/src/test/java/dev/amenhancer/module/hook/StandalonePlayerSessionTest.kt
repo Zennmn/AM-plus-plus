@@ -2,6 +2,7 @@ package dev.amenhancer.module.hook
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.player.PlayerLayout
@@ -161,7 +162,51 @@ class StandalonePlayerSessionTest {
         assertEquals(2, events.size)
     }
 
-    @Test fun onlyTheShownExpandedTabletPlayerOwnsTheStatusBar() {
+    @Test fun theStatusBarStaysHiddenAcrossBothDirectionsOfVisibleTabletMotion() {
+        var visible = true
+        var behavior = 1
+        val changes = mutableListOf<Boolean>()
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { changes += it })
+        fun update(status: PlayerSheetStatus, shown: Boolean = true) =
+            statusBar.update(true, PlayerLayout.Tablet, status, shown, fullScreen = false)
+
+        update(PlayerSheetStatus.COLLAPSED)
+        update(PlayerSheetStatus.SETTLING, shown = false)
+        assertTrue(changes.isEmpty())
+        update(PlayerSheetStatus.SETTLING)
+        visible = false // The hidden insets arrive after the request.
+        for (status in listOf(PlayerSheetStatus.EXPANDED, PlayerSheetStatus.DRAGGING, PlayerSheetStatus.SETTLING)) update(status)
+        assertEquals(listOf(false), changes)
+        assertEquals(2, behavior)
+
+        update(PlayerSheetStatus.COLLAPSED)
+        assertEquals(listOf(false, true), changes)
+        assertEquals(1, behavior)
+        assertFalse(statusBar.layoutRestored())
+        update(PlayerSheetStatus.SETTLING)
+        assertEquals(listOf(false, true), changes)
+        visible = true
+        assertTrue(statusBar.layoutRestored())
+        update(PlayerSheetStatus.DRAGGING)
+        assertEquals(listOf(false, true, false), changes)
+    }
+
+    @Test fun statusBarReflowKeepsTheSameMiniAndArtworkInWindowPixels() {
+        val shownOrigin = IntOffset(12, 28)
+        val hiddenOrigin = IntOffset(12, 0)
+        val viewport = PlayerStatusBarViewport(IntRect(0, 0, 1920, 1280), shownOrigin)
+        val mini = IntOffset(600, 1120)
+        val cover = IntOffset(616, 1130)
+        assertEquals(IntOffset(0, 28), viewport.layerOffset(hiddenOrigin))
+        for (origin in listOf(shownOrigin, hiddenOrigin, IntOffset(12, 14), shownOrigin)) {
+            val visualOrigin = origin + viewport.layerOffset(origin)
+            assertEquals(shownOrigin + mini, visualOrigin + mini)
+            assertEquals(shownOrigin + cover, visualOrigin + cover)
+        }
+        assertEquals(IntOffset.Zero, viewport.layerOffset(shownOrigin))
+    }
+
+    @Test fun exitingTheVisibleTabletPlayerRestoresTheOriginalStatusBarAndBehavior() {
         var visible = true
         var behavior = 1
         val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { visible = it })
@@ -185,6 +230,9 @@ class StandalonePlayerSessionTest {
         update(layout = PlayerLayout.Portrait)
         assertTrue(visible)
         update()
+        update(layout = PlayerLayout.Narrow)
+        assertTrue(visible)
+        update()
         update(fullScreen = true)
         assertTrue(visible)
         update()
@@ -192,6 +240,9 @@ class StandalonePlayerSessionTest {
         assertTrue(visible)
         update()
         update(shown = false)
+        assertTrue(visible)
+        update()
+        update(status = PlayerSheetStatus.HIDDEN)
         assertTrue(visible)
         update()
         statusBar.close()
@@ -203,6 +254,27 @@ class StandalonePlayerSessionTest {
         update()
         statusBar.close()
         assertFalse(visible)
+        assertEquals(1, behavior)
+    }
+
+    @Test fun failedTakeoverRestoresTheStatusBarBeforeRelinquishingTheSession() {
+        val changes = mutableListOf<Boolean>()
+        var visible = true
+        var behavior = 1
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, {
+            changes += it
+            visible = it
+        })
+        val ownership = PlayerOwnership { statusBar.close() }
+        val failure = runCatching {
+            ownership.acquire(PlayerSheetStatus.EXPANDED) {
+                statusBar.update(true, PlayerLayout.Tablet, PlayerSheetStatus.EXPANDED, true, false)
+                error("takeover failed")
+            }
+        }
+        assertTrue(failure.isFailure)
+        assertFalse(ownership.owned)
+        assertEquals(listOf(false, true), changes)
         assertEquals(1, behavior)
     }
 
@@ -358,7 +430,9 @@ class StandalonePlayerSessionTest {
         val foreground = player.substringAfter("fun foreground(active: Boolean)").substringBefore("fun disable(")
         val stop = visibility.substringAfter("} else {")
         assertTrue(stop.contains("editorialPlayer.release()"))
+        assertTrue(stop.contains("releaseStatusBar()"))
         assertTrue(stop.contains("playback.releaseMusicVideoCard()"))
+        assertTrue(foreground.contains("releaseStatusBar()"))
         assertTrue(foreground.contains("editorialPlayer.pause()"))
         assertFalse(foreground.contains("editorialPlayer.release()"))
         assertTrue(foreground.contains("ownMusicVideoCard(resuming = true)"))

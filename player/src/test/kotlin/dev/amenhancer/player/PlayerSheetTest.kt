@@ -16,7 +16,9 @@ import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.*
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.*
 import org.junit.Test
@@ -497,6 +499,40 @@ class PlayerSheetTest {
         awaitSettled(state)
         assertFalse(frames.any { it.second == PlayerSheetStatus.EXPANDED })
         assertEquals(0f to PlayerSheetStatus.COLLAPSED, frames.last())
+    }
+
+    @Test fun keepsTheSharedCoverOnTheMiniUntilItsNativeLayoutIsReady() = runBlocking(TestFrameClock()) {
+        for (drag in listOf(false, true)) {
+            val miniArtwork = ArtworkFrame(Rect(28f, 698f, 64f, 734f), 5f)
+            val chrome = geometry.copy(nativeArtwork = miniArtwork)
+            val ready = CompletableDeferred<Unit>()
+            val waiting = CompletableDeferred<Unit>()
+            val frames = mutableListOf<PlayerSheetStatus>()
+            val sheet = PlayerSheetState(this, chrome, initiallyExpanded = true,
+                onFrame = { _, status -> frames += status },
+                awaitCollapsedHandoff = { waiting.complete(Unit); ready.await() })
+            val artwork = SheetArtwork(sheet)
+
+            if (drag) {
+                sheet.beginDrag()
+                sheet.dragBy(280f)
+                sheet.endDrag(1200f)
+            } else sheet.collapse()
+            withTimeout(1000L) { waiting.await() }
+
+            assertEquals(0f, sheet.p, 0f)
+            assertEquals(0f, sheet.morphProgress, 0f)
+            assertEquals(PlayerSheetStatus.SETTLING, sheet.status)
+            assertEquals(chrome.miniMaterialBounds, sheet.frame.bounds)
+            assertTrue(artwork.sharing)
+            assertEquals(miniArtwork, artwork.startFrame)
+            assertFalse(frames.contains(PlayerSheetStatus.COLLAPSED))
+
+            ready.complete(Unit)
+            awaitSettled(sheet)
+            assertEquals(PlayerSheetStatus.COLLAPSED, frames.last())
+            assertEquals(1, frames.count { it == PlayerSheetStatus.COLLAPSED })
+        }
     }
 
     @Test fun expandedGeometryTracksTheLatestSlotAndSheetTravelIndependently() = runBlocking(TestFrameClock()) {

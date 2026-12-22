@@ -8,13 +8,12 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 
 class PlayerRecoveryFeatureTest {
-    @Test fun `native repairs install without enabling dual pane glass or a plugin`() {
+    @Test fun `native repairs install without enabling glass or a plugin`() {
         var calls = 0
         val context = context(PlayerRecoveryTarget {
             calls++
             TargetCapabilityInstall.Active("Native repairs registered")
         })
-        assertFalse(context.config.settings().dualPaneEnabled)
         assertFalse(context.config.settings().phoneLiquidGlassEnabled)
         assertEquals(FeatureState.ACTIVE, PlayerRecoveryFeature().install(context).state)
         assertEquals(1, calls)
@@ -30,7 +29,7 @@ class PlayerRecoveryFeatureTest {
         val preferences = Proxy.newProxyInstance(SharedPreferences::class.java.classLoader,
             arrayOf(SharedPreferences::class.java)) { _, method, args ->
             when (method.name) {
-                "getAll" -> mapOf("dual_pane_enabled" to false, "phone_liquid_glass_enabled" to false)
+                "getAll" -> mapOf("phone_liquid_glass_enabled" to false)
                 "contains" -> false
                 else -> args?.lastOrNull()
             }

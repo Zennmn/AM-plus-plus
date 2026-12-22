@@ -10,6 +10,7 @@ import java.io.InputStream
 import java.security.MessageDigest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,7 +43,8 @@ class EmbeddedConfigurationMigrationTest {
             sha256 = sha256(fontBytes),
         )
         val sourceValues = buildMap<String, Any> {
-            putAll(ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneEnabled = false)))
+            putAll(ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneHideStatusBarEnabled = true)))
+            put("dual_pane_enabled", false)
             putAll(ModuleSettingsSchema.encodeFontManifest(font))
             putAll(ModuleSettingsSchema.encodeIndexPointer(pointer))
         }
@@ -65,7 +67,8 @@ class EmbeddedConfigurationMigrationTest {
             ),
             result,
         )
-        assertEquals(false, ModuleSettingsSchema.decode(destination.values()).dualPaneEnabled)
+        assertFalse(destination.values().containsKey("dual_pane_enabled"))
+        assertTrue(ModuleSettingsSchema.decode(destination.values()).dualPaneHideStatusBarEnabled)
         assertEquals(font, ModuleSettingsSchema.decode(destination.values()).fontManifest)
         assertEquals(pointer, ModuleSettingsSchema.decodeIndexPointer(destination.values()))
         assertEquals(
@@ -77,7 +80,7 @@ class EmbeddedConfigurationMigrationTest {
         assertArrayEquals(lyricBytes, destination.openFile(entry.fileId)?.readBytes())
 
         destination.writeValues(
-            ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneEnabled = true)),
+            ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneHideStatusBarEnabled = false)),
             synchronous = true,
         )
         val second = EmbeddedConfigurationMigration.migrate(
@@ -86,15 +89,15 @@ class EmbeddedConfigurationMigrationTest {
             destination = destination,
         )
         assertEquals(EmbeddedConfigurationMigrationResult.SkippedAlreadyComplete, second)
-        assertTrue(ModuleSettingsSchema.decode(destination.values()).dualPaneEnabled)
+        assertFalse(ModuleSettingsSchema.decode(destination.values()).dualPaneHideStatusBarEnabled)
     }
 
     @Test
     fun `does not overwrite settings or file-only host state`() {
-        val source = ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneEnabled = false))
+        val source = ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneHideStatusBarEnabled = false))
         val configured = MemoryStorage()
         configured.writeValues(
-            ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneEnabled = true)),
+            ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(dualPaneHideStatusBarEnabled = true)),
             synchronous = true,
         )
 
@@ -104,7 +107,7 @@ class EmbeddedConfigurationMigrationTest {
             destination = configured,
         )
         assertEquals(EmbeddedConfigurationMigrationResult.SkippedDestinationOccupied, configuredResult)
-        assertTrue(ModuleSettingsSchema.decode(configured.values()).dualPaneEnabled)
+        assertTrue(ModuleSettingsSchema.decode(configured.values()).dualPaneHideStatusBarEnabled)
 
         val fileOnly = MemoryStorage(initialFiles = mapOf("user_file" to byteArrayOf(9)))
         val fileOnlyResult = EmbeddedConfigurationMigration.migrate(

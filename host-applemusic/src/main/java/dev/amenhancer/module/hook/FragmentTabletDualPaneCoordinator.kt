@@ -7,8 +7,6 @@ import android.view.ViewGroup
 import dev.amenhancer.module.ModuleConstants
 import java.util.WeakHashMap
 
-internal fun nativeDualPaneEnabled(enabled: Boolean, standalone: Boolean) = enabled && !standalone
-
 /** Uses the current exact Fragment profile; legacy dual-pane installation remains independent. */
 internal object FragmentTabletDualPaneCoordinator {
     private val sessions = WeakHashMap<Any, FragmentTabletDualPaneSession>()
@@ -19,8 +17,7 @@ internal object FragmentTabletDualPaneCoordinator {
     fun progress(owner: Any): Float? = progressValues[owner]
     fun eligible(context: Context): Boolean {
         val c = context.resources.configuration
-        val settings = dev.amenhancer.module.config.TargetConfigClient.currentSettings()
-        if (!nativeDualPaneEnabled(settings.dualPaneEnabled, FragmentChromeFactory.supportsPlayer(targetBuild(context)))) return false
+        if (FragmentChromeFactory.supportsPlayer(targetBuild(context))) return false
         val drawer = context.resources.getIdentifier("useNavigationDrawer", "bool", ModuleConstants.TARGET_PACKAGE)
         return c.screenWidthDp >= 600 && c.screenWidthDp > c.screenHeightDp && drawer != 0 && context.resources.getBoolean(drawer)
     }

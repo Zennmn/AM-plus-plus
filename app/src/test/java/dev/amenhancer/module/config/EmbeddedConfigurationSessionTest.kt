@@ -18,17 +18,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbeddedConfigurationSessionTest {
-    @Test fun removesTheFormerPlayerSwitchFromAnAlreadyCurrentStore() {
+    @Test fun removesBothFormerPlayerSwitchesFromAnAlreadyCurrentStore() {
         val storage = InMemoryEmbeddedStorage(mapOf(
             "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
             "standalone_player_enabled" to false,
+            "dual_pane_enabled" to false,
+            "dual_pane_hide_status_bar_enabled" to true,
             "navigation_compensation_enabled" to true,
         ))
         val session = EmbeddedConfigurationSession(storage)
         assertFalse(storage.values().containsKey("standalone_player_enabled"))
+        assertFalse(storage.values().containsKey("dual_pane_enabled"))
+        assertTrue(session.settings().dualPaneHideStatusBarEnabled)
         assertTrue(session.settings().navigationCompensationEnabled)
         assertTrue(session.saveSettings(session.settings()))
         assertFalse(storage.values().containsKey("standalone_player_enabled"))
+        assertFalse(storage.values().containsKey("dual_pane_enabled"))
     }
 
     @Test
@@ -137,12 +142,12 @@ class EmbeddedConfigurationSessionTest {
         val session = EmbeddedConfigurationSession(storage)
 
         assertTrue(session.saveSettings(session.settings().copy(
-            dualPaneEnabled = false,
+            dualPaneHideStatusBarEnabled = true,
             forceCellularDataEntryEnabled = true,
         )))
         val target = TargetConfigClient(session)
 
-        assertFalse(target.settings().dualPaneEnabled)
+        assertTrue(target.settings().dualPaneHideStatusBarEnabled)
         assertTrue(target.settings().forceCellularDataEntryEnabled)
         assertEquals(font, target.settings().fontManifest)
         assertEquals(pointer, ModuleSettingsSchema.decodeIndexPointer(storage.values()))
@@ -205,8 +210,8 @@ class EmbeddedConfigurationSessionTest {
         val session = EmbeddedConfigurationSession(storage = storage, writable = false)
         val before = storage.values()
 
-        assertTrue(session.settings().dualPaneEnabled)
-        assertFalse(session.saveSettings(session.settings().copy(dualPaneEnabled = false)))
+        assertFalse(session.settings().dualPaneHideStatusBarEnabled)
+        assertFalse(session.saveSettings(session.settings().copy(dualPaneHideStatusBarEnabled = true)))
         assertFalse(session.saveFontManifest(LyricsFontManifest.disabled()))
         assertFalse(session.writeFile("lyrics_read_only", byteArrayOf(1)))
         assertFalse(session.deleteFile("lyrics_read_only"))

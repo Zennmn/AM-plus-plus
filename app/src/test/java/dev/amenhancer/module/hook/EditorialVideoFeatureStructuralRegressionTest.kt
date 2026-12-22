@@ -58,9 +58,9 @@ class EditorialVideoFeatureStructuralRegressionTest {
         assertTrue(storage.contains("ampp-embedded-settings"))
         assertTrue(client.contains("valuesProvider"))
         assertFalse(settings.contains("平板隐藏编辑视频"))
-        // Copy is independent of the legacy key; the visible row controls dual pane.
-        assertTrue(settings.contains("ModuleText.TABLET_DUAL_PANE"))
-        assertTrue(settings.contains("it.copy(dualPaneEnabled = value)"))
+        assertFalse(settings.contains("ModuleText.TABLET_DUAL_PANE"))
+        assertTrue(settings.contains("ModuleText.TABLET_HIDE_STATUS_BAR"))
+        assertTrue(settings.contains("it.copy(dualPaneHideStatusBarEnabled = value)"))
     }
 
     @Test
@@ -82,7 +82,7 @@ class EditorialVideoFeatureStructuralRegressionTest {
     }
 
     @Test
-    fun `suppresses only in official tablet landscape when dual pane is enabled`() {
+    fun `suppresses only in official tablet landscape`() {
         val qualifier = source("dev/amenhancer/module/hook/AppleMusicDualPaneTarget.kt")
         val feature = source("dev/amenhancer/module/hook/EditorialVideoFeature.kt")
         val target = source("dev/amenhancer/module/hook/AppleMusicEditorialVideoTarget.kt")
@@ -90,7 +90,7 @@ class EditorialVideoFeatureStructuralRegressionTest {
         assertTrue(qualifier.contains("fun isOfficialTabletLandscape(context: Context): Boolean"))
         assertTrue(target.contains("TabletModeQualifier.isOfficialTabletLandscape(application)"))
         assertTrue(target.contains("param.result = null"))
-        assertTrue(feature.contains("dualPaneEnabled"))
+        assertFalse(feature.contains("dualPaneEnabled"))
         assertFalse(feature.contains("disableEditorialVideoOnTablet"))
         assertFalse(target.contains("TabletModeQualifier.isEligible"))
     }
@@ -102,7 +102,6 @@ class EditorialVideoFeatureStructuralRegressionTest {
 
         assertTrue(constants.contains("FEATURE_EDITORIAL_VIDEO"))
         assertTrue(feature.contains("ModuleConstants.FEATURE_EDITORIAL_VIDEO"))
-        assertTrue(feature.contains("settings().dualPaneEnabled"))
         assertTrue(feature.contains("context.target.editorialVideo.install()"))
         listOf("Class<", "Method", "Field", "TargetResolution", "AppleMusicSymbols").forEach {
             forbidden -> assertFalse("feature leaked $forbidden", feature.contains(forbidden))

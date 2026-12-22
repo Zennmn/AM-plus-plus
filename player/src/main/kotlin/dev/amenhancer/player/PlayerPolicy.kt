@@ -16,13 +16,13 @@ import kotlin.math.roundToInt
 
 enum class PlayerLayout { Portrait, Narrow, Tablet }
 
-fun StandalonePlayerChromeGeometry.playerLayout(dualPane: Boolean): PlayerLayout? =
-    playerLayout(hostBounds.width / density, hostBounds.height / density, dualPane)
+fun StandalonePlayerChromeGeometry.playerLayout(): PlayerLayout? =
+    playerLayout(hostBounds.width / density, hostBounds.height / density)
 
-internal fun playerLayout(widthDp: Float, heightDp: Float, dualPane: Boolean): PlayerLayout? = when {
+internal fun playerLayout(widthDp: Float, heightDp: Float): PlayerLayout? = when {
     !widthDp.isFinite() || !heightDp.isFinite() || minOf(widthDp, heightDp) <= 0f -> null
     heightDp >= widthDp -> PlayerLayout.Portrait
-    heightDp < 600f || !dualPane -> PlayerLayout.Narrow
+    heightDp < 600f -> PlayerLayout.Narrow
     else -> PlayerLayout.Tablet
 }
 
