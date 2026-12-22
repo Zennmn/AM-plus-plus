@@ -2,6 +2,7 @@ package dev.amenhancer.player.contract
 
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -35,8 +36,12 @@ data class StandalonePlayerState(
     val videoAspectRatio: Float? = null,
     val lyricsMenu: TabletTranslationMenu? = null,
     val moreActions: List<PlaybackMoreAction>? = null,
+    val explicit: Boolean = false,
 ) {
     val currentQueueId get() = queue.currentQueueId
+
+    internal fun titleNavigationTarget(displayedQueueId: Long?): Long? =
+        displayedQueueId?.takeIf { capabilities.canNavigateTitle && it == currentQueueId }
 
     // The queue can promote the follow deck before the playback thread publishes its handoff.
     val awaitingArtworkHandoff: Boolean get() = autoMix?.let {
@@ -77,6 +82,7 @@ data class PlayerCapabilities(
     val canSelectOutput: Boolean = false,
     val canShowQualityDetails: Boolean = false,
     val canOpenAudioQualitySettings: Boolean = false,
+    val canNavigateTitle: Boolean = false,
 )
 
 enum class PlayerDetail { Lyrics, Queue }
@@ -135,6 +141,7 @@ data class PlayerQueueItem(
     val title: String,
     val artist: String,
     val artwork: PlayerArtworkState? = null,
+    val explicit: Boolean = false,
 )
 
 /** Publish immutable section lists. The playback index refers to the host queue, not these slices. */
@@ -171,6 +178,7 @@ interface StandalonePlayerActions {
     fun toggleAutoMix()
     fun toggleAutoplay()
     fun toggleFavorite()
+    fun openTitleNavigation(queueId: Long, anchor: View) {}
     fun showMore()
     fun selectMoreAction(position: Int)
     fun selectOutput()

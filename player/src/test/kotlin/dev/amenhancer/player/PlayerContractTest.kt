@@ -5,18 +5,37 @@ import dev.amenhancer.player.background.backgroundTier
 import dev.amenhancer.player.contract.LyricsAvailability
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerBackHandler
+import dev.amenhancer.player.contract.PlayerCapabilities
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerOverlay
 import dev.amenhancer.player.contract.PlayerPageState
 import dev.amenhancer.player.contract.PlayerQueueItem
 import dev.amenhancer.player.contract.PlayerQueueSnapshot
 import dev.amenhancer.player.contract.PlayerSheetStatus
+import dev.amenhancer.player.contract.StandalonePlayerState
 import dev.amenhancer.player.sheet.PlayerSheetState
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerContractTest {
+    @Test fun onlyTheDisplayedCurrentQueueItemHasTitleNavigation() {
+        val lead = PlayerQueueItem(11L, "same song", "Lead", "Artist", explicit = true)
+        val follow = lead.copy(queueId = 33L, title = "Follow", explicit = false)
+        val state = StandalonePlayerState(mediaId = lead.mediaId, title = lead.title, explicit = lead.explicit,
+            queue = PlayerQueueSnapshot(currentQueueId = lead.queueId, upNext = listOf(lead, follow)),
+            capabilities = PlayerCapabilities(canNavigateTitle = true))
+        assertTrue(state.explicit)
+        assertEquals(lead.queueId, state.titleNavigationTarget(lead.queueId))
+        assertNull(state.titleNavigationTarget(follow.queueId))
+        val promoted = state.copy(queue = state.queue.copy(currentQueueId = follow.queueId),
+            title = follow.title, explicit = follow.explicit)
+        assertFalse(promoted.explicit)
+        assertNull(promoted.titleNavigationTarget(lead.queueId))
+        assertEquals(follow.queueId, promoted.titleNavigationTarget(follow.queueId))
+        assertNull(promoted.copy(capabilities = PlayerCapabilities()).titleNavigationTarget(follow.queueId))
+    }
+
     @Test fun predictiveBackFromCoverLyricsOrQueueCanCancelAndCommitsOnce() = runBlocking(TestFrameClock()) {
         for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
             val targets = mutableListOf<Boolean>()

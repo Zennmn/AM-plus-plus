@@ -649,7 +649,7 @@ internal class AppleQueueMetadataHooks(
         )
     }
 
-    private companion object {
+    companion object {
         const val MAX_QUEUE_PREBIND_ENTRIES = 24
         const val MAX_QUEUE_LOCALIZED_PREFETCH_ENTRIES = 128
         const val MAX_DEBUG_QUEUE_BIND_TRACE_KEYS = 512

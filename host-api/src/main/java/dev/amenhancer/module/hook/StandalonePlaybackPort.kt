@@ -43,6 +43,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
+    fun openTitleNavigation(queueId: Long, anchor: View) {}
     fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit)
     fun selectMoreAction(position: Int)
     fun closeMoreActions()
@@ -84,6 +85,7 @@ enum class PlaybackVariant { LOSSLESS, HI_RES, ATMOS, DOLBY_AUDIO }
 data class PlaybackTrack(
     val queueId: Long, val mediaId: String?, val title: String, val artist: String,
     val queued: Boolean, val continuous: Boolean, val artworkUri: String? = null,
+    val explicit: Boolean = false,
 )
 
 data class PlaybackQueue(
@@ -133,4 +135,6 @@ data class PlaybackSnapshot(
     val editorialArtwork: PlaybackEditorialArtwork? = null,
     val videoAspectRatio: Float? = null,
     val lyricsMenu: TabletTranslationMenu? = null,
+    val explicit: Boolean = false,
+    val canNavigateTitle: Boolean = false,
 )

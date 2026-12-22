@@ -6,6 +6,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -61,15 +62,18 @@ internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier) 
 }
 
 @Composable
-private fun MarqueeLine(value: String, style: TextStyle, mini: Boolean, active: Boolean) {
+private fun MarqueeLine(
+    value: String, style: TextStyle, mini: Boolean, active: Boolean,
+    modifier: Modifier = if (mini) Modifier else Modifier.fillMaxWidth(),
+) {
     if (mini) {
-        BasicText(value, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(value, modifier, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
         return
     }
     var viewport by remember { mutableIntStateOf(0) }
     var width by remember(value) { mutableIntStateOf(0) }
     val edge = 8.dp
-    BasicText(value, Modifier.fillMaxWidth().onSizeChanged { viewport = it.width }
+    BasicText(value, modifier.onSizeChanged { viewport = it.width }
         .graphicsLayer {
             compositingStrategy = if (width > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             clip = true
@@ -89,9 +93,20 @@ private fun MarqueeLine(value: String, style: TextStyle, mini: Boolean, active: 
 }
 
 @Composable
+internal fun RowScope.ExplicitBadge(titleSize: Int, color: Color, label: String) {
+    val font = (titleSize / 2).coerceIn(9, 11)
+    BasicText("E", Modifier.alignByBaseline().padding(start = 5.dp)
+        .background(color.copy(alpha = .18f), RoundedCornerShape(2.dp))
+        .padding(horizontal = 3.dp).clearAndSetSemantics { contentDescription = label },
+        style = TextStyle(color.copy(alpha = .86f), font.sp, FontWeight.Bold, lineHeight = (font + 2).sp),
+        maxLines = 1, softWrap = false)
+}
+
+@Composable
 internal fun Metadata(
     title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1,
     marquee: Boolean = false, mini: Boolean = false,
+    explicitLabel: String? = null,
 ) {
     val foreground = LocalPlayerForeground.current
     val weight = when {
@@ -101,7 +116,15 @@ internal fun Metadata(
     }
     val height = if (mini) font + 2 else if (font == 16) 20 else maxOf(21, font + 3)
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        MarqueeLine(title, TextStyle(foreground, font.sp, weight, lineHeight = height.sp), mini, marquee)
+        val titleStyle = TextStyle(foreground, font.sp, weight, lineHeight = height.sp)
+        if (explicitLabel == null) {
+            MarqueeLine(title, titleStyle, mini, marquee)
+        } else {
+            Row(Modifier.fillMaxWidth()) {
+                MarqueeLine(title, titleStyle, mini, marquee, Modifier.weight(1f, fill = false).alignByBaseline())
+                ExplicitBadge(font, foreground, explicitLabel)
+            }
+        }
         MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini) .74f else .4f),
             secondary.sp, FontWeight.Normal, lineHeight = (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), mini, marquee)
     }
@@ -146,25 +169,37 @@ internal fun PlayerUi.Button(
 
 @Composable
 internal fun PlayerUi.TitleRow(modifier: Modifier, font: Int, target: Dp, actionGap: Dp = 12.dp) {
+    val anchor = LocalView.current
+    val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
+    fun Modifier.titleClick(displayedQueueId: Long?): Modifier {
+        val id = state.titleNavigationTarget(displayedQueueId)
+        return if (id != null && controlsActive) playerClick { actions.openTitleNavigation(id, anchor) } else this
+    }
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         val mix = state.autoMix
         val next = mix?.incoming
         val dominant by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
         val actionsEnabled = !dominant && (mix == null || state.currentQueueId != mix.followId)
         if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
-            Metadata(state.title, state.artist, Modifier.weight(1f), font, marquee = controlsActive)
+            Metadata(state.title, state.artist, Modifier.weight(1f).titleClick(state.currentQueueId), font,
+                marquee = controlsActive, explicitLabel = explicitLabel.takeIf { state.explicit })
         } else {
+            val outgoing = mix.outgoing
+            val outgoingId = outgoing?.queueId ?: state.currentQueueId
             val hide = Modifier.clearAndSetSemantics { }
-            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                Metadata(mix.outgoing?.title ?: state.title, mix.outgoing?.artist ?: state.artist,
+            Box(Modifier.weight(1f).titleClick(if (dominant) next.queueId else outgoingId),
+                contentAlignment = Alignment.CenterStart) {
+                Metadata(outgoing?.title ?: state.title, outgoing?.artist ?: state.artist,
                     Modifier.fillMaxWidth().graphicsLayer {
                         alpha = 1f - mix.sample.metadataProgress()
                         compositingStrategy = CompositingStrategy.ModulateAlpha
-                    }.then(if (dominant) hide else Modifier), font, marquee = controlsActive && !dominant)
+                    }.then(if (dominant) hide else Modifier), font, marquee = controlsActive && !dominant,
+                    explicitLabel = explicitLabel.takeIf { outgoing?.explicit ?: state.explicit })
                 Metadata(next.title, next.artist, Modifier.fillMaxWidth().graphicsLayer {
                     alpha = mix.sample.metadataProgress()
                     compositingStrategy = CompositingStrategy.ModulateAlpha
-                }.then(if (dominant) Modifier else hide), font, marquee = controlsActive && dominant)
+                    }.then(if (dominant) Modifier else hide), font, marquee = controlsActive && dominant,
+                    explicitLabel = explicitLabel.takeIf { next.explicit })
             }
         }
         val foreground = LocalPlayerForeground.current

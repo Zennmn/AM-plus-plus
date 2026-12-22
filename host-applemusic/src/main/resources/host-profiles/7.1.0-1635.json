@@ -3445,6 +3445,43 @@
         }
       }
     },
+    "titleNavigation": {
+      "methods": {
+        "open": {
+          "owner": "hyf",
+          "name": "F0",
+          "parameters": [
+            "com.apple.android.music.model.PlaybackItem",
+            "com.apple.android.music.model.CollectionItemView",
+            "java.lang.String",
+            "android.content.Context",
+            "android.view.View"
+          ],
+          "returns": "void",
+          "static": false,
+          "invocationOnly": true
+        }
+      },
+      "fields": {
+        "pendingAction": {
+          "owner": "hyf",
+          "name": "T",
+          "type": "java.lang.Runnable"
+        }
+      }
+    },
+    "explicitContent": {
+      "methods": {
+        "isExplicitContent": {
+          "owner": "com.apple.android.music.playback.model.PlayerMediaItem",
+          "name": "isExplicitContent",
+          "parameters": [],
+          "returns": "boolean",
+          "static": false,
+          "invocationOnly": true
+        }
+      }
+    },
     "audioQualitySettings": {
       "activity": "com.apple.android.music.common.MainActivity",
       "resources": {

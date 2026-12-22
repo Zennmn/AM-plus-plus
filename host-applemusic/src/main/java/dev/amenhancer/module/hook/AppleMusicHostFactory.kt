@@ -12,6 +12,7 @@ import android.widget.TextView
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
+import java.util.concurrent.atomic.AtomicReference
 
 /** Apple Music composition; the application supplies configuration and automatic-lyric services. */
 object AppleMusicHostFactory {
@@ -170,11 +171,13 @@ object AppleMusicHostFactory {
             },
         )
         val autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled)
+        val metadataRuntime = AtomicReference<HleMetadataRuntime?>()
         if (settings.standalonePlayerEnabled && FragmentChromeFactory.supportsPlayer(build)) {
             runCatching {
                 customLyrics.installStandalone()
                 FragmentChromeFactory.playback = StandalonePlayback(
                     classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix, lyricsMenuTarget,
+                    metadataRuntime::get,
                 ).also { it.install() }
             }.onFailure { error ->
                 ModernXposedRuntime.log("Standalone player installation failed", error)
@@ -293,12 +296,13 @@ object AppleMusicHostFactory {
                         "Modern Xposed module was not attached",
                     )
                 runCatching {
-                    HleMetadataRuntime(
+                    val runtime = HleMetadataRuntime(
                         module = activeModule,
                         application = application,
                         classLoader = classLoader,
                         mode = settings.titleCorrectionMode,
-                    ).install()
+                    )
+                    runtime.install().also { metadataRuntime.set(runtime) }
                 }.getOrElse { error ->
                     ModernXposedRuntime.log("HLE metadata runtime install failed", error)
                     TargetCapabilityInstall.Degraded(

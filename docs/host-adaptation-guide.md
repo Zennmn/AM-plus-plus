@@ -832,6 +832,16 @@ SONG 的 player_controls 在封面/标题的 ConstraintLayout，QUEUE 的同名 
 
 crossfade原生可能重显footer，快速路径对缓存View再施加隐藏/交互门禁，不重扫树或提前恢复。共享会话就绪后SONG/QUEUE共用音量/模式，停旧监听；失效恢复仍拥有参数和原降级。原生质量标识不改尺寸/padding/矩阵/字号/selector，仅布局准备时测固有高度；不能挤进文字行或侵入播放区。销毁/替换/失败释放布局写入、监听与叠加层，原生后续值按所有权保留。
 
+#### 独立播放器标题与队列元数据
+
+沿原生歌名和艺人绑定追踪标题导航方法，从当前构建核对 `standalonePlayer.titleNavigation` 的方法参数、宿主控制器和可写的待执行 `Runnable` 字段。使用浏览器元数据、快照及 `PlaybackItem` 一致的队列 ID 传入曲目、来源容器、`ARTIST_ID`、Activity 和锚点。候选筛选、候选顺序及 `playeractionsheet` 事务由宿主负责。`StandaloneActionSheet` 的替换范围为 `actionsheet`。
+
+沿单候选写入待执行字段及调用 `BottomSheetBehavior.M(4)` 的路径核对折叠交接。独立播放器接管 motion 时，在此次折叠请求中接收并清空宿主待执行字段，写回已折叠的原生位置和状态，待独立层退出并恢复原生播放器后执行一次。核对失效的会话或仍未折叠的宿主会中止这次导航。契约不可用时关闭标题导航入口。
+
+在 `standalonePlayer.explicitContent` 核对实际媒体对象的 `PlayerMediaItem.isExplicitContent()Z`。当前曲、队列、历史及 AutoMix 入场与退场曲目各自保留 Explicit 值，读不到时按未标记显示。标题区点击使用当前可见文案对应的队列 ID。徽标按文字基线对齐，先保留徽标宽度，再按剩余宽度测量跑马灯或单行省略的歌名。
+
+名称修正在主线程发布快照时用 HLE `effectiveAlias` 逐字段覆盖非空歌名与艺人，范围包含当前曲兜底、队列与历史。查询键沿用现有媒体 ID，当前曲缺少该 ID 时可使用队列与资料库持久 ID 均一致的已知目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，命中所持曲目的键时复用播放刷新合并，退出时注销。队列打开或所持 ID 集合变化时，按当前曲、待播、最近历史的顺序调用 `ensureOverrides`，沿用队列预取的本地化与原地区预算及在途去重。
+
 #### 独立播放器更多操作
 
 从原生播放页的更多按钮开始，追踪曲目和来源容器进入操作控制器、资料库异步刷新、成功与失败回调，直到 `ActionSheetDialogFragment` 的 `show`。同时检查刷新后继续查询来源容器的分支。`standalonePlayer.actionSheet` 登记实际订阅方法和回调类型、展示入口以及 Fragment 生命周期和模型的完整描述符。订阅回调继承本次独立播放器请求，`show` 按请求和控制器身份匹配。兼容组缺失或解析失败时记录诊断，沿原生更多按钮入口展示原弹窗。

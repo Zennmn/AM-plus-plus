@@ -7,6 +7,9 @@ import android.view.View
 import android.widget.FrameLayout
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import dev.amenhancer.module.CurrentSongDetails
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -196,7 +199,161 @@ class StandaloneAudioQualitySettingsTest {
     }
 }
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
+class StandaloneTitleNavigationTest {
+    private data class Item(val queueId: Long)
+    private data class Container(val candidates: Int)
+
+    private class Actions(private val collapse: () -> Unit, private val navigate: () -> Unit) {
+        @JvmField var pendingAction: Runnable? = null
+        var arguments: List<Any?>? = null
+        var sheets = 0
+
+        fun open(item: Item, container: Container, artistId: String?, context: Context, anchor: View) {
+            arguments = listOf(item, container, artistId, context, anchor)
+            when (container.candidates) {
+                1 -> {
+                    pendingAction = Runnable(navigate)
+                    collapse()
+                }
+                2 -> sheets++
+            }
+        }
+    }
+
+    private fun navigation(): StandaloneTitleNavigation {
+        val owner = Actions::class.java.name
+        val method = JSONObject().put("owner", owner).put("name", "open").put("returns", "void")
+            .put("parameters", JSONArray(listOf(Item::class.java.name, Container::class.java.name,
+                String::class.java.name, Context::class.java.name, View::class.java.name))).put("static", false)
+        val field = JSONObject().put("owner", owner).put("name", "pendingAction").put("type", Runnable::class.java.name)
+        val section = JSONObject().put("methods", JSONObject().put("open", method))
+            .put("fields", JSONObject().put("pendingAction", field))
+        return StandaloneTitleNavigation(checkNotNull(javaClass.classLoader), section,
+            Item::class.java.getDeclaredMethod("getQueueId").apply { isAccessible = true })
+    }
+
+    @Test fun checksQueueIdentityAndLetsTheHostDecideWhichCandidatesToShow() {
+        val navigation = navigation()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val anchor = View(activity)
+        val item = Item(7)
+        val source = Container(2)
+        val actions = Actions({ fail("no collapse expected") }, { fail("no immediate navigation expected") })
+        assertFalse(navigation.canOpen(7, actions, item, null))
+        navigation.open(8, actions, item, source, "26", activity, anchor)
+        assertNull(actions.arguments)
+
+        navigation.open(7, actions, item, Container(0), null, activity, anchor)
+        assertEquals(0, actions.sheets)
+        navigation.open(7, actions, item, source, "26", activity, anchor)
+        assertEquals(listOf(item, source, "26", activity, anchor), actions.arguments)
+        assertEquals(1, actions.sheets)
+        assertNull(navigation.takePending(actions))
+    }
+
+    @Test fun aSingleCandidateSurvivesNativeWritebackAndRunsAfterOwnershipEnds() {
+        val navigation = navigation()
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        var top = 100
+        val events = mutableListOf<String>()
+        var transferred: Runnable? = null
+        lateinit var actions: Actions
+        val motion = PlayerMotionSync({ if (it == 4) 700 else 100 }, { top }, { top += it }, {}, { state ->
+            if (state == 4) {
+                assertEquals(700, top)
+                events += "native collapsed"
+                actions.pendingAction?.run()
+                actions.pendingAction = null
+            }
+        })
+        actions = Actions({
+            motion.request(4) { expanded ->
+                assertFalse(expanded)
+                transferred = navigation.takePending(actions)
+                motion.sync(.5f, 2)
+            }
+        }, { events += "navigated" })
+
+        navigation.open(7, actions, Item(7), Container(1), null, activity, View(activity))
+        assertTrue(events.isEmpty())
+        assertNull(navigation.takePending(actions))
+        motion.sync(0f, 4)
+        events += "ownership released"
+        checkNotNull(transferred).run()
+        assertEquals(listOf("native collapsed", "ownership released", "navigated"), events)
+    }
+}
+
 class StandalonePlaybackTest {
+    private interface MediaItem { fun isExplicitContent(): Boolean }
+
+    @Test fun explicitReaderCallsTheMediaItemImplementationAndAllowsAnAbsentContract() {
+        val method = MediaItem::class.java.getDeclaredMethod("isExplicitContent").apply { isAccessible = true }
+        val explicit = object : MediaItem { override fun isExplicitContent() = true }
+        val clean = object : MediaItem { override fun isExplicitContent() = false }
+
+        assertTrue(isExplicitContent(method, explicit))
+        assertFalse(isExplicitContent(method, clean))
+        assertFalse(isExplicitContent(null, explicit))
+    }
+
+    @Test fun catalogAliasesOverlayEachFieldAcrossTheCurrentQueueAndHistory() {
+        val lead = PlaybackTrack(7, null, "Current fallback", "Current artist", false, false, explicit = true)
+        val queued = PlaybackTrack(8, "22", "Upcoming", "Upcoming artist", true, false)
+        val history = PlaybackTrack(6, "33", "History", "History artist", false, false, explicit = true)
+        val queue = PlaybackQueue(1, 3, 7, listOf(lead, queued), true, false, listOf(history))
+        val librarySong = TargetCurrentSong(Any(), CurrentSongDetails(11L), -17L)
+        assertNull(lead.catalogMetadataId(-18, librarySong))
+        assertNull(lead.catalogMetadataId(0, librarySong))
+        assertEquals("22", queued.catalogMetadataId(-17, librarySong))
+
+        val aliases = mapOf("11" to Alias("Corrected current", "", "en"),
+            "22" to Alias(" ", "Corrected artist", "en"), "33" to Alias("Corrected history", "", "en"))
+        val current = lead.withAlias(aliases[lead.catalogMetadataId(-17, librarySong)])
+        val projected = queue.withAliases(current, aliases)
+
+        assertEquals(lead.copy(title = "Corrected current"), projected.tracks[0])
+        assertEquals(queued.copy(artist = "Corrected artist"), projected.tracks[1])
+        assertEquals(listOf(history.copy(title = "Corrected history")), projected.history)
+        assertEquals(7L, projected.currentId)
+    }
+
+    @Test fun catalogResolutionRefreshesHeldRowsAndUnsubscribesWithPostedWork() {
+        val pending = ArrayDeque<() -> Unit>()
+        val refreshes = PlaybackRefresh()
+        var requests = 0
+        var held = setOf("current", "upcoming", "history")
+        val subscription = PlaybackManager.observeCatalogMetadata(
+            post = { pending.addLast(it) },
+            matches = { it in held },
+            refresh = { if (refreshes.request()) requests++ },
+        )
+        try {
+            PlaybackManager.onCatalogMetadataResolved("other")
+            pending.removeFirst().invoke()
+            assertEquals(0, requests)
+            for (id in held) PlaybackManager.onCatalogMetadataResolved(id)
+            while (pending.isNotEmpty()) pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            assertTrue(refreshes.finish())
+
+            PlaybackManager.onCatalogMetadataResolved("upcoming")
+            held = setOf("current", "history")
+            pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            PlaybackManager.onCatalogMetadataResolved("history")
+            subscription.close()
+            pending.removeFirst().invoke()
+            assertEquals(1, requests)
+            PlaybackManager.onCatalogMetadataResolved("current")
+            assertTrue(pending.isEmpty())
+        } finally {
+            subscription.close()
+        }
+    }
+
     @Test fun metadataDuringPendingReadSchedulesExactlyOneImmediateRefresh() {
         val reads = PlaybackRefresh()
         val cache = CurrentSongIdentityCache()
@@ -284,6 +441,27 @@ class StandalonePlaybackTest {
                 assertEquals(static, method.getBoolean("static"))
             }
             val music = "com.apple.android.music"
+            val explicit = player.getJSONObject("explicitContent").getJSONObject("methods").getJSONObject("isExplicitContent")
+            assertEquals("$music.playback.model.PlayerMediaItem", explicit.getString("owner"))
+            assertEquals("isExplicitContent", explicit.getString("name"))
+            assertEquals(0, explicit.getJSONArray("parameters").length())
+            assertEquals("boolean", explicit.getString("returns"))
+            assertFalse(explicit.getBoolean("static"))
+            assertTrue(explicit.getBoolean("invocationOnly"))
+            val navigation = player.getJSONObject("titleNavigation")
+            val openTitle = navigation.getJSONObject("methods").getJSONObject("open")
+            val pending = navigation.getJSONObject("fields").getJSONObject("pendingAction")
+            val navigationOwner = if (newer) "hyf" else "$music.player.b1"
+            assertEquals(navigationOwner, openTitle.getString("owner"))
+            assertEquals(if (newer) "F0" else "G0", openTitle.getString("name"))
+            assertEquals("void", openTitle.getString("returns"))
+            assertFalse(openTitle.getBoolean("static"))
+            val titleParameters = openTitle.getJSONArray("parameters")
+            assertEquals(listOf("$music.model.PlaybackItem", "$music.model.CollectionItemView", "java.lang.String",
+                "android.content.Context", "android.view.View"), (0 until titleParameters.length()).map(titleParameters::getString))
+            assertEquals(navigationOwner, pending.getString("owner"))
+            assertEquals(if (newer) "T" else "Z", pending.getString("name"))
+            assertEquals("java.lang.Runnable", pending.getString("type"))
             val controller = "$music.playback.controller.MediaPlayerController"
             signature("getAllQueueItems", controller, "getAllQueueItems", "", "java.util.List", false)
             signature("canEditPlaybackQueue", controller, "canEditPlaybackQueue", "", "boolean", false)

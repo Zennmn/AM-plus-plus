@@ -18,6 +18,8 @@ import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.hook.ModernMethodHook.MethodHookParam
 import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
 import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
@@ -37,6 +39,27 @@ internal fun isVideoMediaType(type: Int): Boolean =
 // StoreMediaItem/LibraryMediaItem.isMediaKindVideo() are stubbed false; RadioMediaItem uses it for video stations.
 internal fun isVideoMediaItem(type: Int, mediaKindVideo: Boolean): Boolean =
     isVideoMediaType(type) || mediaKindVideo
+
+internal fun isExplicitContent(method: Method?, media: Any): Boolean = method?.let {
+    runCatching { it.invoke(media) == true }
+        .onFailure { error -> ModernXposedRuntime.log("Standalone Explicit content read failed", error) }
+        .getOrDefault(false)
+} ?: false
+
+internal fun PlaybackTrack.catalogMetadataId(persistentId: Long, currentLibrarySong: TargetCurrentSong?): String? =
+    mediaId ?: currentLibrarySong?.takeIf { persistentId != 0L && it.persistentId == persistentId }
+        ?.details?.appleMusicId?.toString()
+
+internal fun PlaybackTrack.withAlias(alias: Alias?): PlaybackTrack {
+    val title = alias?.title?.takeIf(String::isNotBlank) ?: title
+    val artist = alias?.artist?.takeIf(String::isNotBlank) ?: artist
+    return if (title == this.title && artist == this.artist) this else copy(title = title, artist = artist)
+}
+
+internal fun PlaybackQueue.withAliases(current: PlaybackTrack, aliases: Map<String, Alias?>): PlaybackQueue = copy(
+    tracks = tracks.map { if (it.queueId == current.queueId) current else it.withAlias(aliases[it.mediaId]) },
+    history = history.map { it.withAlias(aliases[it.mediaId]) },
+)
 
 internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
     2 -> PlaybackVariant.LOSSLESS
@@ -162,6 +185,30 @@ internal fun resolveAudioQualitySettings(
     }.onFailure { ModernXposedRuntime.log("Standalone audio quality settings contract unavailable", it) }.getOrNull()
 }
 
+internal class StandaloneTitleNavigation(loader: ClassLoader, names: JSONObject, private val itemQueueId: Method) {
+    private val members = FragmentProfileMembers(loader, names, "standalonePlayer.titleNavigation",
+        FragmentMemberRequirements(methods = setOf("open"), fields = setOf("pendingAction")))
+    private val open = members.method("open")
+    private val pendingAction = members.field("pendingAction")
+    private val itemType = open.parameterTypes[0]
+    private val containerType = open.parameterTypes[1]
+
+    fun canOpen(queueId: Long, actions: Any?, item: Any?, container: Any?) =
+        open.declaringClass.isInstance(actions) && itemType.isInstance(item) &&
+            containerType.isInstance(container) && itemQueueId.invoke(item) == queueId
+
+    fun open(queueId: Long, actions: Any, item: Any?, container: Any?, artistId: String?, activity: Activity, anchor: View) {
+        if (canOpen(queueId, actions, item, container)) open.invoke(actions, item, container, artistId, activity, anchor)
+    }
+
+    /** Transfer the native action before its collapsed callback can consume the field. */
+    fun takePending(actions: Any): Runnable? {
+        val pending = pendingAction.get(actions) as Runnable? ?: return null
+        pendingAction.set(actions, null)
+        return pending
+    }
+}
+
 /** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
 internal class StandalonePlayback(
     private val loader: ClassLoader,
@@ -172,10 +219,23 @@ internal class StandalonePlayback(
     private val autoMix: AppleMusicAutoMixTarget,
     private val saveAutoMix: ((Boolean) -> Boolean)?,
     private val lyricsMenu: AppleMusicLyricsMenuTarget,
+    private val metadataRuntime: () -> HleMetadataRuntime?,
 ) {
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val titleNavigation = names.optJSONObject("titleNavigation")?.let {
+        runCatching { StandaloneTitleNavigation(loader, it, members.method("itemQueueId")) }
+            .onFailure { error -> ModernXposedRuntime.log("Standalone title navigation contract unavailable", error) }
+            .getOrNull()
+    }
+    private val explicitContent = names.optJSONObject("explicitContent")?.let {
+        runCatching {
+            FragmentProfileMembers(loader, it, "standalonePlayer.explicitContent",
+                FragmentMemberRequirements(methods = setOf("isExplicitContent"))).method("isExplicitContent")
+        }.onFailure { error -> ModernXposedRuntime.log("Standalone Explicit content contract unavailable", error) }
+            .getOrNull()
+    }
     private val audioQualitySettingsProfile = names.optJSONObject("audioQualitySettings")
     private val lyricPreferences = LyricsComponentPresentation.preferenceMembers(profile, loader)
     private val lyricsClock by lazy(LazyThreadSafetyMode.NONE) { AppleMusicLyricsLocalClock.resolve(profile, loader) }
@@ -363,6 +423,7 @@ internal class StandalonePlayback(
 
     fun close() {
         sessions.forEach {
+            it.closeCatalogMetadata()
             it.closeMoreActions()
             it.closeMusicVideo()
         }
@@ -397,7 +458,7 @@ internal class StandalonePlayback(
             return PlaybackTrack(call("getPlaybackQueueId", entry) as Long, id,
                 (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
                 call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean,
-                artworkUrl(media, QueueArtworkPixels))
+                artworkUrl(media, QueueArtworkPixels), explicit = isExplicitContent(explicitContent, media))
         }
         val now = track(current, item)
         val index = call("getPlaybackQueueIndex", controller) as Int
@@ -499,6 +560,8 @@ internal class StandalonePlayback(
         private var motionBehavior: Any? = null
         private var motionPlayer: Any? = null
         private var motionTarget: ((Boolean) -> Unit)? = null
+        private var requestingTitleNavigation: Any? = null
+        private var pendingTitleNavigation: Runnable? = null
         private fun topFor(state: Int): Int {
             val current = motionBehavior ?: behavior ?: return 0
             return call("motionStateToTop", current, state) as Int
@@ -564,11 +627,14 @@ internal class StandalonePlayback(
 
         override fun syncMotion(progress: Float, state: Int) {
             if (motionBehavior == null) return
+            if (state == 3) pendingTitleNavigation = null
             motionSync.sync(progress, state)
         }
 
         override fun releaseMotion() {
             val nativePlayer = motionPlayer ?: return
+            val pending = pendingTitleNavigation
+            pendingTitleNavigation = null
             autoMix.observeVisual(coordinator, null)
             val endpoint: Float
             try {
@@ -585,9 +651,23 @@ internal class StandalonePlayback(
                 motionTarget = null
                 motionSync.reset()
             }
-            // d(float) was suppressed during ownership. Repaint even when N kept the same state.
-            chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
-            reconcileMini(endpoint)
+            try {
+                // d(float) was suppressed during ownership. Repaint even when N kept the same state.
+                chrome.playerSlide.get(nativePlayer)?.let { chrome.progress.invoke(it, endpoint) }
+                reconcileMini(endpoint)
+            } finally {
+                if (endpoint == 0f && pending != null) {
+                    val expected = epoch
+                    // Let the app release the Compose layer and restore the native player first.
+                    main.post {
+                        if (!active || epoch != expected || !scope.isActive || !sheet.isAttachedToWindow) return@post
+                        runCatching {
+                            if (motionPlayer == null && nativePlayer === player &&
+                                behavior?.let(chrome.behaviorState::getInt) == 4) pending.run()
+                        }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed after collapse", it) }
+                    }
+                }
+            }
         }
 
         private fun reconcileMini(endpoint: Float) {
@@ -597,7 +677,17 @@ internal class StandalonePlayback(
 
         fun requestMotionTarget(state: Int) {
             val target = motionTarget ?: return
-            runCatching { motionSync.request(state, target) }.onFailure(failure)
+            runCatching {
+                motionSync.request(state) { expanded ->
+                    if (expanded) pendingTitleNavigation = null
+                    else requestingTitleNavigation?.let { actions ->
+                        runCatching { checkNotNull(titleNavigation).takePending(actions) }
+                            .onSuccess { pendingTitleNavigation = it }
+                            .onFailure { ModernXposedRuntime.log("Standalone title navigation handoff failed", it) }
+                    }
+                    target(expanded)
+                }
+            }.onFailure(failure)
         }
 
         private fun cancelNativeSettle(current: Any) {
@@ -644,7 +734,10 @@ internal class StandalonePlayback(
         private var generation = 0L
         private var queueTicks = 0
         private var queueVisible = false
+        private var prefetchCatalog = false
+        private var catalogIds = emptySet<String>()
         override fun showQueue(visible: Boolean) {
+            if (visible && !queueVisible) prefetchCatalog = true
             queueVisible = visible
             if (visible) {
                 queueTicks = 0
@@ -674,6 +767,7 @@ internal class StandalonePlayback(
                 call("lyricDisplayOption", null) as? Enum<*>)
         }
         private var identity: HostSubscription? = null
+        private var catalogMetadata: HostSubscription? = null
         private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
 
         override fun start(update: (PlaybackSnapshot) -> Unit, failure: (Throwable) -> Unit) {
@@ -682,7 +776,18 @@ internal class StandalonePlayback(
             fallback.remove(activity)
             sessions += this
             identity = cache.addListener { main.post(tick) }
+            catalogMetadata = PlaybackManager.observeCatalogMetadata(
+                post = { callback -> main.post { callback() } },
+                matches = { active && it in catalogIds },
+                refresh = ::refresh,
+            )
             foreground(true)
+        }
+
+        fun closeCatalogMetadata() {
+            catalogMetadata?.close()
+            catalogMetadata = null
+            catalogIds = emptySet()
         }
 
         override fun foreground(active: Boolean) {
@@ -693,6 +798,7 @@ internal class StandalonePlayback(
                 epoch++
                 refreshes.finish()
                 playToggle.clear()
+                pendingTitleNavigation = null
                 artwork.detach()
                 preloadedQueue = null
                 thumbnails.cancelPreload()
@@ -707,6 +813,7 @@ internal class StandalonePlayback(
         }
 
         override fun close() {
+            closeCatalogMetadata()
             closeMusicVideo()
             ownEditorialArtwork(false)
             foreground(false)
@@ -804,6 +911,7 @@ internal class StandalonePlayback(
             playToggle.clear()
             metadataLag = false
             lastSnapshot = null
+            catalogIds = emptySet()
             if (state == null) return
             generation++
             artwork.detach()
@@ -1033,6 +1141,18 @@ internal class StandalonePlayback(
             }.onFailure(failure)
         }
 
+        private fun catalogAliases(now: QueueState, currentId: String?): Map<String, Alias?> {
+            val runtime = metadataRuntime() ?: return emptyMap()
+            val tracks = sequenceOf(now.track) + now.queue.tracks.asSequence() + now.queue.history.asReversed().asSequence()
+            fun mediaId(track: PlaybackTrack) = if (track.queueId == now.track.queueId) currentId else track.mediaId
+            val ids = tracks.mapNotNull(::mediaId).toSet()
+            val request = prefetchCatalog || ids != catalogIds
+            catalogIds = ids
+            prefetchCatalog = false
+            if (request) runtime.prefetchStandaloneQueue(tracks.mapNotNull { track -> mediaId(track)?.let { it to track } })
+            return ids.associateWith(runtime::effectiveAlias)
+        }
+
         private fun publish(now: QueueState, browser: Any, metadata: Bundle) {
             // A restored sheet may already be collapsed without ever passing through releaseMotion.
             if (!now.isVideo) reconcileMini(0f)
@@ -1062,9 +1182,17 @@ internal class StandalonePlayback(
             val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
             val nativePlayer = player
             val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
-            val snapshot = PlaybackSnapshot(now.queue,
-                item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
-                item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
+            val catalogId = now.track.catalogMetadataId(now.persistent, cached)
+            val aliases = catalogAliases(now, catalogId)
+            val current = now.track.copy(
+                title = item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
+                artist = item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
+            ).withAlias(aliases[catalogId])
+            val canNavigateTitle = titleNavigation != null && nativePlayer != null && runCatching {
+                titleNavigation.canOpen(now.track.queueId, field("actions", nativePlayer), field("song", nativePlayer),
+                    field("container", nativePlayer))
+            }.onFailure { ModernXposedRuntime.log("Standalone title navigation target unavailable", it) }.getOrDefault(false)
+            val snapshot = PlaybackSnapshot(now.queue.withAliases(current, aliases), current.title, current.artist,
                 item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
                 playing, buffering && !playToggle.pausing,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
@@ -1076,7 +1204,8 @@ internal class StandalonePlayback(
                 (metadata.getInt(FLAVOR) and hiRes) != 0, now.url, generation, artwork(now), now.color,
                 lyrics, artwork.pending,
                 canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
-                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor))
+                lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor),
+                explicit = current.explicit, canNavigateTitle = canNavigateTitle)
             lastSnapshot = snapshot
             update(snapshot)
         }
@@ -1093,6 +1222,25 @@ internal class StandalonePlayback(
                     main.post { queueTicks = 0; refresh() }
                 }
             }
+        }
+
+        override fun openTitleNavigation(queueId: Long, anchor: View) {
+            val navigation = titleNavigation ?: return
+            if (!active || metadataLag || state?.track?.queueId != queueId || !anchor.isAttachedToWindow ||
+                requestingTitleNavigation != null || pendingTitleNavigation != null) return
+            runCatching {
+                val nativePlayer = motionPlayer?.takeIf { it === player && expanded } ?: return
+                val browser = modes.connectedBrowser() ?: return
+                val metadata = metadataForQueue(browser, queueId) ?: return
+                val actions = field("actions", nativePlayer) ?: return
+                requestingTitleNavigation = actions
+                try {
+                    navigation.open(queueId, actions, field("song", nativePlayer), field("container", nativePlayer),
+                        metadata.getString(ARTIST_ID), activity, anchor)
+                } finally {
+                    requestingTitleNavigation = null
+                }
+            }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed", it) }
         }
 
         override fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit) {
@@ -1218,6 +1366,7 @@ internal class StandalonePlayback(
         private const val AUDIO_EVENT = "com.apple.android.music.playback.event.EVENT_AUDIO_VARIANT_CHANGED"
 
         private const val QUEUE_ID = "com.apple.android.music.playback.metadata.ITEM_QUEUE_ID"
+        private const val ARTIST_ID = "com.apple.android.music.playback.metadata.ARTIST_ID"
         private fun Bitmap.edge() = if (isRecycled) 0 else minOf(width, height)
 
         val inventory = FragmentMemberRequirements(

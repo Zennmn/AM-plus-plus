@@ -62,7 +62,7 @@ internal fun PlaybackQueue.playerQueue(
             PlayerArtworkState(track.queueId, track.mediaId, uri, generation,
                 load = { load(uri) }, peek = { cached(uri) })
         }
-        return PlayerQueueItem(track.queueId, track.mediaId, track.title, track.artist, artwork)
+        return PlayerQueueItem(track.queueId, track.mediaId, track.title, track.artist, artwork, track.explicit)
     }
     tracks.forEach {
         val section = when {
@@ -84,7 +84,7 @@ internal fun PlayerQueueSnapshot.resolveMix(
     val pair = previous?.takeIf { it.serial == sample.stamp.serial }
     fun track(id: Long?) = sequenceOf(queued, upNext, autoplay, history)
         .flatMap { it.asSequence() }.firstOrNull { it.queueId == id }
-    val outgoing = pair?.outgoing ?: track(sample.leadId)
+    val outgoing = track(sample.leadId) ?: pair?.outgoing
     val incoming = track(sample.followId) ?: pair?.incoming
     val leadArtwork = if (currentQueueId == sample.followId && sample.handoffMs == null) {
         artwork?.takeIf { it.queueId == sample.leadId } ?: pair?.leadArtwork
@@ -823,7 +823,7 @@ internal class StandalonePlayerSession(
             when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },
             next.favorite, PlayerCapabilities(next.canToggle, next.previous, next.next, next.canSeek,
                 next.shuffle != null, next.repeat != null, next.canFavorite, next.more, true, variant != null,
-                canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings),
+                canOpenAudioQualitySettings = playback.canOpenAudioQualitySettings, canNavigateTitle = next.canNavigateTitle),
             PlayerArtworkState(queue.currentQueueId, next.mediaId, next.artworkKey, next.generation, next.bitmap, next.color,
                 pending = next.artworkPending, editorialArtwork = next.editorialArtwork),
             page = state.page.copy(lyrics = availability),
@@ -832,7 +832,8 @@ internal class StandalonePlayerSession(
             autoMix = state.autoMix?.takeUnless { next.isVideo }?.let { queue.resolveMix(it.sample, it, state.artwork) },
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo,
-            videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions)
+            videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
+            explicit = next.explicit)
         if (!next.isVideo && queue.currentQueueId == null) handBackEditorialArtwork()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
@@ -872,6 +873,12 @@ internal class StandalonePlayerSession(
     }
     override fun cycleRepeat() = playback.perform(PlaybackAction.REPEAT)
     override fun toggleFavorite() = playback.perform(PlaybackAction.FAVORITE)
+    override fun openTitleNavigation(queueId: Long, anchor: View) {
+        if (!active || closed || failing || !ownership.owned || sheet.status != PlayerSheetStatus.EXPANDED ||
+            state.page.overlay != null || queueId != state.currentQueueId || !state.capabilities.canNavigateTitle) return
+        playback.openTitleNavigation(queueId, anchor)
+    }
+
     override fun showMore() {
         if (!active || closed || failing || sheet.status != PlayerSheetStatus.EXPANDED || state.page.overlay != null) return
         state = state.copy(page = state.page.copy(overlay = PlayerOverlay.More))

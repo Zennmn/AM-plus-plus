@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.app.Application
 import dev.amenhancer.module.config.TitleCorrectionMode
 import io.github.libxposed.api.XposedModule
+import io.github.proify.lyricon.amprovider.xposed.AccountMetadata
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver
 import io.github.proify.lyricon.amprovider.xposed.AppleMetadataOverrideStore
 import io.github.proify.lyricon.amprovider.xposed.AppleMusicHookResolver
@@ -522,6 +523,24 @@ internal class HleMetadataRuntime(
             mode == TitleCorrectionMode.ORIGINAL_HYPER
     }
 
-    private fun effectiveAlias(mediaId: String): AppleInternalCatalogResolver.Alias? =
+    fun effectiveAlias(mediaId: String): AppleInternalCatalogResolver.Alias? =
         bridgeEffectiveAlias(mediaId)
+
+    fun prefetchStandaloneQueue(tracks: Sequence<Pair<String, PlaybackTrack>>) {
+        val entries = tracks
+            .filter { (id) -> id.isNotEmpty() && id != "0" && id.all(Char::isDigit) && !metadataStore.isNonCatalogContent(id) }
+            .distinctBy { it.first }
+            .take(AppleQueueMetadataHooks.MAX_QUEUE_LOCALIZED_PREFETCH_ENTRIES)
+            .toList()
+        val originalLimit = AppleQueueMetadataHooks.MAX_QUEUE_PREBIND_ENTRIES
+        if (mode == TitleCorrectionMode.ORIGINAL_HYPER) {
+            // The detached queue can reach a song before the host binds its account metadata.
+            entries.take(originalLimit).forEach { (id, track) ->
+                val title = track.title.takeIf(String::isNotBlank)
+                val artist = track.artist.takeIf(String::isNotBlank)
+                if (title != null || artist != null) metadataStore.mergeAccountMetadata(id, AccountMetadata(title, artist))
+            }
+        }
+        bridgeEnsureOverrides(entries.map { it.first }, true, originalLimit)
+    }
 }

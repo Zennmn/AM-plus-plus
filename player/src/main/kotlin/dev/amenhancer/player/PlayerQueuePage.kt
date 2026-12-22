@@ -99,8 +99,12 @@ private fun PlayerUi.QueueSongRow(
             }, verticalAlignment = Alignment.CenterVertically) {
                 Artwork(track.artwork, Modifier.size(cover).then(normal), 5.dp, cover)
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = if (tablet) 0.dp else 12.dp).then(additive)) {
-                    BasicText(track.title, style = TextStyle(Color.White.copy(alpha = .92f), 16.sp,
-                        lineHeight = if (tablet) 22.sp else 20.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row {
+                        BasicText(track.title, Modifier.weight(1f, fill = false).alignByBaseline(),
+                            style = TextStyle(Color.White.copy(alpha = .92f), 16.sp,
+                                lineHeight = if (tablet) 22.sp else 20.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (track.explicit) ExplicitBadge(16, Color.White, text(PLAYER_EXPLICIT_CONTENT))
+                    }
                     BasicText(track.artist, style = TextStyle(Color.White.copy(alpha = .5f), 13.sp,
                         lineHeight = if (tablet) 18.sp else 17.sp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
