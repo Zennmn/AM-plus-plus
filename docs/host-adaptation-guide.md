@@ -521,6 +521,10 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 沿 `standalonePlayer.resources` 核对内容根、协调容器、Mini、封面及圆角。结合 `fragmentChrome` 验证顶栏、底栏、抽屉和面板状态。以同一窗口坐标对齐 Mini 封面和独立层，按展开、拖回、取消和收起终点检查可见性与触摸交还。随机和循环继续使用 `indexed` 中的 `tablet-playback-*`，核对命令可用性、后端连接、线程及禁用状态。
 
+手机收起态的上滑起点取可见 Mini 和 `player_sheet_container` 在 `player_coordinator` 内露出的范围。按当前 View 位置判定间隙及外缘，底栏优先使用实际触区。原生底栏取菜单行，液态玻璃复用展开行、收缩胶囊和独立搜索的命中规则。手势从按下位置归属，竖向上移超过宿主的 touch slop 时由内容根先接管，再取消原派发链。保留 Mini 点击、长按和下滑，以及原生视频的手势入口。顶栏形态沿用 Mini 的触区和方向判定。
+
+适配新宿主时核对 `touchIntercept` 和 `touchEvent` 的起点与阈值，以及 `nestedStart`、`nestedPreScroll` 识别的 sheet 内滚动子项。页面列表与 sheet 的滚动归属由实际容器和原生行为确定。
+
 #### 内容视图重建
 
 沿 `FragmentChromeFactory` 核对准备、附着、延迟绑定、脱离与销毁。旧根仍附着且独立层已经接管时，先遮蔽将被丢弃的原生协调容器，再撤销渲染与输入租约。临时脱离的根须能用原生布局重新绑定。

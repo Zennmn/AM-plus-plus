@@ -117,6 +117,10 @@ internal class FragmentPhoneGlassSession(
         return null
     }
 
+    /** Null until glass navigation replaces the native touch row. */
+    fun navigationTouch(event: MotionEvent): Boolean? =
+        if (activated && glassMenuReady && !closed) navigationHit(event) else null
+
     override fun observeContentTouch(event: MotionEvent): Boolean? =
         super<PhoneGlassSession>.observeContentTouch(event)
 

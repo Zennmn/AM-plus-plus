@@ -1319,14 +1319,16 @@ internal open class PhoneGlassSession(
             )
     }
 
+    protected fun navigationHit(event: MotionEvent): Boolean =
+        GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
+            hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL, tabs.size,
+            hasDetachedSearch, barCollapse.appearance)
+
     /** Observes one root event; the host still owns dispatch and every native mini control. */
     open fun observeContentTouch(event: MotionEvent): Boolean? {
         barCollapse.observeTouch(event) {
             val miniHit = GlassBarTouchRegions.mini(event, barCollapse.miniHorizontalProgress, miniRoot, miniContent, miniGlass)
-            miniHit ||
-                GlassBarTouchRegions.navigation(event, navGlass, barCollapse.progress, density,
-                    hostConfiguration.layoutDirection == View.LAYOUT_DIRECTION_RTL, tabs.size,
-                    hasDetachedSearch, barCollapse.appearance)
+            miniHit || navigationHit(event)
         }
         return null
     }

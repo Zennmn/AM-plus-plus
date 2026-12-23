@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.view.children
 import com.kyant.backdrop.Backdrop
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.glass.GlassPolicy
@@ -211,7 +212,14 @@ internal fun videoTransition(
     else -> VideoTransition.NONE
 }
 
-internal fun miniDragIntent(dx: Float, dy: Float, slop: Int): Boolean? {
+internal inline fun miniDragHit(
+    touch: Offset, mini: Rect, phoneSheet: Rect?, navigationHit: () -> Boolean,
+): Boolean = if (phoneSheet == null) mini.contains(touch)
+    else (mini.contains(touch) || phoneSheet.contains(touch)) && !navigationHit()
+
+internal fun miniDragIntent(dx: Float, dy: Float, slop: Int, phone: Boolean): Boolean? {
+    // The phone sheet's vertical drag range makes ViewDragHelper use vertical slop alone.
+    if (phone) return true.takeIf { dy < -slop }
     val horizontal = kotlin.math.abs(dx)
     if (horizontal <= slop && kotlin.math.abs(dy) <= slop) return null
     return -dy > horizontal
@@ -324,6 +332,7 @@ internal class StandalonePlayerSession(
     private val slop = ViewConfiguration.get(activity).scaledTouchSlop
     private var tracker: VelocityTracker? = null
     private var down = Offset.Zero
+    private var downOnMini = false
     private var lastY = 0f
     private var draggingMini = false
     private var cancelling = false
@@ -441,6 +450,14 @@ internal class StandalonePlayerSession(
         draggingMini = false
     }
 
+    private fun phoneNavigationHit(event: MotionEvent, touch: Offset): Boolean {
+        if (Build.VERSION.SDK_INT >= 33) {
+            (glass() as? FragmentPhoneGlassSession)?.navigationTouch(event)?.let { return it }
+        }
+        // BottomNavigationView's menu is its touch row, inside the view's padding and insets.
+        return (navigation as ViewGroup).children.any { it.isShown && localBounds(it).contains(touch) }
+    }
+
     /** Observe at the root before CoordinatorLayout can intercept the first vertical MOVE. */
     fun observeContentTouch(event: MotionEvent): Boolean? {
         if (cancelling || closed || !active || failing || usesNativeVideoPlayer) return null
@@ -448,22 +465,30 @@ internal class StandalonePlayerSession(
             releaseTouch()
             if (ownership.owned || state.currentQueueId == null || back == null || !layer.isLaidOut) return null
             val content = surface.snapshot().miniContent ?: return null
+            if (!content.isShown) return null
             val touch = Offset(event.x - layer.left, event.y - layer.top)
-            if (!content.isShown || !localBounds(content).contains(touch)) return null
+            val mini = localBounds(content)
+            val phoneSheet = if (topNavigation) null else {
+                if (!playback.collapsedOrHidden) return null
+                localBounds(nativeSheet).intersect(localBounds(playback.coordinator))
+            }
+            if (!miniDragHit(touch, mini, phoneSheet) { phoneNavigationHit(event, touch) }) return null
+            downOnMini = mini.contains(touch)
             down = Offset(event.x, event.y)
             tracker = VelocityTracker.obtain()
         }
         val velocity = tracker ?: return null
         velocity.addMovement(event)
         if (!draggingMini && (ownership.owned || event.pointerCount != 1 ||
-                event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())) {
+                downOnMini && event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout())) {
             releaseTouch()
             return null
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_MOVE -> {
                 if (!draggingMini) {
-                    val up = miniDragIntent(event.x - down.x, event.y - down.y, slop) ?: return null
+                    val dy = event.y - down.y
+                    val up = miniDragIntent(event.x - down.x, dy, slop, phone = !topNavigation) ?: return null
                     if (!up) { releaseTouch(); return null }
                     sheet.reset(false)
                     val snapshot = surface.snapshot()
@@ -476,9 +501,9 @@ internal class StandalonePlayerSession(
                     cancelling = true
                     try { root.dispatchTouchEvent(cancel) } finally { cancelling = false; cancel.recycle() }
                     draggingMini = true
-                    // The native lens already followed this gesture up to the handoff frame.
                     lastY = event.y
                     sheet.beginDrag()
+                    if (!topNavigation) sheet.dragBy(dy + slop)
                     return true
                 }
                 sheet.dragBy(event.y - lastY)

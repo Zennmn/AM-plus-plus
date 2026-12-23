@@ -1,5 +1,6 @@
 package dev.amenhancer.module.hook
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
@@ -448,11 +449,66 @@ class StandalonePlayerSessionTest {
         assertEquals(1, behavior)
     }
 
-    @Test fun onlyVerticalUpwardSlopClaimsNativeGesture() {
-        assertNull(miniDragIntent(0f, -8f, 8))
-        assertEquals(false, miniDragIntent(12f, -10f, 8))
-        assertEquals(false, miniDragIntent(2f, 10f, 8))
-        assertEquals(true, miniDragIntent(2f, -10f, 8))
+    @Test fun plainPhoneMiniDragHitsTheGapAndSheetEdgesOutsideTheNavMenu() {
+        val mini = Rect(16f, 686f, 384f, 734f)
+        val sheet = Rect(0f, 683f, 400f, 816f)
+        val menu = Rect(24f, 742f, 376f, 804f)
+
+        fun hit(x: Float, y: Float): Boolean {
+            val touch = Offset(x, y)
+            return miniDragHit(touch, mini, sheet) { menu.contains(touch) }
+        }
+
+        assertTrue(hit(200f, 710f)) // Mini
+        assertTrue(hit(200f, 738f)) // Gap below Mini
+        assertTrue(hit(0f, 683f)) // Sheet edge outside Mini
+        assertTrue(hit(23f, 770f)) // Native navigation padding
+        assertFalse(hit(24f, 770f)) // First pixel of the menu
+        assertFalse(hit(200f, 682f)) // Scrolling page above the sheet
+        assertFalse(hit(400f, 715f))
+        assertFalse(hit(200f, 816f))
+    }
+
+    @Test fun glassPhoneMiniDragLeavesTheExpandedStripAndCompactControlsToNavigation() {
+        val expandedMini = Rect(16f, 706f, 384f, 754f)
+        val expandedSheet = Rect(0f, 703f, 400f, 824f)
+        val expandedNavigation = Rect(16f, 762f, 384f, 814f)
+        val gap = Offset(200f, 758f)
+        val tab = Offset(200f, 780f)
+        assertTrue(miniDragHit(gap, expandedMini, expandedSheet) { expandedNavigation.contains(gap) })
+        assertFalse(miniDragHit(tab, expandedMini, expandedSheet) { expandedNavigation.contains(tab) })
+
+        val compactMini = Rect(138f, 766f, 300f, 814f)
+        val compactSheet = Rect(0f, 763f, 400f, 824f)
+        val compactTabs = Rect(16f, 766f, 126f, 814f)
+        val detachedSearch = Rect(324f, 766f, 384f, 814f)
+        fun hitCompact(x: Float): Boolean {
+            val touch = Offset(x, 780f)
+            return miniDragHit(touch, compactMini, compactSheet) {
+                compactTabs.contains(touch) || detachedSearch.contains(touch)
+            }
+        }
+        assertTrue(hitCompact(130f))
+        assertTrue(hitCompact(312f))
+        assertFalse(hitCompact(112f))
+        assertFalse(hitCompact(350f))
+    }
+
+    @Test fun phoneDragUsesNativeVerticalSlopForDiagonalSwipesAndPassesDownwardMotion() {
+        assertNull(miniDragIntent(0f, 0f, 8, phone = true))
+        assertNull(miniDragIntent(20f, -8f, 8, phone = true))
+        assertNull(miniDragIntent(0f, 12f, 8, phone = true))
+        assertEquals(true, miniDragIntent(20f, -9f, 8, phone = true))
+    }
+
+    @Test fun tabletDragKeepsItsMiniHitAndVerticalUpwardIntent() {
+        val mini = Rect(40f, 710f, 360f, 760f)
+        assertTrue(miniDragHit(Offset(200f, 740f), mini, phoneSheet = null) { true })
+        assertFalse(miniDragHit(Offset(200f, 766f), mini, phoneSheet = null) { false })
+        assertNull(miniDragIntent(0f, -8f, 8, phone = false))
+        assertEquals(false, miniDragIntent(12f, -10f, 8, phone = false))
+        assertEquals(false, miniDragIntent(2f, 10f, 8, phone = false))
+        assertEquals(true, miniDragIntent(2f, -10f, 8, phone = false))
     }
 
     @Test fun queueOnlyLoadsWhenRowAsksAndUriPreservesSnapshotEquality() = runBlocking {
