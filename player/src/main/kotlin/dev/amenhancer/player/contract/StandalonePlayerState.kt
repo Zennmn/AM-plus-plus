@@ -160,6 +160,9 @@ data class PlayerQueueSnapshot(
     val canSkipToQueueItem: Boolean = false,
     val isTruncated: Boolean = false,
     val canMove: Boolean = false,
+    val current: PlayerQueueItem? = null,
+    val previous: PlayerQueueItem? = null,
+    val next: PlayerQueueItem? = null,
 ) {
     fun canPlay(item: PlayerQueueItem) = canSkipToQueueItem && item.queueId != null
 }
@@ -175,6 +178,7 @@ interface StandalonePlayerActions {
     fun togglePlayPause()
     fun previous()
     fun next()
+    fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean)
     fun seekTo(positionMs: Long)
     fun toggleShuffle()
     fun cycleRepeat()

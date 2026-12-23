@@ -84,7 +84,7 @@ private fun MarqueeLine(
     var width by remember(value) { mutableIntStateOf(0) }
     BasicText(value, modifier.layoutMarqueeInset(edge).onSizeChanged { viewport = it.width }
         .graphicsLayer {
-            compositingStrategy = if (width + edge.roundToPx() > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
+            compositingStrategy = if (edge > 0.dp && width + edge.roundToPx() > size.width) CompositingStrategy.Offscreen else CompositingStrategy.Auto
             clip = true
         }.drawWithCache {
             val f = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
@@ -101,7 +101,7 @@ private fun MarqueeLine(
             )
             onDrawWithContent {
                 drawContent()
-                if (width + edge.roundToPx() > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
+                if (edge > 0.dp && width + edge.roundToPx() > size.width) drawRect(mask, blendMode = BlendMode.DstIn)
             }
         }.basicMarquee(iterations = if (active && viewport > 0) Int.MAX_VALUE else 0, repeatDelayMillis = 3000, initialDelayMillis = 3000,
             spacing = MarqueeSpacing(30.dp - edge),
@@ -267,6 +267,46 @@ private fun PlayerUi.TitleMetadata(
     modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
     interactive: Boolean, incoming: Boolean,
 ) {
+    val pages = trackSwipe.captured
+    val inset = with(LocalDensity.current) { edge.roundToPx() }
+    val swipe = if (interactive) {
+        modifier.trackSwipeGesture(this, coverGesturesEnabled) { size, _ -> size.width + inset }
+    } else modifier
+    Box(swipe, propagateMinConstraints = true) {
+        // The live title keeps its measurement, marquee and AutoMix layers throughout the drag.
+        val live = if (pages == null) Modifier else Modifier.alpha(0f).clearAndSetSemantics { }
+        LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming)
+        if (pages != null) {
+            val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
+            Box(Modifier.matchParentSize().layoutMarqueeInset(edge)
+                .graphicsLayer { clip = true; compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithCache {
+                    val fade = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
+                    val mask = Brush.horizontalGradient(
+                        0f to Color.Transparent, fade to Color.Black,
+                        1f - fade to Color.Black, 1f to Color.Transparent,
+                    )
+                    onDrawWithContent {
+                        drawContent()
+                        if (fade > 0f) drawRect(mask, blendMode = BlendMode.DstIn)
+                    }
+                }.clearAndSetSemantics { }) {
+                pages.forEachIndexed { page, track ->
+                    if (track != null) Metadata(track.title, track.artist,
+                        Modifier.matchParentSize().graphicsLayer { translationX = trackSwipe.offset(page, size.width) }
+                            .padding(start = edge), font, explicitLabel = explicitLabel.takeIf { track.explicit },
+                        textSize = textSize, lineHeight = lineHeight, marqueeEdge = 0.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlayerUi.LiveTitleMetadata(
+    modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
+    interactive: Boolean, incoming: Boolean,
+) {
     val anchor = LocalView.current
     val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
     val mix = state.autoMix
@@ -275,7 +315,9 @@ private fun PlayerUi.TitleMetadata(
         val id = state.titleNavigationTarget(displayedQueueId)
         return when {
             !interactive -> clearAndSetSemantics {}
-            id != null -> playerClick { actions.openTitleNavigation(id, anchor) }
+            id != null -> playerClick {
+                if (trackSwipe.captured == null && !trackSwipe.dragging) actions.openTitleNavigation(id, anchor)
+            }
             else -> this
         }
     }

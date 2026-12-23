@@ -89,26 +89,26 @@ class StandalonePlayerSessionTest {
     @Test fun mixUsesDeckQueueIdsAndKeepsTheOutgoingTrackAcrossPromotion() {
         val lead = PlaybackTrack(11, "same", "A", "one", false, false, "coverA", explicit = true)
         val follow = PlaybackTrack(33, "same", "B", "two", false, true, "coverB")
-        val queue = PlaybackQueue(0, 3, 11, listOf(lead, lead.copy(queueId = 22), follow), true, false)
+        val queue = PlaybackQueue(0, 3, 11, listOf(lead.copy(queueId = 22), follow), true, false, current = lead)
         val sample = AutoMixVisualSample(Stamp(7, Phase.Active, 100), leadId = 11, followId = 33)
         val pair = checkNotNull(queue.playerQueue(1).resolveMix(sample, null))
         assertEquals("B", pair.incoming?.title)
         assertEquals("two", pair.incoming?.artist)
         assertEquals(false, pair.incoming?.explicit)
         assertEquals("coverB", pair.incoming?.artwork?.artworkKey)
-        val promoted = queue.copy(currentId = 33, tracks = listOf(follow)).playerQueue(2)
+        val promoted = queue.copy(currentId = 33, tracks = emptyList(), current = follow).playerQueue(2)
         val handoff = sample.copy(stamp = Stamp(7, Phase.HandedOff, 150), handoffMs = 150)
         val next = checkNotNull(promoted.resolveMix(handoff, pair))
         assertSame(pair, next)
         assertEquals("A", next.outgoing?.title)
         assertEquals(true, next.outgoing?.explicit)
         assertEquals(150L, next.sample.handoffMs)
-        val refreshed = queue.copy(currentId = 33, tracks = listOf(follow),
+        val refreshed = queue.copy(currentId = 33, tracks = emptyList(), current = follow,
             history = listOf(lead.copy(title = "Localized A"))).playerQueue(3)
         assertEquals("Localized A", refreshed.resolveMix(handoff, next)?.outgoing?.title)
         assertNull(promoted.resolveMix(sample.copy(stamp = Stamp(7, Phase.Abort, 200)), next))
         assertNull(promoted.copy(currentQueueId = 22).resolveMix(handoff, next))
-        assertNull(queue.copy(tracks = listOf(lead)).playerQueue(3).resolveMix(sample, null)?.incoming)
+        assertNull(queue.copy(tracks = emptyList()).playerQueue(3).resolveMix(sample, null)?.incoming)
     }
 
     @Test fun editorialSourceWaitsForBothPromotionAndHandoffEvenWithTheSameMediaId() {
@@ -513,7 +513,7 @@ class StandalonePlayerSessionTest {
 
     @Test fun queueOnlyLoadsWhenRowAsksAndUriPreservesSnapshotEquality() = runBlocking {
         val item = PlaybackTrack(1, "id", "song", "artist", true, false, "art")
-        val queue = PlaybackQueue(0, 1, 1, listOf(item), true, false)
+        val queue = PlaybackQueue(0, 2, 2, listOf(item), true, false)
         assertEquals(queue, queue.copy(tracks = listOf(item.copy())))
         val requests = mutableListOf<String>()
         val ui = queue.playerQueue(2) { requests += it; null }
@@ -526,11 +526,14 @@ class StandalonePlayerSessionTest {
         val now = PlaybackTrack(7, "same", "song", "artist", false, false)
         val previous = now.copy(queueId = 2, artworkUri = "prior", explicit = true)
         val requests = mutableListOf<String>()
-        val queue = PlaybackQueue(1, 2, 7, listOf(now), true, false, listOf(previous), canMove = true)
+        val queue = PlaybackQueue(1, 2, 7, emptyList(), true, false, listOf(previous), canMove = true,
+            current = now, previous = previous)
             .playerQueue(3) { requests += it; null }
-        assertEquals(7L, queue.upNext.single().queueId)
+        assertTrue(queue.upNext.isEmpty())
+        assertEquals(7L, queue.current?.queueId)
         assertEquals(2L, queue.history.single().queueId)
-        assertFalse(queue.upNext.single().explicit)
+        assertEquals(false, queue.current?.explicit)
+        assertEquals(2L, queue.previous?.queueId)
         assertTrue(queue.history.single().explicit)
         assertTrue(queue.canMove && queue.canPlay(queue.history.single()))
         assertTrue(requests.isEmpty())
@@ -586,11 +589,13 @@ class StandalonePlayerSessionTest {
     }
 
     @Test fun repeatedSongsKeepDistinctQueueIdsAndServiceOrderWithinSections() {
-        val entries = listOf(8L, 3L, 5L, 1L).map { id ->
+        val entries = listOf(8L, 5L, 3L, 1L).map { id ->
             PlaybackTrack(id, "same", "Track", "Artist", queued = id == 3L, continuous = id == 1L)
         }
-        val queue = PlaybackQueue(33, 201, 8, entries, canSkip = true, truncated = true).playerQueue(2)
-        assertEquals(listOf(8L, 5L), queue.upNext.map { it.queueId })
+        val queue = PlaybackQueue(33, 201, 8, entries.drop(1), canSkip = true, truncated = true,
+            current = entries[0], next = entries[1]).playerQueue(2)
+        assertEquals(listOf(5L), queue.upNext.map { it.queueId })
+        assertEquals(5L, queue.next?.queueId)
         assertEquals(3L, queue.queued.single().queueId)
         assertEquals(1L, queue.autoplay.single().queueId)
         assertEquals(8L, queue.currentQueueId)

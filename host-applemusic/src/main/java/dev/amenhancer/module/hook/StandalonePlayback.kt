@@ -61,9 +61,51 @@ internal fun PlaybackTrack.withAlias(alias: Alias?): PlaybackTrack {
 }
 
 internal fun PlaybackQueue.withAliases(current: PlaybackTrack, aliases: Map<String, Alias?>): PlaybackQueue = copy(
-    tracks = tracks.map { if (it.queueId == current.queueId) current else it.withAlias(aliases[it.mediaId]) },
+    current = current,
+    tracks = tracks.map { it.withAlias(aliases[it.mediaId]) },
     history = history.map { it.withAlias(aliases[it.mediaId]) },
+    previous = previous?.let { it.withAlias(aliases[it.mediaId]) },
+    next = next?.let { it.withAlias(aliases[it.mediaId]) },
 )
+
+internal fun List<PlaybackTrack>.upcomingAfter(currentId: Long): List<PlaybackTrack> {
+    val start = indexOfFirst { it.queueId == currentId } + 1
+    val seen = take(start).mapTo(HashSet()) { it.queueId }
+    return subList(start, size).filter { seen.add(it.queueId) }
+}
+
+internal inline fun <T : Any> adjacentQueueItem(
+    currentIndex: Int, candidate: Int, count: Int, repeatAll: Boolean, forward: Boolean,
+    currentId: Long, itemAt: (Int) -> T?, queueId: (T) -> Long,
+): T? {
+    if (currentIndex !in 0 until count || candidate !in 0 until count || candidate == currentIndex) return null
+    if (!repeatAll && (candidate > currentIndex) != forward) return null
+    return itemAt(candidate)?.takeUnless { queueId(it) == currentId }
+}
+
+/** These named playback interfaces are shared across the standalone player profiles. */
+private class StandaloneSwipeQueue(loader: ClassLoader, itemType: Class<*>) {
+    private val player = loader.loadClass("com.apple.android.music.playback.controller.LocalMediaPlayerController")
+        .getDeclaredField("player").apply { isAccessible = true }
+    private val previous = player.type.getMethod("getPreviousItemIndex").apply { check(returnType == Int::class.javaPrimitiveType) }
+    private val next = player.type.getMethod("getNextItemIndex").apply { check(returnType == Int::class.javaPrimitiveType) }
+    private val repeat = player.type.getMethod("getRepeatMode").apply { check(returnType == Int::class.javaPrimitiveType) }
+    private val itemAt = player.type.getMethod("getQueueItemAtIndex", Int::class.javaPrimitiveType)
+        .apply { check(returnType == itemType) }
+
+    fun adjacent(
+        controller: Any, index: Int, count: Int, currentId: Long, forward: Boolean, queueId: (Any) -> Long,
+    ): Any? {
+        if (!player.declaringClass.isInstance(controller) || index !in 0 until count) return null
+        val native = player.get(controller) ?: return null
+        val current = itemAt.invoke(native, index) ?: return null
+        if (queueId(current) != currentId) return null
+        val candidate = (if (forward) next else previous).invoke(native) as Int
+        // Manual previous/next ignores Repeat One at the edges, as in MeiloX.
+        return adjacentQueueItem(index, candidate, count, repeat.invoke(native) == 2,
+            forward, currentId, { itemAt.invoke(native, it) }, queueId)
+    }
+}
 
 internal fun playbackVariant(value: Int, dolbyAudio: Boolean) = when (value) {
     2 -> PlaybackVariant.LOSSLESS
@@ -283,6 +325,8 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val swipeQueue = runCatching { StandaloneSwipeQueue(loader, members.method("getCurrentItem").returnType) }
+        .onFailure { ModernXposedRuntime.log("Standalone track swipe queue unavailable", it) }.getOrNull()
     private val vocalAttenuation = StandaloneVocalAttenuation.resolve(loader, names, members.method("extras").declaringClass)
     private val titleNavigation = names.optJSONObject("titleNavigation")?.let {
         runCatching { StandaloneTitleNavigation(loader, it, members.method("itemQueueId")) }
@@ -509,7 +553,7 @@ internal class StandalonePlayback(
         fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
             val id = (call("getSubscriptionStoreId", media) as? String)?.takeIf { it.isNotBlank() && it != "0" }
                 ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
-            return PlaybackTrack(call("getPlaybackQueueId", entry) as Long, id,
+            return PlaybackTrack(queueId(entry), id,
                 (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
                 call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean,
                 artworkUrl(media, QueueArtworkPixels), explicit = isExplicitContent(explicitContent, media))
@@ -517,27 +561,34 @@ internal class StandalonePlayback(
         val now = track(current, item)
         val index = call("getPlaybackQueueIndex", controller) as Int
         val count = call("getPlaybackQueueItemCount", controller) as Int
+        val canSkip = call("canSkipToQueueItem", controller) == true
         val queue = previousQueue?.takeIf { !includeUpcoming && it.index == index && it.count == count && it.currentId == now.queueId }
             ?: run {
                 // The full queue can materialize an entire library. Only ask while the page owns the sheet.
                 val all = if (includeHistory) (call("getAllQueueItems", controller) as? List<*>).orEmpty() else emptyList()
-                val cursor = all.indexOfFirst { it != null && call("getPlaybackQueueId", it) == now.queueId }
+                val cursor = all.indexOfFirst { it != null && queueId(it) == now.queueId }
                 val history = if (cursor > 0) all.subList(0, cursor).filterNotNull().map { track(it) } else emptyList()
-                val remaining = if (cursor >= 0) all.subList(cursor + 1, all.size) else call("getQueueItems", controller) as List<*>
-                val upcoming = remaining.filterNotNull().map { track(it) }.filter { it.queueId != now.queueId }
-                PlaybackQueue(index, count, now.queueId, listOf(now) + upcoming,
-                    call("canSkipToQueueItem", controller) as Boolean, truncatedQueue(index, count, upcoming.size), history,
+                val remaining = if (cursor >= 0) all.subList(cursor, all.size) else call("getQueueItems", controller) as List<*>
+                val upcoming = remaining.filterNotNull().map { track(it) }.upcomingAfter(now.queueId)
+                PlaybackQueue(index, count, now.queueId, upcoming,
+                    canSkip, truncatedQueue(index, count, upcoming.size), history,
                     call("canEditPlaybackQueue", controller) == true)
             }
+        fun adjacent(forward: Boolean) = if (canSkip) {
+            swipeQueue?.adjacent(controller, index, count, now.queueId, forward, ::queueId)?.let { track(it) }
+        } else null
+        val refreshed = queue.copy(current = now, previous = adjacent(false), next = adjacent(true), canSkip = canSkip)
         val isVideo = isVideoItem(item)
         val video = musicVideo.takeIf { isVideo }
-        return QueueState(queue, now, call("getPersistentId", item) as Long,
+        return QueueState(refreshed, now, call("getPersistentId", item) as Long,
             (call("getAlbumTitle", item) as? String).orEmpty(), if (!isVideo || video != null) artworkUrl(item, pixels) else null,
             safeArtworkColor(call("getArtworkBackgroundColor", item) as Int),
             call("canSkipToPreviousItem", controller) as Boolean, call("canSkipToNextItem", controller) as Boolean,
             autoplay(controller), isVideo, if (isVideo) null else editorialVideo?.fromMedia(item),
             video?.localController(controller)?.let(video::videoAspectRatio))
     }
+
+    private fun queueId(entry: Any) = call("getPlaybackQueueId", entry) as Long
 
     inner class Session(
         val owner: Any, private val activity: Activity, override val coordinator: View,
@@ -830,7 +881,7 @@ internal class StandalonePlayback(
         private var artwork = ArtworkRequest<Bitmap> { it.edge() }
         private var generation = 0L
         private var queueTicks = 0
-        private var queueVisible = false
+        @Volatile private var queueVisible = false
         private var prefetchCatalog = false
         private var catalogIds = emptySet<String>()
         override fun showQueue(visible: Boolean) {
@@ -1054,7 +1105,7 @@ internal class StandalonePlayback(
                 val size = pixels
                 val includeHistory = queueVisible && motionPlayer != null
                 val posted = controller(onError = { refreshes.finish(); failure(it) }) { controller ->
-                    val next = readQueue(controller, size, full, old, includeHistory)
+                    val next = readQueue(controller, size, full, old, includeHistory && queueVisible)
                     main.post {
                         if (!active || epoch != expected) return@post
                         val again = refreshes.finish()
@@ -1243,8 +1294,9 @@ internal class StandalonePlayback(
 
         private fun preloadQueue(queue: PlaybackQueue) {
             val uris = buildList {
+                queue.next?.artworkUri?.let(::add)
+                queue.previous?.artworkUri?.let(::add)
                 queue.tracks.asSequence()
-                    .filter { it.queueId != queue.currentId }
                     .mapNotNull { it.artworkUri }
                     .forEach(::add)
                 queue.history.asReversed().asSequence()
@@ -1298,7 +1350,7 @@ internal class StandalonePlayback(
         }
 
         private fun prefetchNextArtwork(now: QueueState, size: Int) {
-            val nextUrl = now.queue.tracks.firstOrNull { it.queueId != now.queue.currentId }?.artworkUri
+            val nextUrl = (now.queue.next ?: now.queue.tracks.firstOrNull())?.artworkUri
             if (nextUrl == null) {
                 fullCovers.cancelPrefetch()
                 return
@@ -1329,7 +1381,8 @@ internal class StandalonePlayback(
 
         private fun catalogAliases(now: QueueState, currentId: String?): Map<String, Alias?> {
             val runtime = metadataRuntime() ?: return emptyMap()
-            val tracks = sequenceOf(now.track) + now.queue.tracks.asSequence() + now.queue.history.asReversed().asSequence()
+            val tracks = (sequenceOf(now.track, now.queue.previous, now.queue.next).filterNotNull() +
+                now.queue.tracks.asSequence() + now.queue.history.asReversed().asSequence()).distinctBy { it.queueId }
             fun mediaId(track: PlaybackTrack) = if (track.queueId == now.track.queueId) currentId else track.mediaId
             val ids = tracks.mapNotNull(::mediaId).toSet()
             val request = prefetchCatalog || ids != catalogIds
@@ -1452,6 +1505,31 @@ internal class StandalonePlayback(
                     // Mode 1 uses the target index after removal, including downward moves.
                     call("moveQueueItemWithId", native, id, target, 1)
                     main.post { queueTicks = 0; refresh() }
+                }
+            }
+        }
+
+        override fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean) {
+            val queue = state?.queue ?: return
+            if (!active || metadataLag || !queue.canSkip || queue.currentId != currentId ||
+                (if (forward) queue.next else queue.previous)?.queueId != targetId) return
+            val reader = swipeQueue ?: return
+            val expected = epoch
+            controller { native ->
+                val index = call("getPlaybackQueueIndex", native) as Int
+                val count = call("getPlaybackQueueItemCount", native) as Int
+                val current = call("getCurrentItem", native) ?: return@controller
+                if (queueId(current) != currentId) return@controller
+                val target = reader.adjacent(native, index, count, currentId, forward, ::queueId) ?: return@controller
+                if (queueId(target) != targetId || call("canSkipToQueueItem", native) != true) return@controller
+                call("skipToQueueItemWithId", native, targetId)
+                call("play", native)
+                main.post {
+                    if (!active || epoch != expected) return@post
+                    localPosition?.invalidateSupplier()
+                    playToggle.clear()
+                    queueTicks = 0
+                    refresh()
                 }
             }
         }

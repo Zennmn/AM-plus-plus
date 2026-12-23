@@ -14,9 +14,11 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import kotlin.math.abs
 
+internal const val TrackSwipeVelocityPx = 500f
+
 internal fun miniPlayerSwipeDirection(offset: Float, width: Int, velocity: Float): Int = when {
     width <= 0 -> 0
-    abs(velocity) >= 500f -> if (velocity < 0f) 1 else -1
+    abs(velocity) >= TrackSwipeVelocityPx -> if (velocity < 0f) 1 else -1
     abs(offset) >= width / 2f -> if (offset < 0f) 1 else -1
     else -> 0
 }

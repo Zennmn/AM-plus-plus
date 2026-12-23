@@ -12,9 +12,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
@@ -31,17 +28,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.LayerOutsets
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
-import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -53,15 +44,11 @@ import dev.amenhancer.module.i18n.ModuleText.PLAYER_COLLAPSE
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.ArtworkFrame
-import dev.amenhancer.player.sheet.miniPlayerSwipeDirection
 import dev.amenhancer.player.sheet.mix
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 @Composable
 private fun PlayerUi.Handle(modifier: Modifier, width: Dp = 60.dp, height: Dp = 4.dp) {
@@ -365,80 +352,43 @@ internal fun PlayerUi.PortraitPlayer(
     }
 }
 
-internal fun coverSwipeAxis(delta: Offset, slop: Float): SliderAxis =
-    if (maxOf(abs(delta.x), abs(delta.y)) <= slop) SliderAxis.Waiting else sliderAxis(delta, slop)
-
 @Composable
-private fun PlayerUi.NarrowCover(modifier: Modifier) {
-    val previous = caps.canPrevious
-    val next = caps.canNext
-    val scope = rememberCoroutineScope()
-    val haptics = LocalHapticFeedback.current
-    var offset by remember { mutableFloatStateOf(0f) }
-    var rebound by remember { mutableStateOf<Job?>(null) }
-    val video = state.isVideo
-    val ratio = state.videoAspectRatio
-    val swipe = if (!coverGesturesEnabled || !previous && !next) Modifier else
-        Modifier.pointerInput(actions, previous, next, video, ratio) {
-            awaitEachGesture {
-                // The MV button is a child and consumes its down before this handler sees it.
-                val down = awaitFirstDown()
-                val card = if (video) musicVideoCardSize(Size(size.width.toFloat(), size.height.toFloat()), ratio)
-                    else Size(size.width.toFloat(), size.height.toFloat())
-                val origin = Offset((size.width - card.width) / 2f + offset, (size.height - card.height) / 2f)
-                if (!Rect(origin, card).contains(down.position)) return@awaitEachGesture
-                val tracker = VelocityTracker()
-                tracker.addPointerInputChange(down)
-                var dragging = false
-                var distance = 0f
-                val travelLimit = minOf(24.dp.toPx(), card.width / 5f)
-                fun allowed(delta: Float) = if (delta < 0f) next else previous
-                fun move() {
-                    offset = if (allowed(distance)) (distance * .35f).coerceIn(-travelLimit, travelLimit) else 0f
-                }
-                try {
-                    while (!dragging) {
-                        val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                        if (!change.pressed || change.isConsumed) return@awaitEachGesture
-                        tracker.addPointerInputChange(change)
-                        val travel = change.position - down.position
-                        when (coverSwipeAxis(travel, viewConfiguration.touchSlop)) {
-                            SliderAxis.Waiting -> continue
-                            SliderAxis.Vertical -> return@awaitEachGesture
-                            SliderAxis.Horizontal -> {
-                                if (!allowed(travel.x)) return@awaitEachGesture
-                                rebound?.cancel()
-                                dragging = true
-                                distance = travel.x
-                                change.consume()
-                                move()
-                            }
-                        }
-                    }
-                    val released = horizontalDrag(down.id) { change ->
-                        tracker.addPointerInputChange(change)
-                        distance += change.positionChange().x
-                        change.consume()
-                        move()
-                    }
-                    if (released) {
-                        currentEvent.changes.firstOrNull { it.id == down.id }?.let(tracker::addPointerInputChange)
-                        val direction = miniPlayerSwipeDirection(distance, card.width.roundToInt(), tracker.calculateVelocity().x)
-                        if (direction == 1 && next || direction == -1 && previous) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (direction == 1) actions.next() else actions.previous()
-                        }
-                    }
-                } finally {
-                    if (dragging) rebound = scope.launch {
-                        animate(offset, 0f, animationSpec = spring(dampingRatio = .75f, stiffness = 550f)) { value, _ ->
-                            offset = value
-                        }
-                    }
+private fun PlayerUi.NarrowCover(modifier: Modifier, side: Dp, video: Boolean) {
+    val pages = trackSwipe.captured
+    val ratio = if (pages == null) state.videoAspectRatio else remember(pages) { state.videoAspectRatio }
+    val swipe = modifier.trackSwipeGesture(this, coverGesturesEnabled, requireUnconsumedDown = true) { size, down ->
+        val viewport = Size(size.width.toFloat(), size.height.toFloat())
+        val card = if (state.isVideo) musicVideoCardSize(viewport, state.videoAspectRatio) else viewport
+        val origin = Offset((viewport.width - card.width) / 2f, (viewport.height - card.height) / 2f)
+        if (Rect(origin, card).contains(down)) card.width.roundToInt() else 0
+    }
+    Box(swipe) {
+        // Keep the native video and the sheet's artwork anchor mounted while the captured pages move.
+        val live = if (pages == null) Modifier else Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
+        Cover(Modifier.matchParentSize().then(live), pausedScale = .95f)
+        if (pages != null) {
+            val density = LocalDensity.current
+            val sidePx = with(density) { side.roundToPx().toFloat() }
+            val viewport = Size(sidePx, sidePx)
+            val card = if (video) musicVideoCardSize(viewport, ratio) else viewport
+            val width = with(density) { card.width.roundToInt().toDp() }
+            val height = with(density) { card.height.roundToInt().toDp() }
+            val scale = remember(pages) {
+                val frame = artwork.full.frame?.bounds
+                val baseWidth = artwork.full.baseSize?.width
+                if (video || frame == null || baseWidth == null) 1f else frame.width / baseWidth
+            }
+            Box(Modifier.align(Alignment.Center).size(width, height).clipToBounds()) {
+                pages.forEachIndexed { page, track ->
+                    if (track != null) Artwork(track.artwork, Modifier.matchParentSize().graphicsLayer {
+                        translationX = trackSwipe.offset(page, size.width)
+                        scaleX = scale
+                        scaleY = scale
+                    }, 12.dp, width, 18.dp)
                 }
             }
         }
-    Cover(modifier.then(swipe).graphicsLayer { translationX = offset }, pausedScale = .95f)
+    }
 }
 
 @Composable
@@ -453,8 +403,10 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         val top = if (short) 0.dp else lerp(32.dp, 8.dp, entry)
         val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
         val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
-        val coverTop = if (state.isVideo) (available - side) / 2 else 0.dp
-        NarrowCover(Modifier.offset(y = coverTop).size(side))
+        val pages = trackSwipe.captured
+        val video = if (pages == null) state.isVideo else remember(pages) { state.isVideo }
+        val coverTop = if (video) (available - side) / 2 else 0.dp
+        NarrowCover(Modifier.offset(y = coverTop).size(side), side, video)
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
         BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
             val queue = rememberQueuePosition(entry == 0f)

@@ -546,7 +546,9 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 竖屏切页时，大标题与小标题按各自的端点宽度测量，动作按钮随标题移动。队列落稳后由列表内的当前曲行接管点击。封面展开后的空闲预挂载仅准备视图，保持歌词时钟和输入暂停。历史队列与目录元数据预取仍由宿主会话按实际选择及曲目变化触发。
 
-名称修正在主线程发布快照时用 HLE `effectiveAlias` 逐字段覆盖非空歌名与艺人，范围包含当前曲兜底、队列与历史。查询键沿用现有媒体 ID，当前曲缺少该 ID 时可使用队列与资料库持久 ID 均一致的已知目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，命中所持曲目的键时复用播放刷新合并，退出时注销。队列打开或所持 ID 集合变化时，按当前曲、待播、最近历史的顺序调用 `ensureOverrides`，沿用队列预取的本地化与原地区预算及在途去重。
+名称修正在主线程发布快照时用 HLE `effectiveAlias` 逐字段覆盖非空歌名与艺人，范围包含当前曲兜底、邻曲、队列与历史。查询键沿用现有媒体 ID，当前曲缺少该 ID 时可使用队列与资料库持久 ID 均一致的已知目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，命中所持曲目的键时复用播放刷新合并，退出时注销。队列打开或所持 ID 集合变化时，按当前曲、邻曲、待播、最近历史的顺序调用 `ensureOverrides`，沿用队列预取的本地化与原地区预算及在途去重。
+
+待播队列在源头与当前项分离，按当前队列 ID 之后切片并去重，避免把当前播放项重新混入待播列表。标题栏与窄横屏封面共享滑动切歌状态：本机控制器通过 `com.apple.android.music.playback.controller.LocalMediaPlayerController.player` 读取 `getPreviousItemIndex()`、`getNextItemIndex()`、`getRepeatMode()` 与 `getQueueItemAtIndex(int)`（返回类型需与 `getCurrentItem()` 一致），在未打开队列页且不调用 `getAllQueueItems()` 的前提下解析上一首与下一首。手动滑动在 `RepeatMode.Off` 与 `RepeatMode.One` 首尾停止、在 `RepeatMode.All` 下可环回且单曲队列不翻向自身；发送 `skipToQueueItemWithId` 前须在控制器线程复核当前项与目标项。命名接口缺失或远程控制器场景下记录诊断日志并回弹，不影响原有切歌按钮。
 
 #### 独立播放器更多操作
 

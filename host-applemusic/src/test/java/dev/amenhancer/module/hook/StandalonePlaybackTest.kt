@@ -385,7 +385,8 @@ class StandalonePlaybackTest {
         val lead = PlaybackTrack(7, null, "Current fallback", "Current artist", false, false, explicit = true)
         val queued = PlaybackTrack(8, "22", "Upcoming", "Upcoming artist", true, false)
         val history = PlaybackTrack(6, "33", "History", "History artist", false, false, explicit = true)
-        val queue = PlaybackQueue(1, 3, 7, listOf(lead, queued), true, false, listOf(history))
+        val queue = PlaybackQueue(1, 3, 7, listOf(queued), true, false, listOf(history),
+            current = lead, previous = history, next = queued)
         val librarySong = TargetCurrentSong(Any(), CurrentSongDetails(11L), -17L)
         assertNull(lead.catalogMetadataId(-18, librarySong))
         assertNull(lead.catalogMetadataId(0, librarySong))
@@ -396,10 +397,40 @@ class StandalonePlaybackTest {
         val current = lead.withAlias(aliases[lead.catalogMetadataId(-17, librarySong)])
         val projected = queue.withAliases(current, aliases)
 
-        assertEquals(lead.copy(title = "Corrected current"), projected.tracks[0])
-        assertEquals(queued.copy(artist = "Corrected artist"), projected.tracks[1])
+        assertEquals(lead.copy(title = "Corrected current"), projected.current)
+        assertEquals(queued.copy(artist = "Corrected artist"), projected.tracks.single())
         assertEquals(listOf(history.copy(title = "Corrected history")), projected.history)
+        assertEquals(projected.history.single(), projected.previous)
+        assertEquals(projected.tracks.single(), projected.next)
         assertEquals(7L, projected.currentId)
+    }
+
+    @Test fun upcomingSliceDropsTheOldPrefixAndTheCurrentEntryButKeepsRepeatedSongs() {
+        val old = PlaybackTrack(6, "same", "Song", "Artist", false, false)
+        val now = old.copy(queueId = 7)
+        val next = now.copy(queueId = 8)
+        val queued = now.copy(queueId = 9, queued = true)
+        val slice = listOf(old, now, next, now, next, queued)
+
+        assertEquals(listOf(next, queued), slice.upcomingAfter(now.queueId))
+        assertEquals(listOf(queued), slice.upcomingAfter(next.queueId))
+        assertEquals(listOf(next, queued), listOf(next, queued).upcomingAfter(now.queueId))
+    }
+
+    @Test fun adjacentLookupFollowsHostIndicesAndRejectsTheCurrentQueueIdAndNonRepeatingWrap() {
+        val ids = listOf(7L, 9L, 7L, 16L)
+        fun item(current: Int, candidate: Int, forward: Boolean, repeatAll: Boolean = false) =
+            adjacentQueueItem(current, candidate, ids.size, repeatAll, forward, ids[current], ids::getOrNull) { it }
+
+        assertEquals(9L, item(0, 1, true))
+        assertEquals(9L, item(3, 1, false))
+        assertNull(item(0, -1, false))
+        assertNull(item(0, 2, true)) // A duplicate of the very same queue entry.
+        assertNull(item(0, 0, true, repeatAll = true))
+        assertNull(item(0, 3, false))
+        assertNull(item(3, 0, true))
+        assertEquals(16L, item(0, 3, false, repeatAll = true))
+        assertEquals(7L, item(3, 0, true, repeatAll = true))
     }
 
     @Test fun catalogResolutionRefreshesHeldRowsAndUnsubscribesWithPostedWork() {

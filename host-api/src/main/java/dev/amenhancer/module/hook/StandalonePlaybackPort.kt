@@ -51,6 +51,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
+    fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean)
     fun openTitleNavigation(queueId: Long, anchor: View) {}
     fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit)
     fun selectMoreAction(position: Int)
@@ -96,10 +97,14 @@ data class PlaybackTrack(
     val explicit: Boolean = false,
 )
 
+/** tracks contains upcoming items in host order. Neighbors are the host's playable skip targets. */
 data class PlaybackQueue(
     val index: Int, val count: Int, val currentId: Long?, val tracks: List<PlaybackTrack>,
     val canSkip: Boolean, val truncated: Boolean, val history: List<PlaybackTrack> = emptyList(),
     val canMove: Boolean = false,
+    val current: PlaybackTrack? = null,
+    val previous: PlaybackTrack? = null,
+    val next: PlaybackTrack? = null,
 )
 
 /** Keep the tap preview until the host acknowledges the latest lyric seek. */

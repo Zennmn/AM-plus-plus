@@ -134,6 +134,7 @@ internal class PlayerUi(
     val editorialSource: EditorialArtworkSource?,
     val mixArtwork: AutoMixArtworkPresentation?,
     val lyricsMenu: PlayerLyricsMenuState?,
+    val trackSwipe: PlayerTrackSwipeState,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -301,10 +302,16 @@ fun StandalonePlayerRoot(
     val lyricsAvailable = state.page.lyrics == LyricsAvailability.Available
     var lastLyrics by remember(sheet, state.lyricsPlaybackId) { mutableStateOf(lyrics) }
     if (lyricsAvailable) SideEffect { lastLyrics = lyrics }
+    val trackSwipe = key(sheet) {
+        val swipeScope = rememberCoroutineScope()
+        remember { PlayerTrackSwipeState(swipeScope) }
+    }
+    SideEffect { trackSwipe.reconcile(state.queue) }
+    LaunchedEffect(trackSwipe, layout, expanded, focused, state.page.overlay) { trackSwipe.reset() }
     val ui = PlayerUi(uiState, actions, clock, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, { progressPressed = it },
-        editorialSource, mixArtwork, menuState)
+        editorialSource, mixArtwork, menuState, trackSwipe)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
@@ -361,7 +368,7 @@ fun StandalonePlayerRoot(
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = {
-            !sheet.transitioning && !childTouchActive && sing?.pressed != true && !qualityOpen && !moreOpen &&
+            !sheet.transitioning && !childTouchActive && !trackSwipe.dragging && sing?.pressed != true && !qualityOpen && !moreOpen &&
                 !(menuActive && menuState.blocking)
         },
         mini = {

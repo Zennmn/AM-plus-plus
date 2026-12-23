@@ -74,7 +74,8 @@ internal fun PlaybackQueue.playerQueue(
     }
     return PlayerQueueSnapshot(generation, currentId, index.takeIf { it >= 0 }, count.takeIf { it >= 0 },
         history = history.map(::item), queued = queued, upNext = upNext, autoplay = autoplay,
-        canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove)
+        canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove,
+        current = current?.let(::item), previous = previous?.let(::item), next = next?.let(::item))
 }
 
 internal fun PlayerQueueSnapshot.resolveMix(
@@ -82,7 +83,7 @@ internal fun PlayerQueueSnapshot.resolveMix(
 ): PlayerAutoMix? {
     if (!sample.appliesTo(currentQueueId)) return null
     val pair = previous?.takeIf { it.serial == sample.stamp.serial }
-    fun track(id: Long?) = sequenceOf(queued, upNext, autoplay, history)
+    fun track(id: Long?) = current?.takeIf { it.queueId == id } ?: sequenceOf(queued, upNext, autoplay, history)
         .flatMap { it.asSequence() }.firstOrNull { it.queueId == id }
     val outgoing = track(sample.leadId) ?: pair?.outgoing
     val incoming = track(sample.followId) ?: pair?.incoming
@@ -1064,6 +1065,8 @@ internal class StandalonePlayerSession(
     override fun togglePlayPause() = playback.perform(PlaybackAction.TOGGLE)
     override fun previous() = playback.perform(PlaybackAction.PREVIOUS)
     override fun next() = playback.perform(PlaybackAction.NEXT)
+    override fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean) =
+        playback.swipeTrack(currentId, targetId, forward)
     override fun seekTo(positionMs: Long) = playback.perform(PlaybackAction.SEEK, positionMs)
     override fun toggleShuffle() = playback.perform(PlaybackAction.SHUFFLE)
     override fun toggleAutoplay() = playback.perform(PlaybackAction.AUTOPLAY)

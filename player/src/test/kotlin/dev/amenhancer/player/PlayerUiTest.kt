@@ -12,11 +12,11 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerUiTest {
-    @Test fun coverSwipeLeavesVerticalAndDiagonalTiesForTheSheet() {
-        assertEquals(SliderAxis.Waiting, coverSwipeAxis(Offset(-8f, 2f), 8f))
-        assertEquals(SliderAxis.Vertical, coverSwipeAxis(Offset(16f, 25f), 8f))
-        assertEquals(SliderAxis.Vertical, coverSwipeAxis(Offset(-15f, 15f), 8f))
-        assertEquals(SliderAxis.Horizontal, coverSwipeAxis(Offset(-16f, 15f), 8f))
+    @Test fun trackSwipeLeavesVerticalAndDiagonalTiesForTheSheet() {
+        assertEquals(SliderAxis.Waiting, trackSwipeAxis(Offset(-8f, 2f), 8f))
+        assertEquals(SliderAxis.Vertical, trackSwipeAxis(Offset(16f, 25f), 8f))
+        assertEquals(SliderAxis.Vertical, trackSwipeAxis(Offset(-15f, 15f), 8f))
+        assertEquals(SliderAxis.Horizontal, trackSwipeAxis(Offset(-16f, 15f), 8f))
     }
 
     @Test fun portraitInsetsMoveOnlyTheFooterAndHiddenFadeReachesPhysicalBottom() {
