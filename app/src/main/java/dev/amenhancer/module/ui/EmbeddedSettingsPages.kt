@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -45,6 +46,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -64,7 +66,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
-import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.i18n.ModuleText
@@ -82,6 +83,7 @@ import top.yukonga.miuix.kmp.basic.ScrollBehavior
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassNavigationBar
 import top.yukonga.miuix.kmp.glass.GlassNavigationItem
 import top.yukonga.miuix.kmp.glass.GlassNavigationRail
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailDefaults
@@ -176,10 +178,25 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
         pluginPage?.close()
     }
 
+    fun selectPhoneTab(page: EmbeddedSettingsPage) {
+        if (auxiliaryDialogs.isNotEmpty()) return
+        if (page != EmbeddedSettingsPage.MAIN && page != EmbeddedSettingsPage.ABOUT) return
+        val target = listOf(page)
+        if (backStack.toList() == target) return
+        val pluginPage = backStack.lastOrNull() as? EmbeddedPluginSettingsPage
+        Snapshot.withMutableSnapshot {
+            backStack.clear()
+            backStack.addAll(target)
+        }
+        pluginPage?.close()
+    }
+
     fun adaptNavigationToWidth(wide: Boolean) {
         val pages = backStack.filterNot { it == EmbeddedSettingsPage.MAIN }
         val target = if (wide) {
             pages.ifEmpty { listOf(EmbeddedSettingsPage.CUSTOM_LYRICS) }
+        } else if (pages == listOf(EmbeddedSettingsPage.ABOUT)) {
+            pages
         } else {
             listOf(EmbeddedSettingsPage.MAIN) + pages
         }
@@ -243,7 +260,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 val railState = if (wide) {
                     key(canCollapse) { rememberGlassNavigationRailState(initialExpanded = true) }
                 } else null
-                val railBackdrop = if (wide) rememberEmbeddedBackdrop() else null
+                val navigationBackdrop = rememberEmbeddedBackdrop()
                 val expandedWidth = if (maxWidth < 960.dp) 220.dp else GlassNavigationRailDefaults.ExpandedWidth
                 // Only the home rows bind sources. Entries without one use Miuix's slide transition.
                 val expansion = if (wide) null else remember(surface) {
@@ -256,10 +273,10 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 LaunchedEffect(wide) {
                     adaptNavigationToWidth(wide)
                 }
-                // The rail records the full pane. Only the page foreground yields to the panel.
+                // The navigation container records the full pane. Only the page foreground yields to the panel.
                 Box(
                     Modifier.fillMaxSize()
-                        .then(railBackdrop?.let { Modifier.layerBackdrop(it).background(surface) } ?: Modifier),
+                        .then(navigationBackdrop?.let { Modifier.layerBackdrop(it).background(surface) } ?: Modifier),
                 ) {
                     NavDisplay(
                         backStack = navigationStack,
@@ -411,7 +428,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                 selectCategory(EmbeddedSettingsNavigationPages[index])
                             }
                         },
-                        backdrop = railBackdrop,
+                        backdrop = navigationBackdrop,
                         modifier = Modifier.imePadding(),
                         state = railState,
                         expandedWidth = expandedWidth,
@@ -419,6 +436,44 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                         labelStyle = railLabelStyle,
                         expandContentDescription = localizedText(ModuleText.EXPAND_SETTINGS_NAVIGATION),
                         collapseContentDescription = localizedText(ModuleText.COLLAPSE_SETTINGS_NAVIGATION),
+                    )
+                } else {
+                    val settingsTabLabel = localizedText(ModuleText.TAB_SETTINGS)
+                    val aboutTabLabel = localizedText(ModuleText.ABOUT)
+                    val phoneTabItems = remember(settingsTabLabel, aboutTabLabel) {
+                        listOf(
+                            GlassNavigationItem(
+                                icon = MiuixIcons.Symbol.Settings.toImageVector(weight = SymbolWeights.Regular),
+                                label = settingsTabLabel,
+                                contentDescription = settingsTabLabel,
+                            ),
+                            GlassNavigationItem(
+                                icon = MiuixIcons.Symbol.Info.toImageVector(weight = SymbolWeights.Regular),
+                                label = aboutTabLabel,
+                                contentDescription = aboutTabLabel,
+                            ),
+                        )
+                    }
+                    val isPhoneRoot = navigationStack.size == 1 &&
+                        (navigationStack[0] == EmbeddedSettingsPage.MAIN || navigationStack[0] == EmbeddedSettingsPage.ABOUT)
+                    val phoneTabIndex = if (navigationStack.firstOrNull() == EmbeddedSettingsPage.ABOUT) 1 else 0
+                    GlassNavigationBar(
+                        items = phoneTabItems,
+                        selectedIndex = phoneTabIndex,
+                        onSelect = { index ->
+                            if (auxiliaryDialogs.isEmpty()) {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                selectPhoneTab(if (index == 1) EmbeddedSettingsPage.ABOUT else EmbeddedSettingsPage.MAIN)
+                            }
+                        },
+                        backdrop = navigationBackdrop,
+                        visible = isPhoneRoot,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                            .imePadding()
+                            .padding(horizontal = 24.dp)
+                            .widthIn(min = 188.dp, max = 228.dp)
+                            .fillMaxWidth(),
                     )
                 }
             }
@@ -498,7 +553,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
                     start = pageMargin,
                     top = (if (!wide) 4.dp else 12.dp) + padding.calculateTopPadding(),
                     end = pageMargin,
-                    bottom = 12.dp + padding.calculateBottomPadding(),
+                    bottom = (if (home && !wide) 96.dp else 12.dp) + padding.calculateBottomPadding(),
                 ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
@@ -757,14 +812,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
             localizedText(ModuleText.PLUGINS),
             localizedText(if (plugins == null) ModuleText.PLUGIN_RUNTIME_UNAVAILABLE else ModuleText.SUMMARY_PLUGINS),
             EmbeddedSettingsPage.PLUGINS.navigationIcon,
-            modifier = source(EmbeddedSettingsPage.PLUGINS, middleCorners),
+            modifier = source(EmbeddedSettingsPage.PLUGINS, bottomCorners),
         ) { onOpen(EmbeddedSettingsPage.PLUGINS) }
-        EmbeddedSettingLink(
-            localizedText(ModuleText.ABOUT),
-            "AM++ ${BuildConfig.VERSION_NAME}",
-            EmbeddedSettingsPage.ABOUT.navigationIcon,
-            modifier = source(EmbeddedSettingsPage.ABOUT, bottomCorners),
-        ) { onOpen(EmbeddedSettingsPage.ABOUT) }
     }
 }
 

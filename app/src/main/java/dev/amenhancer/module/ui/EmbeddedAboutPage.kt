@@ -44,7 +44,6 @@ import dev.amenhancer.module.i18n.ModuleText
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleSurface
@@ -145,11 +144,7 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
         title = title,
         railState = railState,
         navigation = {
-            if (wide) {
-                EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close1, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
-            } else {
-                EmbeddedSettingsIconAction(MiuixIcons.Symbol.Back, localizedText(ModuleText.BACK), onClick = onBack)
-            }
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close1, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
         },
         scrollState = scrollState,
         inlineLargeTitle = true,
@@ -185,7 +180,7 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
                         start = 12.dp,
                         top = padding.calculateTopPadding(),
                         end = 12.dp,
-                        bottom = 24.dp + padding.calculateBottomPadding(),
+                        bottom = (if (wide) 24.dp else 96.dp) + padding.calculateBottomPadding(),
                     ),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {

@@ -804,6 +804,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_STATUS_TIMED_OUT("Timed out", "请求超时"),
     LLM_STATUS_INVALID_RESPONSE("Result unavailable", "结果不可用"),
     LLM_STATUS_ORIGINAL_KEPT("Original lyrics kept", "保留原歌词"),
+    TAB_SETTINGS("Settings", "设置"),
     ABOUT("About", "关于"),
     ABOUT_VIEW_SOURCE("View source", "查看源码"),
     ABOUT_REPORT_ISSUE("Report issue", "问题反馈"),
