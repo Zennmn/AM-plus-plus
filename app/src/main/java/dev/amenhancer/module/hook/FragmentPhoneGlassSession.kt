@@ -199,7 +199,7 @@ internal class FragmentPhoneGlassSession(
     private val adaptiveNavigation by derivedStateOf { adaptiveForeground && foregroundActive && glassExpansion < 1f }
     private val reconcilePeek = hostBinding.supportsPeekReconciliation
     private val barCollapse = GlassBarCollapseController(activity, hostBinding,
-        inputActive = { activated && !closed && slide == 0f },
+        inputActive = { activated && !closed && !standalone && slide == 0f },
         onSettled = {
             if (reconcilePeek) {
                 lastPeek = -1
@@ -227,6 +227,7 @@ internal class FragmentPhoneGlassSession(
         val progressChanged = (owned || standalone) && slide != progress
         val samplingChanged = standaloneSampling != sampling
         if (owned && ownershipChanged) {
+            barCollapse.resetInput()
             resetMiniPress()
             updateMiniHint(0f)
             openingMiniMarginPx = null
