@@ -803,7 +803,9 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_STATUS_RATE_LIMITED("Rate limited", "请求受限"),
     LLM_STATUS_TIMED_OUT("Timed out", "请求超时"),
     LLM_STATUS_INVALID_RESPONSE("Result unavailable", "结果不可用"),
-    LLM_STATUS_ORIGINAL_KEPT("Original lyrics kept", "保留原歌词");
+    LLM_STATUS_ORIGINAL_KEPT("Original lyrics kept", "保留原歌词"),
+    GITHUB_REPO_COPIED("GitHub repository link copied", "已复制 GitHub 仓库链接"),
+    GITHUB_REPO_OPEN_FAILED_COPIED("Cannot open browser; repository link copied", "无法打开浏览器，已复制仓库链接");
 
     fun text(vararg arguments: Any?, locale: Locale = Locale.getDefault()): String {
         val template = if (locale.language.equals("zh", ignoreCase = true)) chinese else english

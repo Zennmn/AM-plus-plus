@@ -63,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
-import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.i18n.ModuleText
@@ -301,7 +300,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                     EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION ->
                                         EmbeddedAnimationSettingsPage(current, activity) { edit -> update(edit(draft.settings)) }
                                     else -> EmbeddedSettingsCategory(
-                                        activity, page, current, refresh,
+                                        activity, page, current, refresh, wide,
                                         onEdit = { edit -> update(edit(draft.settings)) },
                                         onOpenPlugin = { id, title ->
                                             if (plugins?.state(id) == PluginRunState.ACTIVE) openPluginSettings(id, title)
@@ -752,13 +751,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
             modifier = source(EmbeddedSettingsPage.PLUGINS, bottomCorners),
         ) { onOpen(EmbeddedSettingsPage.PLUGINS) }
     }
-    Text(
-        text = "AM++ ${BuildConfig.VERSION_NAME}",
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp),
-        style = MiuixTheme.textStyles.footnote1,
-        color = MiuixTheme.colorScheme.onSurfaceVariantSummary.copy(alpha = 0.5f),
-        textAlign = TextAlign.Center,
-    )
+    EmbeddedGitHubRepoCard(activity)
 }
 
 @Composable
@@ -767,6 +760,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     page: EmbeddedSettingsPage,
     settings: ModuleSettings,
     revision: Int,
+    wide: Boolean,
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
     onOpenPlugin: (String, String) -> Unit,
     onOpen: (EmbeddedSettingsPage) -> Unit,
@@ -887,7 +881,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                 onSelectedIndexChange = { index -> onEdit { it.copy(titleCorrectionMode = modes[index]) } },
             )
         }
-        EmbeddedSettingsPage.ADVANCED -> EmbeddedSettingsGroup {
+        EmbeddedSettingsPage.ADVANCED -> {
+            EmbeddedSettingsGroup {
             @Composable
             fun feature(id: String, summary: ModuleText, checked: Boolean, change: (Boolean) -> Unit) {
                 val manager = plugins
@@ -929,6 +924,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             ) {
                 showEmbeddedDpiDialog(activity, dpi) { value -> onEdit { it.copy(appleMusicDpiOverrideDpi = value) } }
             }
+            }
+            if (wide) EmbeddedGitHubRepoCard(activity)
         }
         else -> Unit
     }
