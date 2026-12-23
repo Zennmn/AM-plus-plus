@@ -44,6 +44,7 @@ internal class TabletTranslationGlassSession(
     private var settings by mutableStateOf(config.settings())
     private var expanded by mutableStateOf(false)
     private var captureEnvelope = false
+    private var movingTouchBounds: (() -> IntRect)? = null
     private var outsideGesture = false
     private var action: ((TabletTranslationAction) -> Unit)? = null
     private var backDispatcher: OnBackInvokedDispatcher? = null
@@ -155,7 +156,7 @@ internal class TabletTranslationGlassSession(
                     collapse()
                     action?.invoke(state.rows[index].action)
                 }
-            }, onEnvelopeChanged = ::setEnvelopeCapture)
+            }, onEnvelopeChanged = ::setEnvelopeCapture, onMovingTouchChanged = { movingTouchBounds = it })
     }
 
     private fun routeTouch(event: MotionEvent): Boolean? {
@@ -163,7 +164,8 @@ internal class TabletTranslationGlassSession(
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             val geometry = bounds ?: return false
             val point = IntOffset(event.x.toInt(), event.y.toInt())
-            val inside = geometry.touch.contains(point) || (expanded && geometry.menu.contains(point))
+            val inside = geometry.touch.contains(point) || (expanded && geometry.menu.contains(point)) ||
+                movingTouchBounds?.invoke()?.contains(point) == true
             outsideGesture = expanded && !inside
             if (!expanded && !inside) return false
         }
@@ -214,6 +216,7 @@ internal class TabletTranslationGlassSession(
         host = null
         anchor = null
         action = null
+        movingTouchBounds = null
         onClosed(this)
     }
 }

@@ -158,4 +158,5 @@ data class PlaybackSnapshot(
     val canNavigateTitle: Boolean = false,
     val vocalAttenuation: PlaybackVocalAttenuation? = null,
     val serviceGeneration: Long? = null,
+    val canToggleFavorite: Boolean = canFavorite,
 )

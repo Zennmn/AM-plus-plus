@@ -85,6 +85,7 @@ data class PlayerCapabilities(
     val canShowQualityDetails: Boolean = false,
     val canOpenAudioQualitySettings: Boolean = false,
     val canNavigateTitle: Boolean = false,
+    val canToggleFavorite: Boolean = canFavorite,
 )
 
 enum class PlayerDetail { Lyrics, Queue }

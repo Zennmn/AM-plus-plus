@@ -4,6 +4,9 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -28,9 +31,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
@@ -53,12 +59,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
@@ -71,6 +81,7 @@ import com.kyant.backdrop.regular.GlassLobeUnion
 import com.kyant.backdrop.regular.regularGlass
 import com.kyant.backdrop.regular.regularGlassCaptureOutsetPx
 import dev.amenhancer.module.hook.TabletLyricVisualPolicy
+import kotlinx.coroutines.flow.first
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -88,6 +99,11 @@ data class LiquidTranslationBounds(
     val maxLensDisplacementPx: Float get() = minOf(menu.width, menu.height) * (75f / 250f)
 
     fun materialBounds(useEnvelope: Boolean): IntRect = if (useEnvelope) envelope else circle
+
+    internal fun movingTouch(sourceCenter: Offset): IntRect {
+        val offset = sourceCenter - circle.toRect().center
+        return touch.translate(IntOffset(offset.x.roundToInt(), offset.y.roundToInt()))
+    }
 
     fun captureBounds(density: Float, useEnvelope: Boolean): IntRect {
         val material = materialBounds(useEnvelope)
@@ -144,6 +160,7 @@ fun LiquidTranslationMenu(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     onEnvelopeChanged: (Boolean) -> Unit = {},
+    onMovingTouchChanged: ((() -> IntRect)?) -> Unit = {},
 ) {
     val density = LocalDensity.current
     val anchor = bounds.circle.toRect()
@@ -169,7 +186,6 @@ fun LiquidTranslationMenu(
     val useEnvelope by remember(motion, expanded) {
         derivedStateOf { expanded || motion.isRunning || motion.frame.contentProgress > 0f }
     }
-    SideEffect { onEnvelopeChanged(useEnvelope) }
     val materialBounds = bounds.materialBounds(useEnvelope)
     val materialOrigin = Offset(materialBounds.left.toFloat(), materialBounds.top.toFloat())
     val glassBackdrop = backdrop.takeIf { Build.VERSION.SDK_INT >= 33 }
@@ -219,7 +235,36 @@ fun LiquidTranslationMenu(
         )
     }
     val settledOpen = expanded && !motion.isRunning && motion.frame.contentProgress == 1f
-    val actionable = enabled && settledOpen
+    var menuReadable by remember(motion, expanded) { mutableStateOf(false) }
+    LaunchedEffect(motion, expanded) {
+        if (expanded) {
+            // At 95% opacity the menu text blur is at most 0.2dp. Keep row input through spring recoil.
+            snapshotFlow { motion.frame.contentProgress }.first { it >= .95f }
+            menuReadable = true
+        }
+    }
+    val actionable = enabled && menuReadable
+    val closeMenu by rememberUpdatedState(onToggle)
+    val panelInput = if (actionable) Modifier.pointerInput(menu, materialOrigin) {
+        // Match the host's menu bounds before the scaled rows can claim an outside tap.
+        awaitEachGesture {
+            val down = awaitFirstDown(pass = PointerEventPass.Initial)
+            if (!menu.contains(down.position + materialOrigin)) {
+                down.consume()
+                waitForUpOrCancellation(PointerEventPass.Initial)?.let {
+                    it.consume()
+                    closeMenu()
+                }
+            }
+        }
+    } else Modifier
+    val movingTouch = useEnvelope && !menuReadable
+    val movingTouchBounds = { bounds.movingTouch(motion.frame.sourceLobe.center) }
+    SideEffect {
+        onEnvelopeChanged(useEnvelope)
+        // The native host reads the same live bounds during dispatch.
+        onMovingTouchChanged(movingTouchBounds.takeIf { movingTouch })
+    }
     Box(modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
         // Discard the reserved material node and its atlas when the source circle lands.
         key(useEnvelope) {
@@ -259,7 +304,7 @@ fun LiquidTranslationMenu(
                     }
                 }
                 if (useEnvelope) {
-                    Box(Modifier.fillMaxSize().clipMorphContent {
+                    Box(Modifier.fillMaxSize().then(panelInput).clipMorphContent {
                         val frame = motion.frame
                         RoundRect(frame.bounds.translate(-materialOrigin), CornerRadius(frame.radiusX, frame.radiusY))
                     }, contentAlignment = AbsoluteAlignment.TopLeft) {
@@ -309,16 +354,41 @@ fun LiquidTranslationMenu(
                 }
             }
         }
-        if (!settledOpen) {
-            Box(Modifier.absoluteOffset { IntOffset(bounds.touch.left, bounds.touch.top) }
-                .size(with(density) { bounds.touch.width.toDp() }, with(density) { bounds.touch.height.toDp() })
-                .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onToggle)
-                .semantics {
-                    contentDescription = buttonLabel
-                    this.selected = translationActive
-                })
-        }
+        val touchSize = with(density) { DpSize(bounds.touch.width.toDp(), bounds.touch.height.toDp()) }
+        TranslationToggleTarget(touchSize, { movingTouchBounds().topLeft },
+            visible = movingTouch, enabled, onToggle, Modifier.clearAndSetSemantics {})
+        TranslationToggleTarget(touchSize, { bounds.touch.topLeft }, visible = !menuReadable, enabled, onToggle,
+            Modifier.semantics {
+                contentDescription = buttonLabel
+                this.selected = translationActive
+            }, interaction)
     }
+}
+
+@Composable
+private fun TranslationToggleTarget(
+    size: DpSize, offset: () -> IntOffset, visible: Boolean, enabled: Boolean, onToggle: () -> Unit,
+    modifier: Modifier, interaction: MutableInteractionSource? = null,
+) {
+    val currentOffset by rememberUpdatedState(offset)
+    var pressedOffset by remember { mutableStateOf<IntOffset?>(null) }
+    if (!visible && pressedOffset == null) return
+    // Keep the hit target where the tap began, including when the menu settles before release.
+    Box(Modifier.absoluteOffset { pressedOffset ?: currentOffset() }.size(size)
+        .pointerInput(enabled) {
+            if (!enabled) return@pointerInput
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                pressedOffset = currentOffset()
+                try {
+                    waitForUpOrCancellation(PointerEventPass.Initial)
+                } finally {
+                    pressedOffset = null
+                }
+            }
+        }
+        .then(modifier)
+        .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onToggle))
 }
 
 private fun Modifier.plainMaterial(lobes: () -> GlassLobeUnion): Modifier = drawWithCache {

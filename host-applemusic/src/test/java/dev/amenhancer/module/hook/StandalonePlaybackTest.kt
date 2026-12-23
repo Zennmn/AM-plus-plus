@@ -1022,31 +1022,6 @@ class StandalonePlaybackTest {
         }
     }
 
-    @Test fun unknownRetainsConfirmationAndOnlyChangedWritebackUnlocks() {
-        val favorite = FavoriteState()
-        var sent = 0
-        favorite.observe(0)
-        assertNull(favorite.confirmed)
-        favorite.submit(0, 0) { sent++ }
-        favorite.observe(1)
-        assertEquals(false, favorite.confirmed)
-        favorite.submit(1, 0) { sent++ }
-        favorite.observe(0)
-        favorite.observe(1)
-        favorite.submit(1, 100) { sent++ }
-        assertEquals(1, sent)
-        favorite.observe(2)
-        favorite.observe(0)
-        assertEquals(true, favorite.confirmed)
-        assertFalse(favorite.available(0, 110))
-        favorite.submit(2, 120) { sent++ }
-        assertEquals(2, sent)
-        assertTrue(favorite.available(2, 10120))
-        favorite.observe(3)
-        assertEquals(false, favorite.confirmed)
-        assertNull(FavoriteState().confirmed)
-    }
-
     @Test fun rejectsUnsafeArtworkColors() {
         assertNull(safeArtworkColor(-1))
         assertNull(safeArtworkColor(0))

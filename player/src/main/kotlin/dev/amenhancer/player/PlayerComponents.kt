@@ -252,7 +252,7 @@ internal fun PlayerUi.TitleRow(
         }
         Row(buttons) {
             if (caps.canFavorite) {
-                FavoriteButton(actionsEnabled && controlsActive, target, foreground)
+                FavoriteButton(actionsEnabled && controlsActive && caps.canToggleFavorite, target, foreground)
                 Spacer(Modifier.width(actionGap))
             }
             Button(PLAYER_MORE, actionsEnabled && controlsActive && caps.canShowMore, target, actions::showMore) {
@@ -312,10 +312,9 @@ private fun PlayerUi.FavoriteButton(enabled: Boolean, target: Dp, foreground: Co
     val scope = rememberCoroutineScope()
     val scale = remember(state.lyricsPlaybackId) { Animatable(1f) }
     var motion by remember(scale) { mutableStateOf<Job?>(null) }
-    DisposableEffect(scale, enabled) {
+    DisposableEffect(scale) {
         onDispose { motion?.cancel() }
     }
-    LaunchedEffect(enabled) { if (!enabled) scale.snapTo(1f) }
     val restore = { spring<Float>(dampingRatio = .6f, stiffness = 300f) }
     Button(PLAYER_FAVORITE, enabled, target, onClick = {
         haptics.performHapticFeedback(if (selected) HapticFeedbackType.ToggleOff else HapticFeedbackType.ToggleOn)

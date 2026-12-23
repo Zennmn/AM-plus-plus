@@ -8,7 +8,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -122,13 +122,12 @@ internal fun BoxScope.PlayerLyricsMenu(
     val density = LocalDensity.current.density
     val corner = state.position ?: return
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, menu.rows.size, tabletSingBottom, rtl)
-    if (bounds == null) {
-        SideEffect {
+    val bounds = playerLyricsMenuBounds(corner, viewport, density, layout, menu.rows.size, tabletSingBottom, rtl) ?: return
+    DisposableEffect(state) {
+        onDispose {
             state.expanded = false
             state.usesEnvelope = false
         }
-        return
     }
     val rows = if (state.blocking) {
         val rows = remember(resourceContext, menu.rows) {

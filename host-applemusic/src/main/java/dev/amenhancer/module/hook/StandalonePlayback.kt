@@ -85,31 +85,57 @@ internal fun safeArtworkColor(color: Int): Int? {
     return color.takeIf { 2126 * red * red + 7152 * green * green + 722 * blue * blue <= 10000 * 108 * 108 }
 }
 
-internal class FavoriteState {
+internal class FavoriteState(private val main: Handler, refresh: () -> Unit) {
     var confirmed: Boolean? = null
         private set
     private var pendingUntil = 0L
+    private val timeout = Runnable {
+        pendingUntil = 0L
+        refresh()
+    }
 
     fun observe(value: Int) {
         val liked = when (value) {
             2 -> true
             1, 3 -> false
+            0 -> confirmed ?: false
             else -> return
         }
-        if (liked != confirmed) pendingUntil = 0L
+        if (liked != confirmed) clearPending()
         confirmed = liked
     }
 
-    fun available(value: Int, now: Long) = value in 1..3 && now >= pendingUntil
+    // The host treats UNKNOWN as a request to add a favorite, so it cannot remove a known favorite.
+    fun available(value: Int, now: Long) = now >= pendingUntil &&
+        (value in 1..3 || (value == 0 && confirmed != true))
 
-    fun submit(value: Int, now: Long, send: () -> Unit) {
-        if (!available(value, now)) return
+    fun submit(value: Int, now: Long, send: () -> Unit): Boolean {
+        if (!available(value, now)) return false
         observe(value)
         pendingUntil = now + 10_000L
+        scheduleTimeout()
         try { send() } catch (error: Throwable) {
-            pendingUntil = 0L
+            clearPending()
             throw error
         }
+        return true
+    }
+
+    fun scheduleTimeout() {
+        cancelTimeout()
+        if (pendingUntil > SystemClock.uptimeMillis()) main.postAtTime(timeout, pendingUntil)
+    }
+
+    fun cancelTimeout() = main.removeCallbacks(timeout)
+
+    fun reset() {
+        confirmed = null
+        clearPending()
+    }
+
+    private fun clearPending() {
+        pendingUntil = 0L
+        cancelTimeout()
     }
 }
 
@@ -781,7 +807,7 @@ internal class StandalonePlayback(
         private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
         private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge() })
         private var preloadedQueue: PlaybackQueue? = null
-        private var favorite = FavoriteState()
+        private val favorite = FavoriteState(main, ::refresh)
         private val playToggle = PendingPlaybackToggle()
         private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
         private fun decoder(limit: Int? = null): Any {
@@ -923,6 +949,7 @@ internal class StandalonePlayback(
 
         override fun foreground(active: Boolean) {
             if (!active) {
+                favorite.cancelTimeout()
                 identity?.close()
                 identity = null
                 publishedItem = null
@@ -943,6 +970,7 @@ internal class StandalonePlayback(
             this.active = active
             main.removeCallbacks(tick)
             if (active) {
+                favorite.scheduleTimeout()
                 if (identity == null) identity = cache.observePlaybackItem(::onPlaybackItem)
                 receiver.refreshSelection()
                 refresh()
@@ -1041,6 +1069,7 @@ internal class StandalonePlayback(
         }
 
         private fun unavailable() {
+            favorite.reset()
             localPosition?.reset()
             if (refreshes.pending) {
                 epoch++
@@ -1090,9 +1119,11 @@ internal class StandalonePlayback(
             unavailablePublished = false
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
-            if (changed) localPosition?.reset()
+            if (changed) {
+                localPosition?.reset()
+                favorite.reset()
+            }
             val wasVideo = state?.isVideo == true
-            if (changed) favorite = FavoriteState()
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
                 generation++
                 artwork.detach()
@@ -1285,8 +1316,15 @@ internal class StandalonePlayback(
             runCatching {
                 if (!matchesSong(now, item)) return
                 favorite.observe(call("getLikeState", item) as Int)
-                refresh()
+                val browser = connectedBrowser() ?: return refresh()
+                refreshFavorite(now, browser)
             }.onFailure(failure)
+        }
+
+        private fun refreshFavorite(now: QueueState, browser: Any) {
+            if (metadataLag) return refresh()
+            val metadata = metadataForQueue(browser, now.track.queueId) ?: return refresh()
+            publish(now, browser, metadata)
         }
 
         private fun catalogAliases(now: QueueState, currentId: String?): Map<String, Alias?> {
@@ -1317,9 +1355,12 @@ internal class StandalonePlayback(
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
-            val like = item?.let { call("getLikeState", it) as Int } ?: 0
-            favorite.observe(like)
-            val canLike = item != null && actions && favorite.available(like, SystemClock.uptimeMillis()) && canFavorite(item)
+            val canLike = item != null && actions && canFavorite(item)
+            val canToggleFavorite = item?.let {
+                val like = call("getLikeState", it) as Int
+                favorite.observe(like)
+                canLike && favorite.available(like, SystemClock.uptimeMillis())
+            } == true
             val buffering = call("getPlaybackState", browser) == 2 && call("playWhenReady", browser) == true
             val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
             val nativePlayer = player
@@ -1352,7 +1393,7 @@ internal class StandalonePlayback(
                 canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
                 lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor),
                 explicit = current.explicit, canNavigateTitle = canNavigateTitle, vocalAttenuation = vocalState,
-                serviceGeneration = serviceGeneration)
+                serviceGeneration = serviceGeneration, canToggleFavorite = canToggleFavorite)
             lastSnapshot = snapshot
             update(snapshot)
         }
@@ -1523,8 +1564,11 @@ internal class StandalonePlayback(
                         val item = song(now) ?: return
                         val player = checkNotNull(player)
                         val actions = checkNotNull(field("actions", player))
-                        if (canFavorite(item)) favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
-                            call("favorite", actions, activity, item)
+                        if (canFavorite(item)) {
+                            val submitted = favorite.submit(call("getLikeState", item) as Int, SystemClock.uptimeMillis()) {
+                                call("favorite", actions, activity, item)
+                            }
+                            if (submitted) refreshFavorite(now, browser)
                         }
                     }
                     else -> {

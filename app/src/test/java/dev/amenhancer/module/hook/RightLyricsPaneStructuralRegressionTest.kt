@@ -155,6 +155,8 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(surface.contains("clickable?.set(false)"))
         assertTrue(surface.contains("alpha?.close()"))
         assertTrue(surface.contains("geometry.touch.contains(point) || (expanded && geometry.menu.contains(point))"))
+        assertTrue(surface.contains("onMovingTouchChanged = { movingTouchBounds = it }"))
+        assertTrue(surface.contains("movingTouchBounds?.invoke()?.contains(point) == true"))
         assertTrue(surface.contains("if (!expanded && !inside) return false"))
         assertFalse(Regex("""anchor\.visibility\s*=(?!=)""").containsMatchIn(surface))
     }

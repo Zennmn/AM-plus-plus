@@ -1,6 +1,7 @@
 package dev.amenhancer.glass
 
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import org.junit.Assert.assertEquals
@@ -26,6 +27,14 @@ class LiquidMenuMorphMotionTest {
         assertTrue(during.bounds.width > 18f)
         assertTrue(during.sourceBlur > 0f && during.contentBlur > 0f)
         assertTrue(during.sourceZoom > 1f && during.contentZoom > 1f)
+        assertTrue(during.contentProgress < .95f)
+        motion.advanceBy(.10f)
+        val readable = motion.frame
+        assertTrue(readable.contentProgress >= .95f && readable.contentProgress < 1f)
+        assertTrue(readable.sourceOpacity * (1f - readable.contentProgress) < .01f)
+        assertTrue(readable.contentBlur <= .2f)
+        motion.advanceBy(.12f)
+        assertTrue(motion.isRunning)
         assertTrue(motion.advanceBy(3f))
         assertEquals(menu, motion.frame.bounds)
         assertEquals(34f, motion.frame.radiusX, .01f)
@@ -67,6 +76,47 @@ class LiquidMenuMorphMotionTest {
         assertEquals(closing.sourceLobe, motion.frame.sourceLobe)
         assertTrue(motion.advanceBy(3f))
         assertEquals(menu, motion.frame.bounds)
+    }
+
+    @Test fun translationTouchFollowsTheSourceThroughBothReversals() {
+        for (anchor in LiquidTranslationBounds.Anchor.entries) {
+            val opensAbove = anchor == LiquidTranslationBounds.Anchor.BottomStart
+            val touch = if (opensAbove) IntRect(38, 300, 86, 348) else IntRect(352, 50, 400, 98)
+            val geometry = checkNotNull(LiquidTranslationBounds.place(touch, IntRect(0, 0, 420, 380), 1f,
+                LiquidTranslationBounds.menuSize(1f, 3, anchor), anchor))
+            fun IntRect.rect() = Rect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+            val motion = LiquidMenuMorphMotion().apply {
+                initialize(geometry.circle.rect(), geometry.menu.rect(), 28f, opensAbove = opensAbove)
+            }
+            fun movingTouch() = geometry.movingTouch(motion.frame.sourceLobe.center)
+            assertEquals(touch, movingTouch())
+
+            motion.retarget(true)
+            motion.advanceBy(.18f)
+            assertTrue(motion.isRunning)
+            val openingTouch = movingTouch()
+            val openingSource = motion.frame.sourceLobe
+            val openingEdge = if (opensAbove) openingSource.right - 1f else openingSource.left + 1f
+            val openPoint = IntOffset(openingEdge.roundToInt(), openingSource.center.y.roundToInt())
+            assertFalse(touch.contains(openPoint))
+            assertTrue(openingTouch.contains(openPoint))
+
+            motion.retarget(false)
+            assertEquals(openingTouch, movingTouch())
+            motion.advanceBy(.06f)
+            assertTrue(motion.isRunning)
+            val closingTouch = movingTouch()
+            val closingCenter = motion.frame.sourceLobe.center
+            val closePoint = IntOffset(closingCenter.x.roundToInt(), closingCenter.y.roundToInt())
+            assertTrue(closingTouch.contains(closePoint))
+            assertTrue(geometry.envelope.contains(closePoint))
+
+            motion.retarget(true)
+            assertEquals(closingTouch, movingTouch())
+            motion.retarget(false)
+            assertTrue(motion.advanceBy(3f))
+            assertEquals(touch, movingTouch())
+        }
     }
 
     @Test fun bottomStartEjectsUpAndRightAndReturnsToTheSameCircle() {
