@@ -96,6 +96,24 @@ internal fun PlayerQueueSnapshot.resolveMix(
     return pair
 }
 
+/** The expanded page can outlive the host view that presented it. */
+internal data class ExpandedPlayerState(
+    val taskId: Int,
+    val serviceGeneration: Long,
+    val queueId: Long,
+    val mediaId: String?,
+    val page: PlayerPageState,
+) {
+    fun canRestore(
+        generation: Long?, collapsed: Boolean = false, snapshot: PlaybackSnapshot? = null,
+        supportsMusicVideo: Boolean = false,
+    ) = serviceGeneration == generation && !collapsed && (snapshot == null ||
+        serviceGeneration == snapshot.serviceGeneration && queueId == snapshot.queue.currentId &&
+        mediaId == snapshot.mediaId && (!snapshot.isVideo || supportsMusicVideo))
+
+    fun restorePage(lyrics: LyricsAvailability) = page.copy(lyrics = lyrics, overlay = null)
+}
+
 /** A queue snapshot alone never takes ownership of the native player. */
 internal class PlayerOwnership(
     private val stopEditorialArtwork: () -> Unit = {},
@@ -111,13 +129,29 @@ internal class PlayerOwnership(
         frame.ready()
     }
 
-    fun acquire(status: PlayerSheetStatus, takeOver: () -> Unit): Boolean {
+    inline fun allowFirstDraw(
+        frame: GlassFirstFrame, now: Long, restoring: Boolean,
+        discardRestore: () -> Unit, fail: (Throwable) -> Unit,
+    ): Boolean {
+        if (!frame.allowDraw(now, enabled = true)) return false
+        if (restoring && !owned) {
+            discardRestore()
+        } else {
+            val stage = if (restoring) "restoration" else "composition"
+            fail(IllegalStateException("Standalone player $stage timed out"))
+        }
+        return restoring
+    }
+
+    fun acquire(status: PlayerSheetStatus, firstFrame: GlassFirstFrame? = null, takeOver: () -> Unit): Boolean {
         if (status == PlayerSheetStatus.HIDDEN) return false
         if (!owned) {
-            handoff = GlassFirstFrame()
+            val frame = firstFrame ?: GlassFirstFrame()
+            handoff = frame
             try {
                 takeOver()
             } catch (error: Throwable) {
+                frame.ready()
                 try { clear() } catch (cleanup: Throwable) { error.addSuppressed(cleanup) }
                 throw error
             }
@@ -222,10 +256,13 @@ internal class StandalonePlayerSession(
     private val playback: StandalonePlaybackPort,
     private val config: TargetConfigClient,
     private val glass: () -> FragmentGlassSessionLifecycle?,
+    private var restore: ExpandedPlayerState?,
+    private var restoreFrame: GlassFirstFrame?,
     private val ready: () -> Unit,
     private val fallback: (Throwable) -> Unit,
 ) : AutoCloseable, StandalonePlayerActions, StandalonePlayerClock {
     val activity = surface.activity
+    val taskId = activity.taskId
     private val root: ViewGroup
     private val nativeSheet: View
     private val navigation: View
@@ -291,6 +328,13 @@ internal class StandalonePlayerSession(
     private var draggingMini = false
     private var cancelling = false
     private val preDraw = ViewTreeObserver.OnPreDrawListener {
+        restore?.let { saved ->
+            runCatching {
+                if (!saved.canRestore(playback.serviceGeneration, collapsed = root.isLaidOut && playback.collapsedOrHidden)) {
+                    discardRestore()
+                }
+            }.onFailure(::fail)
+        }
         if (!closed && !failing && windowVisible && layer.isLaidOut &&
             state.currentQueueId != null && !usesNativeVideoPlayer) runCatching {
             if (!ownership.owned && playback.expanded) open(playback.nativeLyricsSelected)
@@ -304,12 +348,13 @@ internal class StandalonePlayerSession(
             syncStatusBar()
         }.onFailure(::fail)
         // An expand request can arrive in pre-draw, after the resting mini was composed.
-        val frame = ownership.handoff
-        if (active && !failing && frame?.pending == true) {
-            if (frame.allowDraw(SystemClock.uptimeMillis(), enabled = true)) {
-                fail(IllegalStateException("Standalone player composition timed out"))
-            } else root.postInvalidateOnAnimation()
-            false
+        val restoring = restoreFrame != null
+        val frame = restoreFrame ?: ownership.handoff
+        val windowDraws = if (restoring) root.isShown && root.windowVisibility == View.VISIBLE else active
+        if (windowDraws && !closed && !failing && frame?.pending == true) {
+            val allow = ownership.allowFirstDraw(frame, SystemClock.uptimeMillis(), restoring, ::discardRestore, ::fail)
+            if (!allow && frame.pending) root.postInvalidateOnAnimation()
+            allow
         } else true
     }
 
@@ -325,13 +370,26 @@ internal class StandalonePlayerSession(
         if (closed || failing || !active || !started || usesNativeVideoPlayer ||
             state.currentQueueId == null || back == null || !root.isAttachedToWindow || !layer.isLaidOut) return false
         return try {
+            if (restore != null && !playback.expanded) discardRestore()
             if (!ownership.owned) {
                 val snapshot = surface.snapshot()
                 sheet.reset(playback.expanded)
                 updateGeometry(snapshot)
-                if (!ownership.acquire(sheet.status) { takeOver(snapshot) }) return false
+                val frame = restoreFrame
+                // This traversal may reach the native anchors after the restoration deadline.
+                if (frame?.pending == true && windowVisible &&
+                    ownership.allowFirstDraw(frame, SystemClock.uptimeMillis(), true, ::discardRestore, ::fail)) return false
+                if (!ownership.acquire(sheet.status, frame) { takeOver(snapshot) }) return false
+                restore?.let { saved ->
+                    val page = saved.restorePage(state.page.lyrics)
+                    state = state.copy(page = page)
+                    val detailOpen = if (sheet.geometry.playerLayout() == PlayerLayout.Tablet) page.tabletDetailOpen
+                        else page.detailVisible
+                    playback.showQueue(detailOpen && page.detail == PlayerDetail.Queue)
+                }
             }
-            if (lyrics) selectDetail(PlayerDetail.Lyrics)
+            if (!ownership.owned) return false
+            if (lyrics && restore == null) selectDetail(PlayerDetail.Lyrics)
             sheet.expand()
             if (failing) {
                 ownership.clear()
@@ -346,6 +404,35 @@ internal class StandalonePlayerSession(
             }
             false
         }
+    }
+
+    fun expandedState(): ExpandedPlayerState? {
+        if (closed || failing) return null
+        val generation = playback.serviceGeneration ?: return null
+        if (restoreFrame?.pending == true) {
+            return restore?.takeIf { it.serviceGeneration == generation }
+        }
+        if (ownership.handoff?.pending != false || sheet.status != PlayerSheetStatus.EXPANDED ||
+            last?.serviceGeneration != generation) return null
+        val queueId = state.currentQueueId ?: return null
+        return ExpandedPlayerState(taskId, generation, queueId, state.mediaId,
+            state.page.copy(lyrics = LyricsAvailability.Pending, overlay = null))
+    }
+
+    private fun finishRestore() {
+        restoreFrame?.ready()
+        restoreFrame = null
+        restore = null
+    }
+
+    private fun discardRestore() {
+        val frame = checkNotNull(restoreFrame)
+        finishRestore()
+        if (ownership.handoff !== frame) return
+        replayOpenOnFailure = false
+        state = state.copy(page = PlayerPageState(lyrics = state.page.lyrics))
+        playback.showQueue(false)
+        ownership.clear()
     }
 
     private fun releaseTouch() {
@@ -547,7 +634,14 @@ internal class StandalonePlayerSession(
             updateGeometry(snapshot, returning = true) { artworkView }
             sheet.releaseMiniPress(pressed)
         }
-        playback.ownMotion(::onMix) { open -> if (open) sheet.expand() else sheet.collapse() }
+        playback.ownMotion(::onMix) { open ->
+            if (open) sheet.expand()
+            else if (restore != null) {
+                playback.syncMotion(0f, 4)
+                sheet.reset(false)
+                discardRestore()
+            } else sheet.collapse()
+        }
         wasExpanded = sheet.status == PlayerSheetStatus.EXPANDED
         if (wasExpanded) ownMusicVideoCard()
         playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
@@ -558,6 +652,7 @@ internal class StandalonePlayerSession(
         surface.ownPredictiveBack(predictiveBack)
         layer.visibility = View.VISIBLE
         refreshEditorialArtwork()
+        finishRestore()
         if (!reported) { reported = true; ready() }
     }
 
@@ -831,6 +926,8 @@ internal class StandalonePlayerSession(
 
     private fun publish(next: PlaybackSnapshot) {
         if (closed || failing) return
+        if (restore?.canRestore(playback.serviceGeneration, snapshot = next,
+                supportsMusicVideo = playback.supportsMusicVideo) == false) discardRestore()
         val settings = config.settings()
         if (next == last && settings == lastPublishedSettings) return
         lastPublishedSettings = settings
@@ -1083,6 +1180,7 @@ internal class StandalonePlayerSession(
     private fun fail(error: Throwable) {
         if (closed || failing) return
         failing = true
+        finishRestore()
         root.post {
             if (closed) return@post
             restoreNativeAfterFailure(error)
@@ -1107,6 +1205,7 @@ internal class StandalonePlayerSession(
     override fun close() {
         if (closed) return
         closed = true
+        finishRestore()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
             it.removeOnPreDrawListener(preDraw)
             it.removeOnGlobalLayoutListener(layout)

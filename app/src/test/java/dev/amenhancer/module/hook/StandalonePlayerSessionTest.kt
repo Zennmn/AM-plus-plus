@@ -4,9 +4,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.player.PlayerLayout
+import dev.amenhancer.player.contract.LyricsAvailability
 import dev.amenhancer.player.contract.PlayerArtworkState
+import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerInsets
+import dev.amenhancer.player.contract.PlayerOverlay
+import dev.amenhancer.player.contract.PlayerPageState
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.contract.StandalonePlayerState
@@ -165,13 +170,93 @@ class StandalonePlayerSessionTest {
         assertNull(ownership.handoff)
     }
 
-    @Test fun stalledCompositionReleasesDrawGateWithoutHidingNativePlayer() {
+    @Test fun expandedViewRebuildGatesFromPreparationUntilTheNewOwnerIsShown() {
         val ownership = PlayerOwnership {}
-        ownership.acquire(PlayerSheetStatus.EXPANDED) {}
-        val frame = checkNotNull(ownership.handoff)
+        val frame = GlassFirstFrame()
         assertFalse(frame.allowDraw(0, true))
-        assertTrue(frame.allowDraw(750, true))
+        assertFalse(ownership.acquire(PlayerSheetStatus.HIDDEN, frame) { fail("view is unmeasured") })
+        assertFalse(frame.allowDraw(16, true))
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED, frame) {})
+        assertSame(frame, ownership.handoff)
+        assertFalse(frame.allowDraw(32, true))
+        ownership.clear()
+        assertFalse(frame.allowDraw(48, true))
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED, frame) {})
+        var shown = false
+        ownership.onComposed(frame) {
+            assertTrue(frame.pending)
+            shown = true
+        }
+        assertTrue(shown)
+        assertTrue(frame.allowDraw(64, true))
+    }
+
+    @Test fun restorationTimeoutBeforeOwnershipAllowsDrawAndKeepsThePlayerAvailable() {
+        val ownership = PlayerOwnership { fail("no native lease to release") }
+        val frame = GlassFirstFrame()
+        val onFailure: (Throwable) -> Unit = { fail("unexpected fallback: $it") }
+        var discarded = false
+        val discard = { discarded = true }
+        assertFalse(frame.allowDraw(100, true))
+        assertFalse(ownership.allowFirstDraw(frame, 849, true, discard, onFailure))
+        assertFalse(discarded)
+        assertTrue(ownership.allowFirstDraw(frame, 850, true, discard, onFailure))
+        assertTrue(discarded)
+        assertFalse(frame.pending)
+        assertFalse(ownership.owned)
+
+        assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) {})
+        assertNotSame(frame, ownership.handoff)
+    }
+
+    @Test fun restorationTimeoutAfterOwnershipFallsBackAtTheOriginalDeadline() {
+        val ownership = PlayerOwnership {}
+        val frame = GlassFirstFrame()
+        val discard = { fail("the native leases have already been claimed") }
+        val failures = mutableListOf<Throwable>()
+        assertFalse(frame.allowDraw(100, true))
+        ownership.acquire(PlayerSheetStatus.EXPANDED, frame) {}
+        assertFalse(ownership.allowFirstDraw(frame, 849, true, discard) { failures += it })
+        assertTrue(failures.isEmpty())
+        assertTrue(ownership.allowFirstDraw(frame, 850, true, discard) { failures += it })
+        assertTrue(failures.single() is IllegalStateException)
         ownership.onComposed(frame) { fail("timed out handoff") }
+    }
+
+    @Test fun restoredPageKeepsDetailAndControlsForTheSamePlaybackOnly() {
+        val queue = PlaybackQueue(0, 1, 11, emptyList(), false, false)
+        val snapshot = PlaybackSnapshot(queue, title = "Track", artist = "", album = "", mediaId = "a",
+            playing = false, buffering = false, shuffle = null, repeat = null, favorite = null, more = false,
+            canToggle = true, canSeek = true, previous = false, next = false, variant = null, bitDepth = null,
+            sampleRate = null, codec = null, hiResAvailable = false, artworkKey = null, generation = 0,
+            bitmap = null, color = null, lyrics = PlaybackLyrics.Pending, serviceGeneration = 2)
+        val page = PlayerPageState(detail = PlayerDetail.Queue, detailVisible = true,
+            controlsVisible = false, overlay = PlayerOverlay.More, tabletDetailOpen = true)
+        val saved = ExpandedPlayerState(1, 2, 11, "a", page)
+        assertTrue(saved.canRestore(2))
+        assertTrue(saved.canRestore(2, snapshot = snapshot))
+        assertEquals(page.copy(lyrics = LyricsAvailability.Available, overlay = null),
+            saved.restorePage(LyricsAvailability.Available))
+
+        val nativeVideo = snapshot.copy(isVideo = true)
+        assertTrue(saved.canRestore(2, snapshot = nativeVideo, supportsMusicVideo = true))
+        assertFalse(saved.canRestore(2, snapshot = snapshot.copy(mediaId = "b")))
+        assertFalse(saved.canRestore(2, snapshot = snapshot.copy(queue = queue.copy(currentId = 12))))
+        assertFalse(saved.canRestore(3, snapshot = snapshot.copy(serviceGeneration = 3)))
+        assertFalse(saved.canRestore(2, snapshot = snapshot.copy(serviceGeneration = 1)))
+
+        val released = listOf(
+            saved.canRestore(2, collapsed = true),
+            saved.canRestore(2, snapshot = nativeVideo),
+            saved.canRestore(2, snapshot = snapshot.copy(queue = queue.copy(currentId = null))),
+            saved.canRestore(null),
+        )
+        released.forEach { eligible ->
+            val frame = GlassFirstFrame()
+            assertFalse(frame.allowDraw(0, true))
+            assertFalse(eligible)
+            assertTrue(frame.allowDraw(16, enabled = eligible))
+        }
     }
 
     @Test fun standaloneNavigationTracksSheetProgressInBothDirections() = runBlocking {
@@ -204,13 +289,16 @@ class StandalonePlayerSessionTest {
         val events = mutableListOf<String>()
         val ownership = PlayerOwnership { events += "release" }
         val error = IllegalStateException("native coordinator failed")
+        val frame = GlassFirstFrame()
         assertFalse(ownership.acquire(PlayerSheetStatus.HIDDEN) { fail() })
         assertTrue(events.isEmpty())
+        assertFalse(frame.allowDraw(0, true))
         assertSame(error, runCatching {
-            ownership.acquire(PlayerSheetStatus.COLLAPSED) { events += "takeover"; throw error }
+            ownership.acquire(PlayerSheetStatus.EXPANDED, frame) { events += "takeover"; throw error }
         }.exceptionOrNull())
         assertEquals(listOf("takeover", "release"), events)
         assertFalse(ownership.owned)
+        assertTrue(frame.allowDraw(16, true))
         ownership.clear()
         assertEquals(2, events.size)
     }

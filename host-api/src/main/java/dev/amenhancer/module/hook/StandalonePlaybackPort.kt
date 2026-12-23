@@ -11,7 +11,10 @@ import kotlin.math.abs
 /** Main-thread facade. The service queue and the UI controller have different loopers. */
 interface StandalonePlaybackPort : AutoCloseable {
     val coordinator: View
+    /** Process-local generation of the current playback service, when present. */
+    val serviceGeneration: Long?
     val expanded: Boolean
+    val collapsedOrHidden: Boolean
     val nativeLyricsSelected: Boolean get() = false
     val collapsedTop: Int
     val expandedTop: Int
@@ -154,4 +157,5 @@ data class PlaybackSnapshot(
     val explicit: Boolean = false,
     val canNavigateTitle: Boolean = false,
     val vocalAttenuation: PlaybackVocalAttenuation? = null,
+    val serviceGeneration: Long? = null,
 )

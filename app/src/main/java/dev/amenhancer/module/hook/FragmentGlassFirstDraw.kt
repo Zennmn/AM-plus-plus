@@ -21,10 +21,12 @@ internal class FragmentGlassFirstDraw(private val root: View, private val enable
         root.postInvalidateOnAnimation()
         return false
     }
-    override fun close() {
-        frame.ready()
+    fun takeFrame(): GlassFirstFrame {
         tree.takeIf { it.isAlive }?.removeOnPreDrawListener(this)
         // An unattached observer merges into the window's observer on first attachment.
         root.viewTreeObserver.takeIf { it !== tree && it.isAlive }?.removeOnPreDrawListener(this)
+        return frame
     }
+
+    override fun close() = takeFrame().ready()
 }

@@ -294,6 +294,7 @@ internal class StandalonePlayback(
     private val nativeCovers = WeakHashMap<Any, NativeCover>()
     private fun intercept(player: Any): Session? = sessions.firstOrNull { it.isPlayer(player) }
     @Volatile private var service: Any? = null
+    @Volatile private var serviceGeneration = 0L
     private val scope = HookRegistrationScope()
 
     private fun hasVideoItem(item: Any): Boolean {
@@ -341,6 +342,7 @@ internal class StandalonePlayback(
         }
         try {
             after("onCreate") { owner, _ ->
+                serviceGeneration++
                 service = owner
                 sessions.toList().forEach(Session::serviceChanged)
             }
@@ -586,7 +588,9 @@ internal class StandalonePlayback(
             video.controllerChanged(null)
         }
 
+        override val serviceGeneration get() = this@StandalonePlayback.serviceGeneration.takeIf { service != null }
         override val expanded get() = behavior?.let { chrome.behaviorState.getInt(it) == 3 } == true
+        override val collapsedOrHidden get() = behavior?.let { chrome.behaviorState.getInt(it) in 4..5 } == true
         override val nativeLyricsSelected get() = (player?.let { field("pane", it) } as? Enum<*>)?.name == "LYRICS"
 
         override fun restoreNativeOpen() {
@@ -818,6 +822,7 @@ internal class StandalonePlayback(
         @Volatile private var epoch = 0L
         @Volatile private var active = false
         private var lastSnapshot: PlaybackSnapshot? = null
+        private var unavailablePublished = false
         private lateinit var update: (PlaybackSnapshot) -> Unit
         private lateinit var failure: (Throwable) -> Unit
         private val tick = Runnable { refresh() }
@@ -1048,16 +1053,19 @@ internal class StandalonePlayback(
             refreshes.resetGrace()
             lastSnapshot = null
             catalogIds = emptySet()
-            if (state == null) return
-            generation++
-            artwork.detach()
-            artwork = ArtworkRequest { it.edge() }
-            preloadedQueue = null
-            thumbnails.cancelPreload()
-            fullCovers.clear()
-            receiver.reset()
-            state = null
-            closeMusicVideo()
+            if (state != null) {
+                generation++
+                artwork.detach()
+                artwork = ArtworkRequest { it.edge() }
+                preloadedQueue = null
+                thumbnails.cancelPreload()
+                fullCovers.clear()
+                receiver.reset()
+                state = null
+                closeMusicVideo()
+            }
+            if (unavailablePublished) return
+            unavailablePublished = true
             update(PlaybackSnapshot(
                 queue = PlaybackQueue(-1, 0, null, emptyList(), false, false),
                 title = "", artist = "", album = "", mediaId = null,
@@ -1079,6 +1087,7 @@ internal class StandalonePlayback(
                 return scheduleTick(delay)
             }
             refreshes.resetGrace()
+            unavailablePublished = false
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             if (changed) localPosition?.reset()
@@ -1342,7 +1351,8 @@ internal class StandalonePlayback(
                 lyrics, artwork.pending,
                 canLike, now.autoplay, now.isVideo, editorialArtwork, now.videoAspectRatio,
                 lyricsMenu = cached?.takeIf { nativePlayer != null && !now.isVideo }?.let(::lyricsMenuFor),
-                explicit = current.explicit, canNavigateTitle = canNavigateTitle, vocalAttenuation = vocalState)
+                explicit = current.explicit, canNavigateTitle = canNavigateTitle, vocalAttenuation = vocalState,
+                serviceGeneration = serviceGeneration)
             lastSnapshot = snapshot
             update(snapshot)
         }

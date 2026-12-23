@@ -52,9 +52,12 @@ object FragmentChromeFactory {
         // Native slide events can precede the Fragment view's deferred glass mount.
         val playerProgress = java.util.WeakHashMap<Any, Float>()
         val activityOf = contract.activityOf
-        fun destroy(owner: Any) {
+        fun destroy(owner: Any, discardView: Boolean = false) {
             val root = bindings.root(owner)
             val mounted = bindings.hasBinding(owner)
+            if (discardView && mounted) {
+                bindings.values.first { it.viewSessionIdentity === root }.discardPlayerView()
+            }
             root?.let { watched.remove(it)?.let(it::removeOnAttachStateChangeListener) }
             callbacks.remove(owner)?.clear()
             try { bindings.destroy(owner) } finally {
@@ -80,12 +83,9 @@ object FragmentChromeFactory {
             observer.onCreated(binding)
         }
         fun prepare(owner: Any, root: ViewGroup) {
-            val previous = bindings.prepare(owner, root)
-            if (previous != null) {
-                watched.remove(previous)?.let(previous::removeOnAttachStateChangeListener)
-                callbacks.remove(owner)?.clear()
-            }
-            if (watched.containsKey(root)) return
+            if (bindings.current(owner, root)) return
+            if (bindings.root(owner) != null) destroy(owner, discardView = true)
+            bindings.prepare(owner, root)
             observer.onPreparing(root)
             val listener = object : View.OnAttachStateChangeListener {
                 override fun onViewAttachedToWindow(v: View) {
@@ -133,7 +133,7 @@ object FragmentChromeFactory {
                 })
             hook(contract.destroyView, object : ModernMethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    param.thisObject?.takeIf(contract.content::isInstance)?.let(::destroy)
+                    param.thisObject?.takeIf(contract.content::isInstance)?.let { destroy(it, discardView = true) }
                 }
             })
             if (chrome != null) hook(chrome.renderTab, object : ModernMethodHook() {
@@ -294,7 +294,7 @@ object FragmentChromeFactory {
                 }
             })
             scope.onClose {
-                bindings.owners.toList().forEach(::destroy)
+                bindings.owners.toList().forEach { destroy(it) }
                 watched.clear(); callbacks.clear(); playerProgress.clear()
             }
             scope.activate()

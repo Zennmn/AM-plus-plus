@@ -140,6 +140,11 @@ internal class FragmentSurfaceBinding(
         predictiveBack = callbacks
     }
 
+    fun discardPlayerView() {
+        // The outgoing root can still be drawn after the native alpha leases are restored.
+        if (back != null && root.isAttachedToWindow) checkNotNull(coordinator).visibility = View.INVISIBLE
+    }
+
     fun blocksPlayerTouch(view: View) = back != null && view === coordinator
 
     private fun hidePlayerBackground(view: View?) {

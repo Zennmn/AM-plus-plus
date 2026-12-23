@@ -13,6 +13,7 @@ import androidx.annotation.RequiresApi
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
+import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
 import dev.amenhancer.module.model.ModuleSettings
@@ -44,8 +45,26 @@ internal object FragmentGlassRuntime {
 internal object FragmentContentRuntime {
     private val sessions = IdentityHashMap<Any, FragmentGlassSessionLifecycle>()
     private val firstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
+    private val playerFirstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
     private val players = IdentityHashMap<Any, StandalonePlayerSession>()
     private val nativeFallbacks = WeakHashMap<Any, Unit>()
+    private var expandedPlayer: ExpandedPlayerState? = null
+
+    private fun expandedPlayerFor(taskId: Int) =
+        players.values.firstNotNullOfOrNull { it.takeIf { it.taskId == taskId }?.expandedState() }
+            ?: expandedPlayer?.takeIf { it.taskId == taskId }
+
+    private fun closePlayer(identity: Any) {
+        playerFirstDraws.remove(identity)?.close()
+        val session = players.remove(identity) ?: return
+        try {
+            // A replacement can bind before the departing view finishes its exit.
+            if (players.values.none { it.taskId == session.taskId }) {
+                val saved = session.expandedState()
+                if (saved != null || expandedPlayer?.taskId == session.taskId) expandedPlayer = saved
+            }
+        } finally { session.close() }
+    }
 
     private fun releaseGlass(identity: Any) {
         players[identity]?.dropGlass()
@@ -96,6 +115,10 @@ internal object FragmentContentRuntime {
         }
         val observer = object : FragmentPlayerSurfaceObserver {
             override fun onPreparing(root: ViewGroup) {
+                if (player && root !in players && root !in nativeFallbacks && root !in playerFirstDraws &&
+                    activity(root.context)?.let { expandedPlayerFor(it.taskId) } != null) {
+                    playerFirstDraws[root] = FragmentGlassFirstDraw(root) { true }
+                }
                 if (glass && config.settings().phoneLiquidGlassEnabled) firstDraws.getOrPut(root) {
                     FragmentGlassFirstDraw(root) { config.settings().phoneLiquidGlassEnabled }
                 }
@@ -104,12 +127,20 @@ internal object FragmentContentRuntime {
                 val identity = surface.viewSessionIdentity
                 players.remove(identity)?.close()
                 sessions.remove(identity)?.close()
+                val playerDraw = playerFirstDraws.remove(identity)
                 if (player && identity !in nativeFallbacks) {
                     var playback: StandalonePlaybackPort? = null
                     try {
+                        val taskId = surface.activity.taskId
+                        val restore = expandedPlayerFor(taskId)
+                        if (expandedPlayer?.taskId == taskId) expandedPlayer = null
+                        val frame = if (restore == null) {
+                            playerDraw?.close()
+                            null
+                        } else (playerDraw?.takeFrame() ?: GlassFirstFrame()).takeIf { it.pending }
                         val port = surface.standalonePlayback().also { playback = it }
                         val session = StandalonePlayerSession(surface, port, config, { sessions[identity] },
-                            { report(FeatureState.ACTIVE) }) { error ->
+                            restore.takeIf { frame != null }, frame, { report(FeatureState.ACTIVE) }) { error ->
                             nativeFallbacks[identity] = Unit
                             players.remove(identity)
                             if (Build.VERSION.SDK_INT >= 33 && glass && (identity as? View)?.isAttachedToWindow == true)
@@ -119,6 +150,7 @@ internal object FragmentContentRuntime {
                         players[identity] = session
                         session.start()
                     } catch (error: Throwable) {
+                        playerDraw?.close()
                         nativeFallbacks[identity] = Unit
                         val session = players.remove(identity)
                         runCatching {
@@ -126,7 +158,7 @@ internal object FragmentContentRuntime {
                         }.onFailure(error::addSuppressed)
                         report(FeatureState.FAILED, error)
                     }
-                }
+                } else playerDraw?.close()
                 if (Build.VERSION.SDK_INT >= 33 && glass) mountGlass(surface)
             }
             @RequiresApi(33)
@@ -156,15 +188,20 @@ internal object FragmentContentRuntime {
                 } catch (error: Throwable) { glassFailed(identity, error) }
             }
             override fun onDestroyed(identity: Any) {
-                try { players.remove(identity)?.close() } finally { releaseGlass(identity) }
+                try { closePlayer(identity) } finally { releaseGlass(identity) }
             }
             override fun onMiniTouch(identity: Any, event: MotionEvent): Boolean? =
                 sessions[identity]?.observeMiniTouch(event)
             override fun onContentTouch(identity: Any, event: MotionEvent): Boolean? =
                 players[identity]?.observeContentTouch(event) ?: sessions[identity]?.observeContentTouch(event)
             override fun onFailure(identity: Any?, error: Throwable) {
-                val affected = if (identity == null) players.keys.toList() else listOf(identity)
+                if (identity == null ||
+                    expandedPlayer?.taskId == (identity as? View)?.let { activity(it.context)?.taskId }) {
+                    expandedPlayer = null
+                }
+                val affected = if (identity == null) players.keys + playerFirstDraws.keys else listOf(identity)
                 affected.forEach { key ->
+                    playerFirstDraws.remove(key)?.close()
                     nativeFallbacks[key] = Unit
                     players.remove(key)?.restoreNativeAfterFailure(error)
                 }
@@ -211,10 +248,11 @@ internal object FragmentContentRuntime {
                 override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
                 override fun onActivityDestroyed(activity: Activity) {
                     players.entries.filter { it.value.activity === activity }.map { it.key }
-                        .forEach { players.remove(it)?.close() }
-                    firstDraws.keys.toList().filter { identity ->
+                        .forEach(::closePlayer)
+                    fun belongsToActivity(identity: Any) =
                         (identity as? View)?.let { this@FragmentContentRuntime.activity(it.context) } === activity
-                    }.forEach { firstDraws.remove(it)?.close() }
+                    playerFirstDraws.keys.filter(::belongsToActivity).forEach { playerFirstDraws.remove(it)?.close() }
+                    firstDraws.keys.filter(::belongsToActivity).forEach { firstDraws.remove(it)?.close() }
                     sessions.entries.filter { (_, session) -> session.activity === activity }
                         .map { it.key }.forEach { sessions.remove(it)?.close() }
                 }
