@@ -12,13 +12,13 @@ Functional acceptance is manual by default; run device scripts only when explici
 - Root access for scripts that record through `/data/local/tmp`
 - Python with OpenCV (`cv2`) and NumPy for the image/video analyzers
 
-Several liquid-glass checks use fixed coordinates or 1080 × 2376 regions from the reference phone. Review and adjust those values before running on another resolution. The tablet checks expect Apple Music to be open in landscape.
+Several liquid-glass checks use fixed coordinates or 1080 × 2376 regions from the reference phone. Review and adjust those values before running on another resolution.
 
 Example:
 
 ```powershell
 $env:ANDROID_SERIAL = "your-device-serial"
-.\scripts\verify-device-dual-pane.ps1
+.\scripts\verify-device-phone-liquid-glass.ps1
 ```
 
 ## Host profile verification (no device required)
@@ -29,24 +29,18 @@ For loose APKs, exactly one Android manifest must lack a nonempty `split` attrib
 File order and names do not determine the base. The read-only check scans DEX files and
 layout paths in the base and every supplied split. It checks
 the members recorded for static verification and the exact contracts described below;
-`--glass` additionally selects the recorded glass seams.
-Pass `--resource-dump PATH` with the UTF-8 output of `aapt2 dump resources base.apk` from
-the same build to check chrome resource names and types. For Fragment builds from 1614
-onward this also checks phone and tablet chrome, player recovery, tablet video handoff,
-dual-pane and song layout resources, startup prewarm, the lyrics menu and enabled AutoMix
-`progressUi` resources. Each failure identifies the profile path and expected `type/name`.
-Production Fragment profiles from 1614 onward require `"autoMix": 1`. For builds from 1614
-onward the DEX checks also cover the Library binding methods and the static Compose policy instance.
-When multiple instances share a class, confirm the pinned field in the native initializer.
+`--glass` also checks the recorded phone and tablet glass layouts.
+The minimum supported Apple Music build is 7.0.0 (1614). Use the exact version tuple and
+the matching `fragment-content` profile. For a resource check, pass `--resource-dump PATH`
+with the UTF-8 output of `aapt2 dump resources base.apk` from that build. Each mismatch names
+the profile path and the expected resource type and name.
 
-For Fragment builds, verification also covers all declared method/field/constructor descriptors
-in the dual-pane, lyrics runtime, karaoke width, video handoff and optional song-layout sections.
-Declared `settings.members` contracts additionally cover the exact preference-list and Compose
-entry signatures, including required roles and their ViewModel/Fragment ownership.
-Layout policy and the six comparison-evidence fields must be explicit. Installation additionally
-checks the code-owned required-role inventory before registering any hook; an omitted JSON role
-cannot silently disable a dependency. Use [the adaptation checklist](../docs/host-adaptation-checklist.md)
-to record helper call paths, layout/include differences and native data-binding writes.
+DEX checks cover the independent player, Chrome and Mini bindings, the Compose settings and
+cellular entry, lyrics result and annotation contracts, Library refresh and startup prewarm.
+For AutoMix, production profiles declare `"autoMix": 1` and map the build to the exact
+`analysisFetch` variant. The artwork and audio descriptors follow the shared playback contract.
+Profiles for upgrades that restore the retired right pane can declare `retiredFragmentPane`.
+Record the corresponding call path and layout evidence in the [adaptation checklist](../docs/host-adaptation-checklist.md).
 
 ```powershell
 python scripts\verify-host-profile.py .\music.xapk --glass

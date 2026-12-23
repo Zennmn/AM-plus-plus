@@ -14,19 +14,3 @@ internal class CustomLyricsFeature : FeatureHook {
         return context.target.customLyrics.install().toFeatureInstallResult()
     }
 }
-
-/** Installs the replacement view and its document feed where the host supports them. */
-internal class LyricsComponentFeature : FeatureHook {
-    override val key: String = ModuleConstants.FEATURE_LYRICS_COMPONENT
-
-    override fun install(context: HookContext): FeatureInstallResult =
-        context.target.lyricsComponent.install().toFeatureInstallResult()
-}
-
-/** Parser repairs for profiles that use the native lyrics view. */
-internal class LyricsParserFeature : FeatureHook {
-    override val key: String = ModuleConstants.FEATURE_LYRICS_PARSER
-
-    override fun install(context: HookContext): FeatureInstallResult =
-        context.target.lyricsParser.install().toFeatureInstallResult()
-}

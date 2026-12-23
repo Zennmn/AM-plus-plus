@@ -55,11 +55,6 @@ class LyricsTypefaceFeatureTest {
         config = TargetConfigClient(preferences(manifest)),
         target = TargetAdaptation(
             identity = "test target",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             lyricsTypeface = target,
         ),
     )

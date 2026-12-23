@@ -25,22 +25,6 @@ internal class PhoneGlassStartupTimeout(message: String) : IllegalStateException
 internal fun retryPhoneGlass(error: Throwable, attached: Boolean, standalonePlayer: Boolean, retried: Boolean) =
     error is PhoneGlassStartupTimeout && attached && standalonePlayer && !retried
 
-@RequiresApi(33)
-internal object FragmentGlassRuntime {
-    private val translationSurfaces = HashSet<TabletTranslationGlassSession>()
-
-    fun updateGlassMaterial(settings: ModuleSettings) {
-        FragmentContentRuntime.updateGlassMaterial(settings)
-        translationSurfaces.toList().forEach { it.updateMaterial(settings) }
-    }
-
-    fun tabletTranslation(player: ViewGroup, config: TargetConfigClient): TabletTranslationGlass? {
-        if (Build.VERSION.SDK_INT < 33 || !config.settings().phoneLiquidGlassEnabled) return null
-        return TabletTranslationGlassSession(player, config, translationSurfaces::remove).also { translationSurfaces += it }
-    }
-
-}
-
 /** One registration per process, with independent lifetimes for each Fragment view. */
 internal object FragmentContentRuntime {
     private val sessions = IdentityHashMap<Any, FragmentGlassSessionLifecycle>()

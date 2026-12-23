@@ -85,7 +85,6 @@ class FragmentTabletMiniAlphaTest {
                     }
                 },
                 layer = { null },
-                coverReady = null,
                 contract = contract,
                 behavior = { behavior },
             )

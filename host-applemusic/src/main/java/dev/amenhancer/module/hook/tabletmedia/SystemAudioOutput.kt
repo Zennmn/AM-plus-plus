@@ -68,17 +68,9 @@ internal class SystemAudioOutput(private val context: Context, private val audio
     fun route(): AudioOutputRoute {
         val route = selectedRoute()
         if (!route.isBluetooth || route.address == null || AudioOutputRouting.specificName(route.name) != null) return route
-        val bluetooth = BluetoothOutputName.forOutput(context, route.name, route.address,
+        val name = BluetoothOutputName.forOutput(context, route.name, route.address,
             route.kind == AudioOutputKind.BLUETOOTH_SPEAKER)
-        return route.copy(name = AudioOutputRouting.specificName(bluetooth.name) ?: route.name)
-    }
-
-    fun current(): AudioOutputState {
-        val route = selectedRoute()
-        val bluetooth = route.takeIf(AudioOutputRoute::isBluetooth)?.let {
-            BluetoothOutputName.forOutput(context, it.name, it.address, it.kind == AudioOutputKind.BLUETOOTH_SPEAKER)
-        }
-        return AudioOutputRouting.presentation(route, bluetooth)
+        return route.copy(name = AudioOutputRouting.specificName(name) ?: route.name)
     }
 
     private fun legacyRoute(): AudioOutputRoute? = runCatching {

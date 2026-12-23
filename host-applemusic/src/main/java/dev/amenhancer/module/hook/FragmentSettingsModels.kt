@@ -10,58 +10,39 @@ import java.lang.ref.WeakReference
 import java.util.WeakHashMap
 import org.json.JSONObject
 
-/** Exact profile contracts with the reviewed legacy signatures retained for existing builds. */
+/** Exact native settings contract from the current production profile. */
 internal data class FragmentSettingsContract(
-    val fragmentClass: String = "com.apple.android.music.settings2.fragment.SettingsFragment",
-    val mainActivity: String = "com.apple.android.music.common.MainActivity",
-    val viewModelClass: String = "com.apple.android.music.settings2.model.SettingsViewModel",
-    val viewModelMethod: String = "z1",
-    val preferenceItemsMethod: String = "getPreferenceItems",
-    val dataCategoryMethod: String = "getDataCategory",
-    val composeMethod: String = "r1",
-    val composerClass: String = "z0.m",
-    val categoryClass: String = "com.apple.android.music.settings2.model.b\$a",
-    val actionClass: String = "com.apple.android.music.settings2.model.b\$b\$b",
-    val artworkClass: String = "Ra.I",
-    val callbackClass: String = "pi.a",
-    val unitClass: String = "kotlin.Unit",
-    val unitField: String = "a",
-    val categoryItemsField: String = "c",
-    val actionCallbackField: String = "j",
-    val members: JSONObject? = null,
+    val fragmentClass: String,
+    val mainActivity: String,
+    val viewModelClass: String,
+    val viewModelMethod: String,
+    val preferenceItemsMethod: String,
+    val dataCategoryMethod: String,
+    val composeMethod: String,
+    val categoryClass: String,
+    val actionClass: String,
+    val artworkClass: String,
+    val callbackClass: String,
+    val unitClass: String,
+    val unitField: String,
+    val categoryItemsField: String,
+    val actionCallbackField: String,
+    val members: JSONObject,
 ) {
-    private fun profiledMethod(loader: ClassLoader, role: String): Method? = members?.let {
-        require(it.getInt("contractVersion") == 1) { "Unsupported native settings member contract" }
-        FragmentProfileMembers(loader, it, "settings.members",
+    private fun profiledMethod(loader: ClassLoader, role: String): Method {
+        require(members.getInt("contractVersion") == 1) { "Unsupported native settings member contract" }
+        return FragmentProfileMembers(loader, members, "settings.members",
             FragmentMemberRequirements(methods = setOf("preferenceItems", "compose"))).method(role)
     }
 
-    fun preferenceItemsMethod(loader: ClassLoader): Method {
-        profiledMethod(loader, "preferenceItems")?.let { method ->
-            require(method.declaringClass == loader.loadClass(viewModelClass) &&
-                method.name == preferenceItemsMethod && !Modifier.isStatic(method.modifiers) &&
-                method.returnType == List::class.java)
-            return method
+    fun preferenceItemsMethod(loader: ClassLoader): Method =
+        profiledMethod(loader, "preferenceItems").apply {
+            require(declaringClass == loader.loadClass(viewModelClass) &&
+                name == preferenceItemsMethod && !Modifier.isStatic(modifiers) && returnType == List::class.java)
         }
-        val function0 = loader.loadClass(callbackClass)
-        val function1 = loader.loadClass("pi.l")
-        val function2 = loader.loadClass("pi.p")
-        val bool = java.lang.Boolean.TYPE
-        val parameters = arrayOf(
-            bool, function1, function0, function0, function0, function0, function0, function0,
-            function0, function1, function2, function1, function0, function1, function0, function0,
-            function1, function1, String::class.java, bool, bool, bool, String::class.java,
-            bool, bool, bool, bool, bool, bool,
-        )
-        return loader.loadClass(viewModelClass).getDeclaredMethod(preferenceItemsMethod, *parameters).apply {
-            require(!Modifier.isStatic(modifiers) && returnType == List::class.java)
-            isAccessible = true
-        }
-    }
 
     fun composeMethod(loader: ClassLoader): Method =
-        (profiledMethod(loader, "compose") ?: loader.loadClass(fragmentClass)
-            .getDeclaredMethod(composeMethod, loader.loadClass(composerClass))).apply {
+        profiledMethod(loader, "compose").apply {
             require(declaringClass == loader.loadClass(fragmentClass) && name == composeMethod &&
                 !Modifier.isStatic(modifiers) && returnType == Void.TYPE)
             isAccessible = true
@@ -89,28 +70,26 @@ internal data class FragmentSettingsContract(
 
     companion object {
         fun from(names: JSONObject): FragmentSettingsContract {
-            val defaults = FragmentSettingsContract()
-            fun name(key: String, fallback: String) = names.optString(key, fallback).also {
+            fun name(key: String) = names.getString(key).also {
                 require(it.isNotBlank()) { "Missing native settings contract: $key" }
             }
             return FragmentSettingsContract(
-                fragmentClass = name("fragmentClass", defaults.fragmentClass),
-                mainActivity = name("mainActivity", defaults.mainActivity),
-                viewModelClass = name("viewModelClass", defaults.viewModelClass),
-                viewModelMethod = name("viewModelMethod", defaults.viewModelMethod),
-                preferenceItemsMethod = name("preferenceItemsMethod", defaults.preferenceItemsMethod),
-                dataCategoryMethod = name("dataCategoryMethod", defaults.dataCategoryMethod),
-                composeMethod = name("composeMethod", defaults.composeMethod),
-                composerClass = name("composerClass", defaults.composerClass),
-                categoryClass = name("categoryClass", defaults.categoryClass),
-                actionClass = name("actionClass", defaults.actionClass),
-                artworkClass = name("artworkClass", defaults.artworkClass),
-                callbackClass = name("callbackClass", defaults.callbackClass),
-                unitClass = name("unitClass", defaults.unitClass),
-                unitField = name("unitField", defaults.unitField),
-                categoryItemsField = name("categoryItemsField", defaults.categoryItemsField),
-                actionCallbackField = name("actionCallbackField", defaults.actionCallbackField),
-                members = if (names.has("members")) names.getJSONObject("members") else null,
+                fragmentClass = name("fragmentClass"),
+                mainActivity = name("mainActivity"),
+                viewModelClass = name("viewModelClass"),
+                viewModelMethod = name("viewModelMethod"),
+                preferenceItemsMethod = name("preferenceItemsMethod"),
+                dataCategoryMethod = name("dataCategoryMethod"),
+                composeMethod = name("composeMethod"),
+                categoryClass = name("categoryClass"),
+                actionClass = name("actionClass"),
+                artworkClass = name("artworkClass"),
+                callbackClass = name("callbackClass"),
+                unitClass = name("unitClass"),
+                unitField = name("unitField"),
+                categoryItemsField = name("categoryItemsField"),
+                actionCallbackField = name("actionCallbackField"),
+                members = names.getJSONObject("members"),
             )
         }
     }
@@ -135,7 +114,7 @@ internal class FragmentSettingsModels private constructor(
 
     fun prependUnique(original: Any?, category: Any): Any? {
         val items = original as? List<*> ?: return original
-        // 1606 returns an empty singleton while preferencesStateFlow is null.
+        // The host returns an empty list while preferencesStateFlow is null.
         // Keep that not-ready result native; add the entry when settings are populated.
         if (items.isEmpty()) return original
         // Never mutate Apple's list.

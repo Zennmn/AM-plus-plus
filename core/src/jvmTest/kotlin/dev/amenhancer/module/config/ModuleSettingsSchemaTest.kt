@@ -19,6 +19,9 @@ class ModuleSettingsSchemaTest {
             "dual_pane_enabled" to false,
             "disable_editorial_video_on_tablet" to false,
             "phone_liquid_glass_tablet_collapse_enabled" to true,
+            "navigation_compensation_enabled" to true,
+            "cjk_karaoke_animation_enabled" to false,
+            "lyric_effects_optimization_enabled" to false,
         )
         assertEquals(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()),
             ModuleSettingsSchema.decodeOrdinarySettings(retired))
@@ -120,7 +123,6 @@ class ModuleSettingsSchemaTest {
             ModuleSettings(
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = true,
-                navigationCompensationEnabled = false,
                 lyricBlurRadiusOffsetPx = 0,
                 titleCorrectionEnabled = false,
                 schemaVersion = ModuleConstants.CONFIG_SCHEMA_VERSION,
@@ -162,9 +164,6 @@ class ModuleSettingsSchemaTest {
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,
                 "lyrics_typography_inline_pronunciation_alignment" to "centered",
-                "cjk_karaoke_animation_enabled" to true,
-                "lyric_effects_optimization_enabled" to true,
-                "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
                 "startup_page_prewarm_enabled" to true,
                 "lyric_blur_radius_offset_px" to 6,
@@ -229,9 +228,6 @@ class ModuleSettingsSchemaTest {
                 "lyrics_typography_line_spacing_offset_dp" to 0,
                 "lyrics_typography_font_weight" to 0,
                 "lyrics_typography_inline_pronunciation_alignment" to "centered",
-                "cjk_karaoke_animation_enabled" to true,
-                "lyric_effects_optimization_enabled" to true,
-                "navigation_compensation_enabled" to false,
                 "force_cellular_data_entry_enabled" to false,
                 "startup_page_prewarm_enabled" to true,
                 "lyric_blur_radius_offset_px" to 0,
@@ -395,7 +391,7 @@ class ModuleSettingsSchemaTest {
         )!!
 
         assertEquals(ModuleConstants.CONFIG_SCHEMA_VERSION, upgraded["schema_version"])
-        assertEquals(false, upgraded["lyric_effects_optimization_enabled"])
+        assertFalse(upgraded.containsKey("lyric_effects_optimization_enabled"))
         assertEquals(true, upgraded["llm_lyrics_enabled"])
         assertEquals("https://example.test/v1", upgraded["llm_lyrics_base_url"])
         assertEquals("test-api-key", upgraded["llm_lyrics_api_key"])
@@ -468,7 +464,6 @@ class ModuleSettingsSchemaTest {
             ModuleSettings(
                 phoneLiquidGlassEnabled = false,
                 futureBlurEnabled = false,
-                navigationCompensationEnabled = false,
                 lyricBlurRadiusOffsetPx = 0,
                 titleCorrectionEnabled = false,
                 schemaVersion = ModuleConstants.CONFIG_SCHEMA_VERSION,
@@ -760,22 +755,6 @@ class ModuleSettingsSchemaTest {
         )
         assertEquals(TitleCorrectionMode.MAINLAND_CHINA, mainland.titleCorrectionMode)
         assertEquals(TitleCorrectionMode.ORIGINAL_HYPER, unsupported.titleCorrectionMode)
-    }
-
-    @Test
-    fun `navigation compensation defaults off and round trips`() {
-        assertEquals(
-            false,
-            ModuleSettingsSchema.decode(emptyMap<String, Any?>()).navigationCompensationEnabled,
-        )
-        val encoded = ModuleSettingsSchema.encodeOrdinarySettings(
-            ModuleSettings(navigationCompensationEnabled = true),
-        )
-        assertEquals(true, encoded["navigation_compensation_enabled"])
-        assertEquals(
-            true,
-            ModuleSettingsSchema.decode(encoded).navigationCompensationEnabled,
-        )
     }
 
     @Test

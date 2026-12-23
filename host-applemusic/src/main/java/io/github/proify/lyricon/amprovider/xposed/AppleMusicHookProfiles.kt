@@ -351,7 +351,6 @@ internal data class AppleMusicHookTarget(
     val returnTypeName: String? = null,
     val isStatic: Boolean? = null,
     val includeSynthetic: Boolean = false,
-    val allowFirstMatch: Boolean = false,
     val runtimeMemberNames: Map<AppleMusicRuntimeMember, String> = emptyMap(),
     val requiredInvokedMethodDescriptors: List<String> = emptyList(),
     val requiredInvokedMethodNames: List<String> = emptyList(),
@@ -397,8 +396,8 @@ internal data class AppleMusicHookProfile(
  * JSON 版本资料到旧 HLE 解析引擎的兼容桥。
  *
  * 后续版本更新流程：反编译新版 APK，确认每个 [AppleMusicHookPoint] 的目标类和方法，
- * 在 host-profiles 中记录精确 tuple、证据和契约；index 决定已审核候选顺序。
- * 生产资格由统一注册表精确判断。此处保留旧引擎的候选回退行为。
+ * 在 host-profiles 中记录精确 tuple、证据和契约；按精确档案声明顺序读取目标。
+ * 生产资格由统一注册表精确判断。未登记版本没有候选。
  */
 internal object AppleMusicHookProfiles {
     private val KNOWN_PROFILES by lazy {
@@ -429,7 +428,6 @@ internal object AppleMusicHookProfiles {
             returnTypeName = if (json.isNull("returnTypeName")) null else json.getString("returnTypeName"),
             isStatic = if (json.isNull("isStatic")) null else json.getBoolean("isStatic"),
             includeSynthetic = json.getBoolean("includeSynthetic"),
-            allowFirstMatch = json.getBoolean("allowFirstMatch"),
             runtimeMemberNames = members.keys().asSequence().associate { key ->
                 AppleMusicRuntimeMember.valueOf(key) to members.getString(key)
             },
@@ -445,12 +443,7 @@ internal object AppleMusicHookProfiles {
     fun exactTargets(version: AppleMusicVersion, hookPoint: AppleMusicHookPoint): List<AppleMusicHookTarget> =
         profileFor(version)?.targets(hookPoint).orEmpty()
 
-    fun candidates(version: AppleMusicVersion, hookPoint: AppleMusicHookPoint): List<AppleMusicHookTarget> {
-        val profile = profileFor(version)
-        if (profile?.strict == true) return profile.targets(hookPoint)
-        return (exactTargets(version, hookPoint) + KNOWN_PROFILES.filterNot { it.strict }
-            .flatMap { it.targets(hookPoint) }).distinct()
-    }
+
 }
 
 internal data class ResolvedAppleMusicHookClass(
@@ -496,37 +489,28 @@ internal class AppleMusicHookResolver(
 
     val profile: AppleMusicHookProfile? = AppleMusicHookProfiles.profileFor(version)
 
-    // Each resolver belongs to one host version/class loader. Only complete profile groups
-    // are retained; some stable groups are inherited from older profiles (including on 6.5.2).
+    // Cache complete groups from the exact profile within this class loader.
     // A transient missing class must remain retryable.
     private val resolvedClassGroups =
         ConcurrentHashMap<AppleMusicHookPoint, List<ResolvedAppleMusicHookClass>>()
 
     fun configuredClassNames(hookPoint: AppleMusicHookPoint): Set<String> {
-        val exact = AppleMusicHookProfiles.exactTargets(version, hookPoint)
-        val targets = if (exact.isNotEmpty()) {
-            exact
-        } else {
-            AppleMusicHookProfiles.candidates(version, hookPoint)
-        }
-        return targets.mapTo(LinkedHashSet(), AppleMusicHookTarget::className)
+        return AppleMusicHookProfiles.exactTargets(version, hookPoint).mapTo(LinkedHashSet(), AppleMusicHookTarget::className)
     }
 
     /**
-     * 加载一个 Hook 点在当前精确档案里的全部类。精确目标全部缺失时才进入兼容回退，
-     * 避免在已知版本里同时 Hook 旧版本碰巧仍存在、但语义已经变化的类。
+     * 加载当前精确档案为该 Hook 点声明的类，保留缺失类的重试机会。
      */
     fun resolveClasses(hookPoint: AppleMusicHookPoint): List<ResolvedAppleMusicHookClass> {
         resolvedClassGroups[hookPoint]?.let { return it }
         return synchronized(resolvedClassGroups) {
             resolvedClassGroups[hookPoint]?.let { return@synchronized it }
             val classes = resolveClassesUncached(hookPoint)
-            val exact = AppleMusicHookProfiles.exactTargets(version, hookPoint)
-            val expected = exact.ifEmpty { AppleMusicHookProfiles.candidates(version, hookPoint) }
+            val expected = AppleMusicHookProfiles.exactTargets(version, hookPoint)
             if (expected.isNotEmpty() && expected.all { target ->
                     classes.any {
                         it.target.className == target.className &&
-                            (exact.isEmpty() || !it.compatibilityFallback)
+                            !it.compatibilityFallback
                     }
                 }
             ) {
@@ -546,17 +530,9 @@ internal class AppleMusicHookResolver(
         exactClasses.forEach { resolved.putIfAbsent(it.clazz.name, it) }
         if (profile?.strict == true) return resolved.values.toList()
 
-        val compatibilityClasses = AppleMusicHookProfiles.candidates(version, hookPoint)
-            .filterNot { target -> exactClasses.any { it.target.className == target.className } }
-            .mapNotNull { target -> loadClass(hookPoint, target, compatibilityFallback = true) }
-            .map { resolved ->
-                repairAndRecordClass(hookPoint, resolved, resolved.target.className)
-            }
-        compatibilityClasses.forEach { resolved.putIfAbsent(it.clazz.name, it) }
-
         val dexKitClasses = dexKitResolver?.resolveClasses(
             hookPoint,
-            AppleMusicHookProfiles.candidates(version, hookPoint).filterNot { target ->
+            AppleMusicHookProfiles.exactTargets(version, hookPoint).filterNot { target ->
                 resolved.values.any { it.target.className == target.className }
             },
         ).orEmpty()
@@ -575,11 +551,11 @@ internal class AppleMusicHookResolver(
         }.orEmpty()
     }
 
-    /** 解析单个类；精确档案缺失时才尝试已知版本候选。通过语义契约校验才允许返回。 */
+    /** 解析当前档案中通过语义契约的类。 */
     fun resolveClass(hookPoint: AppleMusicHookPoint): ResolvedAppleMusicHookClass {
         val exactTargets = AppleMusicHookProfiles.exactTargets(version, hookPoint).toSet()
         val failures = mutableListOf<String>()
-        AppleMusicHookProfiles.candidates(version, hookPoint).forEach { target ->
+        AppleMusicHookProfiles.exactTargets(version, hookPoint).forEach { target ->
             val clazz = runCatching { classLookup(target.className) }
                 .getOrElse { throwable ->
                     failures += "${target.className}:${throwable.javaClass.simpleName}"
@@ -610,7 +586,7 @@ internal class AppleMusicHookResolver(
                 ),
             )
         }
-        if (profile?.strict != true) dexKitResolver?.resolveClasses(hookPoint, AppleMusicHookProfiles.candidates(version, hookPoint))
+        if (profile?.strict != true) dexKitResolver?.resolveClasses(hookPoint, AppleMusicHookProfiles.exactTargets(version, hookPoint))
             ?.firstOrNull()
             ?.let { return it }
         resolveDexKitMethod(hookPoint)?.let { resolved ->
@@ -627,11 +603,11 @@ internal class AppleMusicHookResolver(
         )
     }
 
-    /** 解析单个方法；候选类存在但方法签名或语义契约不符时继续尝试下一版本候选。 */
+    /** 按当前档案顺序解析签名唯一且通过语义契约的方法。 */
     fun resolveMethod(hookPoint: AppleMusicHookPoint): ResolvedAppleMusicHookMethod {
         val exactTargets = AppleMusicHookProfiles.exactTargets(version, hookPoint).toSet()
         val failures = mutableListOf<String>()
-        AppleMusicHookProfiles.candidates(version, hookPoint).forEach { target ->
+        AppleMusicHookProfiles.exactTargets(version, hookPoint).forEach { target ->
             val clazz = runCatching { classLookup(target.className) }
                 .getOrElse { throwable ->
                     failures += "${target.className}:class:${throwable.javaClass.simpleName}"
@@ -643,7 +619,7 @@ internal class AppleMusicHookResolver(
             )
                 .filter { method -> methodMatches(hookPoint, target, method) }
                 .toList()
-            if (matchingMethods.size == 1 || target.allowFirstMatch && matchingMethods.isNotEmpty()) {
+            if (matchingMethods.size == 1) {
                 val method = matchingMethods.first().apply { isAccessible = true }
                 val contractResult = AppleMusicHookContracts.validate(
                     HookContractContext(
@@ -688,7 +664,7 @@ internal class AppleMusicHookResolver(
         hookPoint: AppleMusicHookPoint,
     ): ResolvedAppleMusicHookMethod? {
         if (profile?.strict == true) return null
-        val candidates = AppleMusicHookProfiles.candidates(version, hookPoint)
+        val candidates = AppleMusicHookProfiles.exactTargets(version, hookPoint)
         if (candidates.none { it.methodName != null || it.parameterCount != null }) return null
         return dexKitResolver?.resolveMethod(
             hookPoint = hookPoint,

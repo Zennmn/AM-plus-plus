@@ -48,28 +48,11 @@ class AppleCatalogQueryMethodTest {
     }
 
     @Test
-    fun `verified 652 variant uses x when B has the wrong signature`() {
-        val method = AppleCatalogQueryMethod.resolve(s8.F::class.java, "B")
-        assertEquals("x", method.name)
-        assertEquals("catalog", method.invoke(s8.F(), "path", emptyMap<String, String>(), null))
-    }
-
-    @Test
-    fun `verified 653 rename uses v when the name B moved to another method`() {
-        val method = AppleCatalogQueryMethod.resolve(u8.E::class.java, "B")
-        assertEquals("v", method.name)
-        assertEquals(
-            "catalog-653",
-            method.invoke(u8.E(), "path", emptyMap<String, String>(), null),
-        )
-    }
-
-    @Test
-    fun `1606 exact query invokes F with its request locale and never guesses the old name`() {
+    fun `1614 exact query invokes F with its request locale and never guesses the old name`() {
         val method = AppleCatalogQueryMethod.resolve(w9.Q::class.java, "F")
         assertEquals("F", method.name)
         assertEquals(
-            "catalog-1606:songs:ja-JP",
+            "catalog-1614:songs:ja-JP",
             method.invoke(w9.Q(), "songs", mapOf("l" to "ja-JP"), object : Continuation<Any> {
                 override val context = kotlin.coroutines.EmptyCoroutineContext
                 override fun resumeWith(result: Result<Any>) = Unit
@@ -85,12 +68,6 @@ class AppleCatalogQueryMethodTest {
             assertThrows(NoSuchMethodException::class.java) {
                 AppleCatalogQueryMethod.resolve(clazz, "B")
             }
-        }
-        assertThrows(NoSuchMethodException::class.java) {
-            AppleCatalogQueryMethod.resolve(s8.F::class.java, "unknown")
-        }
-        assertThrows(NoSuchMethodException::class.java) {
-            AppleCatalogQueryMethod.resolve(u8.E::class.java, "unknown")
         }
     }
 }

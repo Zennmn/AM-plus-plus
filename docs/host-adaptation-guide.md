@@ -15,7 +15,7 @@
 
 ## 1. 版本准入与能力资格
 
-实际宿主的版本信息由 [TargetBuildLookup.targetBuild](../host-applemusic/src/main/java/dev/amenhancer/module/hook/TargetBuildLookup.kt) 按 `packageName` 查询包信息读取，并以实际 `packageName`、`versionName`、`versionCode` 构造 `TargetBuild`。[AppleMusicHostProfiles](../host-applemusic/src/main/java/dev/amenhancer/host/applemusic/AppleMusicHostProfiles.kt) 只按精确 `versionName`+`versionCode` 选择共享 profile，生产入口另检查 `productionEnabled`。文件名为 `<versionName>-<versionCode>.json`，同一组合只登记一次；`index.json` 还决定旧 HLE 的已审核候选顺序，新增档案保留既有条目的相对顺序。`profile.packageName` 描述原包及内部类、方法、资源命名空间，不是运行时包名白名单。
+实际宿主的版本信息由 [TargetBuildLookup.targetBuild](../host-applemusic/src/main/java/dev/amenhancer/module/hook/TargetBuildLookup.kt) 按 `packageName` 查询包信息读取，并以实际 `packageName`、`versionName`、`versionCode` 构造 `TargetBuild`。[AppleMusicHostProfiles](../host-applemusic/src/main/java/dev/amenhancer/host/applemusic/AppleMusicHostProfiles.kt) 只按精确 `versionName`+`versionCode` 选择共享 profile，生产入口另检查 `productionEnabled`。文件名为 `<versionName>-<versionCode>.json`，同一组合在 `index.json` 中只登记一次。HLE 按当前档案的目标顺序解析。`profile.packageName` 描述原包及内部类、方法、资源命名空间，不是运行时包名白名单。
 
 精确生产档案满足 `supportsPlayer` 时，独立播放器默认接管展开页，平板宽屏默认双栏。两者均无独立开关。隐藏状态栏是单独的显示偏好，关闭它仍保留双栏。
 
@@ -27,9 +27,8 @@
 2. 功能按当前 profile 的能力位、独立契约、设置、Android API 和设备形态共同判断。组件只在声明精确契约的生产构建安装，启用与否以安装结果及实际挂载为准。
 3. 成员解析与 Hook 安装成功只说明该阶段就绪，不能代替页面完成、显示结果或人工验收。`productionEnabled` 与 `runtimeVerified` 各自依据实际证据维护，局部反馈不扩展为整个构建通过。
 
-页面族按实际入口、生命周期和布局识别：`legacy-activity` 与 `fragment-content` 分别使用自己的接入。相邻构建、版本号大小和主版本号均不能代替该判断；新页面族先建立有证据的能力工厂。
 
-**活跃维护基线。** 后续缺陷修复、功能新增与新构建适配仅面向 `7.0.0` 正式版（1614）及之后的 `fragment-content` 构建；`7.0.0` 正式版之前的版本（`6.5.x` / `legacy-activity` 与 `7.0.0-beta`）仅保留既有已登记档案与冻结基线，不再纳入后续改动设计、回退兼容或回归范围。
+最低支持和维护基线为 Apple Music `7.0.0` 正式版（1614）。确认当前构建使用 `fragment-content` 的入口、生命周期和实际布局后，再按完整版本元组核对资格。独立播放器安装或挂载失败时按窗口会话恢复原生展开。
 
 <a id="architecture"></a>
 
@@ -78,16 +77,15 @@
 | 身份、资格与证据 | `id`、`packageName`（原包）/`versionName`+`versionCode`、`family`、`productionEnabled`、`profileRevision`、`capabilities`、`evidence`、`knownDegradations` |
 | `indexed` | 符号映射及适用的 `methodContracts` / `fieldContracts` |
 | `hookTargets` / `catalogQueryRenames` | HLE 入口、签名/调用方约束、`runtimeMemberNames`、目录查询映射 |
-| `settings` / `chrome` | 设置模型、入口、导航、播放器资源及旧族成员；`settings.members` 保存变化后的完整偏好列表和 Compose 方法契约 |
+| `settings` | 原生设置模型、分类和动作。由 `settings.members` 声明完整的偏好列表与 Compose 入口 |
 | `standalonePlayer` | 播放命令与事件、队列身份、封面、音质、动作、视频、歌词模型、返回手势与原生面板交接 |
 | `fragmentChrome` | 手机及平板导航、Mini、抽屉、背景采样、滑动与 BottomSheet 状态及资源 |
 | `lyricResultSubmission` / `lyricPronunciation` | 当前请求的结果与指针、官方发音请求 |
 | `lyricsComponentLocalClock` | 本机路由、精确位置供应者及微秒读数 |
 | `lyricsComponentPresentation` / `lyricsMenu` | 两个注解偏好写入方法、歌词菜单末端图标 |
-| `layoutVariants` | 保留 `gradientEdges` 和 `lyricsFields` 数组供历史加载器遍历。新构建可用空数组，无需逆向原生歌词布局 |
 | `autoMix` | 共享 [auto-mix-v1.json](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 的音频与过渡采样契约，按构建号登记 `analysisFetch.builds` |
 | `startupPagePrewarm` / `artistComposeProfile` | 独立预热、Compose 艺人表面的成员、构造器与语义参数 |
-| `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy`、已审核的 `legacyFirstMatchExceptions` |
+| `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy` |
 
 JSON 保存宿主事实，参数变换、线程、回退和生命周期策略由 Kotlin 实现。共享 profile 只按精确 `versionName`+`versionCode` 选择；`profile.packageName` 描述原包及内部类、方法、资源命名空间，实际运行时包名由 `TargetBuild` 单独记录。profile schema、各独立契约的版本字段和应用配置 schema 分别维护，以当前解析器及 [ModuleConstants](../core/src/main/kotlin/dev/amenhancer/module/ModuleConstants.kt) 为准；普通混淆适配不附带修改配置格式。
 
@@ -96,14 +94,14 @@ JSON 保存宿主事实，参数变换、线程、回退和生命周期策略由
 | 方式 | 入口与行为 | 使用边界 |
 |---|---|---|
 | 索引符号 | [IndexedTargetSymbolResolver](../host-applemusic/src/main/java/dev/amenhancer/module/hook/TargetSymbols.kt) 缓存成功、缺失及歧义；显式精确描述符不匹配即缺失 | 稳定名/结构回退由符号策略决定，不能用相似符号补齐必需成员 |
-| HLE 兼容候选 | [AppleMusicHookProfiles](../host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/AppleMusicHookProfiles.kt) 将 JSON 转为旧引擎候选 | Fragment 使用严格候选；旧 Activity 保留既有内部匹配和已审核回退顺序，外层生产门禁仍精确 |
+| HLE 精确目标 | 按当前构建的 `hookTargets` 解析完整签名与调用契约 | 对重名成员补充类型和调用证据，仍有歧义则降级。[AppleMusicHookProfiles](../host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/AppleMusicHookProfiles.kt) |
 | 独立区域契约 | [FragmentProfileMembers](../host-applemusic/src/main/java/dev/amenhancer/module/hook/FragmentProfileMembers.kt) 解析完整方法/字段/构造器，能力 Contract 再校验类型关系 | 用于歌词结果、预热、Fragment 等；名字中的 Fragment 不限制其只能用于该页面族 |
 
 按运行时代码的 Inventory 和 requirements 确认必需角色。`FragmentProfileMembers` 还会解析段内额外声明的成员，复制无关的旧描述符也会导致初始化失败。按各能力报告解析、安装和运行结果。
 
 新增依赖时统一同步：当前 profile、代码必需角色/关系校验、适用的 `verification` 及 `scripts/verify-host-profile.py` 等离线覆盖；清单记录该能力的证据与结论，不复制完整描述符。协议发生不兼容变化时，连同契约版本和解析器设计升级。
 
-新档案使用 `reject-ambiguous`。首个匹配例外仅保留已审核历史语义；多个候选需要补充类型或调用证据，仍无法唯一定位时降级对应能力。
+新档案使用 `reject-ambiguous`，HLE 目标使用 `exact-required`。多个候选需要补充类型或调用证据，仍无法唯一定位时降级对应能力。
 
 ### 3.3 语义证据要求
 
@@ -153,13 +151,11 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 ### 4.3 现代播放器的最小契约与回退顺序
 
-1. **确认资格。** 精确命中后，`productionEnabled=true`、`family=fragment-content`、`versionCode >= 1614`、`capabilities.standalonePlayer=true` 和 `standalonePlayer` 对象须同时成立。版本号只限定维护范围。未登记或未启用的构建保留宿主行为。缺少 `lyricsComponent` 的现代档案仍走独立歌词链。
+1. **确认资格。** 精确命中后，`productionEnabled=true`、`family=fragment-content`、`versionCode >= 1614`、`capabilities.standalonePlayer=true` 和 `standalonePlayer` 对象须同时成立。版本号只限定维护范围。未登记或未启用的构建保留宿主行为。
 2. **验证播放入口。** 从播放服务创建与销毁、队列和浏览器事件追到 `standalonePlayer` 的全部成员。核对播放控制、随机与循环、当前项和队列 ID、封面加载、面板状态请求、触摸与预测返回。逐组验证 `lyrics`、`actionSheet`、`titleNavigation`、`explicitContent`、`audioQualitySettings`、`vocalAttenuation`、`editorialVideo`、`musicVideo` 及 Dolby 标记。对照 [离线角色表](../scripts/verify-profile-data.py) 检查字段、构造器、资源和调用类型。
-3. **核实共用依赖。** 保留 `indexed` 的当前曲目、TTML、元数据与 `tablet-playback-*` 等共用成员。按下文核对歌词、时钟、菜单、字体、`chrome` 与 `fragmentChrome`、自动混音、设置、蜂窝及启动预热。HLE 对 `AppleMusicHookPoint` 每个枚举名调用 `getJSONArray`，`hookTargets` 中没有候选的键也需登记空数组。核对目录查询、`metadataPresentation` 和 `artistComposeProfile` 的实际调用方。
+3. **核实共用依赖。** 保留 `indexed` 的当前曲目、TTML、元数据与 `tablet-playback-*` 等共用成员。按下文核对歌词、时钟、菜单、字体、`fragmentChrome`、自动混音、设置、蜂窝及启动预热。HLE 对 `AppleMusicHookPoint` 每个枚举名调用 `getJSONArray`，`hookTargets` 中没有候选的键也需登记空数组。核对目录查询、`metadataPresentation` 和 `artistComposeProfile` 的实际调用方。
 4. **检查初始化。** 播放桥安装后再安装独立歌词数据链，两者就绪才发布播放端口。失败时关闭已创建的播放桥和注册作用域，报告降级，保留原生播放器。单个可选动作不可用时只降级该动作。
-5. **检查运行中的交接。** 接管前未满足条件的打开请求交给宿主。已接管后若挂载或渲染失败，先关闭独立会话，释放输入、图层和窗口状态。若已截获打开请求且仍需展开，调用 `restoreNativeOpen` 恢复原生展开并重放待处理的歌词入口。回退不补装旧展开页 Hook。
-
-**新档案排除项。** 原版 Fragment 双栏及其歌曲布局、原版歌词替换与直供、卡拉 OK 宽度修正、封面和背景恢复、双栏视频接力均已退役。省略 `fragmentDualPane`、`fragmentLyricsRuntime`、`fragmentKaraokeWidth`、`lyricsComponent`、`lyricsDirectEntry`、`playerRecovery`、`fragmentTabletVideoHandoff`，同时移除对应能力位及仅服务这些入口的索引和校验签名。原版 AutoMix 进度、音质和封面叠加无需登记 `progressUi` 关联。
+5. **检查运行中的交接。** 接管前未满足条件的打开请求交给宿主。已接管后若挂载或渲染失败，先关闭独立会话，释放输入、图层和窗口状态。若已截获打开请求且仍需展开，调用 `restoreNativeOpen` 恢复原生展开并重放待处理的歌词入口。玻璃契约失败时使用仅播放器的内容契约，原生导航和 Mini 继续工作。
 
 **历史升级兼容。** 仅曾发布旧双栏的存量档案保留可选 `retiredFragmentPane`。它通过 `createView`、`childManager`、`findFragment`、`fragmentId`、`tagAccessor`、`remove` 和 `transaction` 构造器识别旧容器 `0x00a71606`，复用 `standalonePlayer.actionSheet.methods.commitNow` 清理恢复的子 Fragment。全新构建省略整块，安装器直接返回。
 
@@ -177,7 +173,7 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 |---|---|---|
 | [共用歌词结果提交](#lyrics-result-submission) | `indexed`、`lyricResultSubmission`、Activity 歌词模型与请求身份 | [结果提交](feature-preservation.md#lyrics-result-submission) |
 | [独立歌词视图](#lyrics-component) | 独立播放器视口、最终歌词交付、媒体时钟及回退 | [接入清单](host-adaptation-checklist.md#lyrics-component-checks) |
-| [玻璃导航](#chrome-glass)、[收缩](#glass-collapse-rendering) | `chrome` / `fragmentChrome`、独立能力位、滚动与 sheet 端口 | [玻璃](feature-preservation.md#6-玻璃导航mini与sheet)、[收缩](feature-preservation.md#glass-collapse-rendering) |
+| [玻璃导航](#chrome-glass)、[收缩](#glass-collapse-rendering) | `fragmentChrome`、独立能力位、滚动与 sheet 端口 | [玻璃](feature-preservation.md#6-玻璃导航mini与sheet)、[收缩](feature-preservation.md#glass-collapse-rendering) |
 | [启动预热](#startup-page-prewarm) | 独立能力、`startupPagePrewarm` 与形态导航资源 | [预热](feature-preservation.md#startup-page-prewarm) |
 | [平板布局、视频与恢复](#tablet-layout) | 独立会话、双栏、状态栏与 MV 全屏交接 | [平板](feature-preservation.md#tablet-layout) |
 | [名称修正](#metadata)、[Compose 艺人页](#artist-compose-profile) | HLE 表面、目录查询与 `artistComposeProfile` | [名称修正](feature-preservation.md#metadata) |
@@ -194,13 +190,13 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 1. 将接收者、当前歌曲 ID、宿主请求 ID、队列项 ID 与语言绑定到一次加载。沿异步恢复路径核对请求标记。
 2. 只接收标记与结果容器都匹配的写入。同一 Activity 中宿主自己的无标记写入继续原样派发。回主线程后复核请求和曲目，拒绝旧请求、失效指针或 ID 不符的结果。
-3. 由 `StandaloneLyricsReceiver` 接收最终 TTML。切歌时清理旧文档，同曲换源时等待新文档就绪。会话关闭后撤销订阅与待处理任务。独立链无需原版 Fragment 恢复回调、结果回读或派生索引构建。
+3. 由 `StandaloneLyricsReceiver` 接收最终 TTML。切歌时清理旧文档，同曲换源时等待新文档就绪。会话关闭后撤销订阅与待处理任务。
 
 <a id="lyrics-sources"></a>
 
 ### 5.2 歌词来源、菜单与候选准备
 
-核对 `CurrentItemIdentitySeam` 的当前 item、公开 ID 与可选 persistentId。配置使用的歌曲 ID 和宿主实际请求 ID 分别取证。`AppleMusicCurrentSongIdentityTarget` 仍解析歌词安装、元数据发布与转换方法，须保留共用索引。以官方指针关联原始 TTML，再按来源顺序选择交给[独立歌词视图](#lyrics-component)的文档。
+核对 `CurrentItemIdentitySeam` 的当前 item、公开 ID 与可选 persistentId。配置使用的歌曲 ID 和宿主实际请求 ID 分别取证。`AppleMusicCurrentSongIdentityTarget` 仍解析歌词安装、元数据发布与转换方法，须保留共用索引。在宿主 TTML 解析成功后采集输入文本及返回指针，以该指针关联原始时序，再按来源顺序选择交给[独立歌词视图](#lyrics-component)的文档。
 
 | 层 | 维护入口与职责 |
 |---|---|
@@ -321,22 +317,9 @@ AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点�
 
 [证据清单](host-adaptation-checklist.md#llm-lyrics-fallback-checks) · [人工场景](feature-preservation.md#llm-lyrics-fallback)
 
-<a id="legacy-native-lyrics"></a>
-<a id="lyric-repairs"></a>
-<a id="lyrics-blur"></a>
-<a id="cjk-animation"></a>
-<a id="lyric-wrap-sweep"></a>
-<a id="lyric-background-highlight"></a>
-<a id="line-lyric-agent-alignment"></a>
-<a id="word-pronunciation-pair-alignment"></a>
-
-### 5.4 历史原生歌词范围
-
-旧版原生行词绑定、模糊、高亮、扫光、音译对齐和字体替换仅供已登记的历史入口使用。保留其冻结资料。现代构建在独立视图核对相应显示效果。
-
 <a id="lyrics-component"></a>
 
-### 5.5 独立歌词视图
+### 5.4 独立歌词视图
 
 `:player` 持有歌词视口并使用 `:lyrics` 渲染文档。先核对 `StandaloneLyricsReceiver` 的歌曲、来源和解析结果，再检查布局与播放位置。手动、在线和 LLM 文档无需写回原版 Fragment。
 
@@ -370,19 +353,19 @@ AMLL 转换器及 `scripts/amll_to_apple_ttml.py` 的译文/音译和声节点�
 
 定位点句掉帧时，从工作树运行 `pwsh -File .\scripts\capture-lyrics-jank.ps1`，在同一首歌中间隔至少三秒点一次普通句、一次带辉光的句子，再点回同一句观察缓存复用。需要核对冷开时，在开始采集后手动打开 Apple Music、播放器和歌词页。脚本在 `build/diagnostics/lyrics-jank` 保存系统轨迹和本次探针日志，结束后还原设备日志级别。
 
-用日志的 `bootNs` 与系统轨迹对照。先看点句后约 120 毫秒的窗口帧预算和布局、绘制、同步、GPU 耗时，再沿 `LyricKt.seek.tap` 对照预览帧、字形或辉光栅格、`AM++/lyrics/native-seek`、原生播放器事件和跳转确认。`AM++/lyrics/hide-native-list` 和 `AM++/lyrics/restore-native-list` 标出原生列表的交接。观察暂停或恢复时，用 `AM++/player/isPlaying` 对齐实际播放状态与主线程动画、重组和渲染。看双栏冷开时，对照原生展开、预热、歌词安装及双栏预绘制。系统 FrameTimeline 和完整应用跟踪区段以 Android 12 及以上为准。探针日志只记录事件和时间数据，常规使用时无需启用。
+用日志的 `bootNs` 与系统轨迹对照。先看点句后约 120 毫秒的窗口帧预算和布局、绘制、同步、GPU 耗时，再沿 `LyricKt.seek.tap` 对照预览帧、字形或辉光栅格、播放器事件和跳转确认。观察暂停或恢复时，用 `AM++/player/isPlaying` 对齐实际播放状态与主线程动画、重组和渲染。看双栏冷开时，对照原生展开、预热、歌词安装及双栏预绘制。系统 FrameTimeline 和完整应用跟踪区段以 Android 12 及以上为准。探针日志只记录事件和时间数据，常规使用时无需启用。
 
 [组件接口](../lyrics/README.md) · [证据清单](host-adaptation-checklist.md#lyrics-component-checks)
 
 <a id="chrome-glass"></a>
 
-### 5.6 玻璃导航、mini 与原生面板
+### 5.5 玻璃导航、mini 与原生面板
 
-**生效与接缝。** 玻璃要求 Android 13 起及精确 `capabilities.glass`，材质、菜单及几何就绪后才接管。旧 Activity 与 Fragment 使用自己的 chrome；Fragment 手机底导航、平板顶导航/抽屉及独立底部 mini 分别核对，平板玻璃与双栏开关独立。资源/成员在 `chrome` / `fragmentChrome`，应用经 [ChromeHostBinding](../host-api/src/main/java/dev/amenhancer/module/hook/ChromeHostBinding.kt) / PlayerSurfacePort 使用语义端口。
+**生效与接缝。** 玻璃要求 Android 13 起及精确 `capabilities.glass`，材质、菜单及几何就绪后才接管。分别核对手机底导航、平板顶导航和抽屉，以及各自的底部 Mini。播放器布局和玻璃资格各自取证。资源/成员在 `fragmentChrome`，应用经 [ChromeHostBinding](../host-api/src/main/java/dev/amenhancer/module/hook/ChromeHostBinding.kt) / PlayerSurfacePort 使用语义端口。
 
 | 每构建接缝 | 维护要求 |
 |---|---|
-| 导航模型、getter、选择 callback、菜单与资源 | 沿实际路径确认标签身份、重复点击、搜索/抽屉与原生选择。按类型和名称核对 `chrome.resources` 与 `fragmentChrome.phone.resources`，再确认当前视图树。资源类型 `id`、`color`、`dimen` 不参与 DEX 类名映射 |
+| 导航模型、getter、选择 callback、菜单与资源 | 沿实际路径确认标签身份、重复点击、搜索/抽屉与原生选择。按类型和名称核对 `fragmentChrome.resources` 与 `fragmentChrome.phone.resources`，再确认当前视图树。资源类型 `id`、`color`、`dimen` 不参与 DEX 类名映射 |
 | sheet 状态/坐标/peek、settleSheet、refreshCollapsedOffset | 原生计算收回终点前同步模块占位并刷新坐标，同 peek 也可刷新；模块值不成为新的原生恢复基线 |
 | miniBlur、登录/当前对象及显示入口 | 精确核对静态/实例调用、显示语义与手机/平板资源；不用直接改 visibility 代替原生显示 |
 | 原生滚动容器、Compose 场景与 pager | 由宿主绑定识别并缓存，经端口提供位移和方向边界，应用不发现反射或强转宿主 AndroidX |
@@ -403,7 +386,7 @@ sheet 校准先于 mini 锚点采样，材质岛尺寸/边距在同轮绘制前�
 
 Fragment 手机/平板共用 `FragmentMiniStartup`，在 `FragmentSurfaceBinding` 创建时启动。先检查一次，条件未就绪每 250ms 再查，最多 40 次；已显示、补调成功或异常即结束。补调要求原生登录且存在当前播放对象；每次确认 owner 当前 root 仍附着，销毁取消全部回调。该接入沿既有玻璃资格，不等同独立播放器恢复能力。
 
-原生内容、材质采样和模块岛按视图会话管理。关闭/失败/视图替换恢复仍拥有的透明度、裁剪、尺寸和原生触摸，旧回调不能影响新树。旧 Activity 保留自己的导航/mini 组合与视频语义。
+原生内容、材质采样和模块岛按视图会话管理。关闭/失败/视图替换恢复仍拥有的透明度、裁剪、尺寸和原生触摸，旧回调不能影响新树。
 
 适配 Fragment 平板侧栏时，从原生动作沿 binding 核对 `drawerOf` 返回同一个 `DrawerLayout`，再确认 `drawerOpen` 进入 `START` 侧栏的打开分支。顶层映射与 `fragmentChrome.members.methods` 的名称须一致。复核玻璃顶栏的前导按钮能接收点击，标签拖拽的命中范围须扣除前导宽度。
 
@@ -413,7 +396,7 @@ Fragment 手机的播放器角色优先在已识别的 sheet、播放器根或 m
 
 宿主已维护兼容的内容 RenderNode 时，可在 `fragmentChrome.members.fields.contentBackdropNode` 声明完整 owner/name/type，经既有解析器预解析。Fragment 手机和平板端口统一校验直接父类型、唯一内容子树、原点/矩阵/alpha/Z、尺寸、父滚动/padding、父背景及前景为空、display list 就绪。借用时以内容子 View 为采集源，内容失效只检查它和持有节点的直接父 View。宿主正常绘制须在 RenderThread 使用引用前更新录制。节点替换、源尺寸或窗口背景变化、首帧就绪时重建模块 wrapper。同一节点的内容刷新推进采集代次。节点不可用时直接画 View。平板只有在内容子 View 能代表父采集目标时才直接画子 View，父级有额外绘制或几何不匹配时画原目标。模块只管理自己的 wrapper 与材质图层，宿主保有节点的 position、clip 和生命周期。
 
-采集条带采用源局部像素坐标。布局稳定后，以导航、mini 及旧式 scrim 的边界和运动包络求并集，并按实际尺寸和密度为两种材质与 Tab 透镜预留采样边界。View 回退时，非空且小于全源的交集只裁剪 `source.draw`。条带改变后现有录制持续可用，下一次预绘制按新范围重录。
+采集条带采用源局部像素坐标。布局稳定后，以导航和 Mini 的边界和运动包络求并集，并按实际尺寸和密度为两种材质与 Tab 透镜预留采样边界。View 回退时，非空且小于全源的交集只裁剪 `source.draw`。条带改变后现有录制持续可用，下一次预绘制按新范围重录。
 
 手机导航由 Android 父级平移时，将包含主胶囊和独立搜索的 Compose 根绑定到采集端。在可见过渡及落点提交导航位置变化，按 Compose 根内位置和同帧 View 矩阵重录。采样低于内容源底边时填入已录制的窗口底色。
 
@@ -429,9 +412,9 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 <a id="glass-collapse-rendering"></a>
 
-### 5.7 底栏收缩：宿主资格、输入与渲染
+### 5.6 底栏收缩：宿主资格、输入与渲染
 
-**生效与接缝。** 收缩另需 `capabilities.glassScrollCollapse`，由适配层结合 SDK、精确版本及手机底导航/非 `is_tablet` 形态判断。设置只调用 `SettingsViewBridge.supportsGlassScrollCollapse(activity)`，旧 Activity、平板和未授予能力的档案保持展开并隐藏收缩/回弹入口；旧平板配置字段仅作读写兼容。
+**生效与接缝。** 收缩另需 `capabilities.glassScrollCollapse`，由适配层结合 SDK、精确版本及手机底导航/非 `is_tablet` 形态判断。设置只调用 `SettingsViewBridge.supportsGlassScrollCollapse(activity)`，平板和未授予能力的档案保持展开并隐藏收缩与回弹入口。
 
 新形态先确认 mini 与控件高度前提。当前收缩手机无前导抽屉按钮；若新宿主有 leading 或不同高度，绘制、共享几何和触摸命中须使用同一实际输入，不能只改绘制扣减。菜单末项确认为搜索且剩余标签足够时才分离，否则保持单胶囊。mini 不可见不阻止收缩，中央可留空；图标/强调色取实际分离项身份，不能仅凭 isSearch 回退。
 
@@ -467,7 +450,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 | 层面 | 维护约束 |
 |---|---|
 | 启用 | `LiquidBottomTabs.optimizeCollapseRendering` 默认 false；GlassNavigation 只在非空 collapseProgress 时打开，其他宿主及通用渲染默认保持 |
-| 材质复用 | 常规面板、独立搜索、mini 使用 `regularGlass`，Tab 水珠使用 `nativeTabBarIndicator`，modifier 通过 remember 按材质输入复用，未变的 Mip 与高斯 `RenderEffect` 跨尺寸复用；低版本与旧式 scrim 回退的 vibrancy/blur 前缀按物理像素半径缓存（置于上游命名空间之外） |
+| 材质复用 | 常规面板、独立搜索、mini 使用 `regularGlass`，Tab 水珠使用 `nativeTabBarIndicator`，modifier 通过 remember 按材质输入复用，未变的 Mip 与高斯 `RenderEffect` 跨尺寸复用 |
 | 承载预留 | `minLayerSize` 默认为零。支持收缩的导航、透镜和独立搜索按当前窗口的展开几何与回弹上界预留，停稳与过渡共用同一预留 |
 | 逻辑尺寸 | 预留不改变效果 size、背景坐标、圆角或命中，录制仍见当前逻辑尺寸/padding，结束恢复 DrawContext；有效内容超预留仍绘制，额外背景不泄露 |
 | Regular Atlas | 每个材质面以单层采集 L0，串联 Compute13Tap 并在各级源矩形的半像素边界内取样。核对 Atlas 两种排列和旧级透传，按压光只更新外层 Completion |
@@ -491,7 +474,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 <a id="startup-page-prewarm"></a>
 
-### 5.8 导航一级页面启动预热
+### 5.7 导航一级页面启动预热
 
 **生效与接缝。** 独立宿主能力，与玻璃/收缩/双栏无依赖。精确生产档案须授予 `startupPagePrewarm`、提供解析器支持的完整 v1 契约及当前形态导航资源，入口和安装共同限定 schema。普通配置默认由 EnhancementDefaults 与缺键解码共用，已有关闭值保留；默认开启不授予未知构建或形态资格，重开应用生效。
 
@@ -515,7 +498,7 @@ Fragment 手机借用宿主节点时，以导航为固定锚点覆盖展开、�
 
 <a id="tablet-layout"></a>
 
-### 5.9 独立播放器、平板双栏与窗口交接
+### 5.8 独立播放器、平板双栏与窗口交接
 
 `PlayerPolicy.playerLayout` 按宿主可用区域像素和密度计算 dp。高大于或等于宽时用竖屏布局，横屏高度不足 600dp 时用窄横屏，其余横屏默认双栏。旋转、多窗口和 DPI 变化后重新判定。升级时忽略并清理 `standalone_player_enabled` 和 `dual_pane_enabled`，保留 `dual_pane_hide_status_bar_enabled` 的选择。
 
@@ -575,7 +558,7 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 <a id="metadata"></a>
 
-### 5.10 名称修正与元数据表面
+### 5.9 名称修正与元数据表面
 
 **生效与接缝。** HLE 按 `hookTargets`、runtimeMemberNames、catalogQueryRenames 及精确类型接入；旧族兼容顺序与新族严格候选按第3节分别保留。目录接口、请求结构和返回路径、Compose/LiveData类型别名都需实际包证据。
 
@@ -619,11 +602,11 @@ shelf 内部结构变化时，检查原生 builder 的输出如何进入 Success
 
 <a id="settings-data-plugins"></a>
 
-### 5.11 设置、蜂窝、DPI 与数据
+### 5.10 设置、蜂窝、DPI 与数据
 
-**宿主接缝。** 旧设置为PreferenceFragment/PreferenceScreen与Activity结果桥，Fragment设置使用原生ViewModel/分类/action模型及Compose入口。两路均确认行key/分类去重、点击、callback及SAF/文件结果归属；构造器artwork/callback/Unit按当前包类型，不借相邻构建。UI经SettingsViewBridge等接口查询资格，不读profile或发现私有成员。
+**宿主接缝。** 沿精确档案解析设置 ViewModel、分类与动作模型、Compose 入口及 Activity 结果桥。核对分类去重、点击回调和 SAF 结果归属。构造器的 artwork、回调和 Unit 使用当前宿主的类型。UI经SettingsViewBridge等接口查询资格，不读profile或发现私有成员。
 
-偏好列表的回调数量、函数接口或 Compose 参数变化时，在当前档案声明 `settings.members`，使用 `contractVersion=1` 及 `methods.preferenceItems`、`methods.compose` 的完整 owner/name/parameters/returns/static。两项由既有成员解析器在注册前完整解析，并分别校验 ViewModel/List 与设置 Fragment/void 的归属；只更新方法名不能适配参数变化。旧档案未声明该区域时保留其已审核签名，不能以目标构建的新参数覆盖旧路径。Compose 入口只观察原生参数，不自行调用或重排偏好列表回调；离线覆盖同步核对该区域的必需角色与完整描述符。
+在档案的 `settings.members` 声明 `contractVersion=1`，并记录 `methods.preferenceItems` 与 `methods.compose` 的完整 owner/name/parameters/returns/static。两项均在注册前解析，分别核对 ViewModel/List 与设置 Fragment/void 的归属。偏好列表回调数量、函数接口或 Compose 参数变化时，按当前构建更新完整签名。Compose 入口只观察原生参数，不自行调用或重排偏好列表回调；离线覆盖同步核对该区域的必需角色与完整描述符。
 
 蜂窝入口要求独立精确能力，保留原生登录、类别、availability与默认关闭；不同页面族使用各自目标。DPI仅宿主范围，配置合法性、冷启动/重建与失败失活走既有AppleMusicDpiOverride，不把密度变化当新宿主资格。设置入口与 DPI 的组件过滤使用实际宿主 `packageName`；宿主类、方法和资源继续使用现有原包常量，不以安装包名替换。
 
@@ -677,7 +660,7 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 
 <a id="auto-mix"></a>
 
-### 5.12 AutoMix 与音频过渡
+### 5.11 AutoMix 与音频过渡
 
 - 生产档案声明 `autoMix: 1`，在共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 中将准确构建号映射到 `analysisFetch.builds` 变体。沿选轨、period 准备、时钟交接和释放核对调用语义。
 - 从 `BaseAssetRequest.fetchAudioAnalysisIfAvailable` 的播放分支追踪分析服务单例、`PLAYBACK` 枚举和接收曲目列表的入队方法。按同一调用点确认这三个成员后再选择或新增 `analysisFetch` 变体。旧服务的混淆类名可能已被其他类复用。
@@ -723,6 +706,6 @@ HLE通过HleMetadataInstallation及AppleHookRegistrar.stageInstallation按表面
 
 每构建用[清单](host-adaptation-checklist.md)登记实际完成阶段、缺口和回退，以[矩阵记录模板](feature-preservation.md#acceptance-record)记录人工结果。交付至少明确精确profile、必要接入、通用文档、任务所需安装包、未覆盖场景及能力缺口；发布/推送/PR依任务授权。
 
-回退先停新tuple或相应能力并恢复原生路径。配置/数据格式保持时通常无需反向迁移；格式变更须给出独立迁移/回退。已支持构建分别登记回归范围，未执行不填通过，不能扩大候选或改冻结基线替代证据。
+回退先停新tuple或相应能力并恢复原生路径。配置/数据格式保持时通常无需反向迁移；格式变更须给出独立迁移/回退。已支持构建分别登记回归范围，未执行不填通过，按当前档案成员与实际场景记录证据。
 
 

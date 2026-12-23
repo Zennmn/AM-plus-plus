@@ -19,14 +19,14 @@ import java.lang.reflect.Modifier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import y8.B
+import C9.F
 import v5.a
 import z9.C
 
 /**
  * Structural resolution of the AMTool-equivalent title correction seams.
  * Every seam resolves independently: a missing or ambiguous symbol degrades
- * only that seam, and the pinned `y8.B` converter is verified per profile
+ * only that seam, and the pinned `C9.F` converter is verified per profile
  * without scanning the dex inventory.
  */
 class TitleCorrectionSymbolsTest {
@@ -39,7 +39,7 @@ class TitleCorrectionSymbolsTest {
     private val librarySongName = "com.apple.android.music.mediaapi.models.LibrarySong"
     private val libraryAlbumName = "com.apple.android.music.mediaapi.models.LibraryAlbum"
     private val storePlatformName = "com.apple.android.music.model.BaseStorePlatformResponse"
-    private val converterName = "y8.B"
+    private val converterName = "C9.F"
     private val playerDisplayName = "com.apple.android.music.player.d1"
     private val playerActionResponseName = "com.apple.android.music.collection.mediaapi.fragment.G"
     private val nativeConverterName = "v5.a"
@@ -173,12 +173,12 @@ class TitleCorrectionSymbolsTest {
     }
 
     @Test
-    fun `650 profile resolves the pinned song converter without scanning dex`() {
+    fun `1614 profile resolves the pinned song converter without scanning dex`() {
         val source = TitleCorrectionFakeClassSource(
-            classes = mapOf(converterName to B::class.java),
+            classes = mapOf(converterName to F::class.java),
         )
         val resolver = IndexedTargetSymbolResolver(
-            build = TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.0", 1580L),
+            build = TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.0", 1614L),
             source = source,
         )
 
@@ -187,26 +187,8 @@ class TitleCorrectionSymbolsTest {
         assertTrue(resolution is TargetResolution.Found)
         val found = resolution as TargetResolution.Found
         assertEquals(SymbolMatch.VERSION_PROFILE, found.match)
-        assertEquals("convert", found.value.name)
-        assertEquals("apple-music-6.5.0-1580", found.profileId)
-        assertEquals(0, source.classNameReads)
-    }
-
-    @Test
-    fun `651 profile resolves the migrated song converter without scanning dex`() {
-        val source = TitleCorrectionFakeClassSource(
-            classes = mapOf(converterName to B::class.java),
-        )
-        val resolver = IndexedTargetSymbolResolver(
-            build = TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.1", 1583L),
-            source = source,
-        )
-
-        val resolution = resolver.resolve(AppleMusicSymbols.MediaEntityToSongConverterMethod)
-
-        assertTrue(resolution is TargetResolution.Found)
-        assertEquals(SymbolMatch.VERSION_PROFILE, (resolution as TargetResolution.Found).match)
-        assertEquals("apple-music-6.5.1-1583", resolution.profileId)
+        assertEquals("b", found.value.name)
+        assertEquals("apple-music-7.0.0-1614", found.profileId)
         assertEquals(0, source.classNameReads)
     }
 
@@ -214,7 +196,7 @@ class TitleCorrectionSymbolsTest {
     fun `unknown build resolves the unique converter signature structurally`() {
         val source = TitleCorrectionFakeClassSource(
             names = listOf(converterName),
-            classes = mapOf(converterName to B::class.java),
+            classes = mapOf(converterName to F::class.java),
         )
         val resolver = IndexedTargetSymbolResolver(TargetBuild.UNKNOWN, source)
 
@@ -222,16 +204,16 @@ class TitleCorrectionSymbolsTest {
 
         assertTrue(resolution is TargetResolution.Found)
         assertEquals(SymbolMatch.STRUCTURAL_FALLBACK, (resolution as TargetResolution.Found).match)
-        assertEquals("convert", (resolution as TargetResolution.Found).value.name)
+        assertEquals("b", (resolution as TargetResolution.Found).value.name)
     }
 
     @Test
     fun `a stale converter pin degrades instead of scanning blindly`() {
         val resolver = IndexedTargetSymbolResolver(
-            build = TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.1", 1583L),
+            build = TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.0", 1614L),
             source = TitleCorrectionFakeClassSource(
-                names = listOf("y8.B"),
-                classes = mapOf("y8.B" to ModelSong::class.java),
+                names = listOf("C9.F"),
+                classes = mapOf("C9.F" to ModelSong::class.java),
             ),
         )
 
@@ -246,7 +228,7 @@ class TitleCorrectionSymbolsTest {
         val source = TitleCorrectionFakeClassSource(
             names = listOf(converterName, second),
             classes = mapOf(
-                converterName to B::class.java,
+                converterName to F::class.java,
                 second to C::class.java,
             ),
         )

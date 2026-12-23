@@ -2,7 +2,7 @@ package dev.amenhancer.module.hook
 
 import android.view.View
 
-enum class HostPageFamily { LEGACY_ACTIVITY, FRAGMENT_VIEW }
+enum class HostPageFamily { FRAGMENT_VIEW }
 enum class NavigationPlacement { TOP, BOTTOM }
 enum class PlayerPane { SONG, QUEUE }
 

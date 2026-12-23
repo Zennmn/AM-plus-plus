@@ -18,7 +18,6 @@ class FragmentCellularDataEntryTargetTest {
         assertEquals(listOf("isCellularAvailable"), fixture.hooks.methods)
         assertEquals(false, fixture.hooks.availability(false))
         assertEquals(true, fixture.hooks.availability(true))
-        assertEquals(0, fixture.hooks.scopes)
     }
 
     @Test
@@ -43,7 +42,7 @@ class FragmentCellularDataEntryTargetTest {
 
     @Test
     fun `incorrect full settings contract degrades before resolving or registering any availability hook`() {
-        val names = FragmentSettingsContract()
+        val names = settingsContractFixture()
         val fixture = Fixture(loader = SettingsContractLoader(mapOf(names.viewModelClass to SettingsWrongViewModel::class.java)))
         assertTrue(fixture.target.install() is TargetCapabilityInstall.Degraded)
         assertTrue(fixture.resolved.isEmpty())
@@ -64,9 +63,9 @@ class FragmentCellularDataEntryTargetTest {
     }
 
     @Test
-    fun `other tuples cannot borrow beta settings or availability contracts`() {
+    fun `other tuples cannot borrow exact settings or availability contracts`() {
         listOf(
-            BUILD.copy(versionName = "7.0.0"), BUILD.copy(versionCode = 1608),
+            BUILD.copy(versionName = "7.0.0-beta"), BUILD.copy(versionCode = 1615),
             BUILD.copy(packageName = ""),
             TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.3", 1599),
             TargetBuild.UNKNOWN,
@@ -126,10 +125,10 @@ class FragmentCellularDataEntryTargetTest {
                 override fun <T : Any> resolve(symbol: TargetSymbolKey<T>): TargetResolution<T> {
                     resolved += symbol.id
                     check(symbol === AppleMusicSymbols.CellularAvailability)
-                    if (missing) return TargetResolution.Missing(symbol.id, "1606")
+                    if (missing) return TargetResolution.Missing(symbol.id, "1614")
                     return TargetResolution.Found(
                         symbol.id, SettingsHostConnectivity::class.java.getDeclaredMethod("isCellularAvailable") as T,
-                        SymbolMatch.VERSION_PROFILE, "1606",
+                        SymbolMatch.VERSION_PROFILE, "1614",
                     )
                 }
             },
@@ -141,22 +140,17 @@ class FragmentCellularDataEntryTargetTest {
 
     private class RecordingHooks(private val fail: Boolean = false) : CellularDataEntryHookInstaller {
         val methods = mutableListOf<String>()
-        var scopes = 0
         private var override: ((Any?) -> Any?)? = null
         override fun overrideResult(method: Method, override: (Any?) -> Any?) {
             methods += method.name
             this.override = override
             if (fail) error("registration failed after callback storage")
         }
-        override fun withScope(method: Method, enter: () -> Unit, exit: () -> Unit) {
-            scopes++
-            error("Compose entry must not install a PreferenceFragment SIM scope")
-        }
         fun availability(original: Any?): Any? = override?.invoke(original) ?: original
     }
 
     companion object {
-        private val BUILD = TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.0-beta", 1606)
+        private val BUILD = TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.0", 1614)
         private fun approvedProfile(): JSONObject = JSONObject(
             AppleMusicHostProfiles.find(BUILD.packageName, BUILD.versionName, BUILD.versionCode)!!.document.toString(),
         ).apply {

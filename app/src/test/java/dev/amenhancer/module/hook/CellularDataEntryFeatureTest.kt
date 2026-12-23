@@ -25,9 +25,6 @@ class CellularDataEntryFeatureTest {
         val fixture = FeatureFixture { config.settings().forceCellularDataEntryEnabled }
         val context = HookContext(config, TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { error("unrelated dual pane") },
-            editorialVideo = EditorialVideoTarget { error("unrelated editorial video") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget { error("unrelated blur") },
             hleMetadata = HleMetadataTarget { error("unrelated metadata") },
             cellularDataEntry = fixture.target,
         ))

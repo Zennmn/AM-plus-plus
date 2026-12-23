@@ -39,50 +39,6 @@ class CurrentSongIdentityStructuralRegressionTest {
     }
 
     @Test
-    fun `reuses the verified current item seam instead of duplicating it`() {
-        val target = projectFile(
-            "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
-        )
-
-        assertTrue(target.contains("val seam = CurrentItemIdentitySeam(symbols)"))
-        assertTrue(target.contains("seam.resolve(installMethod)"))
-        assertTrue(target.contains("LyricsResultSubmissionBridge.create("))
-        assertTrue(target.contains("seam.canonicalAdamIdOf(param.args.getOrNull(0), currentSong.current())"))
-        assertTrue(target.contains("seam?.fieldSummary"))
-        assertTrue(target.contains("session.isMapped(appleMusicId)"))
-        assertTrue(target.contains("nativeFragmentSongId = { seam?.currentItemAdamIdOf(it) }"))
-        assertTrue(target.contains("val fragmentId = seam.currentItemCanonicalIdOf(fragment, current)"))
-        assertFalse(target.contains("seam.bindCurrentItemOf("))
-        assertFalse(target.contains("private fun currentItemAdamIdOf"))
-        assertFalse(target.contains("private fun resolveGetIdMethod"))
-    }
-
-    @Test
-    fun `checks current item readiness for direct lyrics and retains native availability`() {
-        val target = projectFile(
-            "host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCustomLyricsTarget.kt",
-        )
-        val direct = target.substringAfter("directReadiness = readiness@{")
-            .substringBefore("registration.onClose { directReadiness = null }")
-        val availability = target.substringAfter("val availabilityResolution = symbols.resolve(")
-            .substringBefore("session.start()")
-
-        assertTrue(direct.contains("seam.canonicalAdamIdOf(item, current)"))
-        assertTrue(direct.contains("id == current.details.appleMusicId && (session.readyReplacementFor(id) != null"))
-        assertTrue(direct.contains("autoSession?.readyReplacementFor(id) != null"))
-        assertTrue(availability.contains("AppleMusicSymbols.LyricsAvailabilityPredicate"))
-        assertTrue(availability.contains("override fun afterHookedMethod(param: MethodHookParam)"))
-        assertTrue(availability.contains("seam.canonicalAdamIdOf(param.args.getOrNull(0), currentSong.current())"))
-        assertTrue(availability.contains("session.ensureRequested(appleMusicId)"))
-        assertTrue(availability.contains("val replacementReady = replacementReady(appleMusicId)"))
-        assertTrue(availability.contains("shouldExposeCustomLyrics("))
-        assertFalse(target.contains("LyricsResultField"))
-        assertFalse(target.contains("LyricsLoadMethod"))
-        assertFalse(target.contains("LyricsResumeMethod"))
-        assertFalse(target.contains("installMethod.invoke"))
-    }
-
-    @Test
     fun `registers the capability in adaptation and the feature in installation`() {
         val adaptation = projectFile("host-api/src/main/java/dev/amenhancer/module/hook/TargetAdaptation.kt")
         val factory = projectFile("host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicHostFactory.kt")
@@ -95,7 +51,7 @@ class CurrentSongIdentityStructuralRegressionTest {
         assertTrue(adaptation.contains("currentSong: CurrentSongIdentityCache = CurrentSongIdentityCache()"))
         assertTrue(factory.contains("currentSong = currentSong"))
         assertTrue(factory.contains("currentSongIdentity = AppleMusicCurrentSongIdentityTarget("))
-        assertTrue(factory.contains("customLyrics = AppleMusicCustomLyricsTarget("))
+        assertTrue(factory.contains("val customLyrics = AppleMusicCustomLyricsTarget("))
         assertTrue(factory.contains("autoLyricsRuntime = autoLyricsRuntime"))
         assertTrue(assembly.contains("content = settingsController.content"))
         assertTrue(assembly.contains("activity, currentSong, automatic.playback"))

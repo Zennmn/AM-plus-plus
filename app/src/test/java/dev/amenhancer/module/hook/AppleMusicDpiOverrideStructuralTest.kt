@@ -18,7 +18,7 @@ class AppleMusicDpiOverrideStructuralTest {
             .substringBefore("override fun afterHookedMethod")
         assertTrue(before.contains("AppleMusicHostFactory.installDensity("))
         assertTrue(before.indexOf("AppleMusicHostFactory.installDensity(") <
-            before.indexOf("FeatureInstallation.registerResources(config, build)"))
+            before.indexOf("FeatureInstallation.registerResources(config)"))
 
         val runtime = source("host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicDpiOverride.kt")
         assertTrue(runtime.contains("Resources::class.java.getDeclaredMethod"))

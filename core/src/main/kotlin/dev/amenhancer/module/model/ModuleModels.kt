@@ -57,9 +57,6 @@ data class ModuleSettings(
     val hideChinesePronunciation: Boolean = false,
     val autoMixEnabled: Boolean = false,
     val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
-    val cjkKaraokeAnimationEnabled: Boolean = true,
-    val lyricEffectsOptimizationEnabled: Boolean = true,
-    val navigationCompensationEnabled: Boolean = false,
     /** Restores native Data settings and the app's cellular availability predicate. */
     val forceCellularDataEntryEnabled: Boolean = false,
     /** Prepare native bottom-tab roots on startup; restart required, exact host opt-in only. */

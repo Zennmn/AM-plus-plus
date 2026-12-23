@@ -9,7 +9,7 @@ import org.junit.Test
 
 class AppleMusic700MetadataBootstrapTest {
     private fun resolver(controller: Class<*> = LocalMediaPlayerController::class.java) = AppleMusicHookResolver(
-        version = AppleMusicVersion("7.0.0-beta", 1606),
+        version = AppleMusicVersion("7.0.0", 1614),
         classLookup = { name -> if (name == LocalMediaPlayerController::class.java.name) controller else Class.forName(name) },
     )
 

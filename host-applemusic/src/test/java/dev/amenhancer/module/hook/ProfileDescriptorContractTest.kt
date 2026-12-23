@@ -21,18 +21,19 @@ class ProfileDescriptorContractTest {
         assertFalse(exact.matches(ForeignFields::class.java.getDeclaredField("current")))
     }
 
-    @Test fun `1606 data pins renamed seams without changing legacy predicates`() {
+    @Test fun releasesMatchTheirExactLyricInstallerAndCurrentItemDescriptors() {
         val profiles = dev.amenhancer.host.applemusic.AppleMusicHostProfiles
-        val current = profiles.find("com.apple.android.music", "7.0.0-beta", 1606)!!.document
-        val contracts = current.getJSONObject("indexed").getJSONObject("methodContracts")
-        assertEquals("w2", contracts.getJSONObject("lyrics-install-method").getString("name"))
-        assertEquals("b2", contracts.getJSONObject("lyrics-item-update-method").getString("name"))
-        assertEquals("z3.w", contracts.getJSONObject("lyrics-item-update-method").getJSONArray("parameters").getString(0))
-        assertEquals("V", contracts.getJSONObject("cjk-karaoke-animation-method").getString("name"))
-        assertEquals("c", current.getJSONObject("indexed").getJSONObject("fieldContracts")
-            .getJSONObject("lyrics-current-item-field").getString("name"))
-        assertFalse(profiles.find("com.apple.android.music", "6.5.3", 1599)!!.document
-            .getJSONObject("indexed").has("methodContracts"))
+        for (profile in profiles.all) {
+            val indexed = profile.document.getJSONObject("indexed")
+            val install = indexed.getJSONObject("methodContracts").getJSONObject("lyrics-install-method")
+            val field = indexed.getJSONObject("fieldContracts").getJSONObject("lyrics-current-item-field")
+            val aliases = indexed.getJSONObject("classes")
+            assertEquals(aliases.getString("LYRICS_FRAGMENT"), install.getString("owner"))
+            assertEquals(aliases.getString("SONG_INFO_PTR"), install.getJSONArray("parameters").getString(0))
+            assertEquals("void", install.getString("returns"))
+            assertFalse(install.getBoolean("static"))
+            assertEquals(aliases.getString("LYRICS_CURRENT_ITEM_FIELD"), field.getString("owner"))
+        }
     }
 
     class Methods {

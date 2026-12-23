@@ -1,11 +1,6 @@
 package dev.amenhancer.module.hook
 
-import android.os.Bundle
-import android.view.LayoutInflater
-import android.view.View
-import android.view.ViewGroup
 import java.io.File
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -46,7 +41,7 @@ class HookEntryStructuralRegressionTest {
         val afterHook = source.substringAfter("override fun afterHookedMethod")
 
         assertTrue(beforeHook.contains("val config = TargetConfigClient(bootstrap.reader)"))
-        assertTrue(beforeHook.contains("FeatureInstallation.registerResources(config, build)"))
+        assertTrue(beforeHook.contains("FeatureInstallation.registerResources(config)"))
         assertTrue(beforeHook.contains("migrateRemoteConfiguration(storage)"))
         assertTrue(beforeHook.contains("val migrationDeferred"))
         assertTrue(beforeHook.contains("writable = !migrationDeferred"))
@@ -70,47 +65,4 @@ class HookEntryStructuralRegressionTest {
         assertTrue(!afterHook.contains("TargetConfigClient(bootstrap.reader)"))
     }
 
-    @Test
-    fun `resolves inherited no-arg onResume for the fixed settings fragment seam`() {
-        open class PreferenceFragmentFixture {
-            fun onResume() = Unit
-            fun onCreateView(
-                inflater: LayoutInflater,
-                container: ViewGroup?,
-                state: Bundle?,
-            ): View? = null
-            fun onViewCreated(view: View, state: Bundle?) = Unit
-        }
-        class SettingsFragmentFixture : PreferenceFragmentFixture()
-
-        val method = EmbeddedSettingsFragmentMethodResolver.findOnResume(
-            SettingsFragmentFixture::class.java,
-        )
-
-        assertEquals("onResume", method?.name)
-        assertEquals(PreferenceFragmentFixture::class.java, method?.declaringClass)
-
-        assertEquals(
-            PreferenceFragmentFixture::class.java,
-            EmbeddedSettingsFragmentMethodResolver.findOnCreateView(
-                SettingsFragmentFixture::class.java,
-            )?.declaringClass,
-        )
-        assertEquals(
-            PreferenceFragmentFixture::class.java,
-            EmbeddedSettingsFragmentMethodResolver.findOnViewCreated(
-                SettingsFragmentFixture::class.java,
-            )?.declaringClass,
-        )
-    }
-
-    @Test
-    fun `installs the early preference setup seam before lifecycle fallbacks`() {
-        val source = projectFile("host-applemusic/src/main/java/dev/amenhancer/module/hook/LegacySettingsEntryInstaller.kt")
-
-        assertTrue(source.contains("findPreferenceSetup"))
-        assertTrue(source.contains("preferenceSetupMethod"))
-        assertTrue(source.contains("onSettingsPreferencesReady"))
-        assertTrue(source.contains("preferenceSetupSignature"))
-    }
 }

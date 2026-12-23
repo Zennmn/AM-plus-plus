@@ -66,7 +66,6 @@
     "glass": true,
     "glassScrollCollapse": true,
     "cellular": true,
-    "staticCollapsedIntercept": false,
     "startupPagePrewarm": true,
     "standalonePlayer": true
   },
@@ -85,29 +84,19 @@
   },
   "indexed": {
     "classes": {
-      "LYRICS_HIGHLIGHT_CALLBACK_OWNER": "com.apple.android.music.ttml.SongInfoTimeProcessor$processEvents$lineEventCallback$1",
       "METADATA_TO_ITEM_CONVERTER": "com.apple.android.music.player.P",
-      "LYRICS_EVENT_PROCESSOR": "com.apple.android.music.ttml.SongInfoTimeProcessor",
       "LYRICS_FRAGMENT": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
       "LYRICS_VIEW_MODEL": "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
       "SONG_INFO_PTR": "com.apple.android.music.ttml.javanative.model.SongInfo$SongInfoPtr",
       "TTML_PARSER_NATIVE": "com.apple.android.music.ttml.javanative.TTMLParser$TTMLParserNative",
       "SONG_INFO_NATIVE": "com.apple.android.music.ttml.javanative.model.SongInfo$SongInfoNative",
       "CELLULAR_AVAILABILITY_OWNER": "com.apple.android.music.playback.connectivity.FuseConnectivityChecker",
-      "LYRICS_LINE_VECTOR": "com.apple.android.music.ttml.javanative.model.LyricsLineVector",
-      "PLAYER_CONTROLLER": "com.apple.android.music.player.fragment.PlayerMainFragment",
-      "PLAYER_ARTWORK_SLIDE_CALLBACK": "com.apple.android.music.player.fragment.PlayerMainFragment$i",
-      "PLAYER_ACTIVITY": "com.apple.android.music.common.MainActivity",
-      "LYRICS_CHROME": "com.apple.android.music.player.fragment.e",
       "LYRICS_CURRENT_ITEM_FIELD": "com.apple.android.music.player.fragment.m",
       "PLAYER_METADATA_HUB": "com.apple.android.music.player.e",
-      "EDITORIAL_VIDEO_OWNER": "com.apple.android.music.player.g1",
-      "LYRICS_AVAILABILITY_OWNER": "com.apple.android.music.player.f1",
       "SETTINGS_FRAGMENT": "com.apple.android.music.settings2.fragment.SettingsFragment",
       "MEDIA_ENTITY_TO_SONG_CONVERTER": "C9.F"
     },
     "methods": {
-      "LYRICS_ITEM_UPDATE_METHOD": "b2",
       "CELLULAR_AVAILABILITY_METHOD": "isCellularAvailable"
     },
     "fields": {},
@@ -117,17 +106,6 @@
         "name": "w2",
         "parameters": [
           "com.apple.android.music.ttml.javanative.model.SongInfo$SongInfoPtr"
-        ],
-        "returns": "void",
-        "static": false
-      },
-      "lyrics-item-update-method": {
-        "owner": "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
-        "name": "b2",
-        "parameters": [
-          "z3.y",
-          "com.apple.android.music.model.BaseContentItem",
-          "com.apple.android.music.player.fragment.e$c"
         ],
         "returns": "void",
         "static": false
@@ -149,26 +127,6 @@
         ],
         "returns": "void",
         "static": false
-      },
-      "lyrics-availability-predicate": {
-        "owner": "com.apple.android.music.player.f1",
-        "name": "i",
-        "parameters": [
-          "com.apple.android.music.model.PlaybackItem"
-        ],
-        "returns": "boolean",
-        "static": true
-      },
-      "editorial-video-url-selector": {
-        "owner": "com.apple.android.music.player.g1",
-        "name": "e",
-        "parameters": [
-          "com.apple.android.music.model.Song",
-          "float",
-          "[Lcom.apple.android.music.mediaapi.models.internals.EditorialVideo$Flavor;"
-        ],
-        "returns": "java.lang.String",
-        "static": true
       },
       "settings-data-category-build": {
         "owner": "com.apple.android.music.settings2.model.SettingsViewModel",
@@ -2305,7 +2263,6 @@
       ]
     },
     "aliases": {},
-    "glass_methods": {},
     "layouts": [
       "res/layout/activity_main.xml",
       "res/layout/fragment_music_content.xml",
@@ -2400,48 +2357,7 @@
   },
   "knownDegradations": [],
   "profileRevision": 2,
-  "chrome": {
-    "resources": {
-      "NAVIGATION_HOST_GROUP": {
-        "name": "tab_navigation_host",
-        "type": "id"
-      },
-      "BOTTOM_NAVIGATION": {
-        "name": "bottom_nav_view",
-        "type": "id"
-      },
-      "MINI_PLAYER": {
-        "name": "mini_player",
-        "type": "id"
-      },
-      "MINI_PLAYER_CONTENT": {
-        "name": "mini_player_content",
-        "type": "id"
-      },
-      "PLAYER_SHEET_CONTAINER": {
-        "name": "player_sheet_container",
-        "type": "id"
-      },
-      "PLAYER_ROOT": {
-        "name": "player_root",
-        "type": "id"
-      },
-      "PLAYER_FRAGMENTS_HOST": {
-        "name": "player_fragments_host",
-        "type": "id"
-      },
-      "ARTWORK_CONTAINER": {
-        "name": "artwork_container",
-        "type": "id"
-      },
-      "FULLPLAYER_SONG_IMAGE": {
-        "name": "fullplayerSongImage",
-        "type": "id"
-      }
-    }
-  },
   "settings": {
-    "playerActivity": "com.apple.android.music.common.MainActivity",
     "mainActivity": "com.apple.android.music.common.MainActivity",
     "fragmentClass": "com.apple.android.music.settings2.fragment.SettingsFragment",
     "viewModelClass": "com.apple.android.music.settings2.model.SettingsViewModel",
@@ -2449,7 +2365,6 @@
     "preferenceItemsMethod": "getPreferenceItems",
     "dataCategoryMethod": "getDataCategory",
     "composeMethod": "PageContent",
-    "composerClass": "z0.m",
     "categoryClass": "com.apple.android.music.settings2.model.b$a",
     "actionClass": "com.apple.android.music.settings2.model.b$b$b",
     "artworkClass": "Sa.M",
@@ -2534,48 +2449,13 @@
       "endIcon": "ic_actionsheet_more"
     }
   },
-  "layoutVariants": {
-    "gradientEdges": [
-      {
-        "vertical": [
-          "V",
-          "W"
-        ],
-        "horizontal": [
-          "a0",
-          "b0"
-        ],
-        "requiredIntegers": [
-          "c0",
-          "d0",
-          "e0",
-          "f0",
-          "o0"
-        ]
-      }
-    ],
-    "lyricsFields": [
-      {
-        "binding": "m0",
-        "container": "Y",
-        "recycler": "e0",
-        "gradients": "k0",
-        "synchronizedMetrics": [
-          "D0",
-          "E0"
-        ]
-      }
-    ]
-  },
   "ambiguityPolicy": "reject-ambiguous",
-  "legacyFirstMatchExceptions": [],
   "fragmentChrome": {
     "contentClass": "com.apple.android.music.common.fragment.MusicContentFragment",
     "playerClass": "com.apple.android.music.player.fragment.PlayerMainFragment",
     "navigationModelClass": "com.apple.android.music.common.y",
     "navigationKindClass": "com.apple.android.music.common.z",
     "navigationCallbackClass": "oi.l",
-    "composerClass": "z0.m",
     "renderTab": "g1",
     "navigationViewModel": "s1",
     "modelKind": "a",

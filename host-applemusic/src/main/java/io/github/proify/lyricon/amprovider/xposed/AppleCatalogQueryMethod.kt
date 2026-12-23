@@ -4,18 +4,7 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
 internal object AppleCatalogQueryMethod {
-    /**
-     * Verified renames of the direct catalog query, keyed by owner class and preferred name.
-     *
-     * R8 reuses short names between builds, so the same name can describe a different method on
-     * another host. Every entry below was established from bytecode rather than from the name,
-     * and is consulted only after the preferred name fails the signature check:
-     *
-     *  - The alternate 6.5.2 (1586) build keeps the query body under [x] while its own [B] takes
-     *    a different signature.
-     *  - 6.5.3 (1599) renames s8.F to u8.E and moves the query, with its exact 353-instruction
-     *    body, onto [v]; u8.E#B is now a method that takes the continuation implementation first.
-     */
+    /** Uses the verified rename when the preferred signature is absent. */
     fun resolve(clazz: Class<*>, preferredName: String): Method {
         find(clazz, preferredName)?.let { method ->
             return method.also { it.isAccessible = true }

@@ -32,12 +32,11 @@ internal class GlassBackdropStrip {
         source: View,
         nav: View?,
         mini: View?,
-        scrim: View?,
         sharedPhoneStrip: Boolean = false,
     ) {
         val usePhoneAnchor = sharedPhoneStrip && nav != null
         if (source.isLayoutRequested || nav?.isLayoutRequested == true ||
-            (!usePhoneAnchor && mini?.isLayoutRequested == true) || scrim?.isLayoutRequested == true
+            (!usePhoneAnchor && mini?.isLayoutRequested == true)
         ) {
             backdrop.setCaptureStrip(null)
             return
@@ -69,7 +68,6 @@ internal class GlassBackdropStrip {
             add(nav, navMotion)
             add(mini, miniMotion)
         }
-        add(scrim, GlassPolicy.BOTTOM_SCRIM_BLUR_DP * density)
         sourceToGlobal.reset()
         source.transformMatrixToGlobal(sourceToGlobal)
         if (union.isEmpty || !sourceToGlobal.invert(globalToSource)) {

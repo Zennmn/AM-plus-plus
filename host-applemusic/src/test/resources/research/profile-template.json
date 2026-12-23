@@ -6,8 +6,7 @@
   "productionEnabled": false,
   "family": "fragment-content",
   "ambiguityPolicy": "reject-ambiguous",
-  "legacyFirstMatchExceptions": [],
-  "capabilities": {"glass": false, "cellular": false, "staticCollapsedIntercept": false},
+  "capabilities": {"glass": false, "cellular": false},
   "evidence": {"status": "unverified-template", "apkSha256": null, "activePath": null, "deviceRecord": null},
   "instructions": "Fill exact descriptors and Kotlin contract IDs after formal APK evidence. This template must not be added to the production index."
 }

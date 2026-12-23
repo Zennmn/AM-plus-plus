@@ -5,9 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
-import android.view.ViewGroup
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
-import dev.amenhancer.module.ui.EmbeddedHostActivityRole
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.util.WeakHashMap
@@ -42,39 +40,25 @@ internal object FragmentSettingsNativeFactory {
         val hostPackageName = context.packageName
         runtime(loader, names, hostPackageName).onOpen = onOpen
         return object : SettingsViewBridge {
-            override val supportsViewFallback = false
             override fun supportsStartupPagePrewarm(activity: Activity): Boolean =
                 FragmentStartupPagePrewarmTarget.supports(activity)
-            override fun supportsStandalonePlayer(activity: Activity): Boolean =
-                FragmentChromeFactory.supportsPlayer(targetBuild(activity))
-
             override fun supportsLyricsEffects(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 val profile = AppleMusicHostProfiles.find(build.packageName, build.versionName, build.versionCode)
-                return profile?.let { it.supportsPlayer || it.supportsLyricsComponent } == true
+                return profile?.supportsPlayer == true
             }
-            override fun usesLegacyLyrics(activity: Activity): Boolean = AppleMusicHostFactory.usesLegacyLyrics(activity)
             override fun supportsGlassScrollCollapse(activity: Activity): Boolean {
                 val build = targetBuild(activity)
                 return android.os.Build.VERSION.SDK_INT >= 33 &&
                     !TabletModeQualifier.isOfficialTablet(activity) &&
                     AppleMusicHostProfiles.supportsGlassScrollCollapse(build.versionCode, build.versionName)
             }
-            override fun fragmentView(fragment: Any): ViewGroup? = runCatching {
-                fragment.javaClass.getMethod("getView").invoke(fragment) as? ViewGroup
-            }.getOrNull()
-
             override fun injectNativeSettingsPreference(fragment: Any, activity: Activity): Boolean {
                 if (activity.packageName != hostPackageName) return false
                 val current = runtime(fragment.javaClass.classLoader ?: loader, names, hostPackageName)
                 current.onOpen = onOpen
                 return current.bind(fragment)
             }
-
-            // Compose owns the list and invalidation; no RecyclerView child, drawer or view overlay is added.
-            override fun findSettingsListOverlayContainer(root: View): ViewGroup? = null
-            override fun findSettingsInsertionContainer(root: ViewGroup): ViewGroup? = null
-            override fun refreshNativePreferenceAdapter(root: ViewGroup?) = Unit
         }
     }
 
@@ -84,19 +68,13 @@ internal object FragmentSettingsNativeFactory {
         }
 }
 
-/** MainActivity hosts the player and settings Fragments; it must never receive the old floating player button. */
+/** Matches the Activity hosting the settings Fragment. */
 internal class FragmentSettingsActivityMatcher(
     private val mainActivity: String,
     private val hostPackageName: String,
 ) : SettingsActivityMatcher {
-    override fun roleFor(activity: Activity): EmbeddedHostActivityRole? =
-        if (activity.packageName == hostPackageName && isMainContentActivity(activity)) {
-            EmbeddedHostActivityRole.MainContent
-        } else null
-
-    override fun isPlayerActivity(activity: Activity): Boolean = false
-
-    override fun isMainContentActivity(activity: Activity): Boolean = isMainClass(activity.javaClass)
+    override fun isMainContentActivity(activity: Activity): Boolean =
+        activity.packageName == hostPackageName && isMainClass(activity.javaClass)
 
     internal fun isMainClass(type: Class<*>): Boolean = generateSequence(type) { it.superclass }
         .any { it.name == mainActivity }
@@ -166,7 +144,7 @@ internal class FragmentSettingsRuntime(
             val onViewCreated = inherited(fragment, "onViewCreated", View::class.java, Bundle::class.java)
             val onResume = inherited(fragment, "onResume")
             val onDestroyView = inherited(fragment, "onDestroyView")
-            // MainActivity inherits this from BaseActivity in 1606. Hook only the nearest declaration,
+            // MainActivity can inherit this from a base Activity. Hook only the nearest declaration,
             // so super calls do not deliver a SAF result twice, and let the host handle its own results.
             val activityResult = inherited(main, "onActivityResult", Integer.TYPE, Integer.TYPE, Intent::class.java)
             listOf(onViewCreated, onResume, onDestroyView, activityResult).forEach {

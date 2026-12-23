@@ -59,21 +59,18 @@ class FeatureInstallResultTest {
 
         assertTrue(entry.contains("FeatureInstallation.installEmbedded("))
         listOf(
-            "DualPaneResourceHook.install",
             "PhoneLiquidGlassResourceHook.install",
             "LayoutInflationRegistry.install",
             "FeatureHook",
         ).forEach { leaked -> assertFalse("entry leaked $leaked", entry.contains(leaked)) }
 
         val orderedFeatures = listOf(
-            "DualPaneFeature()",
-            "EditorialVideoFeature()",
+            "AutoMixFeature()",
             "PhoneLiquidGlassFeature()",
-            "FutureLyricBlurFeature()",
+            "CustomLyricsFeature()",
         ).map(installation::indexOf)
         assertTrue(orderedFeatures.all { it >= 0 })
         assertEquals(orderedFeatures.sorted(), orderedFeatures)
-        assertTrue(installation.contains("AppleMusicHostFactory.registerDualPaneResources()"))
         assertTrue(installation.contains("PhoneLiquidGlassResourceHook::install"))
         assertTrue(installation.contains("AppleMusicHostFactory::installLayoutCallbacks"))
     }
@@ -90,12 +87,4 @@ class FeatureInstallResultTest {
         assertFalse(adaptation.contains("?: LyricsTypefaceSession()"))
     }
 
-    @Test
-    fun `lyric blur distinguishes user choice from unsupported platform`() {
-        val feature = source("dev/amenhancer/module/hook/FutureLyricBlurFeature.kt")
-
-        assertTrue(feature.contains("FeatureInstallResult.disabled()"))
-        assertTrue(feature.contains("FeatureInstallResult.unsupported(\"Requires Android 12 or newer\")"))
-        assertFalse(feature.contains("Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&"))
-    }
 }

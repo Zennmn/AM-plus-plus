@@ -28,16 +28,16 @@ internal object BluetoothOutputName {
     }
     val localModels get() = listOf(Build.MODEL, Build.DEVICE, Build.PRODUCT, Build.BOARD, Build.HARDWARE)
 
-    fun icon(names: List<String?>, systemSpeaker: Boolean = false, deviceClass: Int? = null): OutputDeviceIcon {
+    private fun isSpeaker(names: List<String?>, systemSpeaker: Boolean, deviceClass: Int?): Boolean {
         if (systemSpeaker || deviceClass in setOf(BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
                 BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO, BluetoothClass.Device.AUDIO_VIDEO_SET_TOP_BOX,
-                BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO)) return OutputDeviceIcon.SPEAKER
+                BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO)) return true
         val values = names.mapNotNull(::clean).map { it.lowercase(java.util.Locale.ROOT) }
-        if (values.any { "airpods" in it }) return OutputDeviceIcon.AIRPODS
+        if (values.any { "airpods" in it }) return false
         if (deviceClass in setOf(BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES, BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET))
-            return OutputDeviceIcon.HEADPHONES
+            return false
         val keywords = listOf("音箱", "音响", "音響", "喇叭", "speaker", "soundbox", "soundbar", "subwoofer", "loudspeaker", "homepod")
-        return if (values.any { name -> keywords.any { it in name } }) OutputDeviceIcon.SPEAKER else OutputDeviceIcon.HEADPHONES
+        return values.any { name -> keywords.any { it in name } }
     }
     fun matchesDevice(address: String?, name: String?, pairedAddress: String?, pairedName: String?, alias: String?): Boolean {
         if (!address.isNullOrBlank()) return address.equals(pairedAddress, ignoreCase = true)
@@ -47,7 +47,7 @@ internal object BluetoothOutputName {
     // This ZIP has no installable manifest. Check permission on the host context before
     // reading paired devices; revocation races fall back to the selected output's name.
     @android.annotation.SuppressLint("MissingPermission")
-    fun forOutput(context: Context, selectedName: String?, selectedAddress: String?, speaker: Boolean): BluetoothOutputState {
+    fun forOutput(context: Context, selectedName: String?, selectedAddress: String?, speaker: Boolean): String {
         val raw = clean(selectedName)
         var deviceClass: Int? = null
         var originalName: String? = null
@@ -65,10 +65,9 @@ internal object BluetoothOutputName {
                 if (Build.VERSION.SDK_INT >= 30) clean(match?.alias) ?: originalName else originalName
             }.getOrNull()
         } else null
-        val kind = icon(listOf(raw, paired, originalName), speaker, deviceClass)
-        val fallback = if (kind == OutputDeviceIcon.SPEAKER) ModuleText.LYRICS_OUTPUT_BT_SPEAKER
+        val fallback = if (isSpeaker(listOf(raw, paired, originalName), speaker, deviceClass)) ModuleText.LYRICS_OUTPUT_BT_SPEAKER
             else ModuleText.LYRICS_OUTPUT_BLUETOOTH
-        return BluetoothOutputState(resolve(raw, paired, localModels,
-            fallback.text(locale = context.resources.configuration.locales[0])), kind)
+        return resolve(raw, paired, localModels,
+            fallback.text(locale = context.resources.configuration.locales[0]))
     }
 }

@@ -756,15 +756,12 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     val lyricsCount = remember(revision) { runCatching { controller.lyricsEntries().size }.getOrDefault(0) }
     val font = remember(revision) { runCatching { controller.currentSettings().fontManifest }.getOrDefault(settings.fontManifest) }
     val fontLabel = localizedText(if (font.enabled) ModuleText.REPLACED_FONT else ModuleText.ORIGINAL_FONT)
-    val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
     val hasLyricsEffects = nativeBridge.supportsLyricsEffects(activity)
     val effectCount = listOf(
-        settings.futureBlurEnabled && (usesLegacyLyrics || hasLyricsEffects && !settings.lyricsLightweightMode),
+        settings.futureBlurEnabled && hasLyricsEffects && !settings.lyricsLightweightMode,
         hasLyricsEffects && settings.lyricsLightweightMode,
-        usesLegacyLyrics && settings.cjkKaraokeAnimationEnabled,
-        usesLegacyLyrics && settings.lyricEffectsOptimizationEnabled,
     ).count { it }
-    val lyricsEffectsSummary = if (usesLegacyLyrics || hasLyricsEffects) {
+    val lyricsEffectsSummary = if (hasLyricsEffects) {
         localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontLabel)
     } else localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE)
     val interfaceSummary = buildList {
@@ -853,23 +850,14 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
         EmbeddedSettingsPage.LYRICS_EFFECTS ->
             EmbeddedLyricsEffectsPage(activity, settings, revision, onEdit) { onOpen(EmbeddedSettingsPage.LYRICS_OFFSET) }
         EmbeddedSettingsPage.INTERFACE -> {
-            val standalone = nativeBridge.supportsStandalonePlayer(activity)
             EmbeddedSettingsGroup {
                 Setting(
                     ModuleText.TABLET_HIDE_STATUS_BAR,
-                    if (standalone) ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY else ModuleText.LEGACY_TABLET_HIDE_STATUS_BAR_SUMMARY,
+                    ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY,
                     settings.dualPaneHideStatusBarEnabled,
                 ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
                 Setting(ModuleText.LIQUID_GLASS_NAVIGATION, ModuleText.SHORT_GLASS_SUMMARY,
                     settings.phoneLiquidGlassEnabled) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
-                if (nativeBridge.usesLegacyLyrics(activity)) {
-                    EmbeddedSettingVisibility(visible = !settings.phoneLiquidGlassEnabled) {
-                        Setting(ModuleText.TABLET_BOTTOM_BAR_FIX, ModuleText.TABLET_BOTTOM_BAR_FIX_SUMMARY,
-                            settings.navigationCompensationEnabled) {
-                            value -> onEdit { it.copy(navigationCompensationEnabled = value) }
-                        }
-                    }
-                }
                 EmbeddedSettingVisibility(
                     visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity),
                 ) {
@@ -1072,12 +1060,6 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             ModuleText.LYRICS_OFFSET_SAVED to ModuleText.LYRICS_OFFSET_SAVED_HELP,
         )
         EmbeddedSettingsPage.LYRICS_EFFECTS -> when {
-            nativeBridge.usesLegacyLyrics(activity) -> listOf(
-                ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.NATIVE_LYRIC_BLUR_SUMMARY,
-                ModuleText.CJK_KARAOKE_ANIMATION to ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY,
-                ModuleText.LYRIC_EFFECTS_OPTIMIZATION to ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY,
-                ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
-            )
             nativeBridge.supportsLyricsEffects(activity) -> listOf(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                 ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
@@ -1088,13 +1070,8 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             else -> emptyList()
         }
         EmbeddedSettingsPage.INTERFACE -> buildList {
-            val standalone = nativeBridge.supportsStandalonePlayer(activity)
-            add(ModuleText.TABLET_HIDE_STATUS_BAR to
-                if (standalone) ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY else ModuleText.LEGACY_TABLET_HIDE_STATUS_BAR_SUMMARY)
+            add(ModuleText.TABLET_HIDE_STATUS_BAR to ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY)
             add(ModuleText.LIQUID_GLASS_NAVIGATION to ModuleText.LIQUID_GLASS_NAVIGATION_SUMMARY)
-            if (nativeBridge.usesLegacyLyrics(activity)) {
-                add(ModuleText.TABLET_BOTTOM_BAR_FIX to ModuleText.TABLET_BOTTOM_BAR_FIX_SUMMARY)
-            }
             add(ModuleText.BOTTOM_BAR_COLLAPSE to ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY)
             add(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS to ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY)
         }

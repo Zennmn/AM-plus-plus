@@ -1,17 +1,11 @@
 #!/usr/bin/env python3
-"""Validate packaged profile data and frozen compatibility snapshots without a device."""
+"""Validate packaged profile data for supported Apple Music builds without a device."""
 from pathlib import Path
 import json
 import re
 
 ROOT = Path(__file__).resolve().parents[1]
 DIRECTORY = ROOT / 'host-applemusic/src/main/resources/host-profiles'
-
-RETIRED_NATIVE_LYRIC_INDEXED_ROLES = {
-    'classes': {'CJK_KARAOKE_ANIMATION_OWNER', 'CJK_UNICODE_BLOCK_HELPER_OWNER'},
-    'methods': {'CJK_KARAOKE_ANIMATION_METHOD', 'CJK_UNICODE_BLOCK_HELPER_METHOD'},
-    'methodContracts': {'cjk-karaoke-animation-method', 'cjk-unicode-block-predicate-method'},
-}
 
 # Shared with the APK verifier. Names are semantic roles, never obfuscated host names.
 PLAYER_ROLES = {
@@ -102,8 +96,8 @@ PLAYER_ROLES = {
         'lyrics-current-item-field tablet-playback-main-state tablet-playback-mode-blocked '
         'tablet-playback-controller-backend'),
     'indexed.methodContracts': (
-        'lyrics-install-method lyrics-item-update-method metadata-to-playback-item-method '
-        'player-metadata-publish-method editorial-video-url-selector '
+        'lyrics-install-method metadata-to-playback-item-method '
+        'player-metadata-publish-method '
         'settings-data-category-build media-api-language-param-method '
         'media-entity-to-song-converter-method native-library-song-converter-method '
         'native-library-album-converter-method player-action-sheet-method metadata-fragment-resume-method '
@@ -132,14 +126,9 @@ PLAYER_ROLES = {
 }
 
 
-def modern_profile(profile):
+def supported_profile(profile):
     # An explicit development profile uses the same APK contract before production is enabled.
     return profile.get('family') == 'fragment-content' and profile.get('versionCode', 0) >= 1614
-
-
-def uses_legacy_lyrics(profile):
-    return not modern_profile(profile) and (profile.get('family') == 'legacy-activity' or 'lyricsComponent' not in profile)
-
 
 def verify_player(profile):
     assert profile.get('autoMix') == 1, 'missing AutoMix contract'
@@ -147,13 +136,6 @@ def verify_player(profile):
     if profile['productionEnabled']:
         assert capabilities.get('standalonePlayer') is True, 'missing standalonePlayer capability'
         assert capabilities.get('startupPagePrewarm') is True, 'missing startupPagePrewarm capability'
-    assert not capabilities.get('playerRecovery'), 'retired playerRecovery capability'
-    retired = {'fragmentDualPane', 'fragmentLyricsRuntime', 'fragmentKaraokeWidth', 'fragmentTabletVideoHandoff',
-               'playerRecovery', 'lyricsComponent', 'lyricsDirectEntry'}
-    assert retired.isdisjoint(profile), f'retired player sections: {retired.intersection(profile)}'
-    # Historical readers enumerate these arrays across all profiles, including new ones.
-    for key in ('gradientEdges', 'lyricsFields'):
-        assert isinstance(profile.get('layoutVariants', {}).get(key), list), f'layoutVariants.{key}'
     sections = {}
     for path, names in PLAYER_ROLES.items():
         if path.startswith('retiredFragmentPane.') and 'retiredFragmentPane' not in profile:
@@ -230,23 +212,22 @@ def main():
         tuples.add(key)
         assert filename == f"{key[1]}-{key[2]}.json"
         assert profile['schemaVersion'] == 1
-        assert profile['family'] in ('legacy-activity', 'fragment-content')
+        assert supported_profile(profile), f'{filename}: requires Apple Music 7.0.0 (1614) or newer'
         assert profile['verification']['version_code'] == str(key[2])
         assert 'autoMixProbeContract' not in profile
         if 'autoMix' in profile:
             assert profile['autoMix'] == 1 and key[2] >= 1614 and profile['productionEnabled'], filename
         if 'fragmentChrome' in profile:
             chrome = profile['fragmentChrome']
-            for group in (profile['chrome']['resources'], chrome['phone']['resources']):
-                for role, resource in group.items():
-                    expected = 'id'
-                    if role == 'COLOR_PRIMARY':
-                        expected = 'color'
-                    elif role in ('MINIPLAYER_HEIGHT', 'NAVIGATION_TABS_HEIGHT', 'SHADOW_HEIGHT'):
-                        expected = 'dimen'
-                    assert resource['type'] == expected, (
-                        f"{filename}: {role} expects {expected}, got {resource['type']}"
-                    )
+            for role, resource in chrome['phone']['resources'].items():
+                expected = 'id'
+                if role == 'COLOR_PRIMARY':
+                    expected = 'color'
+                elif role in ('MINIPLAYER_HEIGHT', 'NAVIGATION_TABS_HEIGHT', 'SHADOW_HEIGHT'):
+                    expected = 'dimen'
+                assert resource['type'] == expected, (
+                    f"{filename}: {role} expects {expected}, got {resource['type']}"
+                )
             for role in ('drawerOf', 'drawerOpen'):
                 assert chrome[role] == chrome['members']['methods'][role]['name'], (
                     f'inconsistent fragmentChrome.{role}: {filename}'
@@ -254,39 +235,11 @@ def main():
             assert chrome['drawerOpen'] not in ('close', 'closeDrawer', 'closeDrawers'), (
                 f'drawerOpen maps to a closing method: {filename}'
             )
-        legacy_lyrics = uses_legacy_lyrics(profile)
-        if modern_profile(profile) and profile['productionEnabled']:
+        if profile['productionEnabled']:
             try:
                 verify_player(profile)
             except AssertionError as error:
                 raise AssertionError(f'{filename}: {error}') from error
-        component_sections = {'lyricsComponent', 'lyricsComponentLocalClock',
-                              'lyricsDirectEntry', 'lyricsComponentPresentation'}
-        if legacy_lyrics:
-            assert component_sections.isdisjoint(profile), f'legacy lyrics cannot enable the component: {filename}'
-        elif profile['productionEnabled']:
-            assert {'lyricBlur', 'lyricWrapSweep', 'lyricBackgroundHighlight',
-                    'cjk'}.isdisjoint(profile), f'native lyric effects in a component profile: {filename}'
-            pronunciation = profile.get('lyricPronunciation', {})
-            assert set(pronunciation.get('methods', {})) == {'requestLyrics'}, (
-                f'component profile must declare only the official pronunciation request: {filename}'
-            )
-        if 'lyricWrapSweep' in profile:
-            wrap = profile['lyricWrapSweep']
-            assert wrap.get('contractVersion') == 1, f'missing wrap sweep contract: {filename}'
-            required_wrap = {
-                'methods': {'build', 'update', 'rushUpdate', 'fadeUpdate', 'staticMask', 'rebind', 'bind', 'recycle', 'document',
-                            'clearMasks', 'textView', 'maskUpdate', 'animationTag', 'mediaBrowser',
-                            'mediaPosition', 'seek', 'pause', 'pauseRequested', 'resume'},
-                'fields': {'topMasks', 'bottomMasks', 'maskFirst', 'maskLast', 'wordBegin', 'wordDuration',
-                           'bindingRoot', 'holderBinding', 'adapterCallback', 'callbackFragment', 'featherPixels',
-                           'listenerMask', 'listenerColors', 'listenerFeather', 'listenerRtl', 'wordText', 'wordAnimator',
-                           'words', 'backgroundWords', 'pronunciationWords', 'pronunciationBackgroundWords',
-                           'foregroundInactiveColors', 'backgroundInactiveColors', 'fadeMask'},
-            }
-            for group, roles in required_wrap.items():
-                assert roles <= wrap.get(group, {}).keys(), f'missing wrap sweep {group}: {filename}'
-            assert profile['productionEnabled'], f'wrap sweep must use an enabled exact profile: {filename}'
         artist_targets = profile['hookTargets'].get('ARTIST_SURFACE_CLASSES', [])
         artist_roles = [target['runtimeMemberNames'].get('ARTIST_RUNTIME_ROLE') for target in artist_targets]
         compose_roles = {'compose_profile_view_model', 'compose_profile_success_state'}
@@ -304,7 +257,7 @@ def main():
             assert contract.get('artistType') and contract.get('topSongsView'), f'missing Compose artist semantic keys: {filename}'
         if not profile['productionEnabled']:
             assert not any(profile['capabilities'].values())
-        if profile['productionEnabled'] and profile['family'] == 'fragment-content':
+        if profile['productionEnabled']:
             for point in ('LOCAL_MEDIA_PLAYER_METADATA_UPDATED', 'LOCAL_MEDIA_PLAYER_INDEX_CHANGED',
                           'LOCAL_MEDIA_PLAYER_CONTROLLER_STATE'):
                 targets = profile['hookTargets'].get(point, [])
@@ -322,37 +275,20 @@ def main():
             for target in targets:
                 target_count += 1
                 assert target['className'] and target['contractId'] == point
-                assert target['resolutionPolicy'] in ('legacy-reviewed-candidates','exact-required','reviewed-fallback')
+                assert target['resolutionPolicy'] == 'exact-required'
                 if target['parameterTypeNames'] is not None and target['parameterCount'] is not None:
                     assert len(target['parameterTypeNames']) == target['parameterCount']
-        baseline_path = ROOT/'host-applemusic/src/test/resources/baseline'/filename
-        assert profile['chrome']['resources'] and profile['settings']['fragmentClass']
-        assert len(profile['legacyFirstMatchExceptions']) == len(set(profile['legacyFirstMatchExceptions']))
-        if not baseline_path.is_file():
-            assert profile.get('ambiguityPolicy', 'reject-ambiguous') == 'reject-ambiguous'
-            assert not profile.get('legacyFirstMatchExceptions'), 'new profiles cannot inherit first-match exceptions'
-            for target_list in profile['hookTargets'].values():
-                assert all(not target['allowFirstMatch'] for target in target_list), 'new profiles must reject ambiguous members'
-            for symbol, contract in profile['indexed'].get('methodContracts', {}).items():
-                assert symbol and contract['owner'] and contract['name'] and contract['returns']
-                assert isinstance(contract['static'], bool) and isinstance(contract['parameters'], list)
-                assert all(isinstance(value, str) and value for value in contract['parameters'])
-            for symbol, contract in profile['indexed'].get('fieldContracts', {}).items():
-                assert symbol and all(contract[key] for key in ('owner', 'name', 'type'))
-        if baseline_path.is_file():
-            baseline = json.loads(baseline_path.read_text(encoding='utf-8'))
-            indexed = baseline['indexed']
-            if not legacy_lyrics:
-                for group, roles in RETIRED_NATIVE_LYRIC_INDEXED_ROLES.items():
-                    for role in roles:
-                        indexed.get(group, {}).pop(role, None)
-            assert profile['indexed'] == indexed, f'indexed baseline drift: {filename}'
-            for point,targets in baseline['hookTargets'].items():
-                current = profile['hookTargets'][point]
-                assert len(current) == len(targets), f'candidate count drift: {filename}/{point}'
-                for old,new in zip(targets,current):
-                    assert all(new[key] == value for key,value in old.items()), f'target/order drift: {filename}/{point}'
-    print(f'PASS: {len(tuples)} exact profiles, {target_count} targets; frozen indexed/HLE data and candidate order preserved')
+        assert profile['settings']['fragmentClass']
+        assert profile.get('ambiguityPolicy', 'reject-ambiguous') == 'reject-ambiguous'
+        for target_list in profile['hookTargets'].values():
+            assert all(not target['allowFirstMatch'] for target in target_list), 'new profiles must reject ambiguous members'
+        for symbol, contract in profile['indexed'].get('methodContracts', {}).items():
+            assert symbol and contract['owner'] and contract['name'] and contract['returns']
+            assert isinstance(contract['static'], bool) and isinstance(contract['parameters'], list)
+            assert all(isinstance(value, str) and value for value in contract['parameters'])
+        for symbol, contract in profile['indexed'].get('fieldContracts', {}).items():
+            assert symbol and all(contract[key] for key in ('owner', 'name', 'type'))
+    print(f'PASS: {len(tuples)} exact profiles, {target_count} exact HLE targets')
 
 def verify_auto_mix_contract():
     contract = json.loads((DIRECTORY/'auto-mix-v1.json').read_text(encoding='utf-8'))
@@ -361,7 +297,7 @@ def verify_auto_mix_contract():
     enabled = []
     for filename in index['profiles']:
         profile = json.loads((DIRECTORY/filename).read_text(encoding='utf-8'))
-        if modern_profile(profile) and profile['productionEnabled']:
+        if profile['productionEnabled']:
             assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
         if profile.get('autoMix') == 1:
             enabled.append(profile)
@@ -369,8 +305,6 @@ def verify_auto_mix_contract():
     runtime = ROOT/'host-applemusic/src/main/java/dev/amenhancer/module/hook'
     source = '\n'.join((runtime/name).read_text(encoding='utf-8') for name in
                        ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt'))
-    # Only the historical overlay registers these pane callbacks.
-    overlay = {'progressCreate', 'progressDestroy', 'progressPaneCreated', 'progressPaneParent'}
     usages = {'methods': 'before|after|call|numbers|method', 'fields': 'read|write|field', 'constructors': 'constructor'}
     for variant in set(fetch['builds'].values()):
         for group, calls in usages.items():
@@ -378,7 +312,7 @@ def verify_auto_mix_contract():
             assert not contract[group].keys() & extra.keys()
             members = contract[group] | extra
             used = set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source))
-            assert used - (overlay if group == 'methods' else set()) <= members.keys()
+            assert used <= members.keys()
             for role, member in members.items():
                 assert member.get('owner'), (group, role)
                 if group == 'fields':

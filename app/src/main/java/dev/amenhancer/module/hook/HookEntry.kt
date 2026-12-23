@@ -133,7 +133,7 @@ class HookEntry : XposedModule() {
                                 application = application,
                                 configuredDpi = config.settings().appleMusicDpiOverrideDpi,
                             )
-                            runCatching { FeatureInstallation.registerResources(config, build) }
+                            runCatching { FeatureInstallation.registerResources(config) }
                                 .getOrElse { error ->
                                     resourcePreparationFailed.set(true)
                                     throw error
@@ -182,13 +182,10 @@ class HookEntry : XposedModule() {
                         }.onFailure { error ->
                             ModernXposedRuntime.log("embedded feature installation failed open", error)
                         }
-                        val playerActivityClass = runCatching {
-                            targetClassLoader.loadClass(EmbeddedSettingsHost.PLAYER_ACTIVITY_NAME)
-                        }.getOrNull()
                         val host = EmbeddedSettingsHost.install(
                             application,
                             settingsController,
-                            activityMatcher = AppleMusicHostFactory.settingsActivityMatcher(application, playerActivityClass),
+                            activityMatcher = AppleMusicHostFactory.settingsActivityMatcher(application),
                             nativeBridgeFactory = { onOpen -> AppleMusicHostFactory.settingsViewBridge(application, onOpen) },
                         )
                         settingsHost = host

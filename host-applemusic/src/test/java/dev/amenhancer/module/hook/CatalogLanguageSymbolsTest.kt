@@ -2,14 +2,11 @@ package dev.amenhancer.module.hook
 
 import android.content.Context
 import com.apple.android.music.commerce.jsinterface.ITunes
-import aa.d
-import ma.c
 import com.apple.android.music.icloud.api.ICloudAcceptLanguageFixture
 import com.apple.android.music.mediaapi.LanguageParamsFixture
 import com.apple.android.music.storeapi.HeaderMapFixture
 import com.apple.android.music.storeapi.modelprivate.Request
 import com.apple.android.music.storeapi.stores.StorefrontLanguageFixture
-import s8.F
 import kotlin.coroutines.Continuation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -110,37 +107,6 @@ class CatalogLanguageSymbolsTest {
     }
 
     @Test
-    fun `651 profile resolves the verified language array without scanning dex`() {
-        val source = CatalogLanguageFakeClassSource(
-            classes = mapOf(storeFrontArrayName to LanguageArrayFixture::class.java),
-        )
-        val resolution = IndexedTargetSymbolResolver(
-            TargetBuild("com.apple.android.music", "6.5.1", 1583L),
-            source,
-        ).resolve(AppleMusicSymbols.StoreFrontLanguageArrayMethod)
-
-        assertTrue(resolution is TargetResolution.Found)
-        assertEquals(SymbolMatch.VERSION_PROFILE, (resolution as TargetResolution.Found).match)
-        assertEquals("b", resolution.value.name)
-        assertEquals(0, source.classNameReads)
-    }
-
-    @Test
-    fun `650 profile resolves the verified language array without scanning dex`() {
-        val source = CatalogLanguageFakeClassSource(
-            classes = mapOf(storeFrontArrayName to LanguageArrayFixture::class.java),
-        )
-        val resolution = IndexedTargetSymbolResolver(
-            TargetBuild("com.apple.android.music", "6.5.0", 1580L),
-            source,
-        ).resolve(AppleMusicSymbols.StoreFrontLanguageArrayMethod)
-
-        assertTrue(resolution is TargetResolution.Found)
-        assertEquals(SymbolMatch.VERSION_PROFILE, (resolution as TargetResolution.Found).match)
-        assertEquals(0, source.classNameReads)
-    }
-
-    @Test
     fun `language array generator reports ambiguity independently`() {
         val source = CatalogLanguageFakeClassSource(
             names = listOf(storeFrontArrayName, storeFrontArray2Name, headersMapName),
@@ -198,21 +164,14 @@ class CatalogLanguageSymbolsTest {
     }
 
     @Test
-    fun `amtool media api language map resolves the pinned s8 F helper`() {
-        val name = "s8.F"
-        val source = CatalogLanguageFakeClassSource(
-            names = listOf(name),
-            classes = mapOf(name to F::class.java),
-        )
-        val resolution = IndexedTargetSymbolResolver(TargetBuild.UNKNOWN, source)
-            .resolve(AppleMusicSymbols.MediaApiLanguageParamMethod)
-
-        assertTrue(resolution is TargetResolution.Found)
-        assertEquals(SymbolMatch.STABLE_NAME, (resolution as TargetResolution.Found).match)
-        assertEquals("c0", resolution.value.name)
-        assertTrue(java.lang.reflect.Modifier.isStatic(resolution.value.modifiers))
-        assertEquals(Map::class.java, resolution.value.parameterTypes.single())
-        assertTrue(java.util.LinkedHashMap::class.java.isAssignableFrom(resolution.value.returnType))
+    fun `profiled catalog locale helper resolves by exact descriptor`() {
+        val source = CatalogLanguageFakeClassSource(classes = mapOf("w9.Q" to w9.Q::class.java))
+        val resolved = IndexedTargetSymbolResolver(TargetBuild("com.apple.android.music", "7.0.0", 1614), source)
+            .resolve(AppleMusicSymbols.MediaApiLanguageParamMethod) as TargetResolution.Found
+        assertEquals(SymbolMatch.VERSION_PROFILE, resolved.match)
+        assertEquals("q0", resolved.value.name)
+        assertEquals(mapOf("l" to "ja-JP"), resolved.value.invoke(null, mapOf("l" to "ja-JP")))
+        assertEquals(0, source.classNameReads)
     }
 
     @Test
@@ -228,22 +187,6 @@ class CatalogLanguageSymbolsTest {
         assertTrue(resolution is TargetResolution.Found)
         assertEquals("getHeadersMap", (resolution as TargetResolution.Found).value.name)
         assertEquals(0, resolution.value.parameterCount)
-        assertTrue(Map::class.java.isAssignableFrom(resolution.value.returnType))
-    }
-
-    @Test
-    fun `amtool locale header map resolves the pinned ma c helper`() {
-        val name = "ma.c"
-        val source = CatalogLanguageFakeClassSource(
-            names = listOf(name),
-            classes = mapOf(name to c::class.java),
-        )
-        val resolution = IndexedTargetSymbolResolver(TargetBuild.UNKNOWN, source)
-            .resolve(AppleMusicSymbols.LocaleHeaderMapMethod)
-
-        assertTrue(resolution is TargetResolution.Found)
-        assertEquals("a", (resolution as TargetResolution.Found).value.name)
-        assertEquals(d::class.java, resolution.value.parameterTypes.single())
         assertTrue(Map::class.java.isAssignableFrom(resolution.value.returnType))
     }
 

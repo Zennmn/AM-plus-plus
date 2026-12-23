@@ -11,21 +11,21 @@ class FragmentSettingsRuntimeTest {
     @Test
     fun `native getter compose view lifecycle and inherited SAF bridge commit together`() {
         val hooks = RecordingHooks()
-        val runtime = FragmentSettingsRuntime(SettingsContractLoader(), FragmentSettingsContract(), HOST_PACKAGE, hooks)
+        val runtime = FragmentSettingsRuntime(SettingsContractLoader(), settingsContractFixture(), HOST_PACKAGE, hooks)
         val result = runtime.install(NO_UI_OBSERVER)
         assertTrue(result.message, result is TargetCapabilityInstall.Active)
-        assertEquals(listOf("getPreferenceItems", "r1", "onViewCreated", "onResume", "onDestroyView", "onActivityResult"), hooks.methods.map { it.name })
+        assertEquals(listOf("getPreferenceItems", "PageContent", "onViewCreated", "onResume", "onDestroyView", "onActivityResult"), hooks.methods.map { it.name })
         assertEquals(SettingsHostActivityBase::class.java, hooks.methods.last().declaringClass)
         val fragment = SettingsHostFragment()
         val original = listOf(Any())
         assertSame(original, hooks.after("getPreferenceItems", fragment.vm, original))
-        hooks.before("r1", fragment)
+        hooks.before("PageContent", fragment)
         val first = hooks.after("getPreferenceItems", fragment.vm, original) as List<*>
         assertEquals(2, first.size)
         assertTrue(first.first() is SettingsHostCategory)
         hooks.before("onDestroyView", fragment)
         assertSame(original, hooks.after("getPreferenceItems", fragment.vm, original))
-        hooks.before("r1", fragment)
+        hooks.before("PageContent", fragment)
         assertNotSame(first.first(), (hooks.after("getPreferenceItems", fragment.vm, original) as List<*>).first())
         assertSame(result, runtime.install(NO_UI_OBSERVER))
         assertEquals(6, hooks.methods.size)
@@ -35,13 +35,13 @@ class FragmentSettingsRuntimeTest {
     fun `every partial registration failure leaves stored callbacks dormant`() {
         for (failureAt in 1..6) {
             val hooks = RecordingHooks(failureAt)
-            val runtime = FragmentSettingsRuntime(SettingsContractLoader(), FragmentSettingsContract(), HOST_PACKAGE, hooks)
+            val runtime = FragmentSettingsRuntime(SettingsContractLoader(), settingsContractFixture(), HOST_PACKAGE, hooks)
             val result = runtime.install(NO_UI_OBSERVER)
             assertTrue(result is TargetCapabilityInstall.Degraded)
             assertEquals(failureAt, hooks.methods.size)
             val fragment = SettingsHostFragment()
             val original = emptyList<Any>()
-            hooks.before("r1", fragment)
+            hooks.before("PageContent", fragment)
             assertFalse(runtime.bind(fragment))
             assertSame(original, hooks.after("getPreferenceItems", fragment.vm, original))
             assertSame(result, runtime.install(NO_UI_OBSERVER))
@@ -51,7 +51,7 @@ class FragmentSettingsRuntimeTest {
 
     @Test
     fun `missing models or wrong getter descriptor fail before installing any callback`() {
-        val names = FragmentSettingsContract()
+        val names = settingsContractFixture()
         listOf(
             SettingsContractLoader(mapOf(names.viewModelClass to SettingsWrongViewModel::class.java)) to names,
             SettingsContractLoader() to names.copy(actionCallbackField = "wrong"),
@@ -67,7 +67,7 @@ class FragmentSettingsRuntimeTest {
     @Test
     fun `inherited SAF callback leaves unrelated receiver and original result unchanged`() {
         val hooks = RecordingHooks()
-        val runtime = FragmentSettingsRuntime(SettingsContractLoader(), FragmentSettingsContract(), HOST_PACKAGE, hooks)
+        val runtime = FragmentSettingsRuntime(SettingsContractLoader(), settingsContractFixture(), HOST_PACKAGE, hooks)
         assertTrue(runtime.install(NO_UI_OBSERVER) is TargetCapabilityInstall.Active)
         val original = Any()
         assertSame(original, hooks.after("onActivityResult", Any(), original))
@@ -105,7 +105,6 @@ class FragmentSettingsRuntimeTest {
     companion object {
         private const val HOST_PACKAGE = "com.apple.android.music.clone"
         private val NO_UI_OBSERVER = object : SettingsEntryObserver {
-            override fun onSettingsPreferencesReady(fragment: Any, activity: Activity) = error("unexpected Activity")
             override fun onSettingsFragmentViewCreated(fragment: Any, activity: Activity, view: View?) = error("unexpected Activity")
             override fun onSettingsFragmentResumed(fragment: Any, activity: Activity) = error("unexpected Activity")
             override fun onActivityResult(activity: Activity, requestCode: Int, resultCode: Int, data: Intent?): Boolean = error("unexpected Activity")

@@ -9,8 +9,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AppleMusicHookResolutionCacheTest {
-    private val version = AppleMusicVersion("6.5.2", 1586L)
-    private val point = AppleMusicHookPoint.APPLE_SHARED_PREFERENCES_CLASS
+    private val version = AppleMusicVersion("7.0.0", 1614L)
+    private val point = AppleMusicHookPoint.LISTEN_NOW_MODEL
 
     @Test
     fun `complete profile lookup is reused across repeated bindings`() {
@@ -41,7 +41,7 @@ class AppleMusicHookResolutionCacheTest {
     @Test
     fun `partial artist group does not freeze missing roles`() {
         val artistPoint = AppleMusicHookPoint.ARTIST_SURFACE_CLASSES
-        val targets = AppleMusicHookProfiles.candidates(version, artistPoint)
+        val targets = AppleMusicHookProfiles.exactTargets(version, artistPoint)
         val fixtureClasses = listOf(
             String::class.java, Int::class.javaObjectType, Long::class.javaObjectType,
             Boolean::class.javaObjectType, Double::class.javaObjectType, Float::class.javaObjectType,

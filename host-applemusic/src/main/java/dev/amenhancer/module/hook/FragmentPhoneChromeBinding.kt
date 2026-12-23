@@ -111,13 +111,6 @@ internal class FragmentPhoneChromeBinding(
     }
     override fun dimension(role: ChromeResource): Int = resourceId(role).takeIf { it != 0 }
         ?.let(activity.resources::getDimensionPixelSize) ?: 0
-    override fun drawContentBackdrop(source: View, canvas: android.graphics.Canvas): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 29 || !canvas.isHardwareAccelerated) return false
-        val node = contentBackdropNode(source) as? android.graphics.RenderNode ?: return false
-        canvas.drawRenderNode(node)
-        return true
-    }
-
     override fun contentBackdropNode(source: View): Any? =
         if (closed) null else contract.liveContentBackdropNode(source)
 
@@ -227,7 +220,41 @@ internal class FragmentPhoneChromeBinding(
         if (closed || !view.isAttachedToWindow) null else scrollBoundaries.canScroll(view, direction)
     override fun isComposeScene(view: View) = view.javaClass.name == types.getString("composeType")
     override fun isPagerPageHost(view: View) = (view.parent as? View)?.javaClass?.name == types.getString("pagerType")
-    override fun navigationFrameParams(height: Int) = ConstraintLayoutPane.newBottomNavigationFrameParams(nav.layoutParams, height)
+    override fun navigationFrameParams(height: Int) = newBottomNavigationFrameParams(nav.layoutParams, height)
+
+    private fun newBottomNavigationFrameParams(
+        template: ViewGroup.LayoutParams,
+        height: Int,
+    ): ViewGroup.MarginLayoutParams {
+        // Copy the native ConstraintLayout params to preserve the host's class loader.
+        val type = template.javaClass
+        val constructor = type.declaredConstructors.firstOrNull {
+            it.parameterTypes.singleOrNull()?.isAssignableFrom(type) == true
+        } ?: error("ConstraintLayout.LayoutParams copy constructor was not found: ${type.name}")
+        constructor.isAccessible = true
+        return (constructor.newInstance(template) as ViewGroup.MarginLayoutParams).apply {
+            width = ViewGroup.LayoutParams.MATCH_PARENT
+            this.height = height
+            setMargins(0, 0, 0, 0)
+            marginStart = 0
+            marginEnd = 0
+            for (name in listOf("leftToLeft", "rightToRight", "startToStart", "endToEnd", "bottomToBottom")) {
+                setConstraint(name, 0)
+            }
+            for (name in listOf("leftToRight", "rightToLeft", "startToEnd", "endToStart",
+                "topToTop", "topToBottom", "bottomToTop")) {
+                setConstraint(name, -1)
+            }
+        }
+    }
+
+    private fun ViewGroup.LayoutParams.setConstraint(name: String, value: Int) {
+        val field = generateSequence<Class<*>>(javaClass) { it.superclass }
+            .firstNotNullOfOrNull { runCatching { it.getDeclaredField(name) }.getOrNull() }
+            ?: error("ConstraintLayout.LayoutParams.$name was not found on ${javaClass.name}")
+        field.isAccessible = true
+        field.setInt(this, value)
+    }
     override fun observeGlass(callbacks: FragmentPhoneGlassCallbacks): HostSubscription {
         check(!closed && this.callbacks == null)
         this.callbacks = callbacks

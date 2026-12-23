@@ -74,36 +74,3 @@ internal data class FragmentMemberRequirements(
     val fields: Set<String> = emptySet(),
     val constructors: Set<String> = emptySet(),
 )
-
-/** Roles are code-owned; a new profile cannot omit a dependency by omitting its JSON entry. */
-internal object FragmentDualPaneInventory {
-    val main = FragmentMemberRequirements(
-        methods = setOf("initialize", "createView", "selectPane", "resume", "destroyView", "paneViewCreated",
-            "context", "parent", "fragmentId", "childManager", "fragmentAccessor", "tagAccessor", "stateSaved",
-            "findFragment", "replace", "show", "remove", "onCommit", "commit", "refresh", "lyricsVisibility",
-            "setPane", "coverFrame", "resetCover", "nativeCover", "expandedSheetTop", "supportsLyrics", "online", "offlineLyrics", "executeBinding"),
-        fields = setOf("callbackOwner", "pane", "entering", "transitioning", "paneLiveData", "callback", "behavior", "behaviorState", "currentItem", "bindingRoot"),
-        constructors = setOf("transaction"),
-    )
-    private val legacyLyrics = FragmentMemberRequirements(
-        methods = setOf("createView", "resume", "destroyView", "getView", "fragmentId", "registerListener", "listenerAttach",
-            "listenerDetach", "refresh", "metrics", "chrome", "controls"),
-        fields = setOf("binding", "container", "recycler", "gradients", "bindingContainer", "bindingControls",
-            "listenerList", "syncFirst", "syncSecond", "metricOffset", "metricStart", "metricEnd"),
-    )
-    fun lyrics(legacy: Boolean): FragmentMemberRequirements = if (legacy) legacyLyrics else legacyLyrics.copy(
-        methods = legacyLyrics.methods - setOf("registerListener", "listenerAttach", "listenerDetach"),
-        fields = legacyLyrics.fields - setOf("bindingContainer", "bindingControls", "listenerList", "metricOffset", "metricStart"),
-    )
-    val karaoke = FragmentMemberRequirements(methods = setOf("bind"),
-        fields = setOf("adapter", "width", "binding", "item", "flexbox"))
-    val video = FragmentMemberRequirements(
-        methods = setOf("metadata", "updateSize", "resize", "surface", "getView", "parent", "browser", "videoSize"),
-        fields = setOf("owner", "videoMode", "sizeAnimation", "staticBaseline", "targetSize", "videoWidth", "videoHeight"),
-    )
-    val song = FragmentMemberRequirements(
-        methods = setOf("barrierGetMargin", "barrierSetMargin", "barrierGetReferences", "barrierSetReferences", "bindingForView", "setSeekbarPadding"),
-        fields = setOf("guideBegin", "guideEnd", "guidePercent", "orientation", "startToStart", "endToEnd", "bindingRoot", "seekbarPadding"),
-        constructors = setOf("guideline", "parameters"),
-    )
-}

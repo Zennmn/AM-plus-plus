@@ -7,7 +7,7 @@ import io.github.proify.lyricon.amprovider.xposed.hooks.AppleHookRegistrar
 import java.lang.reflect.Modifier
 
 /**
- * 1606 Compose has no SIM row gate: getDataCategory always builds the row, and its caller gates
+ * The Compose data category builds the cellular row and its caller gates
  * the whole account section on login. Verify that exact seam; never override login or a boolean scan.
  */
 internal class FragmentCellularDataEntryTarget(
@@ -27,8 +27,6 @@ internal class FragmentCellularDataEntryTarget(
                         registrar.installResultOverrideHook(method) { _, original -> override(original) }
                     }
                 }
-                override fun withScope(method: java.lang.reflect.Method, enter: () -> Unit, exit: () -> Unit) =
-                    error("1606 Compose cellular entry has no scoped SIM gate")
             }
         }
     },
@@ -93,4 +91,9 @@ internal class FragmentCellularDataEntryTarget(
                 profile.versionCode == build.versionCode && profile.productionEnabled &&
                 profile.family == "fragment-content" && profile.capability("cellular")
     }
+}
+
+/** Registers the availability override independently of the Compose account gate. */
+internal fun interface CellularDataEntryHookInstaller {
+    fun overrideResult(method: java.lang.reflect.Method, override: (Any?) -> Any?)
 }

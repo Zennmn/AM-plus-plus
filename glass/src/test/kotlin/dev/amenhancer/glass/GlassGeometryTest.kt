@@ -4,16 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class GlassGeometryTest {
-    @Test fun phoneAndTabletPresetsDivergeOnTheTabletRow() {
-        // The phone keeps the accepted stacked capsule; the tablet dual-pane row
-        // puts both capsules in one 56dp row (2026-09-22 sketch).
+    @Test fun phonePresetMatchesPolicyDimensions() {
         assertEquals(
             GlassGeometry(navHeightDp = 56, miniHeightDp = 43, horizontalDp = 16, gapDp = 8),
             GlassGeometry.Phone,
-        )
-        assertEquals(
-            GlassGeometry(navHeightDp = 56, miniHeightDp = 56, horizontalDp = 16, gapDp = 8, sideBySide = true),
-            GlassGeometry.Tablet,
         )
         assertEquals(GlassPolicy.NAV_HEIGHT_DP, GlassGeometry.Phone.navHeightDp)
         assertEquals(GlassPolicy.MINI_HEIGHT_DP, GlassGeometry.Phone.miniHeightDp)
@@ -50,15 +44,10 @@ class GlassGeometryTest {
         assertEquals(168, GlassPolicy.occupiedHeight(2f, 24, false, geometry = row))
     }
 
-    @Test fun hostFormsShareOneSeamWhitelist() {
+    @Test fun phoneFormRequiresVerifiedSeams() {
         assertTrue(GlassPolicy.supports(33, true, GlassHostForm.PhoneStacked))
-        assertTrue(GlassPolicy.supports(33, true, GlassHostForm.TabletDualPane))
-        assertTrue(GlassPolicy.supports(36, true, GlassHostForm.TabletDualPane))
-        assertFalse(GlassPolicy.supports(32, true, GlassHostForm.TabletDualPane))
         assertFalse(GlassPolicy.supports(32, true, GlassHostForm.PhoneStacked))
         assertFalse(GlassPolicy.supports(36, false, GlassHostForm.PhoneStacked))
-        assertFalse(GlassPolicy.supports(36, false, GlassHostForm.TabletDualPane))
-        assertFalse(GlassPolicy.supports(36, false, GlassHostForm.TabletDualPane))
     }
 
     @Test fun legacyTabletFlagKeepsPhoneOnlySemantics() {

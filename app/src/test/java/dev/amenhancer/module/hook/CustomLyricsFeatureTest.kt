@@ -16,11 +16,6 @@ class CustomLyricsFeatureTest {
         var capabilityCalled = false
         val target = TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             customLyrics = CustomLyricsTarget {
                 capabilityCalled = true
                 TargetCapabilityInstall.Active("installed")
@@ -39,11 +34,6 @@ class CustomLyricsFeatureTest {
     fun `enabled setting maps the capability result`() {
         val target = TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             customLyrics = CustomLyricsTarget {
                 TargetCapabilityInstall.Active("replacement installed")
             },
@@ -61,11 +51,6 @@ class CustomLyricsFeatureTest {
     fun `enabled setting maps a degraded capability as degraded`() {
         val target = TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             customLyrics = CustomLyricsTarget {
                 TargetCapabilityInstall.Degraded("symbol missing")
             },

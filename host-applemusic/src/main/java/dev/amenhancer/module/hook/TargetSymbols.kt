@@ -259,39 +259,19 @@ internal data class ProfileFieldContract(val owner: String, val name: String, va
 }
 
 internal enum class TargetSymbolId {
-    PLAYER_CONTROLLER,
-    PLAYER_ARTWORK_SLIDE_CALLBACK,
-    PLAYER_ACTIVITY,
-    PLAYER_ACTIVITY_CREATE_STACKED_NAVIGATION_HOLDER,
-    PLAYER_ACTIVITY_ROOT,
-    PLAYER_ACTIVITY_BEHAVIOR_FIELD,
-    EDITORIAL_VIDEO_OWNER,
     LYRICS_FRAGMENT,
-    LYRICS_CHROME,
-    LYRICS_LINE_VECTOR,
-    LYRICS_EVENT_PROCESSOR,
-    LYRICS_HIGHLIGHT_CALLBACK_OWNER,
     LYRICS_VIEW_MODEL,
-    STACKED_NAVIGATION_MENU,
     SONG_INFO_PTR,
     SONG_INFO_NATIVE,
     TTML_PARSER_NATIVE,
     LYRICS_CURRENT_ITEM_FIELD,
-    LYRICS_ITEM_UPDATE_METHOD,
     PLAYER_METADATA_HUB,
     METADATA_TO_ITEM_CONVERTER,
-    LYRICS_AVAILABILITY_OWNER,
     MEDIA_ENTITY_TO_SONG_CONVERTER,
     STORE_FRONT_LANGUAGE_ARRAY_OWNER,
     STORE_FRONT_LANGUAGE_ARRAY_METHOD,
-    CJK_KARAOKE_ANIMATION_OWNER,
-    CJK_KARAOKE_ANIMATION_METHOD,
-    CJK_UNICODE_BLOCK_HELPER_OWNER,
-    CJK_UNICODE_BLOCK_HELPER_METHOD,
     SETTINGS_FRAGMENT,
     SETTINGS_DATA_CATEGORY_BUILD_METHOD,
-    SETTINGS_CELLULAR_SIM_CHECK_OWNER,
-    SETTINGS_CELLULAR_SIM_CHECK_METHOD,
     CELLULAR_AVAILABILITY_OWNER,
     CELLULAR_AVAILABILITY_METHOD,
 }
@@ -338,18 +318,6 @@ internal object AppleMusicSymbols {
         },
     )
 
-    val SettingsCellularSimCheck = methodSymbol(
-        id = "settings-cellular-sim-check",
-        profileOwner = TargetSymbolId.SETTINGS_CELLULAR_SIM_CHECK_OWNER,
-        exactMethodId = TargetSymbolId.SETTINGS_CELLULAR_SIM_CHECK_METHOD,
-        fallbackOwner = { false },
-        contract = { method ->
-            isCellularHookMethod(method, static = true) &&
-                method.parameterTypes.map { it.name } == listOf("android.content.Context") &&
-                method.returnType == Boolean::class.javaPrimitiveType
-        },
-    )
-
     val CellularAvailability = methodSymbol(
         id = "cellular-availability",
         profileOwner = TargetSymbolId.CELLULAR_AVAILABILITY_OWNER,
@@ -363,295 +331,6 @@ internal object AppleMusicSymbols {
     )
 
     /** The verified BottomSheet callback that owns cover alignment on each glass-supported build. */
-    fun playerArtworkSlideCallbackClassName(build: TargetBuild): String? =
-        AppleMusicProfiles.match(build)?.exactClasses?.get(TargetSymbolId.PLAYER_ARTWORK_SLIDE_CALLBACK)
-
-    /**
-     * Apple Music 6.5.2/1586's karaoke transition entry point
-     * (`com.apple.android.music.player.z.a0(z$a, int, int, int, boolean)`).
-     * This is intentionally profile-only: a structural match on another
-     * obfuscated build could alter the host's animation state machine.
-     */
-    val CjkKaraokeAnimationMethod = methodSymbol(
-        id = "cjk-karaoke-animation-method",
-        profileOwner = TargetSymbolId.CJK_KARAOKE_ANIMATION_OWNER,
-        profilePolicy = ProfilePolicy.EXACT_REQUIRED,
-        exactMethodId = TargetSymbolId.CJK_KARAOKE_ANIMATION_METHOD,
-        fallbackOwner = { false },
-        contract = ::isCjkKaraokeAnimationMethod,
-    )
-
-    /**
-     * Apple Music 6.5.2/1586's UnicodeBlock-set predicate
-     * (`com.apple.android.music.utils.I0$a.a(CharSequence, Set): boolean`).
-     * Like the animation entry point, this must never fall back to a guessed
-     * helper on 6.5.0/6.5.1 or an unknown host build.
-     */
-    val CjkUnicodeBlockPredicateMethod = methodSymbol(
-        id = "cjk-unicode-block-predicate-method",
-        profileOwner = TargetSymbolId.CJK_UNICODE_BLOCK_HELPER_OWNER,
-        profilePolicy = ProfilePolicy.EXACT_REQUIRED,
-        exactMethodId = TargetSymbolId.CJK_UNICODE_BLOCK_HELPER_METHOD,
-        fallbackOwner = { false },
-        contract = ::isCjkUnicodeBlockPredicateMethod,
-    )
-
-    val PlayerController = classSymbol(
-        id = "player-controller",
-        profileId = TargetSymbolId.PLAYER_CONTROLLER,
-        fallbackName = { it.startsWith("com.apple.android.music.player.fragment.") },
-    ) { candidate ->
-        candidate.declaredMethods.any { method ->
-            method.name == "w1" &&
-                !Modifier.isStatic(method.modifiers) &&
-                method.returnType == Void.TYPE &&
-                method.parameterTypes.singleOrNull()?.name?.endsWith(".BagConfig") == true
-        }
-    }
-
-    val PlayerControllerInitialize = methodSymbol(
-        id = "player-controller-initialize",
-        profileOwner = TargetSymbolId.PLAYER_CONTROLLER,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.startsWith("com.apple.android.music.player.fragment.") },
-        contract = ::isPlayerControllerInitialize,
-        structuralContract = ::isStructuralPlayerControllerInitialize,
-    )
-
-    val PlayerControllerCreateView = methodSymbol(
-        id = "player-controller-create-view",
-        profileOwner = TargetSymbolId.PLAYER_CONTROLLER,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.startsWith("com.apple.android.music.player.fragment.") },
-        contract = ::isPlayerControllerCreateView,
-        structuralContract = ::isStructuralPlayerControllerCreateView,
-    )
-
-    val PlayerControllerSelectPane = methodSymbol(
-        id = "player-controller-select-pane",
-        profileOwner = TargetSymbolId.PLAYER_CONTROLLER,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.startsWith("com.apple.android.music.player.fragment.") },
-        contract = ::isPlayerControllerSelectPane,
-        structuralContract = ::isStructuralPlayerControllerSelectPane,
-    )
-
-    val PlayerActivity = classSymbol(
-        id = "player-activity",
-        profileId = TargetSymbolId.PLAYER_ACTIVITY,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackName = { it.endsWith(".common.activity.PlayerActivity") },
-        contract = { true },
-    )
-
-    val PlayerActivityCreateStackedNavigationHolder = methodSymbol(
-        id = "player-activity-create-stacked-navigation-holder",
-        profileOwner = TargetSymbolId.PLAYER_ACTIVITY,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        exactMethodId = TargetSymbolId.PLAYER_ACTIVITY_CREATE_STACKED_NAVIGATION_HOLDER,
-        fallbackOwner = { it.endsWith(".common.activity.PlayerActivity") },
-        contract = ::isPlayerActivityCreateStackedNavigationHolder,
-    )
-
-    val PlayerActivityRoot = methodSymbol(
-        id = "player-activity-root",
-        profileOwner = TargetSymbolId.PLAYER_ACTIVITY,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        exactMethodId = TargetSymbolId.PLAYER_ACTIVITY_ROOT,
-        searchHierarchy = true,
-        fallbackOwner = { it.endsWith(".common.activity.PlayerActivity") },
-        contract = ::isPlayerActivityRoot,
-    )
-
-    val PlayerActivityBehaviorField = fieldSymbol(
-        id = "player-activity-bottom-sheet-behavior",
-        profileOwner = TargetSymbolId.PLAYER_ACTIVITY,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        exactFieldId = TargetSymbolId.PLAYER_ACTIVITY_BEHAVIOR_FIELD,
-        searchHierarchy = true,
-        fallbackOwner = { it.endsWith(".common.activity.PlayerActivity") },
-        contract = ::isPlayerActivityBehaviorField,
-    )
-
-    /**
-     * Private dual-pane knowledge is intentionally independent of the
-     * general AppleMusicProfile table. The guard is version-gated by its
-     * adapter and this resolver still requires the exact owner suffix and
-     * full CoordinatorLayout/View/MotionEvent signature.
-     */
-    val StaticCollapsedInterceptMethod = TargetSymbolKey(
-        id = "static-collapsed-intercept-method",
-        profilePolicy = ProfilePolicy.NO_PROFILE,
-        structuralCandidates = {
-            methods(
-                namePredicate = { it.endsWith(".StaticCollapsedBottomSheetBehavior") },
-                contract = ::isStaticCollapsedIntercept,
-            )
-        },
-        identity = ::methodIdentity,
-    )
-
-    val EditorialVideoUrlSelector = methodSymbol(
-        id = "editorial-video-url-selector",
-        profileOwner = TargetSymbolId.EDITORIAL_VIDEO_OWNER,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { name ->
-            name.startsWith("com.apple.android.music.player.") &&
-                name.substringAfterLast('.').substringBefore('$').length <= 3
-        },
-        contract = ::isEditorialVideoUrlSelector,
-    )
-
-    val LyricsFragment = classSymbol(
-        id = "lyrics-fragment",
-        profileId = TargetSymbolId.LYRICS_FRAGMENT,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackName = { it.endsWith(".PlayerLyricsViewFragment") },
-        contract = { true },
-    )
-
-    val LyricsFragmentOnResume = methodSymbol(
-        id = "lyrics-fragment-on-resume",
-        profileOwner = TargetSymbolId.LYRICS_FRAGMENT,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.endsWith(".PlayerLyricsViewFragment") },
-        contract = ::isLyricsFragmentOnResume,
-    )
-
-    val LyricsFragmentUpdateMetrics = methodSymbol(
-        id = "lyrics-fragment-update-metrics",
-        profileOwner = TargetSymbolId.LYRICS_FRAGMENT,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.endsWith(".PlayerLyricsViewFragment") },
-        contract = ::isLyricsFragmentUpdateMetrics,
-    )
-
-    val LyricsChromeFragment = classSymbol(
-        id = "lyrics-chrome-fragment",
-        profileId = TargetSymbolId.LYRICS_CHROME,
-        fallbackName = { it.startsWith("com.apple.android.music.player.fragment.") },
-        contract = ::hasLyricsChromeContract,
-    )
-
-    val LyricsChromeAnimate = methodSymbol(
-        id = "lyrics-chrome-animate",
-        profileOwner = TargetSymbolId.LYRICS_CHROME,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.startsWith("com.apple.android.music.player.fragment.") },
-        contract = ::isLyricsChromeAnimate,
-        structuralContract = ::isStructuralLyricsChromeAnimate,
-    )
-
-    val RecyclerView = classSymbol(
-        id = "lyrics-recycler-view",
-        stableName = "androidx.recyclerview.widget.RecyclerView",
-        fallbackName = { false },
-        contract = { true },
-    )
-
-    val LyricsLineVector = classSymbol(
-        id = "lyrics-line-vector",
-        profileId = TargetSymbolId.LYRICS_LINE_VECTOR,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        stableName = "com.apple.android.music.ttml.javanative.model.LyricsLineVector",
-        fallbackName = { it.endsWith(".ttml.javanative.model.LyricsLineVector") },
-        contract = { true },
-    )
-
-    val LyricsSessionProcessor = methodSymbol(
-        id = "lyrics-session-processor",
-        profileOwner = TargetSymbolId.LYRICS_EVENT_PROCESSOR,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.endsWith(".ttml.SongInfoTimeProcessor") },
-        contract = ::isLyricsSessionProcessor,
-    )
-
-    val LyricsHighlightCallback = TargetSymbolKey(
-        id = "lyrics-highlight-callback",
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        profileCandidates = { profile ->
-            val owner = profile?.exactClasses?.get(TargetSymbolId.LYRICS_HIGHLIGHT_CALLBACK_OWNER)
-                ?.let(::load)
-            val vector = profile?.exactClasses?.get(TargetSymbolId.LYRICS_LINE_VECTOR)
-                ?.let(::load)
-            if (owner == null || vector == null) {
-                emptyList()
-            } else {
-                runCatching {
-                    owner.declaredMethods.filter { method ->
-                        isLyricsHighlightCallback(method, vector)
-                    }
-                }.getOrDefault(emptyList())
-            }
-        },
-        structuralCandidates = {
-            val vector = (
-                listOfNotNull(load("com.apple.android.music.ttml.javanative.model.LyricsLineVector")) +
-                    classes(
-                        namePredicate = { it.endsWith(".ttml.javanative.model.LyricsLineVector") },
-                        contract = { true },
-                    )
-                ).distinctBy { it.name }.singleOrNull()
-            if (vector == null) {
-                emptyList()
-            } else {
-                methods(
-                    namePredicate = {
-                        it.startsWith("com.apple.android.music.ttml.SongInfoTimeProcessor\$")
-                    },
-                    contract = { method -> isLyricsHighlightCallback(method, vector) },
-                )
-            }
-        },
-        identity = ::methodIdentity,
-    )
-
-    /**
-     * All line-independent word transition callbacks owned by the lyric
-     * processor.  The callback classes are compiler-generated and their local
-     * names may change, so this symbol deliberately resolves by the callback
-     * signature rather than by a `$wordEventCallback$1` suffix.
-     */
-    val LyricsWordHighlightCallbacks = TargetSymbolKey<List<Method>>(
-        id = "lyrics-word-highlight-callbacks",
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        profileCandidates = { profile ->
-            val processorName = profile?.exactClasses?.get(TargetSymbolId.LYRICS_EVENT_PROCESSOR)
-            val vector = load("com.apple.android.music.ttml.javanative.model.LyricsWordVector")
-            val callbacks = if (processorName == null || vector == null) {
-                emptyList()
-            } else {
-                methods(
-                    namePredicate = { name -> name.startsWith("$processorName\$") },
-                    contract = { method -> isLyricsWordHighlightCallback(method, vector) },
-                )
-            }
-            callbacks.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
-        },
-        structuralCandidates = {
-            val vector = listOfNotNull(
-                load("com.apple.android.music.ttml.javanative.model.LyricsWordVector"),
-            ).plus(
-                classes(
-                    namePredicate = { it.endsWith(".ttml.javanative.model.LyricsWordVector") },
-                    contract = { true },
-                ),
-            ).distinctBy { it.name }.singleOrNull()
-            val callbacks = if (vector == null) {
-                emptyList()
-            } else {
-                methods(
-                    namePredicate = {
-                        it.startsWith("com.apple.android.music.ttml.SongInfoTimeProcessor\$")
-                    },
-                    contract = { method -> isLyricsWordHighlightCallback(method, vector) },
-                )
-            }
-            callbacks.takeIf { it.isNotEmpty() }?.let(::listOf).orEmpty()
-        },
-        identity = { callbacks -> callbacks.joinToString("|") { methodIdentity(it) } },
-    )
-
     val LyricsViewModel = classSymbol(
         id = "lyrics-view-model",
         profileId = TargetSymbolId.LYRICS_VIEW_MODEL,
@@ -659,38 +338,6 @@ internal object AppleMusicSymbols {
         stableName = "com.apple.android.music.player.viewmodel.PlayerLyricsViewModel",
         fallbackName = { it.endsWith(".PlayerLyricsViewModel", ignoreCase = true) },
         contract = { true },
-    )
-
-    val LyricsViewModelNotifyWordHighlight = methodSymbol(
-        id = "lyrics-view-model-notify-word-highlight",
-        profileOwner = TargetSymbolId.LYRICS_VIEW_MODEL,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.endsWith(".PlayerLyricsViewModel", ignoreCase = true) },
-        contract = ::isLyricsViewModelNotifyWordHighlight,
-    )
-
-    val LyricsViewModelSetCurrentHighlightedLine = methodSymbol(
-        id = "lyrics-view-model-set-current-highlighted-line",
-        profileOwner = TargetSymbolId.LYRICS_VIEW_MODEL,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it.endsWith(".PlayerLyricsViewModel", ignoreCase = true) },
-        contract = ::isLyricsViewModelSetCurrentHighlightedLine,
-    )
-
-    val StackedNavigationMenu = classSymbol(
-        id = "stacked-navigation-menu",
-        profileId = TargetSymbolId.STACKED_NAVIGATION_MENU,
-        stableName = "Hd.b",
-        fallbackName = { false },
-        contract = ::hasStackedNavigationMenuContract,
-    )
-
-    val StackedNavigationMenuOnMeasure = methodSymbol(
-        id = "stacked-navigation-menu-on-measure",
-        profileOwner = TargetSymbolId.STACKED_NAVIGATION_MENU,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = { it == "Hd.b" },
-        contract = ::isStackedNavigationMenuOnMeasure,
     )
 
     val SongInfoPtr = classSymbol(
@@ -711,15 +358,6 @@ internal object AppleMusicSymbols {
         contract = ::hasSongInfoNativeContract,
     )
 
-    val TtmlParserNative = classSymbol(
-        id = "ttml-parser-native",
-        profileId = TargetSymbolId.TTML_PARSER_NATIVE,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        stableName = "com.apple.android.music.ttml.javanative.TTMLParser\$TTMLParserNative",
-        fallbackName = { it.endsWith(".ttml.javanative.TTMLParser\$TTMLParserNative") },
-        contract = ::hasTtmlParserNativeContract,
-    )
-
     /**
      * PlayerLyricsViewFragment.I2(SongInfoPtr) — the lyrics installation
      * entry point. The contract requires the exact name "I2" plus the
@@ -732,26 +370,6 @@ internal object AppleMusicSymbols {
         profileOwner = TargetSymbolId.LYRICS_FRAGMENT,
         fallbackOwner = { it.endsWith(".PlayerLyricsViewFragment") },
         contract = ::isLyricsInstallMethod,
-    )
-
-    /**
-     * PlayerLyricsViewFragment.o2(v3.v, BaseContentItem, flags$c) — the
-     * natural-transition item update entry point. The contract requires the
-     * exact name "o2", the verified v3.v and BaseContentItem parameter types,
-     * and a flags holder declared as a member of the fragment's immediate
-     * superclass whose only boolean fields are exactly {a, b, c}; Apple's own
-     * item-changed signal is the flags holder's `a` field. A version whose
-     * o2 shape differs resolves Missing or Ambiguous instead of silently
-     * selecting an unrelated method.
-     */
-    val LyricsItemUpdateMethod = methodSymbol(
-        id = "lyrics-item-update-method",
-        profileOwner = TargetSymbolId.LYRICS_FRAGMENT,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        exactMethodId = TargetSymbolId.LYRICS_ITEM_UPDATE_METHOD,
-        fallbackOwner = { it.endsWith(".PlayerLyricsViewFragment") },
-        contract = ::isLyricsItemUpdateMethod,
-        structuralContract = ::isLyricsItemUpdateMethod,
     )
 
     val PlayerMetadataPublishMethod = TargetSymbolKey(
@@ -789,15 +407,6 @@ internal object AppleMusicSymbols {
         fallbackOwner = ::isShortPlayerClass,
         contract = ::isMetadataToPlaybackItemMethod,
         structuralContract = ::isStructurallyMetadataToPlaybackItemMethod,
-    )
-
-    val LyricsAvailabilityPredicate = methodSymbol(
-        id = "lyrics-availability-predicate",
-        profileOwner = TargetSymbolId.LYRICS_AVAILABILITY_OWNER,
-        profilePolicy = ProfilePolicy.EXACT_PREFERRED,
-        fallbackOwner = ::isShortPlayerClass,
-        contract = ::isLyricsAvailabilityPredicate,
-        structuralContract = ::isStructurallyLyricsAvailabilityPredicate,
     )
 
     val TtmlSongInfoFromTtml = methodSymbol(
@@ -860,7 +469,7 @@ internal object AppleMusicSymbols {
         contract = { it.isInterface },
     )
 
-    /** Finds the implementation's no-argument singleton accessor (W() in 6.5.1). */
+    /** Finds the implementation's no-argument singleton accessor. */
     val MediaLibrarySingletonMethod = TargetSymbolKey(
         id = "media-library-singleton-method",
         stableCandidates = {
@@ -898,47 +507,11 @@ internal object AppleMusicSymbols {
         identity = ::methodIdentity,
     )
 
-    /** MediaLibrary.r0(MediaLibrary$g) in 6.5.1; the name is deliberately not pinned. */
+    /** Locates the media library update by its reason enum. */
     val MediaLibraryUpdateMethod = TargetSymbolKey(
         id = "media-library-update-method",
         structuralCandidates = {
             mediaLibraryImplementationMethods(::isMediaLibraryUpdateMethod)
-        },
-        identity = ::methodIdentity,
-    )
-
-    /** Stable query seam used by AMTool to enumerate songs after a poll. */
-    val MediaLibraryItemsQueryMethod = TargetSymbolKey(
-        id = "media-library-items-query-method",
-        stableCandidates = {
-            load("com.apple.android.medialibrary.library.MediaLibrary")
-                ?.declaredMethods
-                ?.filter(::isMediaLibraryItemsQueryMethod)
-                .orEmpty()
-        },
-        structuralCandidates = {
-            load("com.apple.android.medialibrary.library.MediaLibrary")
-                ?.declaredMethods
-                ?.filter(::isMediaLibraryItemsQueryMethod)
-                .orEmpty()
-        },
-        identity = ::methodIdentity,
-    )
-
-    /** Stable query seam used by AMTool to enumerate albums after a poll. */
-    val MediaLibraryAlbumsQueryMethod = TargetSymbolKey(
-        id = "media-library-albums-query-method",
-        stableCandidates = {
-            load("com.apple.android.medialibrary.library.MediaLibrary")
-                ?.declaredMethods
-                ?.filter(::isMediaLibraryAlbumsQueryMethod)
-                .orEmpty()
-        },
-        structuralCandidates = {
-            load("com.apple.android.medialibrary.library.MediaLibrary")
-                ?.declaredMethods
-                ?.filter(::isMediaLibraryAlbumsQueryMethod)
-                .orEmpty()
         },
         identity = ::methodIdentity,
     )
@@ -1161,48 +734,9 @@ internal object AppleMusicSymbols {
         identity = ::methodIdentity,
     )
 
-    /**
-     * AMTool's 6.5.1 `locale-header-map` seam: the obfuscated static
-     * `ma.c.a(aa.d): Map` helper whose body builds the request header map.
-     * The exact class/method identity is pinned for the supported host; a
-     * missing class simply leaves this one seam disabled.
-     */
-    val LocaleHeaderMapMethod = TargetSymbolKey(
-        id = "locale-header-map-method",
-        stableCandidates = {
-            load("ma.c")
-                ?.declaredMethods
-                ?.filter(::isLocaleHeaderMapMethod)
-                .orEmpty()
-        },
-        structuralCandidates = {
-            load("ma.c")
-                ?.declaredMethods
-                ?.filter(::isLocaleHeaderMapMethod)
-                .orEmpty()
-        },
-        identity = ::methodIdentity,
-    )
-
-    /**
-     * AMTool ia(26) "MediaApi language param choke": on Apple Music 6.5.1
-     * this is the static `s8.F.c0(Map): LinkedHashMap` helper; 6.5.3 moves the
-     * same helper to `u8.E`.  Keep the
-     * older package-shaped fallback for hosts that expose a non-obfuscated
-     * equivalent, but prefer the pinned 6.5.1 identity whenever available.
-     */
+    /** Exact Catalog locale helper, with a structural seam for named implementations. */
     val MediaApiLanguageParamMethod = TargetSymbolKey(
         id = "media-api-language-param-method",
-        stableCandidates = {
-            listOf("s8.F", "u8.E")
-                .flatMap { className ->
-                    load(className)
-                        ?.declaredMethods
-                        ?.filter(::isMediaApiLanguageParamMethod)
-                        .orEmpty()
-                        .toList()
-                }
-        },
         structuralCandidates = {
             methods(
                 { it.startsWith("com.apple.android.music.mediaapi.") },
@@ -1746,25 +1280,6 @@ private fun isCellularHookMethod(method: Method, static: Boolean): Boolean =
     Modifier.isPublic(method.modifiers) && Modifier.isStatic(method.modifiers) == static &&
         !Modifier.isAbstract(method.modifiers) && !method.isSynthetic && !method.isBridge
 
-private fun isCjkKaraokeAnimationMethod(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "a0" &&
-        method.parameterTypes.size == 5 &&
-        method.parameterTypes[0].name.endsWith("\$a") &&
-        method.parameterTypes[1] == Int::class.javaPrimitiveType &&
-        method.parameterTypes[2] == Int::class.javaPrimitiveType &&
-        method.parameterTypes[3] == Int::class.javaPrimitiveType &&
-        method.parameterTypes[4] == Boolean::class.javaPrimitiveType &&
-        method.returnType == Void.TYPE
-
-private fun isCjkUnicodeBlockPredicateMethod(method: Method): Boolean =
-    Modifier.isStatic(method.modifiers) &&
-        method.name == "a" &&
-        method.parameterTypes.contentEquals(
-            arrayOf(CharSequence::class.java, java.util.Set::class.java),
-        ) &&
-        method.returnType == Boolean::class.javaPrimitiveType
-
 private fun classSymbol(
     id: String,
     profileId: TargetSymbolId? = null,
@@ -1879,187 +1394,6 @@ private fun fieldSymbol(
     identity = ::fieldIdentity,
 )
 
-private fun hasLyricsChromeContract(candidate: Class<*>): Boolean =
-    candidate.declaredMethods.any(::isLyricsChromeAnimate) && hasLyricsChromeViewContract(candidate)
-
-private fun hasLyricsChromeViewContract(candidate: Class<*>): Boolean =
-    candidate.declaredMethods.any { method ->
-        method.name == "f2" &&
-            !Modifier.isStatic(method.modifiers) &&
-            View::class.java.isAssignableFrom(method.returnType) &&
-            method.parameterTypes.isEmpty()
-    }
-
-private fun hasStackedNavigationMenuContract(candidate: Class<*>): Boolean =
-    candidate.declaredMethods.any { method ->
-        method.name == "onMeasure" &&
-            !Modifier.isStatic(method.modifiers) &&
-            method.returnType == Void.TYPE &&
-            method.parameterTypes.contentEquals(
-                arrayOf(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType),
-            )
-    }
-
-private fun isPlayerControllerInitialize(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "w1" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.singleOrNull()?.name?.endsWith(".BagConfig") == true
-
-private fun isStructuralPlayerControllerInitialize(method: Method): Boolean =
-    isPlayerControllerInitialize(method) && hasPlayerControllerHookContract(method.declaringClass)
-
-private fun isPlayerControllerCreateView(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "onCreateView" &&
-        View::class.java.isAssignableFrom(method.returnType) &&
-        method.parameterTypes.map { it.name } == listOf(
-        "android.view.LayoutInflater",
-        "android.view.ViewGroup",
-        "android.os.Bundle",
-    )
-
-private fun isStructuralPlayerControllerCreateView(method: Method): Boolean =
-    isPlayerControllerCreateView(method) && hasPlayerControllerHookContract(method.declaringClass)
-
-private fun isPlayerControllerSelectPane(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "F1" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.size == 2 &&
-        method.parameterTypes[0].isEnum &&
-        method.parameterTypes[1].name == "android.os.Bundle"
-
-private fun isStructuralPlayerControllerSelectPane(method: Method): Boolean =
-    isPlayerControllerSelectPane(method) && hasPlayerControllerHookContract(method.declaringClass)
-
-private fun hasPlayerControllerHookContract(candidate: Class<*>): Boolean =
-    candidate.declaredMethods.any(::isPlayerControllerInitialize) &&
-        candidate.declaredMethods.any(::isPlayerControllerCreateView) &&
-        candidate.declaredMethods.any(::isPlayerControllerSelectPane)
-
-private fun isPlayerActivityCreateStackedNavigationHolder(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.parameterTypes.isEmpty() &&
-        method.returnType.name == "com.apple.android.music.common.activity.PlayerActivity\$m"
-
-private fun isPlayerActivityRoot(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.parameterTypes.isEmpty() &&
-        View::class.java.isAssignableFrom(method.returnType)
-
-private fun isPlayerActivityBehaviorField(field: Field): Boolean =
-    !Modifier.isStatic(field.modifiers) && isBottomSheetBehaviorType(field.type)
-
-private fun isStaticCollapsedIntercept(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "h" &&
-        method.returnType == Boolean::class.javaPrimitiveType &&
-        method.parameterTypes.map(Class<*>::getName) == listOf(
-            "androidx.coordinatorlayout.widget.CoordinatorLayout",
-            "android.view.View",
-            "android.view.MotionEvent",
-        )
-
-private fun isBottomSheetBehaviorType(type: Class<*>): Boolean {
-    var current: Class<*>? = type
-    while (current != null) {
-        if (current.name == "com.google.android.material.bottomsheet.BottomSheetBehavior") return true
-        current = current.superclass
-    }
-    return type.name.endsWith("PlayerBottomSheetBehavior")
-}
-
-private fun isLyricsFragmentOnResume(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "onResume" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.isEmpty()
-
-private fun isLyricsFragmentUpdateMetrics(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "j2" &&
-        method.returnType == Boolean::class.javaPrimitiveType &&
-        method.parameterTypes.isEmpty()
-
-private fun isLyricsChromeAnimate(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "a2" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.contentEquals(
-            arrayOf(Int::class.javaPrimitiveType, IntArray::class.java),
-        )
-
-private fun isStructuralLyricsChromeAnimate(method: Method): Boolean =
-    isLyricsChromeAnimate(method) && hasLyricsChromeViewContract(method.declaringClass)
-
-private fun isStackedNavigationMenuOnMeasure(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "onMeasure" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.contentEquals(
-            arrayOf(Int::class.javaPrimitiveType, Int::class.javaPrimitiveType),
-        )
-
-private fun isLyricsViewModelNotifyWordHighlight(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "notifyWordHighlight" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.contentEquals(
-            arrayOf(
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Int::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-            ),
-        )
-
-private fun isLyricsViewModelSetCurrentHighlightedLine(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "setCurrentHighlightedLine" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.contentEquals(arrayOf(Int::class.javaPrimitiveType))
-
-private fun isEditorialVideoUrlSelector(method: Method): Boolean =
-    Modifier.isStatic(method.modifiers) &&
-        method.returnType == String::class.java &&
-        method.parameterTypes.size == 3 &&
-        method.parameterTypes[0].name == "com.apple.android.music.model.Song" &&
-        method.parameterTypes[1] == Float::class.javaPrimitiveType &&
-        method.parameterTypes[2].isArray &&
-        method.parameterTypes[2].componentType?.name ==
-        "com.apple.android.music.mediaapi.models.internals.EditorialVideo\$Flavor"
-
-private fun isLyricsHighlightCallback(method: Method, vectorClass: Class<*>): Boolean =
-    method.name == "call" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.size == 3 &&
-        method.parameterTypes[0] == Long::class.javaPrimitiveType &&
-        (
-            method.parameterTypes[1] == vectorClass ||
-                vectorClass.isAssignableFrom(method.parameterTypes[1])
-            ) &&
-        method.parameterTypes[2] == Long::class.javaPrimitiveType
-
-private fun isLyricsWordHighlightCallback(method: Method, vectorClass: Class<*>): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "call" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.size == 3 &&
-        method.parameterTypes[0] == Long::class.javaPrimitiveType &&
-        method.parameterTypes[1] == vectorClass &&
-        method.parameterTypes[2] == Long::class.javaPrimitiveType
-
-private fun isLyricsSessionProcessor(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "processEvents" &&
-        method.returnType == Long::class.javaPrimitiveType &&
-        method.parameterTypes.size == 7 &&
-        method.parameterTypes[0].name.endsWith(
-            ".ttml.javanative.model.SongInfo\$SongInfoPtr",
-        ) &&
-        method.parameterTypes[1] == Long::class.javaPrimitiveType
-
 private fun isLyricsInstallMethod(method: Method): Boolean =
     !Modifier.isStatic(method.modifiers) &&
         method.name == "I2" &&
@@ -2069,34 +1403,6 @@ private fun isLyricsInstallMethod(method: Method): Boolean =
             ".ttml.javanative.model.SongInfo\$SongInfoPtr",
         )
 
-/**
- * The verified o2 contract: exact name, void return, the v3.v metadata type,
- * the BaseContentItem current item, and a flags holder declared as a member
- * of the fragment's immediate superclass whose non-static boolean fields are
- * exactly {a, b, c}. The verified profiles (6.5.0 `e$c`, 6.5.1 `d$c`,
- * 6.5.2 `e$c`) carry
- * that exact shape, so the contract can never silently select an unrelated
- * three-argument method.
- */
-private fun isLyricsItemUpdateMethod(method: Method): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == "o2" &&
-        method.returnType == Void.TYPE &&
-        method.parameterTypes.size == 3 &&
-        method.parameterTypes[0].name == "v3.v" &&
-        method.parameterTypes[1].name == "com.apple.android.music.model.BaseContentItem" &&
-        isLyricsItemUpdateFlagsType(method.parameterTypes[2], method.declaringClass)
-
-private fun isLyricsItemUpdateFlagsType(flagsType: Class<*>, fragmentType: Class<*>): Boolean {
-    val base = fragmentType.superclass ?: return false
-    if (flagsType.declaringClass != base) return false
-    if (base.declaredClasses.none { it == flagsType }) return false
-    val booleanFields = flagsType.declaredFields
-        .filter { !Modifier.isStatic(it.modifiers) && it.type == java.lang.Boolean.TYPE }
-        .map(Field::getName)
-        .toSet()
-    return booleanFields == setOf("a", "b", "c")
-}
 
 private fun isPlayerMetadataPublishMethod(method: Method): Boolean =
     !Modifier.isStatic(method.modifiers) &&
@@ -2120,25 +1426,6 @@ private fun isStructurallyMetadataToPlaybackItemMethod(method: Method): Boolean 
                 sibling.returnType.name == "com.apple.android.music.model.BaseContentItem"
         }
 
-private fun isLyricsAvailabilityPredicate(method: Method): Boolean =
-    Modifier.isStatic(method.modifiers) &&
-        method.name == "i" &&
-        method.returnType == Boolean::class.javaPrimitiveType &&
-        method.parameterTypes.singleOrNull()?.name == "com.apple.android.music.model.PlaybackItem"
-
-private fun isStructurallyLyricsAvailabilityPredicate(method: Method): Boolean =
-    Modifier.isStatic(method.modifiers) &&
-        method.returnType == Boolean::class.javaPrimitiveType &&
-        method.parameterTypes.singleOrNull()?.name == "com.apple.android.music.model.PlaybackItem" &&
-        method.declaringClass.declaredMethods.any { sibling ->
-            Modifier.isStatic(sibling.modifiers) &&
-                sibling.returnType == Boolean::class.javaPrimitiveType &&
-                sibling.parameterTypes.size == 2 &&
-                sibling.parameterTypes.all {
-                    it.name == "com.apple.android.music.model.PlaybackItem"
-                }
-        }
-
 private fun isTtmlSongInfoFromTtml(method: Method): Boolean =
     !Modifier.isStatic(method.modifiers) &&
         method.name == "songInfoFromTTML" &&
@@ -2152,20 +1439,6 @@ private fun isMediaLibraryUpdateMethod(method: Method): Boolean =
         method.parameterTypes.single().enumConstants.orEmpty().any {
             (it as? Enum<*>)?.name == "UserInitiatedPoll"
         }
-
-private fun isMediaLibraryItemsQueryMethod(method: Method): Boolean =
-    isMediaLibraryQueryMethod(method, "g")
-
-private fun isMediaLibraryAlbumsQueryMethod(method: Method): Boolean =
-    isMediaLibraryQueryMethod(method, "y")
-
-private fun isMediaLibraryQueryMethod(method: Method, name: String): Boolean =
-    !Modifier.isStatic(method.modifiers) &&
-        method.name == name &&
-        // G5.g/Vf.o are the verified 6.5.0-6.5.2 names; 6.5.3 renames the same two
-        // types to H5.g/Zf.o (identical member sets, verified from both APKs).
-        method.parameterTypes.singleOrNull()?.name.let { it == "G5.g" || it == "H5.g" } &&
-        method.returnType.name.let { it == "Vf.o" || it == "Zf.o" }
 
 private fun isMediaLibraryReadyMethod(method: Method): Boolean =
     !Modifier.isStatic(method.modifiers) &&
@@ -2224,31 +1497,10 @@ private fun isITunesGetHeadersMapMethod(method: Method): Boolean =
         method.parameterCount == 0 &&
         java.util.Map::class.java.isAssignableFrom(method.returnType)
 
-private fun isLocaleHeaderMapMethod(method: Method): Boolean =
-    Modifier.isStatic(method.modifiers) &&
-        method.declaringClass.name == "ma.c" &&
-        method.name == "a" &&
-        method.parameterCount == 1 &&
-        method.parameterTypes.single().name == "aa.d" &&
-        java.util.Map::class.java.isAssignableFrom(method.returnType)
-
-/** The obfuscated owner of the static MediaApi language helper (6.5.1/6.5.2, then 6.5.3). */
-private fun isMediaApiLanguageParamOwner(className: String): Boolean =
-    className == "s8.F" || className == "u8.E"
-
 private fun isMediaApiLanguageParamMethod(method: Method): Boolean =
-    (
-        Modifier.isStatic(method.modifiers) &&
-            isMediaApiLanguageParamOwner(method.declaringClass.name) &&
-            method.name == "c0" &&
-            method.parameterCount == 1 &&
-            java.util.Map::class.java.isAssignableFrom(method.parameterTypes.single()) &&
-            java.util.LinkedHashMap::class.java.isAssignableFrom(method.returnType)
-        ) || (
-        !Modifier.isStatic(method.modifiers) &&
-            java.util.Map::class.java.isAssignableFrom(method.returnType) &&
-            method.name.contains("language", ignoreCase = true)
-        )
+    !Modifier.isStatic(method.modifiers) &&
+        java.util.Map::class.java.isAssignableFrom(method.returnType) &&
+        method.name.contains("language", ignoreCase = true)
 
 private fun isStoreLookupSetParamMethod(method: Method): Boolean =
     !Modifier.isStatic(method.modifiers) &&
@@ -2487,16 +1739,7 @@ private fun hasSongInfoNativeContract(candidate: Class<*>): Boolean =
         method.name == "getAdamId" &&
             method.parameterCount == 0 &&
             method.returnType == Long::class.javaPrimitiveType
-    } && candidate.declaredMethods.any { method ->
-        method.name == "setAdamId" &&
-            method.parameterCount == 1 &&
-            method.parameterTypes[0] == Long::class.javaPrimitiveType
     }
-
-private fun hasTtmlParserNativeContract(candidate: Class<*>): Boolean =
-    candidate.declaredConstructors.any { constructor ->
-        constructor.parameterCount == 0 && !Modifier.isPrivate(constructor.modifiers)
-    } && candidate.declaredMethods.any(::isTtmlSongInfoFromTtml)
 
 private fun methodIdentity(method: Method): String = buildString {
     append(method.declaringClass.name).append('#').append(method.name).append('(')

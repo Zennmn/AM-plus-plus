@@ -75,7 +75,7 @@ object FragmentChromeFactory {
             if (!scope.isActive || !root.isAttachedToWindow) return
             val binding = bindings.bind(owner, root) {
                 FragmentSurfaceBinding(owner, activityOf.invoke(owner) as Activity, root, contract,
-                    callbacks.getOrPut(owner) { IdentityHashMap() }, legacyPlayerLayers = !profile.supportsPlayer,
+                    callbacks.getOrPut(owner) { IdentityHashMap() },
                     statusBarInsets = statusBarInsets,
                     fail = { fail(owner, it, root) })
             } ?: return

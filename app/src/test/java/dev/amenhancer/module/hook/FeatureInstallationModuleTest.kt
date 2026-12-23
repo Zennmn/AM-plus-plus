@@ -47,7 +47,7 @@ class FeatureInstallationModuleTest {
 
         val session = module.installNow(config()) {
             events += "application context"
-            context("6.5.1 (1583)")
+            context("7.0.1 (1622)")
         }
 
         assertEquals(
@@ -90,7 +90,7 @@ class FeatureInstallationModuleTest {
 
         val session = module.installNow(config()) {
             contextFactoryCalls += 1
-            context("6.5.0 (1580)")
+            context("7.0.0 (1614)")
         }
 
         assertEquals(
@@ -120,7 +120,7 @@ class FeatureInstallationModuleTest {
             session.snapshot().health.map(FeatureHealth::feature),
         )
         assertEquals(
-            List(6) { "6.5.0 (1580)" },
+            List(6) { "7.0.0 (1614)" },
             session.snapshot().health.map(FeatureHealth::targetVersion),
         )
 
@@ -177,7 +177,7 @@ class FeatureInstallationModuleTest {
         assertThrows(IllegalStateException::class.java) {
             module.installNow(config()) { error("context failed") }
         }
-        val recovered = module.installNow(config()) { context("6.5.1 (1583)") }
+        val recovered = module.installNow(config()) { context("7.0.1 (1622)") }
 
         assertEquals(FeatureInstallationPhase.COMPLETE, recovered.snapshot().phase)
         assertEquals(1, resourceRegistrations)
@@ -246,11 +246,6 @@ class FeatureInstallationModuleTest {
         config = config(),
         target = TargetAdaptation(
             identity = identity,
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
         ),
     )
 

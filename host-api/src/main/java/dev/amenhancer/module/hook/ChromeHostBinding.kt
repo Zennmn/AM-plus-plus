@@ -9,7 +9,6 @@ enum class ChromeResource {
     PLAYER_TOP_SHADOW,
     ARTWORK_CONTAINER,
     BOTTOM_NAVIGATION,
-    BOTTOM_NAVIGATION_ROOT_FLAT,
     BOTTOM_NAVIGATION_ROOT_STACKED,
     BOTTOM_NAVIGATION_TABS_FRAME,
     COLOR_PRIMARY,
@@ -36,7 +35,7 @@ enum class ChromeResource {
 data class NativeSheetSnapshot(val state: Int, val collapsedTop: Int, val expandedTop: Int)
 data class NativeNavigationSnapshot(val menu: Menu, val selectedId: Int)
 interface ChromeHostBinding : PlayerSurfacePort, AutoCloseable {
-    /** Explicit opt-in from a profiled phone adapter; legacy and tablet forms stay expanded. */
+    /** Explicit opt-in from a profiled phone adapter; tablet navigation stays expanded. */
     val supportsScrollCollapse: Boolean get() = false
     fun resourceId(role: ChromeResource): Int
     fun find(role: ChromeResource): View?
@@ -46,8 +45,6 @@ interface ChromeHostBinding : PlayerSurfacePort, AutoCloseable {
     fun playerBehavior(preferPlayerRuntime: Boolean): Any?
     fun sheetSnapshot(owner: Any): NativeSheetSnapshot
     fun writePeek(owner: Any, height: Int)
-    /** Draw a compatible host-owned content recording, or return false without drawing. */
-    fun drawContentBackdrop(source: View, canvas: android.graphics.Canvas): Boolean = false
     fun navigation(view: View): NativeNavigationSnapshot
     fun selectNavigation(view: View, id: Int)
     fun isScrollContainer(view: View): Boolean

@@ -48,13 +48,6 @@ object AppleMusicHostProfiles {
                 val source = roles.getJSONObject(group)
                 source.keys().forEach { role -> destination.put(role, source.getJSONObject(role)) }
             }
-            if (!profile.supportsPlayer) {
-                val paneMethods = profile.document.getJSONObject("fragmentDualPane").getJSONObject("methods")
-                val progressMethods = contract.getJSONObject("progressUi").getJSONObject("paneMethods")
-                progressMethods.keys().forEach { role ->
-                    contract.getJSONObject("methods").put(role, paneMethods.getJSONObject(progressMethods.getString(role)))
-                }
-            }
             contract
         } else null
 
@@ -73,18 +66,6 @@ object AppleMusicHostProfiles {
     fun catalogQueryRename(owner: String, preferredName: String): String? =
         all.firstNotNullOfOrNull { it.document.optJSONObject("catalogQueryRenames")?.optJSONObject(owner)
             ?.optString(preferredName)?.takeIf(String::isNotBlank) }
-
-    internal fun openTabletMediaAsset(name: String): java.io.InputStream {
-        val path = "tablet-media/$name"
-        AppleMusicHostProfiles::class.java.classLoader?.getResourceAsStream(path)?.let { return it }
-        apkPaths.forEach { apk ->
-            val bytes = ZipFile(apk).use { zip -> zip.getEntry(path)?.let { entry ->
-                zip.getInputStream(entry).use { it.readBytes() }
-            } }
-            if (bytes != null) return bytes.inputStream()
-        }
-        error("Packaged tablet media asset is unavailable: $name")
-    }
 
     private fun read(name: String): JSONObject {
         require(Regex("[A-Za-z0-9._-]+\\.json").matches(name))
@@ -111,9 +92,6 @@ class AppleMusicHostProfile internal constructor(val document: JSONObject) {
     val family: String = document.getString("family")
     val supportsPlayer: Boolean get() = productionEnabled && versionCode >= 1614 && family == "fragment-content" &&
         capability("standalonePlayer") && document.has("standalonePlayer")
-    val usesLegacyLyrics: Boolean get() = !supportsPlayer &&
-        (family == "legacy-activity" || !document.has("lyricsComponent"))
-    val supportsLyricsComponent: Boolean get() = productionEnabled && !supportsPlayer && !usesLegacyLyrics
     fun capability(key: String): Boolean = document.getJSONObject("capabilities").optBoolean(key, false)
 }
 

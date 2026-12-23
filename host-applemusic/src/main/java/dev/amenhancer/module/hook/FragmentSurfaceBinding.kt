@@ -25,7 +25,6 @@ internal class FragmentSurfaceBinding(
     private val root: ViewGroup,
     private val contract: FragmentContentContract,
     callbacks: IdentityHashMap<Any, Any>,
-    private val legacyPlayerLayers: Boolean,
     private val statusBarInsets: PlayerStatusBarInsets?,
     private val fail: (Throwable) -> Unit,
 ) : FragmentPlayerSurfacePort, ViewTreeObserver.OnPreDrawListener {
@@ -86,7 +85,7 @@ internal class FragmentSurfaceBinding(
                 TabletChromeRegion.SHEET -> sheet
                 TabletChromeRegion.PLAYER -> materialParent
             }
-        }, ::find, if (legacyPlayerLayers) ({ FragmentTabletDualPaneCoordinator.coverReady(materialParent) }) else null, chrome,
+        }, ::find, chrome,
             { playerIdentity?.let(contract.playerBehavior::get) })
     }
     override fun resetPhoneChrome() { phone?.close(); phone = null }

@@ -1,10 +1,10 @@
 package dev.amenhancer.module.hook
 
+import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
-import android.view.ViewGroup
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.automix.AutoMixAnalysis
@@ -46,12 +46,9 @@ internal class AppleMusicAutoMixTarget(
             val members = FragmentProfileMembers(loader, contract, "autoMix", FragmentMemberRequirements())
             val main = Handler(Looper.getMainLooper())
             val visual = AutoMixVisualSamples { main.post(it) }
-            val overlay = if (profile.supportsPlayer) null
-                else AutoMixProgressOverlay(members, contract.getJSONObject("progressUi"), visual)
             val videoKind = standalone?.let { members.method("isMediaKindVideo") }
             val playback = AutoMixPlayback(members, scope, visual, initialEnabled, videoKind)
-            if (overlay != null) scope.onClose(overlay::close)
-            playback.install(overlay)
+            playback.install()
             scope.activate()
             session = playback
             TargetCapabilityInstall.Active("AutoMix installed for ${profile.id}")
@@ -134,16 +131,9 @@ private class AutoMixPlayback(
     private val completed = read("phaseComplete", null)
     private val neutral = members.constructor("playbackParameters").newInstance(1f, 1f)
 
-    fun install(overlay: AutoMixProgressOverlay?) {
+    fun install() {
         scope.onClose { worker.shutdownNow() }
         scope.onClose(visual::clear)
-        if (overlay != null) {
-            after("progressCreate") { p ->
-                (p.result as? ViewGroup)?.let { overlay.created(p.thisObject!!, it) }
-            }
-            before("progressDestroy") { p -> overlay.destroyed(p.thisObject!!) }
-            after("progressPaneCreated") { p -> overlay.paneCreated(call("progressPaneParent", p.thisObject)) }
-        }
         after("createFadeControl") { p ->
             val control = p.result ?: return@after
             players[control] = Player(p.args[0]!!, control, p.args[1]!!)
@@ -542,7 +532,12 @@ private class AutoMixPlayback(
 
     private fun artworkColor(track: Track): Int {
         val color = runCatching { call("artworkBackground", track.item) as Int }.getOrDefault(0)
-        return AutoMixProgressOverlay.artworkColor(color)
+        if (Color.alpha(color) == 0 || color and 0x00ffffff == 0) return 0xffffe4c4.toInt()
+        val hsv = FloatArray(3)
+        Color.colorToHSV(color, hsv)
+        hsv[1] = hsv[1].coerceIn(.32f, .72f)
+        hsv[2] = hsv[2].coerceIn(.86f, 1f)
+        return Color.HSVToColor(hsv)
     }
 
     private fun publishVisual(mix: Mix, leadPosition: Double, followPosition: Double) {

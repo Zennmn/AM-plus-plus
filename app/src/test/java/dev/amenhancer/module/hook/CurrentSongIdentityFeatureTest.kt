@@ -18,11 +18,6 @@ class CurrentSongIdentityFeatureTest {
     fun `feature installs unconditionally and maps the capability result`() {
         val target = TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             currentSongIdentity = CurrentSongIdentityTarget {
                 TargetCapabilityInstall.Active("identity published")
             },
@@ -40,11 +35,6 @@ class CurrentSongIdentityFeatureTest {
     fun `feature maps a degraded capability as degraded without a settings gate`() {
         val target = TargetAdaptation(
             identity = "test",
-            dualPane = DualPaneTarget { TargetCapabilityInstall.Active("unused") },
-            editorialVideo = EditorialVideoTarget { TargetCapabilityInstall.Active("unused") },
-            bidirectionalLyricBlur = BidirectionalLyricBlurTarget {
-                TargetCapabilityInstall.Active("unused")
-            },
             currentSongIdentity = CurrentSongIdentityTarget {
                 TargetCapabilityInstall.Degraded("holder missing")
             },

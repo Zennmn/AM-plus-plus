@@ -155,7 +155,7 @@ class PlayerMiniSlotGeometryTest {
     }
 
     @Test
-    fun standaloneChromeDisablesLegacyPeekAndRoutesRenderFailures() {
+    fun standaloneChromeLeavesNativePeekToFallbackAndRoutesRenderFailures() {
         val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
         val phoneFragment = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
         val tablet = normalized(source("dev/amenhancer/module/hook/FragmentTabletGlassSession.kt"))
@@ -164,6 +164,7 @@ class PlayerMiniSlotGeometryTest {
         assertTrue(phoneFragment.contains("!standalone && playerBehavior?.let(native::reconcileCollapsedSheet)"))
         assertTrue(tablet.contains("!standalone && native.setMiniBottomGap"))
         assertTrue(tablet.contains("onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }"))
-        assertEquals(3, Regex("onRenderFailure = ::scheduleFailure").findAll(phone).count())
+        assertTrue(phone.contains("traceName = \"AM++/nav\").also { navGlass = it it.onRenderFailure = ::scheduleFailure"))
+        assertTrue(phone.contains("traceName = \"AM++/mini\").also { miniGlass = it it.onRenderFailure = ::scheduleFailure"))
     }
 }

@@ -3,7 +3,7 @@ package dev.amenhancer.glass
 import dev.amenhancer.module.model.EnhancementDefaults
 
 /** Host layout form carrying the verified liquid-glass seams. Both forms share one build whitelist. */
-enum class GlassHostForm { PhoneStacked, TabletDualPane }
+enum class GlassHostForm { PhoneStacked }
 
 /**
  * Capsule geometry per host form. Defaults match the accepted phone capsule.
@@ -20,8 +20,6 @@ data class GlassGeometry(
 ) {
     companion object {
         val Phone = GlassGeometry()
-        /** Tablet dual-pane row: both capsules share one 56dp row (2026-09-22 sketch). */
-        val Tablet = GlassGeometry(miniHeightDp = 56, sideBySide = true)
     }
 }
 

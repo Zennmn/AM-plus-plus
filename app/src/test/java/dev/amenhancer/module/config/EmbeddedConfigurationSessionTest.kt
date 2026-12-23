@@ -30,7 +30,7 @@ class EmbeddedConfigurationSessionTest {
         assertFalse(storage.values().containsKey("standalone_player_enabled"))
         assertFalse(storage.values().containsKey("dual_pane_enabled"))
         assertTrue(session.settings().dualPaneHideStatusBarEnabled)
-        assertTrue(session.settings().navigationCompensationEnabled)
+        assertFalse(storage.values().containsKey("navigation_compensation_enabled"))
         assertTrue(session.saveSettings(session.settings()))
         assertFalse(storage.values().containsKey("standalone_player_enabled"))
         assertFalse(storage.values().containsKey("dual_pane_enabled"))

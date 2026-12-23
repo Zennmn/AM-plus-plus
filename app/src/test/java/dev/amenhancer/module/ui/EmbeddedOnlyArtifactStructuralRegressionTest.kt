@@ -30,7 +30,8 @@ class EmbeddedOnlyArtifactStructuralRegressionTest {
         assertTrue(entry.contains("EmbeddedSettingsHost.install("))
         assertTrue(entry.contains("EmbeddedRuntimeSettingsController("))
         assertTrue(host.contains("Application.ActivityLifecycleCallbacks"))
-        assertTrue(host.contains("showSettingsDialog(activity)"))
+        assertTrue(host.contains("nativeBridgeFactory(::showSettingsDialog)"))
+        assertTrue(host.contains("nativeBridge.injectNativeSettingsPreference(fragment, activity)"))
     }
 
     @Test

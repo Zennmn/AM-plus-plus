@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class FragmentSettingsModelsTest {
-    private val models = FragmentSettingsModels.resolve(SettingsContractLoader(), FragmentSettingsContract())
+    private val models = FragmentSettingsModels.resolve(SettingsContractLoader(), settingsContractFixture())
 
     @Test
     fun `native constructors retain enabled navigation style and host Unit`() {
@@ -162,11 +162,11 @@ class FragmentSettingsModelsTest {
 
     @Test
     fun `full preference descriptor rejects another getPreferenceItems overload`() {
-        val names = FragmentSettingsContract()
+        val names = settingsContractFixture()
         val method = names.preferenceItemsMethod(SettingsContractLoader())
-        assertEquals(29, method.parameterCount)
-        assertEquals(SettingsHostFunction0::class.java, method.parameterTypes[8])
-        assertThrows(NoSuchMethodException::class.java) {
+        assertEquals(28, method.parameterCount)
+        assertEquals(SettingsHostFunction1::class.java, method.parameterTypes[8])
+        assertThrows(IllegalStateException::class.java) {
             names.preferenceItemsMethod(SettingsContractLoader(mapOf(names.viewModelClass to SettingsWrongViewModel::class.java)))
         }
         assertThrows(NoSuchFieldException::class.java) {

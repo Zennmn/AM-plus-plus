@@ -8,8 +8,11 @@ import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 
 /** Removes children saved in the retired right-hand container before Fragment view restoration. */
 internal object RetiredFragmentPane {
+    internal const val RIGHT_HOST_ID = 0x00a71606
+    private const val RIGHT_TAG_SUFFIX = ":am++:1606:right"
+
     fun <T : Any> removeChildren(candidates: List<T?>, idOf: (T) -> Int, commit: (List<T>) -> Unit) {
-        val retired = candidates.filterNotNull().filter { idOf(it) == FragmentDualPanePolicy.RIGHT_HOST_ID }
+        val retired = candidates.filterNotNull().filter { idOf(it) == RIGHT_HOST_ID }
         if (retired.isNotEmpty()) commit(retired)
     }
 
@@ -27,7 +30,7 @@ internal object RetiredFragmentPane {
         val tags = checkNotNull(tag.declaringClass.enumConstants).filter {
             (it as Enum<*>).name in setOf("LYRICS", "QUEUE")
         }.associate { (it as Enum<*>).name to (tag.invoke(it) as String) }
-        val retiredTags = tags.values + (tags.getValue("LYRICS") + FragmentDualPanePolicy.RIGHT_TAG_SUFFIX)
+        val retiredTags = tags.values + (tags.getValue("LYRICS") + RIGHT_TAG_SUFFIX)
 
         check(ModernXposedRuntime.hookMethod(members.method("createView"), object : ModernMethodHook() {
             override fun afterHookedMethod(param: MethodHookParam) {
@@ -49,7 +52,7 @@ internal object RetiredFragmentPane {
                         // If the manager is busy, let its pending restore find a container.
                         // Remove the placeholder with the retired children on the next main turn.
                         val placeholder = FrameLayout(root.context).apply {
-                            id = FragmentDualPanePolicy.RIGHT_HOST_ID
+                            id = RIGHT_HOST_ID
                             visibility = View.GONE
                         }
                         root.addView(placeholder, 0, 0)

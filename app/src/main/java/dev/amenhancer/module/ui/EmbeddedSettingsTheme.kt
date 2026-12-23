@@ -64,16 +64,3 @@ internal fun embeddedThemedContext(activity: Activity): ContextThemeWrapper {
     val theme = if (embeddedPalette(activity).isDark) android.R.style.Theme_Material else android.R.style.Theme_Material_Light
     return ContextThemeWrapper(activity, theme)
 }
-
-/** The fallback entry stays a native View. The module dialog has its own Compose theme. */
-private fun applyEmbeddedTheme(root: View, colors: EmbeddedSettingsColors) {
-    val bindings = root.getTag(R.id.ampp_embedded_theme_binding) as? EmbeddedThemeBindings
-    bindings?.updates?.forEach { it(root, colors) }
-    if (root is ViewGroup) repeat(root.childCount) { applyEmbeddedTheme(root.getChildAt(it), colors) }
-}
-
-internal fun EmbeddedSettingsHost.refreshEmbeddedTheme(activity: Activity) {
-    val colors = embeddedPalette(activity)
-    buttonReference?.get()?.let { applyEmbeddedTheme(it, colors) }
-    settingsOptionReference?.get()?.let { applyEmbeddedTheme(it, colors) }
-}

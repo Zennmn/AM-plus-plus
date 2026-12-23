@@ -86,8 +86,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
     onOpenOffset: () -> Unit,
 ) {
-    val usesLegacyLyrics = nativeBridge.usesLegacyLyrics(activity)
-    if (!usesLegacyLyrics && !nativeBridge.supportsLyricsEffects(activity)) {
+    if (!nativeBridge.supportsLyricsEffects(activity)) {
         EmbeddedSettingsNotice(localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE))
         return
     }
@@ -106,42 +105,22 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
         }
     }
 
-    val blurEffective = settings.futureBlurEnabled && (usesLegacyLyrics || !settings.lyricsLightweightMode)
+    val blurEffective = settings.futureBlurEnabled && !settings.lyricsLightweightMode
 
     EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_VISUAL_EFFECTS)) {
         EmbeddedSettingsGroup {
-            val blurSummary = if (usesLegacyLyrics) {
-                ModuleText.NATIVE_LYRIC_BLUR_SUMMARY
-            } else {
-                ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY
-            }
             EmbeddedSettingSwitch(
                 title = localizedText(ModuleText.BIDIRECTIONAL_LYRIC_BLUR),
-                summary = localizedText(blurSummary),
+                summary = localizedText(ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY),
                 checked = settings.futureBlurEnabled,
                 onCheckedChange = { value -> onEdit { it.copy(futureBlurEnabled = value) } },
             )
-            if (usesLegacyLyrics) {
-                EmbeddedSettingSwitch(
-                    title = localizedText(ModuleText.CJK_KARAOKE_ANIMATION),
-                    summary = localizedText(ModuleText.CJK_KARAOKE_ANIMATION_SUMMARY),
-                    checked = settings.cjkKaraokeAnimationEnabled,
-                    onCheckedChange = { value -> onEdit { it.copy(cjkKaraokeAnimationEnabled = value) } },
-                )
-                EmbeddedSettingSwitch(
-                    title = localizedText(ModuleText.LYRIC_EFFECTS_OPTIMIZATION),
-                    summary = localizedText(ModuleText.LYRIC_EFFECTS_OPTIMIZATION_SUMMARY),
-                    checked = settings.lyricEffectsOptimizationEnabled,
-                    onCheckedChange = { value -> onEdit { it.copy(lyricEffectsOptimizationEnabled = value) } },
-                )
-            } else {
-                EmbeddedSettingSwitch(
-                    title = localizedText(ModuleText.LYRICS_LIGHTWEIGHT_MODE),
-                    summary = localizedText(ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY),
-                    checked = settings.lyricsLightweightMode,
-                    onCheckedChange = { value -> onEdit { it.copy(lyricsLightweightMode = value) } },
-                )
-            }
+            EmbeddedSettingSwitch(
+                title = localizedText(ModuleText.LYRICS_LIGHTWEIGHT_MODE),
+                summary = localizedText(ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY),
+                checked = settings.lyricsLightweightMode,
+                onCheckedChange = { value -> onEdit { it.copy(lyricsLightweightMode = value) } },
+            )
             EmbeddedSettingSwitch(
                 title = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION),
                 summary = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY),
@@ -171,76 +150,74 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
         }
     }
 
-    if (!usesLegacyLyrics) {
-        EmbeddedSettingsSection(
-            title = localizedText(ModuleText.LYRICS_TYPOGRAPHY),
-            endAction = if (typography != LyricsTypographyOverrides()) {
-                {
-                    EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {
-                        onEdit { it.copy(lyricsTypography = LyricsTypographyOverrides()) }
-                    }
+    EmbeddedSettingsSection(
+        title = localizedText(ModuleText.LYRICS_TYPOGRAPHY),
+        endAction = if (typography != LyricsTypographyOverrides()) {
+            {
+                EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {
+                    onEdit { it.copy(lyricsTypography = LyricsTypographyOverrides()) }
                 }
-            } else null,
-        ) {
-            EmbeddedSettingsGroup {
-                EmbeddedSettingRange(
-                    activity = activity,
-                    title = localizedText(ModuleText.LYRICS_TEXT_SIZE_OFFSET),
-                    summary = localizedText(ModuleText.LYRICS_TEXT_SIZE_OFFSET_SUMMARY),
-                    value = typography.textSizeOffsetSp,
-                    range = LyricsTypographyOverrides.TEXT_SIZE_OFFSET_RANGE,
-                    unit = " sp",
-                    defaultValue = 0,
-                    signed = true,
-                    onChanged = { committed ->
-                        onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(textSizeOffsetSp = committed)) }
-                    },
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                EmbeddedSettingRange(
-                    activity = activity,
-                    title = localizedText(ModuleText.LYRICS_LINE_SPACING),
-                    summary = localizedText(ModuleText.LYRICS_LINE_SPACING_SUMMARY),
-                    value = typography.lineSpacingOffsetDp,
-                    range = LyricsTypographyOverrides.LINE_SPACING_OFFSET_RANGE,
-                    unit = " dp",
-                    defaultValue = 0,
-                    signed = true,
-                    onChanged = { committed ->
-                        onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(lineSpacingOffsetDp = committed)) }
-                    },
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                LyricsFontWeightRow(
-                    weight = typography.fontWeight,
-                    customTypeface = customTypeface,
-                    onSelected = { selectedWeight ->
-                        onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(fontWeight = selectedWeight)) }
-                    },
-                )
-                HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
-                LyricsInlinePronunciationAlignmentRow(
-                    alignment = typography.inlinePronunciationAlignment,
-                    onSelected = { selectedAlignment ->
-                        onEdit {
-                            it.copy(
-                                lyricsTypography = it.lyricsTypography.copy(
-                                    inlinePronunciationAlignment = selectedAlignment,
-                                ),
-                            )
-                        }
-                    },
-                )
             }
+        } else null,
+    ) {
+        EmbeddedSettingsGroup {
+            EmbeddedSettingRange(
+                activity = activity,
+                title = localizedText(ModuleText.LYRICS_TEXT_SIZE_OFFSET),
+                summary = localizedText(ModuleText.LYRICS_TEXT_SIZE_OFFSET_SUMMARY),
+                value = typography.textSizeOffsetSp,
+                range = LyricsTypographyOverrides.TEXT_SIZE_OFFSET_RANGE,
+                unit = " sp",
+                defaultValue = 0,
+                signed = true,
+                onChanged = { committed ->
+                    onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(textSizeOffsetSp = committed)) }
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            EmbeddedSettingRange(
+                activity = activity,
+                title = localizedText(ModuleText.LYRICS_LINE_SPACING),
+                summary = localizedText(ModuleText.LYRICS_LINE_SPACING_SUMMARY),
+                value = typography.lineSpacingOffsetDp,
+                range = LyricsTypographyOverrides.LINE_SPACING_OFFSET_RANGE,
+                unit = " dp",
+                defaultValue = 0,
+                signed = true,
+                onChanged = { committed ->
+                    onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(lineSpacingOffsetDp = committed)) }
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            LyricsFontWeightRow(
+                weight = typography.fontWeight,
+                customTypeface = customTypeface,
+                onSelected = { selectedWeight ->
+                    onEdit { it.copy(lyricsTypography = it.lyricsTypography.copy(fontWeight = selectedWeight)) }
+                },
+            )
+            HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp))
+            LyricsInlinePronunciationAlignmentRow(
+                alignment = typography.inlinePronunciationAlignment,
+                onSelected = { selectedAlignment ->
+                    onEdit {
+                        it.copy(
+                            lyricsTypography = it.lyricsTypography.copy(
+                                inlinePronunciationAlignment = selectedAlignment,
+                            ),
+                        )
+                    }
+                },
+            )
         }
-        LyricsOffsetSettings(activity, onOpen = onOpenOffset)
     }
+    LyricsOffsetSettings(activity, onOpen = onOpenOffset)
 
     EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_FONT)) {
         LyricsFontCard(
             font = font,
             customTypeface = customTypeface,
-            previewWeight = if (usesLegacyLyrics) 0 else typography.fontWeight,
+            previewWeight = typography.fontWeight,
             onChooseFont = { launchSafPicker(activity, EmbeddedSafOperation.Font, "*/*", EMBEDDED_FONT_MIME_TYPES) },
             onRestoreFont = { runAsync(activity, controller::clearFont) },
         )

@@ -269,7 +269,7 @@ internal class FragmentTabletGlassSession(
                 val source = backdropSource
                 if (background != null && !background.isBorrowingHostRenderNode && source != null) {
                     backdropStrip.update(background, source, nav.glass.takeIf { navOpacity > .001f },
-                        min.glass.takeIf { miniVisible }, null)
+                        min.glass.takeIf { miniVisible })
                 }
             }
             if (!replacing && navigationStable && backdrop?.ready == true && !layoutChanged) {

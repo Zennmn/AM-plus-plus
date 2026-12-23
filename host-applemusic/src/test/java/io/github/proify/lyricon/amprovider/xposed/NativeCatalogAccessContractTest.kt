@@ -51,7 +51,7 @@ class NativeCatalogAccessContractTest {
         }
     }
 
-    @Test fun `1606 storefront writes and restores the profiled instance slot only`() {
+    @Test fun `storefront writes and restores the profiled instance slot only`() {
         val api = Api()
         val field = NativeCatalogAccessContract.storefrontField(api, "t")
         val account = field.get(api)

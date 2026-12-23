@@ -42,14 +42,13 @@ internal class SettingsHostCategory(title: String?, @JvmField val c: List<Any>, 
 internal open class SettingsHostViewModel {
     fun getPreferenceItems(
         signedIn: Boolean,
-        signIn: SettingsHostFunction1,
+        signIn: SettingsHostFunction0,
         audio: SettingsHostFunction0,
         crossFade: SettingsHostFunction0,
         equalizer: SettingsHostFunction0,
         downloaded: SettingsHostFunction0,
         downloadLocation: SettingsHostFunction0,
         images: SettingsHostFunction0,
-        cellular: SettingsHostFunction0,
         restriction: SettingsHostFunction1,
         webLink: SettingsHostFunction2,
         externalLink: SettingsHostFunction1,
@@ -89,8 +88,8 @@ internal open class SettingsHostFragmentBase {
 
 @Suppress("UNUSED_PARAMETER")
 internal class SettingsHostFragment(val vm: SettingsHostViewModel = SettingsHostViewModel()) : SettingsHostFragmentBase() {
-    fun z1(): SettingsHostViewModel = vm
-    fun r1(composer: SettingsHostComposer) = Unit
+    fun t1(): SettingsHostViewModel = vm
+    fun PageContent(composer: SettingsHostComposer, flags: Int) = Unit
 }
 
 @Suppress("UNUSED_PARAMETER")
@@ -110,13 +109,18 @@ internal class SettingsContractLoader(
         "com.apple.android.music.common.MainActivity" to SettingsHostMainActivity::class.java,
         "com.apple.android.music.settings2.model.b\$a" to SettingsHostCategory::class.java,
         "com.apple.android.music.settings2.model.b\$b\$b" to SettingsHostAction::class.java,
-        "Ra.I" to SettingsHostArtwork::class.java,
+        "Ra.J" to SettingsHostArtwork::class.java,
         "pi.a" to SettingsHostFunction0::class.java,
         "pi.l" to SettingsHostFunction1::class.java,
-        "pi.p" to SettingsHostFunction2::class.java,
+        "pi.q" to SettingsHostFunction2::class.java,
         "kotlin.Unit" to SettingsHostUnit::class.java,
         "z0.m" to SettingsHostComposer::class.java,
     ) + overrides
 
     override fun loadClass(name: String): Class<*> = classes[name] ?: super.loadClass(name)
 }
+
+internal fun settingsContractFixture(): FragmentSettingsContract =
+    FragmentSettingsContract.from(checkNotNull(dev.amenhancer.host.applemusic.AppleMusicHostProfiles.find(
+        "com.apple.android.music", "7.0.0", 1614,
+    )).document.getJSONObject("settings"))

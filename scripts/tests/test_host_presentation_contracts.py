@@ -112,12 +112,9 @@ class HostResourceContractsTest(unittest.TestCase):
         profile.update(versionName='7.2.0', versionCode=1700)
         profile['verification']['version_code'] = '1700'
         del profile['retiredFragmentPane']
-        profile['layoutVariants'] = dict(gradientEdges=[], lyricsFields=[])
         mix = json.loads((DATA.DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
-        del mix['progressUi']
         fetch = mix['analysisFetch']
         fetch['builds'] = {'1700': fetch['builds']['1635']}
-        self.assertFalse(VERIFIER.uses_legacy_lyrics(profile))
         with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)), \
                 patch.object(VERIFIER, 'PROFILE_DIRECTORY', Path(directory)):
             for name, data in [('index.json', dict(schemaVersion=1, profiles=['7.2.0-1700.json'])),

@@ -92,21 +92,21 @@ class EmbeddedBootstrapTest {
         )
         assertTrue(
             bootstrap.bind(
-                TargetBuild(packageName, "6.5.1", 1583L),
+                TargetBuild(packageName, "7.0.0", 1614L),
                 reader,
             ),
         )
         assertEquals(false, bootstrap.reader.values()["dual_pane_hide_status_bar_enabled"])
         assertFalse(
             bootstrap.bind(
-                TargetBuild(packageName, "6.5.1", 1583L),
+                TargetBuild(packageName, "7.0.0", 1614L),
                 reader(emptyMap()),
             ),
         )
     }
 
     @Test
-    fun `652 build is supported while neighboring versions remain rejected`() {
+    fun `registered builds are supported while neighboring versions remain rejected`() {
         val bootstrap = EmbeddedBootstrap()
         val reader = reader(mapOf("dual_pane_hide_status_bar_enabled" to true))
 
@@ -119,13 +119,13 @@ class EmbeddedBootstrapTest {
         )
         assertFalse(
             bootstrap.bind(
-                TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.3", 1587L),
+                TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.1", 1623L),
                 reader,
             ),
         )
         assertTrue(
             bootstrap.bind(
-                TargetBuild(ModuleConstants.TARGET_PACKAGE, "6.5.2", 1586L),
+                TargetBuild(ModuleConstants.TARGET_PACKAGE, "7.0.1", 1622L),
                 reader,
             ),
         )

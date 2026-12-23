@@ -93,11 +93,8 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(models.contains("val phoneLiquidGlassExpandReboundPercent: Int"))
         assertTrue(models.contains("val phoneLiquidGlassMiniReboundPercent: Int"))
         assertTrue(models.contains("val phoneLiquidGlassMiniSinkBounceDp: Int"))
-        val disabledGlassAt = interfacePage.indexOf("EmbeddedSettingVisibility(visible = !settings.phoneLiquidGlassEnabled)")
-        val compensationAt = interfacePage.indexOf("ModuleText.TABLET_BOTTOM_BAR_FIX", disabledGlassAt)
         val collapseGateAt = interfacePage.indexOf(
             "visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity)",
-            disabledGlassAt,
         )
         val collapseRowAt = interfacePage.indexOf("ModuleText.BOTTOM_BAR_COLLAPSE", collapseGateAt)
         val animationGateAt = interfacePage.indexOf(
@@ -106,10 +103,8 @@ class PhoneLiquidGlassStructuralRegressionTest {
         )
         val animationEntryAt = interfacePage.indexOf("ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS", animationGateAt)
         assertTrue(
-            "the compensation row and collapse controls must stay in their exclusive glass branches",
-            disabledGlassAt in 1 until compensationAt &&
-                compensationAt < collapseGateAt &&
-                collapseGateAt in 1 until collapseRowAt &&
+            "collapse settings require glass and host support",
+            collapseGateAt in 1 until collapseRowAt &&
                 collapseRowAt in 1 until animationGateAt &&
                 animationGateAt in 1 until animationEntryAt,
         )
@@ -170,24 +165,6 @@ class PhoneLiquidGlassStructuralRegressionTest {
     }
 
     @Test
-    fun `keeps the phone form semantics and routes the tablet dual-pane form`() {
-        val policy = projectFile("glass/src/main/kotlin/dev/amenhancer/glass/GlassPolicy.kt")
-        val runtime = source("dev/amenhancer/module/hook/PhoneGlassRuntime.kt")
-
-        // The pre-form supports() overload survives with its phone-only meaning.
-        assertTrue(policy.contains("fun supports(sdk: Int, verifiedHost: Boolean, tablet: Boolean)"))
-        assertTrue(policy.contains("!tablet && supports(sdk, verifiedHost, GlassHostForm.PhoneStacked)"))
-        // The phone path keeps excluding official tablets and keeps its own session.
-        assertTrue(runtime.contains("isOfficialTablet"))
-        assertTrue(runtime.contains("PhoneGlassSession("))
-        // Eligible tablets are routed to the dedicated tablet session.
-        assertTrue(runtime.contains("TabletDualPaneGlassSession"))
-        // The form and geometry seams live in the Android-free policy.
-        assertTrue(policy.contains("GlassHostForm"))
-        assertTrue(policy.contains("GlassGeometry"))
-    }
-
-    @Test
     fun `uses api 102 remote preferences and keeps liquid glass fail closed`() {
         val manifest = projectFile("app/src/main/AndroidManifest.xml")
         val client = source("dev/amenhancer/module/config/TargetConfigClient.kt")
@@ -212,10 +189,6 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // RecyclerView shrinks every page, so the page stops above the glass and the bar
         // samples empty background (Search results looked opaque). The pager host must stay
         // out of the padding targets and previously padded targets must be released.
-        assertTrue(dev.amenhancer.host.applemusic.AppleMusicHostProfiles.all.filter { it.family == "legacy-activity" }.all {
-            it.document.getJSONObject("chrome").getJSONObject("views").getString("pagerType") ==
-                "androidx.viewpager2.widget.ViewPager2"
-        })
         assertTrue(session.contains("hostBinding.isPagerPageHost(view)"))
         assertTrue(session.contains("val pager = scrolling && isViewPagerPageHost(view)"))
         assertTrue(session.contains("scrolling && !pager && view.isShown"))
@@ -252,8 +225,10 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(phone.contains("super<PhoneGlassSession>.observeContentTouch(event)"))
         // A sideways swipe belongs to a carousel or the pager and must not withdraw the bar.
         assertTrue(tracker.contains("if (abs(totalX) > abs(totalY))"))
-        // Observation only: the collapse must never consume or rewrite the host's event.
-        assertTrue(session.contains("override fun shouldPassThroughTouch(view: View, event: MotionEvent): Boolean = false"))
+        val contentObservation = session.substringAfter("open fun observeContentTouch(event: MotionEvent): Boolean? {")
+            .substringBefore("override fun observeTouch")
+        assertTrue(contentObservation.contains("miniHit || navigationHit(event)"))
+        assertTrue(contentObservation.substringBeforeLast("}").trimEnd().endsWith("return null"))
     }
 
     @Test
@@ -286,11 +261,11 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // The 7.0 Fragment path is the one that runs on the phone host.
         assertTrue(factory.contains("observer.onMiniTouch(binding.viewSessionIdentity"))
         assertTrue(runtime.contains("override fun onMiniTouch(identity: Any, event: MotionEvent): Boolean?"))
-        // The phone form claims NOTHING on either seam. The collapsed mini is a complete mini
-        // player: its play/pause and skip buttons and its tap-to-open-player are the host's, and
-        // consuming the gesture here is exactly what made those working controls dead.
-        assertTrue(session.contains("override fun dispatchCollapsedMiniTouch(view: View, event: MotionEvent): Boolean? = null"))
-        assertTrue(phone.contains("return null"))
+        // The phone observes press feedback and leaves native dispatch in control of the mini.
+        val miniObservation = phone.substringAfter("override fun observeMiniTouch(event: MotionEvent): Boolean? {")
+            .substringBefore("}")
+        assertTrue(miniObservation.contains("if (!standalone) observeTouch(event)"))
+        assertTrue(miniObservation.trimEnd().endsWith("return null"))
         // The module must never synthesise the player-open action: the host already wires a click
         // (and long-click) listener to the mini touch panel, so any route of our own would be a
         // second way in that could drift from the host's.
@@ -437,11 +412,6 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // The gate is the same one the policy already defines, so "the row owns a drag" and "the row
         // accepts taps" cannot drift apart.
         assertTrue(policy.contains("fun dragEnabled(p: Float): Boolean = progress(p) < 0.5f"))
-        // The module must not consume the mini's touches anywhere: the collapsed mini is a complete
-        // mini player whose play/pause, skip and tap-to-open are the host's.
-        assertTrue(session.contains("override fun dispatchCollapsedMiniTouch(view: View, event: MotionEvent): Boolean? = null"))
-        assertTrue(!session.contains("openPlayerFromCollapsedMini"))
-        assertTrue(!session.contains("performClick()"))
         // Dragging the mini player upward opens the full player, and that long upward travel
         // arrives on the same content-root seam the collapse tracker watches, where it reads as
         // "the page scrolled down". The region test therefore answers for the mini first and never

@@ -16,7 +16,6 @@ internal class AutoMixVisualSamples(private val post: (Runnable) -> Unit) {
     val latest: AutoMixVisualSample get() = samples.get()
     private val listeners = IdentityHashMap<View, (AutoMixVisualSample) -> Unit>()
     @Volatile private var observed = false
-    @Volatile var onPresentationChanged: (() -> Unit)? = null
     private val queued = AtomicBoolean()
     private val deliver = Runnable {
         queued.set(false)
@@ -27,11 +26,9 @@ internal class AutoMixVisualSamples(private val post: (Runnable) -> Unit) {
     fun observe(owner: View, listener: ((AutoMixVisualSample) -> Unit)?) {
         if (listener == null) listeners.remove(owner) else listeners[owner] = listener
         observed = listeners.isNotEmpty()
-        onPresentationChanged?.invoke()
         listener?.invoke(latest)
     }
 
-    fun observedBy(matches: (View) -> Boolean): Boolean = listeners.keys.any(matches)
 
     fun nextSerial(): Long = serial.incrementAndGet()
 
@@ -41,9 +38,6 @@ internal class AutoMixVisualSamples(private val post: (Runnable) -> Unit) {
             if (!sample.stamp.follows(previous.stamp)) return
             if (!samples.compareAndSet(previous, sample)) continue
             if (observed && queued.compareAndSet(false, true)) post(deliver)
-            if (sample.stamp.serial != previous.stamp.serial || sample.stamp.phase != previous.stamp.phase) {
-                onPresentationChanged?.invoke()
-            }
             return
         }
     }

@@ -15,10 +15,8 @@ import dev.amenhancer.module.config.EmbeddedContentManager
 import dev.amenhancer.module.config.EmbeddedLyricsMutationResult
 import dev.amenhancer.module.font.FontFilePolicy
 import dev.amenhancer.module.font.FontImportResult
-import dev.amenhancer.module.hook.FragmentGlassRuntime
 import dev.amenhancer.module.hook.FragmentContentRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
-import dev.amenhancer.module.hook.PhoneGlassRuntime
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
@@ -81,8 +79,7 @@ internal class EmbeddedRuntimeSettingsController(
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
         android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
-            PhoneGlassRuntime.updateGlassMaterial(settings)
-            FragmentGlassRuntime.updateGlassMaterial(settings)
+            FragmentContentRuntime.updateGlassMaterial(settings)
         }
         return true
     }

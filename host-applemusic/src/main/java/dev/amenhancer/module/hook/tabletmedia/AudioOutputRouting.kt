@@ -39,7 +39,6 @@ data class AudioOutputRoute(val kind: AudioOutputKind, val name: String? = null,
         return label.text(locale = locale)
     }
 }
-internal data class AudioOutputState(val name: String?, val icon: OutputDeviceIcon)
 
 /** Connected outputs are not evidence of which device carries music. */
 internal object AudioOutputRouting {
@@ -81,14 +80,5 @@ internal object AudioOutputRouting {
         return name.equals(BluetoothOutputName.clean(second.name), ignoreCase = true)
     }
 
-    fun presentation(route: AudioOutputRoute?, bluetooth: BluetoothOutputState? = null): AudioOutputState = when (route?.kind) {
-        AudioOutputKind.PHONE_SPEAKER -> AudioOutputState(null, OutputDeviceIcon.SYSTEM)
-        AudioOutputKind.HEADPHONES, AudioOutputKind.USB -> AudioOutputState(null, OutputDeviceIcon.HEADPHONES)
-        AudioOutputKind.HDMI, AudioOutputKind.EXTERNAL_SPEAKER -> AudioOutputState(BluetoothOutputName.clean(route.name), OutputDeviceIcon.SPEAKER)
-        AudioOutputKind.BLUETOOTH, AudioOutputKind.BLUETOOTH_SPEAKER -> AudioOutputState(
-            bluetooth?.name ?: BluetoothOutputName.clean(route.name),
-            if (route.kind == AudioOutputKind.BLUETOOTH_SPEAKER) OutputDeviceIcon.SPEAKER
-            else bluetooth?.icon ?: BluetoothOutputName.icon(listOf(route.name)))
-        else -> AudioOutputState(null, OutputDeviceIcon.SYSTEM)
-    }
+
 }

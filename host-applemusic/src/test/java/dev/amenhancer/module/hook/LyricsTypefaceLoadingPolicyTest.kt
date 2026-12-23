@@ -50,19 +50,4 @@ class LyricsTypefaceLoadingPolicyTest {
         assertEquals(7, controller.readyValue())
     }
 
-    @Test
-    fun `delayed apply gate merges bursty triggers into one pending reapply`() {
-        val gate = DelayedApplyGate()
-        val root = Any()
-
-        assertTrue(gate.tryAcquire(root))
-        assertFalse(gate.tryAcquire(root))
-        assertFalse(gate.tryAcquire(root))
-
-        gate.release(root)
-        assertTrue(gate.tryAcquire(root))
-
-        // A different root is not blocked by the pending one.
-        assertTrue(gate.tryAcquire(Any()))
-    }
 }

@@ -1,7 +1,5 @@
 package dev.amenhancer.module.hook
 
-import java.util.Collections
-import java.util.WeakHashMap
 
 /**
  * Pure lifecycle of the one-shot background lyrics-font load.
@@ -50,33 +48,4 @@ internal class LyricsTypefaceLoadController<T> {
 
     @Synchronized
     fun failureMessage(): String? = failure
-}
-
-/**
- * Merges bursty re-apply triggers (recycler child attaches, lyrics-row layout
- * changes) into at most one pending main-thread application per observed
- * root, so the session never stacks an unbounded number of runnables.
- *
- * Keys are the observed views; the map holds them weakly so rows that leave
- * the recycler pool cannot leak through the gate.
- */
-internal class DelayedApplyGate {
-    private val pending = Collections.synchronizedMap(WeakHashMap<Any, Boolean>())
-
-    /** True when the caller should schedule a re-apply; false while one is pending. */
-    fun tryAcquire(key: Any): Boolean = synchronized(pending) {
-        if (pending.containsKey(key)) {
-            false
-        } else {
-            pending[key] = true
-            true
-        }
-    }
-
-    /** Must be called when the scheduled re-apply runs. */
-    fun release(key: Any) {
-        synchronized(pending) {
-            pending.remove(key)
-        }
-    }
 }

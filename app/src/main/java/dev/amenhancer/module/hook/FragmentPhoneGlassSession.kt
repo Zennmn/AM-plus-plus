@@ -11,7 +11,7 @@ import dev.amenhancer.module.config.TargetConfigClient
 
 internal fun standaloneNavigationExit(progress: Float, extent: Int) = progress * extent
 
-/** Reference BetaPhoneGlassSession presentation, with native contracts behind a semantic port. */
+/** Phone presentation backed by the Fragment host's semantic ports. */
 @RequiresApi(33)
 internal class FragmentPhoneGlassSession(
     private val surface: FragmentPlayerSurfacePort,
@@ -46,7 +46,6 @@ internal class FragmentPhoneGlassSession(
     init { try { attachAvailableViews() } catch (error: Throwable) { close(); throw error } }
 
     override fun sessionEligible() = !closed && root.isAttachedToWindow && native.eligible() && glassSettings.phoneLiquidGlassEnabled
-    override val navigationScrimEnabled: Boolean = false
     override fun resolveBottomNavigationRoot(): View = root
     override fun find(role: ChromeResource): View? = when (role) {
         ChromeResource.BOTTOM_NAVIGATION_ROOT_STACKED -> root

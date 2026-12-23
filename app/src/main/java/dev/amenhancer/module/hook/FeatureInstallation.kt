@@ -27,8 +27,7 @@ internal object FeatureInstallation {
      * instance. Embedded callers invoke this from the Application onCreate
      * before-hook so LayoutInflater hooks are live before the host body runs.
      */
-    fun registerResources(config: TargetConfigClient, build: TargetBuild) {
-        if (!FragmentChromeFactory.supportsPlayer(build)) AppleMusicHostFactory.registerDualPaneResources()
+    fun registerResources(config: TargetConfigClient) {
         module.registerResources(config)
     }
 
@@ -237,10 +236,7 @@ private fun productionFeatureInstallationModule(
     // It owns the one lazy remote-file open and Typeface build.
     return FeatureInstallationModule(
         plans = listOf(
-            FeatureInstallationPlan(feature = PlayerRecoveryFeature()),
             FeatureInstallationPlan(feature = AutoMixFeature(), replacementTitle = ModuleText.AUTO_MIX),
-            FeatureInstallationPlan(feature = DualPaneFeature()),
-            FeatureInstallationPlan(feature = EditorialVideoFeature()),
             FeatureInstallationPlan(feature = CellularDataEntryFeature(), replacementTitle = ModuleText.CELLULAR_SETTINGS),
             FeatureInstallationPlan(feature = StartupPagePrewarmFeature(), replacementTitle = ModuleText.STARTUP_PAGE_PREWARM),
             FeatureInstallationPlan(
@@ -248,20 +244,11 @@ private fun productionFeatureInstallationModule(
                 registerResources = PhoneLiquidGlassResourceHook::install,
             ),
             FeatureInstallationPlan(
-                feature = FutureLyricBlurFeature(),
-                registerResources = { AppleMusicHostFactory.registerLyricAuxiliaryResources() },
-            ),
-            FeatureInstallationPlan(feature = CjkKaraokeAnimationFeature()),
-            FeatureInstallationPlan(feature = LyricWrapSweepFeature()),
-            FeatureInstallationPlan(feature = LyricBackgroundHighlightFeature()),
-            FeatureInstallationPlan(
                 feature = LyricsTypefaceFeature(),
                 registerResources = lyricsTypefaceSession::registerResources,
             ),
             FeatureInstallationPlan(feature = CurrentSongIdentityFeature()),
             FeatureInstallationPlan(feature = TitleCorrectionFeature()),
-            FeatureInstallationPlan(feature = LyricsParserFeature()),
-            FeatureInstallationPlan(feature = LyricsComponentFeature()),
             FeatureInstallationPlan(feature = CustomLyricsFeature()),
             // The actual resource hook is installed during the Application
             // before-hook; this plan records its final health alongside the

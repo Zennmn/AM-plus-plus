@@ -1,7 +1,6 @@
 package dev.amenhancer.module.hook
 
 import android.os.Build
-import dev.amenhancer.glass.GlassPolicy
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
 
@@ -22,10 +21,6 @@ internal object PhoneLiquidGlassResourceHook {
     fun install(config: TargetConfigClient) {
         FragmentChromeFactory.registerResources { view ->
             FragmentContentRuntime.discover(view, config)
-        }
-        AppleMusicHostFactory.registerChromeResources { view ->
-            if (Build.VERSION.SDK_INT >= 33 && config.settings().phoneLiquidGlassEnabled &&
-                !FragmentChromeFactory.supports(targetBuild(view.context))) PhoneGlassRuntime.discover(view, config)
         }
     }
 }
