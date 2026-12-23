@@ -93,15 +93,15 @@ class PlayerDetailTest {
         val seek = LyricSeek { commands.add(it) }
         seek.request(5000, 1000, 0)
         assertNull(seek.framePosition { error("The frame reader must preserve the tap preview") })
-        assertTrue(seek.pending(1000, 100))
+        assertTrue(seek.pending(1000, playing = false, now = 100))
         seek.request(7000, 1000, 200)
-        assertTrue(seek.pending(5000, 300))
-        assertFalse(seek.pending(7000, 400))
+        assertTrue(seek.pending(5000, playing = false, now = 300))
+        assertFalse(seek.pending(7000, playing = false, now = 400))
         assertEquals(7000L, seek.framePosition { 7000L })
         seek.request(7100, 7000, 500)
-        assertTrue(seek.pending(7010, 600))
-        assertTrue(seek.pending(7000, 2999))
-        assertFalse(seek.pending(7000, 3000))
+        assertTrue(seek.pending(7010, playing = false, now = 600))
+        assertTrue(seek.pending(7000, playing = false, now = 2999))
+        assertFalse(seek.pending(7000, playing = false, now = 3000))
         assertEquals(listOf(5000L, 7000L, 7100L), commands)
     }
 
@@ -113,6 +113,84 @@ class PlayerDetailTest {
         assertTrue(request.landed(2450, true, true, 200))
         assertFalse(request.expired(2599))
         assertTrue(request.expired(2600))
+    }
+
+    @Test fun newerScrubRejectsAnOlderLandingInsideItsTolerance() {
+        val commands = mutableListOf<Long>()
+        val seek = LyricSeek { commands.add(it) }
+        seek.request(8_000L, 2_000L, 0L)
+        val latest = seek.request(7_750L, 2_010L, 20L)
+
+        assertTrue(seek.pending(8_000L, playing = false, now = 70L))
+        assertTrue(seek.pending(7_960L, playing = false, now = 120L))
+        assertNull(seek.framePosition { error("The previous seek must not reach the frame reader") })
+        assertFalse(seek.pending(7_740L, playing = false, now = 170L))
+        assertSame(latest, seek.latestRequest)
+        assertEquals(7_740L, seek.framePosition { 7_740L })
+
+        seek.request(200L, 7_740L, 220L)
+        assertTrue(seek.pending(0L, playing = false, now = 270L))
+        assertFalse(seek.pending(210L, playing = false, now = 320L))
+        assertEquals(listOf(8_000L, 7_750L, 200L), commands)
+    }
+
+    @Test fun rapidScrubBackToTheOriginWaitsForTheOutstandingSeek() {
+        val seek = LyricSeek {}
+        seek.request(8_000L, 2_000L, 0L)
+        seek.request(2_000L, 2_000L, 20L)
+        assertTrue(seek.pending(2_000L, playing = false, now = 30L))
+        assertTrue(seek.pending(8_000L, playing = false, now = 100L))
+        assertFalse(seek.pending(2_000L, playing = false, now = 150L))
+
+        seek.request(2_150L, 2_000L, 200L)
+        assertTrue(seek.pending(2_000L, playing = false, now = 250L))
+        assertFalse(seek.pending(2_140L, playing = false, now = 300L))
+    }
+
+    @Test fun offscreenScrubAllowsFirstFrameAlignmentAfterLandingOrExpiry() {
+        val seek = LyricSeek {}
+        seek.request(8_000L, 2_000L, 0L)
+        assertTrue(seek.pollOutsideLyrics(playing = true, now = 50L) { 2_050L })
+        assertFalse(seek.pollOutsideLyrics(playing = true, now = 150L) { 8_450L })
+        assertNull(seek.receipt)
+        assertEquals(9_000L, seek.positionForInstall(1_050L) { 9_000L })
+
+        seek.request(12_000L, 9_000L, 1_100L)
+        assertNull(seek.positionForInstall(3_599L) { error("Still waiting for the seek") })
+        assertEquals(11_500L, seek.positionForInstall(3_600L) { 11_500L })
+        assertNull(seek.receipt)
+    }
+
+    @Test fun offscreenScrubHandsItsPendingReceiptBackToLyrics() {
+        val seek = LyricSeek {}
+        val request = seek.request(8_000L, 2_000L, 0L)
+        assertTrue(seek.pollOutsideLyrics(playing = true, now = 50L) { 2_050L })
+
+        seek.pollingLyrics = true
+        assertFalse(seek.pollOutsideLyrics(playing = true, now = 100L) { error("The lyrics page owns this seek") })
+        assertNull(seek.positionForInstall(100L) { error("The pending receipt must still block alignment") })
+        assertSame(request, seek.receipt)
+        assertFalse(seek.pending(8_450L, playing = true, now = 150L))
+        assertNull(seek.receipt)
+        assertEquals(8_470L, seek.framePosition { 8_470L })
+    }
+
+    @Test fun playingScrubsAcceptAdvancedLandingsButRejectOldPlayback() {
+        val seek = LyricSeek {}
+        seek.request(2_150L, 2_000L, 0L)
+        assertTrue(seek.pending(2_100L, playing = true, now = 100L))
+        assertTrue(seek.pending(2_550L, playing = true, now = 550L))
+        assertFalse(seek.pending(2_640L, playing = true, now = 570L))
+
+        seek.request(2_500L, 2_640L, 600L)
+        assertTrue(seek.pending(2_660L, playing = true, now = 620L))
+        assertFalse(seek.pending(2_520L, playing = true, now = 660L))
+
+        seek.request(7_500L, 2_520L, 700L)
+        seek.request(7_750L, 2_530L, 1_000L)
+        assertTrue(seek.pending(8_150L, playing = true, now = 1_350L))
+        assertTrue(seek.pending(8_220L, playing = false, now = 1_370L))
+        assertFalse(seek.pending(8_220L, playing = true, now = 1_370L))
     }
 
     @Test fun enteringLyricsShowsControlsAndOnlyActivePlaybackStartsTheTimer() {

@@ -12,6 +12,7 @@ import android.media.ImageReader
 import android.os.Build
 import android.os.Looper
 import android.os.MessageQueue
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
@@ -122,6 +123,7 @@ internal class PlayerUi(
     val state: StandalonePlayerState,
     val actions: StandalonePlayerActions,
     val clock: StandalonePlayerClock,
+    val lyricSeek: LyricSeek,
     val locale: Locale,
     val lyrics: PlayerLyricsState,
     val lyricsEnabled: Boolean,
@@ -308,7 +310,13 @@ fun StandalonePlayerRoot(
     }
     SideEffect { trackSwipe.reconcile(state.queue) }
     LaunchedEffect(trackSwipe, layout, expanded, focused, state.page.overlay) { trackSwipe.reset() }
-    val ui = PlayerUi(uiState, actions, clock, locale, if (lyricsAvailable) lyrics else lastLyrics,
+    val lyricSeek = remember(clock, actions, state.lyricsPlaybackId) { LyricSeek(actions::seekTo) }
+    LaunchedEffect(lyricSeek, lyricSeek.latestRequest, lyricSeek.pollingLyrics, state.isPlaying) {
+        while (lyricSeek.pollOutsideLyrics(state.isPlaying, SystemClock.uptimeMillis(), clock::positionMs)) {
+            delay(LyricSeekPollMs)
+        }
+    }
+    val ui = PlayerUi(uiState, actions, clock, lyricSeek, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, { progressPressed = it },
         editorialSource, mixArtwork, menuState, trackSwipe)

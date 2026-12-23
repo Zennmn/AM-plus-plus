@@ -236,8 +236,9 @@ internal fun PlayerUi.Progress(
                 }, commit = {
                     if (session !== latestSession || (mix != null && mix.sample.metadataProgress() >= .5f)) return@playerSlider
                     val target = (it * total.toDouble()).roundToLong()
-                    pending = PendingSeek(target, android.os.SystemClock.uptimeMillis())
-                    actions.seekTo(target)
+                    val now = android.os.SystemClock.uptimeMillis()
+                    pending = PendingSeek(target, now)
+                    lyricSeek.request(target, clock.positionMs(), now)
                 })) {
             // The parent is the measured anchor and hit target. Only the ink scales on press.
             Canvas(Modifier.matchParentSize().graphicsLayer {

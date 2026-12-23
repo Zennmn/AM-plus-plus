@@ -722,14 +722,17 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
     }
 
-    private fun receivePosition(positionMs: Long, playing: Boolean, discontinuity: Boolean) {
+    private fun receivePosition(positionMs: Long, playing: Boolean, discontinuity: Boolean,
+        now: Long = SystemClock.uptimeMillis(),
+    ) {
         val first = !hasClock
-        val now = SystemClock.uptimeMillis()
-        clock.sync(positionMs, playing, now, discontinuity, allowBackwardCorrection)
+        val confirmedBackward = if (playbackPositionReader != null && !motionPaused && playing) {
+            clock.sync(positionMs, playing, now, discontinuity, allowBackwardCorrection, backwardReferenceMs = position)
+        } else clock.sync(positionMs, playing, now, discontinuity, allowBackwardCorrection)
         playbackSampleMs = positionMs
         this.playing = playing
         hasClock = true
-        if (seekPreview == null && (discontinuity || first)) {
+        if (seekPreview == null && (discontinuity || first || confirmedBackward)) {
             seekConfirmationFloor = null
             resetTime = true
             resetFocus = true
@@ -874,13 +877,21 @@ open class NativeLyricsView @JvmOverloads constructor(
                 val sample = if (reader == null && !motionPaused) {
                     clock.position(now, if (rebase || floor != null) Long.MIN_VALUE else position)
                 } else {
-                    val read = if (!motionPaused && playing && !rebase) reader?.invoke() ?: position else playbackSampleMs
-                    if (rebase || floor != null) read.coerceAtLeast(0L) else maxOf(read, position)
+                    val live = !motionPaused && playing && !rebase
+                    val read = if (live) reader?.invoke() ?: position else playbackSampleMs
+                    when {
+                        live && clock.confirmReaderBackward(read, position, now) -> {
+                            receivePosition(read, playing, discontinuity = true, now = now)
+                            read
+                        }
+                        rebase || floor != null -> read.coerceAtLeast(0L)
+                        else -> maxOf(read, position)
+                    }
                 }
-                if (floor == null) sample else {
+                seekConfirmationFloor?.let { floor ->
                     if (sample >= floor) seekConfirmationFloor = null
                     maxOf(sample, floor)
-                }
+                } ?: sample
             }
             clearClockDispatchForNextFrame = false
             // Keep the monotonic guard and seek receipts in unmodified media time.
@@ -955,7 +966,9 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (!isLayoutRequested) snapInk = false
         refreshScrollBar()
         val timed = engine != null && document?.timing != "None"
-        if ((timed && playing && seekPreview == null && snapshot?.isEndOfSong != true) ||
+        // A periodic sample wakes the stopped tail. Keep reading until a low sample is confirmed or rejected.
+        val following = snapshot?.isEndOfSong != true || playbackPositionReader != null && clock.awaitingBackwardSample
+        if ((timed && playing && seekPreview == null && following) ||
             anyMoving || blurring || fading) scheduleFrame()
     }
 
@@ -1008,7 +1021,10 @@ open class NativeLyricsView @JvmOverloads constructor(
         val reanchorInterlude = inGap && resetFocus
         // Removing the old dots can move the focused lyric even after focus has left the gap.
         val sameFocus = !focusChanged && !first && !reanchorInterlude
-        if (touched && !resetFocus || sameFocus && !gapChanged && !resumingFollow) return
+        val unchanged = sameFocus && !gapChanged && !resumingFollow
+        if (!resetFocus && (touched || unchanged)) return
+        val targetView = if (first) null else attachedRowAt(target)
+        if (unchanged && targetView != null && abs(targetView.top - focusTop(targetView)) <= 1f) return
         val previousLine = rows.getOrNull(installedFocusPosition)?.line ?: previous?.scrollToIndex
         val seeking = resetFocus || next.isTimeJumped || seekingBrowseReturn
         val useIntro = first && intro && !snapMotion && !touched
@@ -1016,7 +1032,6 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (!inGap && (viewportTarget != null || browsePromotion != null || floor != null)) overlapFocusFloor = line
         installedFocus = id
         installedFocusPosition = target
-        val targetView = if (first) null else attachedRowAt(target)
         if (useMove) {
             // A distant seek or offscreen browse return may replace the entire laid-out window.
             // Enter from the direction of travel when no old row can supply a measured displacement.

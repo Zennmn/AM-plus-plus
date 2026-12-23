@@ -3,6 +3,7 @@ package io.github.zennmn.lyrickt
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -51,6 +52,21 @@ class LyricPlaybackClockTest {
         // The old 120 ms guard would suppress this correction after the projection
         // advanced into the guard window. A confirmed correction must be visible.
         assertEquals(9_910L, clock.position(560L, 10_030L))
+    }
+
+    @Test
+    fun unavailableZeroSamplesDoNotConfirmABackwardCorrection() {
+        val clock = LyricPlaybackClock()
+        clock.sync(20_000L, true, 0L, discontinuity = true, followOutput = true)
+        assertEquals(20_000L, clock.position(0L, Long.MIN_VALUE))
+
+        assertFalse(clock.sync(0L, true, 20L, discontinuity = false, followOutput = true))
+        assertFalse(clock.sync(0L, true, 220L, discontinuity = false, followOutput = true))
+        assertEquals(20_220L, clock.position(220L, 20_000L))
+
+        assertFalse(clock.sync(240L, true, 240L, discontinuity = false, followOutput = true))
+        assertTrue(clock.sync(390L, true, 390L, discontinuity = false, followOutput = true))
+        assertEquals(390L, clock.position(390L, 20_220L))
     }
 
     @Test

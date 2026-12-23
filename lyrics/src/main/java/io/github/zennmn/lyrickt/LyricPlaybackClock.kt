@@ -25,6 +25,7 @@ internal class LyricPlaybackClock {
     private var lastSampleMs = Long.MIN_VALUE
     private var backwardCandidateAtMs = Long.MIN_VALUE
     private var forceBackwardOutput = false
+    val awaitingBackwardSample get() = backwardCandidateAtMs != Long.MIN_VALUE
 
     fun reset() {
         hasAnchor = false
@@ -39,7 +40,9 @@ internal class LyricPlaybackClock {
         forceBackwardOutput = false
     }
 
-    fun sync(positionMs: Long, playing: Boolean, nowMs: Long, discontinuity: Boolean, followOutput: Boolean) {
+    fun sync(positionMs: Long, playing: Boolean, nowMs: Long, discontinuity: Boolean, followOutput: Boolean,
+        backwardReferenceMs: Long = lastSampleMs,
+    ): Boolean {
         val projected = projectedMs(nowMs)
         val playStateChanged = hasAnchor && this.playing != playing
         val error = positionMs - projected
@@ -47,15 +50,11 @@ internal class LyricPlaybackClock {
         // MusicPlus holds a small backward report for the advancing clock. A
         // larger ordinary correction is adopted only after the confirmation
         // window, while an explicit seek bypasses the wait.
-        // Compare against the last accepted *sample*, not the projected clock:
-        // a duplicate sample during a decoder stall is not a backward correction.
-        val backward = followOutput && lastSampleMs != Long.MIN_VALUE &&
-            positionMs < lastSampleMs - BACKWARD_JITTER_MS
-        if (backward && backwardCandidateAtMs == Long.MIN_VALUE) backwardCandidateAtMs = nowMs
-        if (!backward || discontinuity || playStateChanged) backwardCandidateAtMs = Long.MIN_VALUE
-        val holdSingleBackwardSample = backward && !discontinuity && backwardCandidateAtMs != Long.MIN_VALUE &&
-            nowMs - backwardCandidateAtMs < BACKWARD_CONFIRM_MS
-        val confirmedBackward = backward && !discontinuity && !holdSingleBackwardSample
+        // A duplicate sample during a decoder stall is not a backward correction.
+        val backward = followOutput && isBackward(positionMs, backwardReferenceMs)
+        val canConfirm = backward && !discontinuity && !playStateChanged
+        val confirmedBackward = confirmBackward(positionMs, nowMs, canConfirm)
+        val holdSingleBackwardSample = canConfirm && !confirmedBackward
         val stationary = lastSampleMs != Long.MIN_VALUE && positionMs == lastSampleMs
 
         val hard = if (followOutput) {
@@ -113,6 +112,25 @@ internal class LyricPlaybackClock {
         this.playing = playing
         this.followOutput = followOutput
         hasAnchor = true
+        return confirmedBackward
+    }
+
+    fun confirmReaderBackward(positionMs: Long, lastDispatchedMs: Long, nowMs: Long): Boolean =
+        confirmBackward(positionMs, nowMs, followOutput && isBackward(positionMs, lastDispatchedMs))
+
+    private fun isBackward(positionMs: Long, referenceMs: Long) =
+        referenceMs != Long.MIN_VALUE && positionMs < referenceMs - BACKWARD_JITTER_MS
+
+    private fun confirmBackward(positionMs: Long, nowMs: Long, backward: Boolean): Boolean {
+        // Zero can also mean the playback position is unavailable.
+        if (!backward || positionMs <= 0L) {
+            backwardCandidateAtMs = Long.MIN_VALUE
+            return false
+        }
+        if (!awaitingBackwardSample) backwardCandidateAtMs = nowMs
+        if (nowMs - backwardCandidateAtMs < BACKWARD_CONFIRM_MS) return false
+        backwardCandidateAtMs = Long.MIN_VALUE
+        return true
     }
 
     fun position(nowMs: Long, lastDispatchedMs: Long): Long {
