@@ -804,6 +804,11 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_STATUS_TIMED_OUT("Timed out", "请求超时"),
     LLM_STATUS_INVALID_RESPONSE("Result unavailable", "结果不可用"),
     LLM_STATUS_ORIGINAL_KEPT("Original lyrics kept", "保留原歌词"),
+    ABOUT("About", "关于"),
+    ABOUT_VIEW_SOURCE("View source", "查看源码"),
+    ABOUT_REPORT_ISSUE("Report issue", "问题反馈"),
+    ABOUT_LICENSE("License", "开源许可"),
+    ABOUT_COPY_REPOSITORY("Copy repository link", "复制仓库链接"),
     GITHUB_REPO_COPIED("GitHub repository link copied", "已复制 GitHub 仓库链接"),
     GITHUB_REPO_OPEN_FAILED_COPIED("Cannot open browser; repository link copied", "无法打开浏览器，已复制仓库链接");
 

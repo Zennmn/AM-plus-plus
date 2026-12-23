@@ -27,6 +27,7 @@ internal enum class EmbeddedSettingsPage : NavKey {
     TITLE_REGION,
     ADVANCED,
     PLUGINS,
+    ABOUT,
     LLM_LYRICS,
     BOTTOM_BAR_ANIMATION,
 }

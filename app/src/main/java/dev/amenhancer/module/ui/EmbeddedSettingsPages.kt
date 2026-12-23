@@ -58,11 +58,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.glass.GlassPolicy
+import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.i18n.ModuleText
@@ -94,6 +96,7 @@ import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Close1
 import top.yukonga.miuix.kmp.icon.symbol.Document
 import top.yukonga.miuix.kmp.icon.symbol.EditSubtitle
+import top.yukonga.miuix.kmp.icon.symbol.Info
 import top.yukonga.miuix.kmp.icon.symbol.Layers
 import top.yukonga.miuix.kmp.icon.symbol.Settings
 import top.yukonga.miuix.kmp.icon.symbol.Sidebar
@@ -281,7 +284,9 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                             val current = settings
                             val refresh = revision
                             val scrollState = pageScrollStates.getOrPut(page) { ScrollState(0) }
-                            EmbeddedSettingsScreen(activity, page, current, railState, scrollState, goBack) {
+                            if (page == EmbeddedSettingsPage.ABOUT) {
+                                EmbeddedAboutPage(activity, railState, scrollState, goBack)
+                            } else EmbeddedSettingsScreen(activity, page, current, railState, scrollState, goBack) {
                                 when (page) {
                                     EmbeddedSettingsPage.MAIN ->
                                         EmbeddedSettingsHome(activity, current, refresh, !wide, ::open)
@@ -300,7 +305,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                                     EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION ->
                                         EmbeddedAnimationSettingsPage(current, activity) { edit -> update(edit(draft.settings)) }
                                     else -> EmbeddedSettingsCategory(
-                                        activity, page, current, refresh, wide,
+                                        activity, page, current, refresh,
                                         onEdit = { edit -> update(edit(draft.settings)) },
                                         onOpenPlugin = { id, title ->
                                             if (plugins?.state(id) == PluginRunState.ACTIVE) openPluginSettings(id, title)
@@ -511,7 +516,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
 }
 
 @Composable
-private fun EmbeddedSettingsScaffold(
+internal fun EmbeddedSettingsScaffold(
     title: String,
     railState: GlassNavigationRailState?,
     navigation: @Composable () -> Unit,
@@ -520,11 +525,12 @@ private fun EmbeddedSettingsScaffold(
     scrollState: ScrollState? = null,
     largeTitle: String = title,
     inlineLargeTitle: Boolean = false,
+    inlineTitleThreshold: Dp = 44.dp,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     val pageBackdrop = rememberEmbeddedBackdrop()
     val density = LocalDensity.current
-    val inlineTitleThresholdPx = remember(density) { with(density) { 44.dp.toPx() } }
+    val inlineTitleThresholdPx = remember(density, inlineTitleThreshold) { with(density) { inlineTitleThreshold.toPx() } }
     val inlineTitleCollapsed by remember(inlineLargeTitle, scrollState, inlineTitleThresholdPx) {
         derivedStateOf { inlineLargeTitle && (scrollState?.value ?: 0) > inlineTitleThresholdPx }
     }
@@ -609,6 +615,7 @@ private val EmbeddedSettingsNavigationPages = listOf(
     EmbeddedSettingsPage.TITLE_REGION,
     EmbeddedSettingsPage.ADVANCED,
     EmbeddedSettingsPage.PLUGINS,
+    EmbeddedSettingsPage.ABOUT,
 )
 
 private val EmbeddedSettingsPage.navigationCategory: EmbeddedSettingsPage
@@ -630,6 +637,7 @@ private val EmbeddedSettingsPage.navigationIcon: VariableSymbol
         EmbeddedSettingsPage.INTERFACE -> MiuixIcons.Symbol.Sidebar
         EmbeddedSettingsPage.TITLE_REGION -> MiuixIcons.Symbol.Translate
         EmbeddedSettingsPage.PLUGINS -> MiuixIcons.Symbol.Layers
+        EmbeddedSettingsPage.ABOUT -> MiuixIcons.Symbol.Info
         else -> MiuixIcons.Symbol.Settings
     }
 
@@ -655,6 +663,7 @@ private val EmbeddedSettingsPage.title: ModuleText
         EmbeddedSettingsPage.TITLE_REGION -> ModuleText.CATEGORY_TITLE_REGION
         EmbeddedSettingsPage.ADVANCED -> ModuleText.ADVANCED_SETTINGS
         EmbeddedSettingsPage.PLUGINS -> ModuleText.PLUGINS
+        EmbeddedSettingsPage.ABOUT -> ModuleText.ABOUT
         EmbeddedSettingsPage.LLM_LYRICS -> ModuleText.LLM_LYRICS_FALLBACK
         EmbeddedSettingsPage.BOTTOM_BAR_ANIMATION -> ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS
     }
@@ -748,10 +757,15 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
             localizedText(ModuleText.PLUGINS),
             localizedText(if (plugins == null) ModuleText.PLUGIN_RUNTIME_UNAVAILABLE else ModuleText.SUMMARY_PLUGINS),
             EmbeddedSettingsPage.PLUGINS.navigationIcon,
-            modifier = source(EmbeddedSettingsPage.PLUGINS, bottomCorners),
+            modifier = source(EmbeddedSettingsPage.PLUGINS, middleCorners),
         ) { onOpen(EmbeddedSettingsPage.PLUGINS) }
+        EmbeddedSettingLink(
+            localizedText(ModuleText.ABOUT),
+            "AM++ ${BuildConfig.VERSION_NAME}",
+            EmbeddedSettingsPage.ABOUT.navigationIcon,
+            modifier = source(EmbeddedSettingsPage.ABOUT, bottomCorners),
+        ) { onOpen(EmbeddedSettingsPage.ABOUT) }
     }
-    EmbeddedGitHubRepoCard(activity)
 }
 
 @Composable
@@ -760,7 +774,6 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
     page: EmbeddedSettingsPage,
     settings: ModuleSettings,
     revision: Int,
-    wide: Boolean,
     onEdit: ((ModuleSettings) -> ModuleSettings) -> Unit,
     onOpenPlugin: (String, String) -> Unit,
     onOpen: (EmbeddedSettingsPage) -> Unit,
@@ -881,8 +894,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                 onSelectedIndexChange = { index -> onEdit { it.copy(titleCorrectionMode = modes[index]) } },
             )
         }
-        EmbeddedSettingsPage.ADVANCED -> {
-            EmbeddedSettingsGroup {
+        EmbeddedSettingsPage.ADVANCED -> EmbeddedSettingsGroup {
             @Composable
             fun feature(id: String, summary: ModuleText, checked: Boolean, change: (Boolean) -> Unit) {
                 val manager = plugins
@@ -924,8 +936,6 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             ) {
                 showEmbeddedDpiDialog(activity, dpi) { value -> onEdit { it.copy(appleMusicDpiOverrideDpi = value) } }
             }
-            }
-            if (wide) EmbeddedGitHubRepoCard(activity)
         }
         else -> Unit
     }
@@ -1024,6 +1034,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             ModuleText.MUSIC_DPI to ModuleText.MUSIC_DPI_NOTICE,
         )
         EmbeddedSettingsPage.PLUGINS -> listOf(ModuleText.PLUGINS to ModuleText.PLUGIN_RESTART_NOTICE)
+        EmbeddedSettingsPage.ABOUT -> emptyList()
         EmbeddedSettingsPage.LLM_LYRICS -> listOf(
             ModuleText.LLM_LYRICS_ENABLED to ModuleText.LLM_LYRICS_ENABLED_SUMMARY,
             ModuleText.LLM_LYRICS_TRANSLITERATION_ENABLED to

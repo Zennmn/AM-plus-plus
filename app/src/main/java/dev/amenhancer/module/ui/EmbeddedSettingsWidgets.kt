@@ -1,15 +1,8 @@
 package dev.amenhancer.module.ui
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -54,10 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -78,10 +68,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.i18n.ModuleText
 import kotlin.math.roundToInt
 import top.yukonga.miuix.kmp.basic.BasicComponentDefaults
@@ -98,7 +86,6 @@ import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.Back
 import top.yukonga.miuix.kmp.icon.symbol.Next
-import top.yukonga.miuix.kmp.icon.symbol.OpenWithOtherApp
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.Symbol
@@ -106,7 +93,6 @@ import top.yukonga.miuix.kmp.symbol.SymbolWeights
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.rememberSymbolPainter
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 internal val EmbeddedPreferencePadding = BasicComponentDefaults.InsideMargin
 internal val EmbeddedDialogRowPadding = PaddingValues(vertical = 12.dp)
@@ -587,131 +573,6 @@ private fun EmbeddedSettingsHost.showEmbeddedRangeInputDialog(
         }
         EmbeddedDialogActions(localizedText(ModuleText.CANCEL), dismiss, localizedText(ModuleText.SAVE), onConfirm = ::save)
     }
-}
-
-private const val GITHUB_REPOSITORY_URL = "https://github.com/Zennmn/AM-plus-plus"
-private const val GITHUB_REPOSITORY_LABEL = "github.com/Zennmn/AM-plus-plus"
-
-private val GitHubMarkIcon: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
-    ImageVector.Builder(
-        name = "GitHubMark",
-        defaultWidth = 24.dp,
-        defaultHeight = 24.dp,
-        viewportWidth = 24f,
-        viewportHeight = 24f,
-    ).apply {
-        addPath(
-            pathData = PathParser().parsePathString(
-                "M12 1.27a11 11 0 0 0-3.48 21.46c.55.09.73-.28.73-.55v-1.84" +
-                    "c-3.03.64-3.67-1.46-3.67-1.46-.55-1.29-1.28-1.65-1.28-1.65" +
-                    "-.92-.65.1-.65.1-.65 1.1 0 1.73 1.1 1.73 1.1.92 1.65 2.57 1.2 3.21.92" +
-                    "a2.16 2.16 0 0 1 .64-1.47c-2.47-.27-5.04-1.19-5.04-5.5" +
-                    " 0-1.1.46-2.1 1.2-2.84a3.76 3.76 0 0 1 0-2.93s.91-.28 3.11 1.1" +
-                    "c1.8-.49 3.7-.49 5.5 0 2.1-1.38 3.02-1.1 3.02-1.1a3.76 3.76 0 0 1 0 2.93" +
-                    "c.83.74 1.2 1.74 1.2 2.94 0 4.21-2.57 5.13-5.04 5.4" +
-                    ".45.37.82.92.82 2.02v3.03c0 .27.1.64.73.55A11 11 0 0 0 12 1.27Z",
-            ).toNodes(),
-            fill = SolidColor(Color.Black),
-        )
-    }.build()
-}
-
-@Composable
-internal fun EmbeddedSettingsHost.EmbeddedGitHubRepoCard(activity: Activity) {
-    val onSurface = MiuixTheme.colorScheme.onSurface
-    val summaryColor = MiuixTheme.colorScheme.onSurfaceVariantSummary
-    val primary = MiuixTheme.colorScheme.primary
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        insideMargin = EmbeddedPreferencePadding,
-        pressFeedbackType = PressFeedbackType.Sink,
-        showIndication = true,
-        onClick = { openGitHubRepository(activity) },
-        onLongPress = { copyGitHubRepository(activity) },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Box(
-                modifier = Modifier.size(38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(onSurface.copy(alpha = 0.07f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    imageVector = GitHubMarkIcon,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                    colorFilter = ColorFilter.tint(onSurface),
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "AM++",
-                        style = MiuixTheme.textStyles.headline1,
-                        color = onSurface,
-                        maxLines = 1,
-                    )
-                    Box(
-                        modifier = Modifier.clip(RoundedCornerShape(6.dp))
-                            .background(primary.copy(alpha = 0.12f))
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    ) {
-                        Text(
-                            text = "v${BuildConfig.VERSION_NAME}",
-                            style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
-                            color = primary,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Text(
-                    text = GITHUB_REPOSITORY_LABEL,
-                    style = MiuixTheme.textStyles.body2,
-                    color = summaryColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Symbol(
-                symbol = MiuixIcons.Symbol.OpenWithOtherApp,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-                weight = SymbolWeights.Regular,
-                tint = summaryColor.copy(alpha = 0.72f),
-            )
-        }
-    }
-}
-
-private fun EmbeddedSettingsHost.openGitHubRepository(activity: Activity) {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(GITHUB_REPOSITORY_URL))
-        .addCategory(Intent.CATEGORY_BROWSABLE)
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    try {
-        activity.startActivity(intent)
-    } catch (_: ActivityNotFoundException) {
-        copyGitHubRepository(activity, fallback = true)
-    } catch (_: SecurityException) {
-        copyGitHubRepository(activity, fallback = true)
-    }
-}
-
-private fun EmbeddedSettingsHost.copyGitHubRepository(activity: Activity, fallback: Boolean = false) {
-    val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText("AM++ GitHub", GITHUB_REPOSITORY_URL))
-    val notice = if (fallback) ModuleText.GITHUB_REPO_OPEN_FAILED_COPIED else ModuleText.GITHUB_REPO_COPIED
-    Toast.makeText(activity, localizedText(notice), Toast.LENGTH_SHORT).show()
 }
 
 // The legacy host entry is still a framework View.
