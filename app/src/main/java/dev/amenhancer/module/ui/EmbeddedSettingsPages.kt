@@ -7,6 +7,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ScrollState
@@ -32,6 +33,8 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -44,6 +47,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
@@ -75,6 +79,7 @@ import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.MiuixScrollBehavior
@@ -178,25 +183,17 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
         pluginPage?.close()
     }
 
-    fun selectPhoneTab(page: EmbeddedSettingsPage) {
-        if (auxiliaryDialogs.isNotEmpty()) return
-        if (page != EmbeddedSettingsPage.MAIN && page != EmbeddedSettingsPage.ABOUT) return
-        val target = listOf(page)
-        if (backStack.toList() == target) return
-        val pluginPage = backStack.lastOrNull() as? EmbeddedPluginSettingsPage
-        Snapshot.withMutableSnapshot {
-            backStack.clear()
-            backStack.addAll(target)
-        }
-        pluginPage?.close()
-    }
+    var phoneTab by mutableIntStateOf(0)
 
     fun adaptNavigationToWidth(wide: Boolean) {
         val pages = backStack.filterNot { it == EmbeddedSettingsPage.MAIN }
         val target = if (wide) {
-            pages.ifEmpty { listOf(EmbeddedSettingsPage.CUSTOM_LYRICS) }
+            pages.ifEmpty {
+                listOf(if (phoneTab == 1) EmbeddedSettingsPage.ABOUT else EmbeddedSettingsPage.CUSTOM_LYRICS)
+            }
         } else if (pages == listOf(EmbeddedSettingsPage.ABOUT)) {
-            pages
+            phoneTab = 1
+            listOf(EmbeddedSettingsPage.MAIN)
         } else {
             listOf(EmbeddedSettingsPage.MAIN) + pages
         }
@@ -268,10 +265,15 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 }
                 val focusManager = LocalFocusManager.current
                 val keyboardController = LocalSoftwareKeyboardController.current
+                val pagerScope = rememberCoroutineScope()
+                val phonePagerState = rememberPagerState(initialPage = phoneTab) { 2 }
                 val parent = navigationStack.lastOrNull { it is EmbeddedSettingsPage } as? EmbeddedSettingsPage
                 val selectedCategory = parent?.navigationCategory ?: EmbeddedSettingsPage.CUSTOM_LYRICS
                 LaunchedEffect(wide) {
                     adaptNavigationToWidth(wide)
+                    if (!wide && phonePagerState.currentPage != phoneTab) {
+                        phonePagerState.scrollToPage(phoneTab)
+                    }
                 }
                 // The navigation container records the full pane. Only the page foreground yields to the panel.
                 Box(
@@ -301,7 +303,23 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                             val current = settings
                             val refresh = revision
                             val scrollState = pageScrollStates.getOrPut(page) { ScrollState(0) }
-                            if (page == EmbeddedSettingsPage.ABOUT) {
+                            if (page == EmbeddedSettingsPage.MAIN && !wide) {
+                                val aboutScrollState = pageScrollStates.getOrPut(EmbeddedSettingsPage.ABOUT) { ScrollState(0) }
+                                HorizontalPager(
+                                    state = phonePagerState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    userScrollEnabled = false,
+                                    beyondViewportPageCount = 1,
+                                ) { tabIndex ->
+                                    if (tabIndex == 0) {
+                                        EmbeddedSettingsScreen(activity, EmbeddedSettingsPage.MAIN, current, null, scrollState, goBack) {
+                                            EmbeddedSettingsHome(activity, current, refresh, true, ::open)
+                                        }
+                                    } else {
+                                        EmbeddedAboutPage(activity, null, aboutScrollState, goBack)
+                                    }
+                                }
+                            } else if (page == EmbeddedSettingsPage.ABOUT) {
                                 EmbeddedAboutPage(activity, railState, scrollState, goBack)
                             } else EmbeddedSettingsScreen(activity, page, current, railState, scrollState, goBack) {
                                 when (page) {
@@ -454,17 +472,21 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                             ),
                         )
                     }
-                    val isPhoneRoot = navigationStack.size == 1 &&
-                        (navigationStack[0] == EmbeddedSettingsPage.MAIN || navigationStack[0] == EmbeddedSettingsPage.ABOUT)
-                    val phoneTabIndex = if (navigationStack.firstOrNull() == EmbeddedSettingsPage.ABOUT) 1 else 0
+                    val isPhoneRoot = navigationStack.size == 1 && navigationStack[0] == EmbeddedSettingsPage.MAIN
                     GlassNavigationBar(
                         items = phoneTabItems,
-                        selectedIndex = phoneTabIndex,
+                        selectedIndex = phonePagerState.targetPage,
                         onSelect = { index ->
                             if (auxiliaryDialogs.isEmpty()) {
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
-                                selectPhoneTab(if (index == 1) EmbeddedSettingsPage.ABOUT else EmbeddedSettingsPage.MAIN)
+                                phoneTab = index
+                                pagerScope.launch {
+                                    phonePagerState.animateScrollToPage(
+                                        page = index,
+                                        animationSpec = spring(dampingRatio = 0.92f, stiffness = 420f),
+                                    )
+                                }
                             }
                         },
                         backdrop = navigationBackdrop,

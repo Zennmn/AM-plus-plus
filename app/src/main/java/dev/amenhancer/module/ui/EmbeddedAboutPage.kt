@@ -23,7 +23,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -41,6 +44,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.amenhancer.module.BuildConfig
 import dev.amenhancer.module.i18n.ModuleText
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URI
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONException
+import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
@@ -49,10 +60,52 @@ import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+private const val GITHUB_AUTHOR_URL = "https://github.com/Zennmn"
+private const val GITHUB_AUTHOR_NAME = "Zennmn"
 private const val GITHUB_REPOSITORY_URL = "https://github.com/Zennmn/AM-plus-plus"
 private const val GITHUB_ISSUES_URL = "https://github.com/Zennmn/AM-plus-plus/issues"
 private const val GITHUB_LICENSE_URL = "https://github.com/Zennmn/AM-plus-plus/blob/main/LICENSE"
-private const val GITHUB_REPOSITORY_SLUG = "Zennmn/AM-plus-plus"
+private const val GITHUB_RELEASES_URL = "https://github.com/Zennmn/AM-plus-plus/releases"
+private const val GITHUB_LATEST_RELEASE_API = "https://api.github.com/repos/Zennmn/AM-plus-plus/releases/latest"
+private const val UPDATE_CHECK_TIMEOUT_MS = 8_000
+private const val UPDATE_RESPONSE_LIMIT_BYTES = 128 * 1024
+
+internal data class ModuleReleaseInfo(
+    val tag: String,
+    val url: String,
+    val notes: String,
+)
+
+private sealed interface UpdateCheckState {
+    data object Idle : UpdateCheckState
+    data object Checking : UpdateCheckState
+    data object UpToDate : UpdateCheckState
+    data class Available(val release: ModuleReleaseInfo) : UpdateCheckState
+}
+
+internal fun compareReleaseVersion(candidate: String, current: String): Int {
+    fun split(raw: String): Pair<List<Int>, String?> {
+        val cleaned = raw.trim().removePrefix("v").removePrefix("V")
+        val dash = cleaned.indexOf('-')
+        val core = if (dash >= 0) cleaned.substring(0, dash) else cleaned
+        val prerelease = if (dash >= 0) cleaned.substring(dash + 1).ifBlank { null } else null
+        val numbers = core.split('.').map { it.takeWhile(Char::isDigit).toIntOrNull() ?: 0 }
+        return numbers to prerelease
+    }
+    val (aNums, aPre) = split(candidate)
+    val (bNums, bPre) = split(current)
+    val count = maxOf(aNums.size, bNums.size)
+    for (index in 0 until count) {
+        val diff = aNums.getOrElse(index) { 0 }.compareTo(bNums.getOrElse(index) { 0 })
+        if (diff != 0) return diff
+    }
+    return when {
+        aPre == bPre -> 0
+        aPre == null -> 1
+        bPre == null -> -1
+        else -> aPre.compareTo(bPre, ignoreCase = true)
+    }
+}
 
 private val ModuleBrandIcon: ImageVector by lazy(LazyThreadSafetyMode.NONE) {
     val coralBrush = Brush.linearGradient(
@@ -139,6 +192,35 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
         derivedStateOf { (scrollState.value / heroRangePx).coerceIn(0f, 1f) }
     }
     val dark = MiuixTheme.colorScheme.surface.luminance() < 0.5f
+    val scope = rememberCoroutineScope()
+    var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
+
+    fun checkUpdates() {
+        when (val current = updateState) {
+            UpdateCheckState.Checking -> return
+            is UpdateCheckState.Available -> {
+                showUpdateAvailableDialog(activity, current.release)
+                return
+            }
+            else -> Unit
+        }
+        updateState = UpdateCheckState.Checking
+        scope.launch {
+            val latest = withContext(Dispatchers.IO) { fetchLatestRelease() }
+            if (latest == null) {
+                updateState = UpdateCheckState.Idle
+                Toast.makeText(activity, localizedText(ModuleText.ABOUT_UPDATE_CHECK_FAILED), Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (compareReleaseVersion(latest.tag, BuildConfig.VERSION_NAME) > 0) {
+                updateState = UpdateCheckState.Available(latest)
+                showUpdateAvailableDialog(activity, latest)
+            } else {
+                updateState = UpdateCheckState.UpToDate
+                Toast.makeText(activity, localizedText(ModuleText.ABOUT_UP_TO_DATE_TOAST), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     EmbeddedSettingsScaffold(
         title = title,
@@ -238,21 +320,35 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
                             onClick = { openExternalUrl(activity, GITHUB_REPOSITORY_URL) },
                         )
                         AboutLinkItem(
+                            title = localizedText(ModuleText.ABOUT_AUTHOR),
+                            value = GITHUB_AUTHOR_NAME,
+                            onClick = { openExternalUrl(activity, GITHUB_AUTHOR_URL) },
+                        )
+                        AboutLinkItem(
                             title = localizedText(ModuleText.ABOUT_REPORT_ISSUE),
                             value = "Issues",
                             onClick = { openExternalUrl(activity, GITHUB_ISSUES_URL) },
                         )
                     }
                     EmbeddedSettingsGroup {
+                        val (updateValue, highlightUpdate) = when (val state = updateState) {
+                            UpdateCheckState.Idle -> "v${BuildConfig.VERSION_NAME}" to false
+                            UpdateCheckState.Checking -> localizedText(ModuleText.ABOUT_CHECKING_UPDATES) to false
+                            UpdateCheckState.UpToDate -> localizedText(ModuleText.ABOUT_UP_TO_DATE) to false
+                            is UpdateCheckState.Available -> state.release.tag to true
+                        }
+                        AboutLinkItem(
+                            title = localizedText(ModuleText.ABOUT_CHECK_UPDATES),
+                            value = updateValue,
+                            enabled = updateState != UpdateCheckState.Checking,
+                            valueColor = if (highlightUpdate) MiuixTheme.colorScheme.primary
+                                else MiuixTheme.colorScheme.onSurfaceVariantActions,
+                            onClick = ::checkUpdates,
+                        )
                         AboutLinkItem(
                             title = localizedText(ModuleText.ABOUT_LICENSE),
                             value = "AGPL-3.0",
                             onClick = { openExternalUrl(activity, GITHUB_LICENSE_URL) },
-                        )
-                        AboutLinkItem(
-                            title = localizedText(ModuleText.ABOUT_COPY_REPOSITORY),
-                            value = GITHUB_REPOSITORY_SLUG,
-                            onClick = { copyRepositoryUrl(activity) },
                         )
                     }
                 }
@@ -265,19 +361,83 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
 private fun AboutLinkItem(
     title: String,
     value: String,
+    enabled: Boolean = true,
+    valueColor: Color = MiuixTheme.colorScheme.onSurfaceVariantActions,
     onClick: () -> Unit,
 ) {
     ArrowPreference(
         title = title,
+        enabled = enabled,
         endActions = {
             Text(
                 text = value,
                 fontSize = MiuixTheme.textStyles.body2.fontSize,
-                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                color = valueColor,
             )
         },
         onClick = onClick,
     )
+}
+
+private fun EmbeddedSettingsHost.showUpdateAvailableDialog(activity: Activity, release: ModuleReleaseInfo) {
+    val notes = release.notes.trim().ifEmpty { localizedText(ModuleText.ABOUT_UPDATE_NO_NOTES) }
+    showEmbeddedMiuixDialog(
+        activity = activity,
+        title = localizedText(ModuleText.ABOUT_UPDATE_AVAILABLE_TITLE, release.tag),
+        maxWidth = 440.dp,
+        footer = { dismiss ->
+            EmbeddedDialogActions(
+                dismissText = localizedText(ModuleText.CANCEL),
+                onDismiss = dismiss,
+                confirmText = localizedText(ModuleText.ABOUT_UPDATE_DOWNLOAD),
+                onConfirm = {
+                    dismiss()
+                    openExternalUrl(activity, release.url)
+                },
+            )
+        },
+    ) {
+        Text(
+            text = notes,
+            modifier = Modifier.fillMaxWidth(),
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurface,
+        )
+    }
+}
+
+private fun fetchLatestRelease(): ModuleReleaseInfo? {
+    val connection = (URI(GITHUB_LATEST_RELEASE_API).toURL().openConnection() as HttpURLConnection).apply {
+        requestMethod = "GET"
+        connectTimeout = UPDATE_CHECK_TIMEOUT_MS
+        readTimeout = UPDATE_CHECK_TIMEOUT_MS
+        setRequestProperty("Accept", "application/vnd.github+json")
+        setRequestProperty("User-Agent", "AM-plus-plus/${BuildConfig.VERSION_NAME}")
+    }
+    return try {
+        if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
+        val bytes = connection.inputStream.use { stream ->
+            val buffer = ByteArray(4096)
+            val out = java.io.ByteArrayOutputStream()
+            while (out.size() < UPDATE_RESPONSE_LIMIT_BYTES) {
+                val read = stream.read(buffer, 0, minOf(buffer.size, UPDATE_RESPONSE_LIMIT_BYTES - out.size()))
+                if (read <= 0) break
+                out.write(buffer, 0, read)
+            }
+            out.toByteArray()
+        }
+        val json = JSONObject(bytes.toString(Charsets.UTF_8))
+        val tag = json.optString("tag_name").trim().ifEmpty { return null }
+        val url = json.optString("html_url").trim().ifEmpty { GITHUB_RELEASES_URL }
+        val body = json.optString("body").trim()
+        ModuleReleaseInfo(tag = tag, url = url, notes = body)
+    } catch (_: IOException) {
+        null
+    } catch (_: JSONException) {
+        null
+    } finally {
+        connection.disconnect()
+    }
 }
 
 private fun EmbeddedSettingsHost.openExternalUrl(activity: Activity, url: String) {
@@ -287,19 +447,14 @@ private fun EmbeddedSettingsHost.openExternalUrl(activity: Activity, url: String
     try {
         activity.startActivity(intent)
     } catch (_: ActivityNotFoundException) {
-        copyRepositoryUrl(activity, url = url, fallback = true)
+        copyUrlToClipboard(activity, url)
     } catch (_: SecurityException) {
-        copyRepositoryUrl(activity, url = url, fallback = true)
+        copyUrlToClipboard(activity, url)
     }
 }
 
-private fun EmbeddedSettingsHost.copyRepositoryUrl(
-    activity: Activity,
-    url: String = GITHUB_REPOSITORY_URL,
-    fallback: Boolean = false,
-) {
+private fun EmbeddedSettingsHost.copyUrlToClipboard(activity: Activity, url: String) {
     val clipboard = activity.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-    clipboard?.setPrimaryClip(ClipData.newPlainText("AM++ GitHub", url))
-    val notice = if (fallback) ModuleText.GITHUB_REPO_OPEN_FAILED_COPIED else ModuleText.GITHUB_REPO_COPIED
-    Toast.makeText(activity, localizedText(notice), Toast.LENGTH_SHORT).show()
+    clipboard?.setPrimaryClip(ClipData.newPlainText("AM++", url))
+    Toast.makeText(activity, localizedText(ModuleText.GITHUB_REPO_OPEN_FAILED_COPIED), Toast.LENGTH_SHORT).show()
 }

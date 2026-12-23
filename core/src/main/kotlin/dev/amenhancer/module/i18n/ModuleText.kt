@@ -807,11 +807,19 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     TAB_SETTINGS("Settings", "设置"),
     ABOUT("About", "关于"),
     ABOUT_VIEW_SOURCE("View source", "查看源码"),
+    ABOUT_AUTHOR("Author", "作者主页"),
     ABOUT_REPORT_ISSUE("Report issue", "问题反馈"),
     ABOUT_LICENSE("License", "开源许可"),
-    ABOUT_COPY_REPOSITORY("Copy repository link", "复制仓库链接"),
-    GITHUB_REPO_COPIED("GitHub repository link copied", "已复制 GitHub 仓库链接"),
-    GITHUB_REPO_OPEN_FAILED_COPIED("Cannot open browser; repository link copied", "无法打开浏览器，已复制仓库链接");
+    ABOUT_CHECK_UPDATES("Check for updates", "检查更新"),
+    ABOUT_CHECKING_UPDATES("Checking…", "检查中…"),
+    ABOUT_UP_TO_DATE("Up to date", "已是最新"),
+    ABOUT_UP_TO_DATE_TOAST("You're on the latest version", "当前已是最新版本"),
+    ABOUT_UPDATE_AVAILABLE_TITLE("Update available: %1\$s", "发现新版本 %1\$s"),
+    ABOUT_UPDATE_NO_NOTES("A new release is available on GitHub.", "GitHub 上已有新版本发布。"),
+    ABOUT_UPDATE_DOWNLOAD("Download", "前往下载"),
+    ABOUT_UPDATE_CHECK_FAILED("Couldn't check for updates", "检查更新失败"),
+    GITHUB_REPO_COPIED("Link copied", "已复制链接"),
+    GITHUB_REPO_OPEN_FAILED_COPIED("Cannot open browser; link copied", "无法打开浏览器，已复制链接");
 
     fun text(vararg arguments: Any?, locale: Locale = Locale.getDefault()): String {
         val template = if (locale.language.equals("zh", ignoreCase = true)) chinese else english
