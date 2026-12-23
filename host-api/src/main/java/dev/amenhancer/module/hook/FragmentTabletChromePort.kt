@@ -9,15 +9,8 @@ enum class TabletChromeRegion { NAVIGATION, NAVIGATION_MATERIAL, MINI, MINI_MATE
 interface FragmentTabletChromePort {
     fun view(region: TabletChromeRegion): View?
     fun contentBackdropNode(source: View): Any? = null
-    fun replaceNavigation(ready: Boolean)
-    fun replaceMini(ready: Boolean)
-    fun playerLayers(frame: FragmentTabletGlassFrame, slide: Float)
-    fun allowOverflow()
-    fun transformMini(sx: Float, sy: Float, x: Float, y: Float)
     /** Replaces the native mini bottom spacing; system-bar insets and native artwork stay owned by AM. */
     fun setMiniBottomGap(gapPx: Int): Boolean
-    fun opacity(view: View): Float
-    fun navigationOpacity(): Float
     fun restore()
 }
 

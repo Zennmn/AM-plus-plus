@@ -349,7 +349,7 @@ private fun Modifier.sheetGestures(
     return pointerInput(state) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
-            if (!canDrag()) return@awaitEachGesture
+            if (!canDrag() || state.transitioning) return@awaitEachGesture
             if (!state.containsPoint(currentTouchTopLeft() + down.position)) return@awaitEachGesture
             if (state.status == PlayerSheetStatus.COLLAPSED) light.capture(down.position + localOrigin())
             val tracker = VelocityTracker()
@@ -357,7 +357,7 @@ private fun Modifier.sheetGestures(
             var active = false
             try {
                 val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
-                    if (!canDrag()) return@awaitVerticalTouchSlopOrCancellation
+                    if (!canDrag() || state.transitioning) return@awaitVerticalTouchSlopOrCancellation
                     change.consume()
                     state.beginDrag()
                     active = true

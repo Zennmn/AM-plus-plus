@@ -5,10 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Resources
 import android.view.View
-import android.view.ViewGroup
 import android.widget.FrameLayout
-import dev.amenhancer.module.host.OwnedHostProperty
-import java.lang.reflect.Field
 import java.util.IdentityHashMap
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -23,23 +20,16 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class FragmentTabletMiniAlphaTest {
-    private class FakeBehavior {
-        @JvmField var peek = 120
-        @JvmField var autoPeek = false
-        fun writePeek(@Suppress("UNUSED_PARAMETER") value: Int, @Suppress("UNUSED_PARAMETER") animate: Boolean) = Unit
-    }
-
-    private class FakeResources(base: Resources) : Resources(
-        base.assets, base.displayMetrics, base.configuration,
-    ) {
+    private val ids = listOf("topNavigation", "bottomNavigation", "topNavigationBlur", "bottomNavigationBlur",
+        "miniContent", "miniTouchPanel", "miniBlur", "playerSheet", "playerContent", "playerRoot",
+        "playerBackground", "playerMotion", "backdropSource")
+    private inner class FakeResources(base: Resources) : Resources(base.assets, base.displayMetrics, base.configuration) {
         override fun getIdentifier(name: String?, defType: String?, defPackage: String?): Int =
-            if (name == "mini_gap" && defType == "dimen") 0x7f070001 else super.getIdentifier(name, defType, defPackage)
-
-        override fun getDimensionPixelSize(id: Int): Int =
-            if (id == 0x7f070001) 10 else super.getDimensionPixelSize(id)
+            if (defType == "id" && name in ids) 100 + ids.indexOf(name) else 0
     }
+    fun playerOf(): Any? = null
 
-    private class CountingRoot(base: Context) : FrameLayout(
+    private inner class CountingRoot(base: Context) : FrameLayout(
         object : ContextWrapper(base) {
             private val fakeResources = FakeResources(base.resources)
             override fun getResources(): Resources = fakeResources
@@ -52,201 +42,153 @@ class FragmentTabletMiniAlphaTest {
         }
     }
 
-    private class Fixture {
-        val activity: Activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val root = CountingRoot(activity).apply {
-            layout(0, 0, 1200, 1600)
+    private inner class Fixture(tablet: Boolean = true) {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val root = CountingRoot(activity)
+        fun id(key: String) = 100 + ids.indexOf(key)
+        fun child(key: String, parent: FrameLayout = root) = FrameLayout(activity).apply {
+            id = id(key)
+            parent.addView(this)
         }
-        val coordinator = FrameLayout(activity).apply { layout(0, 0, 1200, 1600) }
-        val nav = View(activity).apply { layout(0, 0, 800, 100) }
-        val navBlur = View(activity).apply { layout(0, 0, 800, 100) }
-        val miniBlur = View(activity).apply { layout(100, 1400, 600, 1500) }
-        val miniContent = View(activity).apply { layout(100, 1400, 600, 1500) }
-        val behavior = FakeBehavior()
-        val contract: FragmentChromeContract = allocateContract()
-        val tabletChrome: FragmentTabletChromeBinding
-
+        val nav = child(if (tablet) "topNavigation" else "bottomNavigation")
+        val navBlur = child(if (tablet) "topNavigationBlur" else "bottomNavigationBlur")
+        val coordinator = child("coordinator")
+        val sheet = child("playerSheet", coordinator)
+        val player = child("playerRoot", sheet)
+        val motion = child("playerMotion", player)
+        val panel = child("miniTouchPanel", player)
+        val content = child("miniContent", panel)
+        val blur = child("miniBlur")
+        val binding: FragmentSurfaceBinding
         init {
             activity.setContentView(root)
-            root.addView(nav)
-            root.addView(navBlur)
-            root.addView(coordinator)
-            root.addView(miniBlur)
-            coordinator.addView(miniContent)
-            tabletChrome = FragmentTabletChromeBinding(
-                root = root,
-                region = { region ->
-                    when (region) {
-                        TabletChromeRegion.NAVIGATION -> nav
-                        TabletChromeRegion.NAVIGATION_MATERIAL -> navBlur
-                        TabletChromeRegion.MINI -> miniContent
-                        TabletChromeRegion.MINI_MATERIAL -> miniBlur
-                        else -> null
-                    }
-                },
-                layer = { null },
-                contract = contract,
-                behavior = { behavior },
-            )
+            child("backdropSource")
+            // Only reflection metadata is stubbed. Binding construction and every anchor lookup are real.
+            val type = FragmentContentContract::class.java
+            val unsafe = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+                .get(null) as sun.misc.Unsafe
+            val contract = unsafe.allocateInstance(type) as FragmentContentContract
+            fun put(key: String, value: Any) = type.getDeclaredField(key).apply { isAccessible = true }.set(contract, value)
+            put("resources", JSONObject().apply { ids.forEach { this.put(it, it) } })
+            put("names", JSONObject().put("accentColor", "unused"))
+            put("playerOf", FragmentTabletMiniAlphaTest::class.java.getMethod("playerOf"))
+            binding = FragmentSurfaceBinding(this@FragmentTabletMiniAlphaTest, activity, root, contract,
+                IdentityHashMap(), null) { error("Unexpected structural rebind") }
+            fun bind(key: String, value: Any) = FragmentSurfaceBinding::class.java.getDeclaredField(key)
+                .apply { isAccessible = true }.set(binding, value)
+            bind("hasTabletChrome", tablet)
+            bind("coordinator", coordinator)
+            @Suppress("UNCHECKED_CAST")
+            val keys = FragmentSurfaceBinding::class.java.getDeclaredField("ids").apply { isAccessible = true }
+                .get(binding) as MutableMap<String, Int>
+            keys["nativeMini"] = panel.id
+            binding.syncAnchors()
         }
-
-        fun surfaceBinding(): FragmentSurfaceBinding = allocateSurfaceBinding(this)
     }
 
-    @Test
-    fun suppressedMiniMaterialAlphaRecoveryInvalidatesRootForPreDraw() {
-        val fixture = Fixture()
-        fixture.tabletChrome.replaceMini(true)
-        assertEquals(0f, fixture.miniBlur.alpha, 0f)
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-
-        fixture.root.invalidations = 0
-        assertEquals(0f, fixture.tabletChrome.alphaWrite(fixture.miniBlur, 0f))
-        assertEquals(0f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-        assertEquals(1, fixture.root.invalidations)
-
-        // Android View.setAlpha(0f) is a no-op when mAlpha is already 0f, so
-        // FragmentTabletChromeBinding must invalidate root when native crosses 0.001f.
-        fixture.root.invalidations = 0
-        assertEquals(0f, fixture.tabletChrome.alphaWrite(fixture.miniBlur, 1f))
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-        assertEquals(1, fixture.root.invalidations)
-
-        // Continuous fade updates staying above 0.001f should not spuriously invalidate root.
-        fixture.root.invalidations = 0
-        assertEquals(0f, fixture.tabletChrome.alphaWrite(fixture.miniBlur, 0.8f))
-        assertEquals(0f, fixture.tabletChrome.alphaWrite(fixture.miniBlur, 0.5f))
-        assertEquals(0, fixture.root.invalidations)
-
-        fixture.tabletChrome.close()
-    }
-
-    @Test
-    fun standaloneOwnershipBeforeReplaceMiniDoesNotPoisonTabletMiniOpacity() {
-        val fixture = Fixture()
-        val binding = fixture.surfaceBinding()
-
-        // Standalone player takes ownership before tablet glass calls replaceMini(true).
+    @Test fun suppressedZeroToZeroWakesRootAndRestoresCurrentHostOpacity() = with(Fixture()) {
         binding.ownPlayer { true }
-        assertEquals(0f, fixture.miniBlur.alpha, 0f)
-
-        // Tablet glass now replaces mini material while standalone player owns the sheet.
-        fixture.tabletChrome.replaceMini(true)
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-
-        // Standalone player releases back to collapsed mini; mini material must still report native alpha 1f.
+        assertEquals(1f, blur.alpha, 0f)
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(0f, blur.alpha, 0f)
+        assertEquals(View.INVISIBLE, motion.visibility)
+        assertTrue(binding.blocksPlayerTouch(coordinator))
+        assertEquals(0f, binding.nativeAlphaWrite(blur, 0f))
+        root.invalidations = 0
+        assertEquals(0f, binding.nativeAlphaWrite(blur, 1f))
+        assertEquals(1, root.invalidations)
+        binding.syncAnchors()
+        assertEquals(1f, binding.nativeOpacity(blur), 0f)
         binding.ownPlayer(null)
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-
-        // Removing tablet glass restores native alpha 1f.
-        fixture.tabletChrome.close()
-        assertEquals(1f, fixture.miniBlur.alpha, 0f)
+        binding.commitChrome(FragmentChromeState(miniReady = true, nativeSlide = 0f))
+        assertTrue(binding.replacesBlur(blur))
+        assertFalse(binding.blocksPlayerTouch(coordinator))
+        assertEquals(View.VISIBLE, motion.visibility)
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(1f, blur.alpha, 0f)
+        assertFalse(binding.replacesBlur(blur))
     }
 
-    @Test
-    fun restoreWhileStandalonePlayerOwnsSheetKeepsMiniMaterialHiddenUntilReleased() {
-        val fixture = Fixture()
-        val binding = fixture.surfaceBinding()
+    @Test fun replacementAndLateContentReturnTheOldMaterialAndPressInTheSameFrame() = with(Fixture()) {
+        val glass = FragmentChromeState(miniReady = true, nativeSlide = 0f)
+        content.scaleX = .8f
+        binding.commitChrome(glass)
+        binding.transformMini(content, .5f, 1f, 2f, 3f)
+        assertEquals(.4f, content.scaleX, 0f)
+        panel.removeView(content)
+        root.removeView(blur)
+        val replacement = child("miniBlur")
+        assertEquals(null, binding.syncAnchors()!!.miniContent)
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(.8f, content.scaleX, 0f)
+        assertEquals(1f, blur.alpha, 0f)
+        assertEquals(1f, replacement.alpha, 0f)
+        assertFalse(binding.replacesBlur(replacement))
+        val next = child("miniContent", panel)
+        assertTrue(binding.syncAnchors()!!.miniContent === next)
+        binding.commitChrome(glass)
+        binding.transformMini(content, 2f, 2f, 1f, 2f)
+        assertEquals(1f, next.scaleX, 0f)
+        assertFalse(binding.replacesBlur(blur))
+        assertTrue(binding.replacesBlur(replacement))
+    }
 
+    @Test fun phoneMenuReadinessIsIndependentOfMiniAndNativeMotionFactors() = with(Fixture(false)) {
+        panel.translationY = 5f
+        motion.alpha = .8f
+        val glass = FragmentChromeState(miniReady = true, nativeSlide = .725f, miniOffset = 9f)
+        binding.commitChrome(glass)
+        assertEquals(.4f, motion.alpha, .001f)
+        assertEquals(14f, panel.translationY, 0f)
+        assertFalse(binding.replacesBlur(navBlur))
+        assertEquals(1f, navBlur.alpha, 0f)
+        binding.commitChrome(glass.copy(navReady = true))
+        assertTrue(binding.replacesBlur(navBlur))
+        assertEquals(14f, panel.translationY, 0f)
+        panel.translationY = 22f
+        nav.visibility = View.INVISIBLE
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(22f, panel.translationY, 0f)
+        assertEquals(.8f, motion.alpha, 0f)
+        assertEquals(View.INVISIBLE, nav.visibility)
+    }
+
+    @Test fun droppingGlassWhileOwnedKeepsBlurSuppressedUntilRelease() = with(Fixture()) {
         binding.ownPlayer { true }
-        fixture.tabletChrome.replaceMini(true)
-        assertEquals(0f, fixture.miniBlur.alpha, 0f)
-
-        // Removing glass materials while standalone player still owns the sheet must keep miniBlur hidden.
-        fixture.tabletChrome.restore()
-        assertEquals(0f, fixture.miniBlur.alpha, 0f)
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-
+        binding.commitChrome(FragmentChromeState(true, true))
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(0f, blur.alpha, 0f)
+        assertTrue(binding.replacesBlur(blur))
         binding.ownPlayer(null)
-        assertEquals(1f, fixture.miniBlur.alpha, 0f)
-        fixture.tabletChrome.close()
+        binding.commitChrome(FragmentChromeState())
+        assertEquals(1f, blur.alpha, 0f)
+        assertFalse(binding.replacesBlur(blur))
     }
 
-    @Test
-    fun tabletMaterialBlursAreOwnedOnlyByTabletChromeNotSurfaceBinding() {
-        val fixture = Fixture()
-        val binding = fixture.surfaceBinding()
-        @Suppress("UNCHECKED_CAST")
-        val alphas = field(FragmentSurfaceBinding::class.java, "alphas").get(binding) as IdentityHashMap<View, FragmentNativeAlphaLease>
-
-        assertFalse(alphas.containsKey(fixture.miniBlur))
-        assertFalse(alphas.containsKey(fixture.navBlur))
-        assertTrue(alphas.containsKey(fixture.nav))
-
-        fixture.tabletChrome.replaceMini(true)
-        fixture.tabletChrome.replaceNavigation(true)
-        binding.ownPlayer { true }
-        assertFalse(alphas.containsKey(fixture.miniBlur))
-        assertFalse(alphas.containsKey(fixture.navBlur))
-        assertEquals(0f, fixture.miniBlur.alpha, 0f)
-
-        // Host writes 1f while suppressed; tabletChrome keeps native = 1f.
-        val rewritten = binding.nativeAlphaWrite(fixture.miniBlur, 1f)
-        assertEquals(0f, rewritten)
-        assertEquals(1f, fixture.tabletChrome.opacity(fixture.miniBlur), 0f)
-
-        binding.ownPlayer(null)
-        fixture.tabletChrome.close()
-        assertEquals(1f, fixture.miniBlur.alpha, 0f)
-        assertEquals(1f, fixture.navBlur.alpha, 0f)
+    @Test fun collapsedEndpointRestoresShownContentAndAlphaAcrossRepeatedHandoffs() = with(Fixture()) {
+        for (alpha in listOf(0f, .4f, 1f)) {
+            content.visibility = View.INVISIBLE
+            panel.alpha = alpha
+            binding.nativeEndpoint(0f, 4)
+            binding.syncAnchors()
+            assertTrue(content.isShown)
+            assertEquals(1f, panel.alpha, 0f)
+        }
     }
 
-    companion object {
-        private val unsafe = Class.forName("sun.misc.Unsafe")
-            .getDeclaredField("theUnsafe")
-            .apply { isAccessible = true }
-            .get(null) as sun.misc.Unsafe
-
-        private fun field(owner: Class<*>, name: String): Field {
-            var current: Class<*>? = owner
-            while (current != null) {
-                runCatching { current.getDeclaredField(name) }.getOrNull()?.let {
-                    it.isAccessible = true
-                    return it
-                }
-                current = current.superclass
-            }
-            error("Missing field $name on $owner")
+    @Test fun expandedHiddenAndMovingSheetsKeepNativeVisibility() = with(Fixture()) {
+        panel.alpha = 0f
+        content.visibility = View.INVISIBLE
+        for ((endpoint, state) in listOf(1f to 3, 1f to 4, 0f to 5, 0f to 3, 0f to 2, 0f to 1)) {
+            binding.nativeEndpoint(endpoint, state)
+            binding.syncAnchors()
+            assertEquals(View.INVISIBLE, content.visibility)
+            assertEquals(0f, panel.alpha, 0f)
         }
-
-        private fun allocateContract(): FragmentChromeContract {
-            val contract = unsafe.allocateInstance(FragmentChromeContract::class.java) as FragmentChromeContract
-            val names = JSONObject().put("tablet", JSONObject().put("miniBottomGapDimension", "mini_gap"))
-            field(FragmentContentContract::class.java, "names").set(contract, names)
-            field(FragmentChromeContract::class.java, "peek").set(contract, FakeBehavior::class.java.getDeclaredField("peek"))
-            field(FragmentChromeContract::class.java, "autoPeek").set(contract, FakeBehavior::class.java.getDeclaredField("autoPeek"))
-            field(
-                FragmentChromeContract::class.java,
-                "writePeek",
-            ).set(contract, FakeBehavior::class.java.getDeclaredMethod("writePeek", Int::class.javaPrimitiveType, Boolean::class.javaPrimitiveType))
-            return contract
-        }
-
-        private fun allocateSurfaceBinding(fixture: Fixture): FragmentSurfaceBinding {
-            val binding = unsafe.allocateInstance(FragmentSurfaceBinding::class.java) as FragmentSurfaceBinding
-            val type = FragmentSurfaceBinding::class.java
-            val alphas = IdentityHashMap<View, FragmentNativeAlphaLease>()
-            alphas[fixture.nav] = FragmentNativeAlphaLease({ fixture.nav.alpha }, { fixture.nav.alpha = it })
-            field(type, "activity").set(binding, fixture.activity)
-            field(type, "root").set(binding, fixture.root)
-            field(type, "nav").set(binding, fixture.nav)
-            field(type, "navBlur").set(binding, fixture.navBlur)
-            field(type, "miniBlur").set(binding, fixture.miniBlur)
-            field(type, "mini").set(binding, fixture.miniContent)
-            field(type, "coordinator").set(binding, fixture.coordinator)
-            field(type, "placement").set(binding, NavigationPlacement.TOP)
-            field(type, "chrome").set(binding, fixture.contract)
-            field(type, "hasTabletChrome").set(binding, true)
-            field(type, "alphas").set(binding, alphas)
-            field(type, "backgrounds").set(binding, IdentityHashMap<View, OwnedHostProperty<android.graphics.drawable.Drawable?>>())
-            field(type, "accessibility").set(
-                binding,
-                OwnedHostProperty({ fixture.nav.importantForAccessibility }, { fixture.nav.importantForAccessibility = it }),
-            )
-            field(type, "hidden").set(binding, IdentityHashMap<View, OwnedHostProperty<Int>>())
-            field(type, "hiddenBackgrounds").set(binding, IdentityHashMap<View, OwnedHostProperty<Int>>())
-            field(type, "tabletChrome\$delegate").set(binding, lazyOf(fixture.tabletChrome))
-            return binding
-        }
+        panel.visibility = View.GONE
+        binding.nativeEndpoint(0f, 4)
+        binding.syncAnchors()
+        assertEquals(View.INVISIBLE, content.visibility)
+        assertEquals(0f, panel.alpha, 0f)
     }
 }

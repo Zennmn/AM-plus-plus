@@ -184,7 +184,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
 
     @Test
     fun `keeps pager pages under the glass`() {
-        val session = source("dev/amenhancer/module/hook/PhoneGlassSession.kt")
+        val session = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
         // ViewPager2 lays its pages out inside an internal RecyclerView. Padding that
         // RecyclerView shrinks every page, so the page stops above the glass and the bar
         // samples empty background (Search results looked opaque). The pager host must stay
@@ -199,7 +199,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
 
     @Test
     fun `drives the scroll collapse from the gesture on compose pages`() {
-        val session = source("dev/amenhancer/module/hook/PhoneGlassSession.kt")
+        val session = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
         val controller = source("dev/amenhancer/module/hook/GlassBarCollapseController.kt")
         val collapseInput = source("dev/amenhancer/module/hook/GlassBarCollapseInput.kt")
         val tracker = source("dev/amenhancer/module/hook/GlassTouchCollapseTracker.kt")
@@ -213,7 +213,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
         // the signal that actually reaches those pages. The controller owns the listener, the
         // input owns the gesture, and the session only hands them the tree and the observation.
         assertTrue(controller.contains("addOnScrollChangedListener(scrollListener)"))
-        assertTrue(session.contains("open fun observeContentTouch(event: MotionEvent): Boolean?"))
+        assertTrue(session.contains("override fun observeContentTouch(event: MotionEvent): Boolean?"))
         assertTrue(collapseInput.contains("touch.move(event.rawX, event.rawY, event.eventTime)"))
         // The content root is the page's ancestor: one dispatch per gesture, before any child
         // consumes it. It is forwarded under its own callback so it cannot collide with the
@@ -222,11 +222,11 @@ class PhoneLiquidGlassStructuralRegressionTest {
         assertTrue(factory.contains("binding.isContentRoot(view)"))
         assertTrue(factory.contains("observer.onContentTouch(binding.viewSessionIdentity"))
         assertTrue(runtime.contains("sessions[identity]?.observeContentTouch(event)"))
-        assertTrue(phone.contains("super<PhoneGlassSession>.observeContentTouch(event)"))
+        assertTrue(phone.contains("barCollapse.observeTouch(event)"))
         // A sideways swipe belongs to a carousel or the pager and must not withdraw the bar.
         assertTrue(tracker.contains("if (abs(totalX) > abs(totalY))"))
-        val contentObservation = session.substringAfter("open fun observeContentTouch(event: MotionEvent): Boolean? {")
-            .substringBefore("override fun observeTouch")
+        val contentObservation = session.substringAfter("override fun observeContentTouch(event: MotionEvent): Boolean? {")
+            .substringBefore("private fun observeTouch")
         assertTrue(contentObservation.contains("miniHit || navigationHit(event)"))
         assertTrue(contentObservation.substringBeforeLast("}").trimEnd().endsWith("return null"))
     }
@@ -252,7 +252,7 @@ class PhoneLiquidGlassStructuralRegressionTest {
 
     @Test
     fun `leaves the collapsed mini player fully native and interactive`() {
-        val session = source("dev/amenhancer/module/hook/PhoneGlassSession.kt")
+        val session = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
         val phone = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
         val factory = source("dev/amenhancer/module/hook/FragmentChromeFactory.kt")
         val runtime = source("dev/amenhancer/module/hook/FragmentGlassRuntime.kt")
@@ -290,10 +290,10 @@ class PhoneLiquidGlassStructuralRegressionTest {
 
     @Test
     fun `centres the mini player on the collapsed row and animates the search control like the capsule`() {
-        val session = source("dev/amenhancer/module/hook/PhoneGlassSession.kt")
+        val session = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
         val phone = source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt")
-        val binding = projectFile("host-applemusic/src/main/java/dev/amenhancer/module/hook/FragmentPhoneChromeBinding.kt")
-        val port = source("dev/amenhancer/module/hook/FragmentPhoneChromePort.kt")
+        val binding = source("dev/amenhancer/module/hook/FragmentSurfaceBinding.kt")
+        val port = source("dev/amenhancer/module/hook/FragmentPlayerSurfacePort.kt")
         val tabs = projectFile("glass/src/main/kotlin/com/kyant/backdrop/catalog/components/LiquidBottomTabs.kt")
         val navigation = projectFile("glass/src/main/kotlin/dev/amenhancer/glass/GlassNavigation.kt")
         val policy = projectFile("glass/src/main/kotlin/dev/amenhancer/glass/GlassBarCollapse.kt")
@@ -303,21 +303,11 @@ class PhoneLiquidGlassStructuralRegressionTest {
 
         assertTrue(policy.contains("fun miniDrop(expandedMiniHeightPx: Float, collapsedRowHeightPx: Float, p: Float): Float"))
         assertTrue(controller.contains("GlassBarCollapsePolicy.miniDrop("))
-        // `miniRoot.translationY` already has an owner, so the drop is threaded through that one
-        // owner rather than written by a second writer on the same property.
-        assertTrue(port.contains("fun syncMiniPresentation(miniRoot: View?, miniDropPx: Float = 0f)"))
-        assertTrue(phone.contains("native.syncMiniPresentation(miniRoot, miniDropPx())"))
-        assertTrue(binding.contains("if (miniDropPx.isFinite()) miniDropPx else 0f"))
-        // The root's translation ownership must follow the ROOT, not the content identity. Tying
-        // it to the `content !== mini` branch meant a first call with a null root left the owner
-        // null forever: the resting offset was never written and the centring reached only the
-        // glass drawn over the controls, never the controls themselves.
-        assertTrue(binding.contains("private var translationRoot: View? = null"))
-        assertTrue(binding.contains("if (translationRoot !== miniRoot) {"))
-        // The baseline is read plainly, because the module has never written to a freshly owned
-        // root; subtracting a live drop would bake a negative offset in and cancel the drop.
-        assertTrue(binding.contains("translationBaseline = root.translationY"))
-        assertTrue(!binding.contains("root.translationY - miniDropPx"))
+        assertTrue(port.contains("fun commitChrome(state: FragmentChromeState)"))
+        assertTrue(phone.contains("dimen(ChromeResource.SHADOW_HEIGHT) + miniDropPx()"))
+        assertTrue(binding.contains("val miniRoot = nativeMini ?: miniTouch"))
+        assertTrue(binding.contains("offset = state.miniOffset"))
+        assertTrue(binding.contains("offset + (p?.translationY ?: 0f)"))
         // The sampled origin already includes the native Mini drop. Add only its change
         // since sampling, then interpolate the live anchor through the player transition.
         assertTrue(session.contains("sampledMiniDropPx = miniDropPx()"))

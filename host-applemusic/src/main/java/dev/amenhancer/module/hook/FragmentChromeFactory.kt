@@ -8,7 +8,9 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
+import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.host.FragmentViewSessions
 import java.util.IdentityHashMap
 
@@ -48,6 +50,10 @@ object FragmentChromeFactory {
             observer.onDestroyed(binding.viewSessionIdentity)
         }
         val watched = IdentityHashMap<ViewGroup, View.OnAttachStateChangeListener>()
+        val pendingLayout = IdentityHashMap<ViewGroup, ViewTreeObserver.OnGlobalLayoutListener>()
+        fun stopWaiting(root: ViewGroup) {
+            pendingLayout.remove(root)?.let { root.viewTreeObserver.removeOnGlobalLayoutListener(it) }
+        }
         val callbacks = IdentityHashMap<Any, IdentityHashMap<Any, Any>>()
         // Native slide events can precede the Fragment view's deferred glass mount.
         val playerProgress = java.util.WeakHashMap<Any, Float>()
@@ -58,7 +64,10 @@ object FragmentChromeFactory {
             if (discardView && mounted) {
                 bindings.values.first { it.viewSessionIdentity === root }.discardPlayerView()
             }
-            root?.let { watched.remove(it)?.let(it::removeOnAttachStateChangeListener) }
+            root?.let {
+                stopWaiting(it)
+                watched.remove(it)?.let(it::removeOnAttachStateChangeListener)
+            }
             callbacks.remove(owner)?.clear()
             try { bindings.destroy(owner) } finally {
                 // A prepared view may disappear before its queued binding is ever constructed.
@@ -72,12 +81,35 @@ object FragmentChromeFactory {
             try { observer.onFailure(identity, error) } finally { if (owner != null) destroy(owner) }
         }
         fun bind(owner: Any, root: ViewGroup) {
-            if (!scope.isActive || !root.isAttachedToWindow) return
+            if (!scope.isActive || !root.isAttachedToWindow || !bindings.current(owner, root) || bindings.hasBinding(owner)) return
+            // A Fragment can attach before the host finishes inflating its structural children.
+            // The existing first-frame deadline still releases drawing if a child never arrives.
+            fun anchor(key: String) = root.findViewById<View>(root.resources.getIdentifier(
+                contract.resources.getString(key), "id", ModuleConstants.TARGET_PACKAGE))
+            if (anchor("playerSheet") == null || anchor("backdropSource") == null ||
+                anchor("topNavigation") == null && anchor("bottomNavigation") == null) {
+                if (root !in pendingLayout) {
+                    val listener = ViewTreeObserver.OnGlobalLayoutListener {
+                        stopWaiting(root)
+                        root.post { runCatching { bind(owner, root) }.onFailure { fail(owner, it, root) } }
+                    }
+                    pendingLayout[root] = listener
+                    root.viewTreeObserver.addOnGlobalLayoutListener(listener)
+                }
+                return
+            }
+            stopWaiting(root)
             val binding = bindings.bind(owner, root) {
                 FragmentSurfaceBinding(owner, activityOf.invoke(owner) as Activity, root, contract,
                     callbacks.getOrPut(owner) { IdentityHashMap() },
                     statusBarInsets = statusBarInsets,
-                    fail = { fail(owner, it, root) })
+                    rebind = {
+                        runCatching {
+                            bindings.detach(owner, root)
+                            observer.onPreparing(root)
+                            bind(owner, root)
+                        }.onFailure { fail(owner, it, root) }
+                    })
             } ?: return
             contract.playerOf.invoke(owner)?.let { player -> playerProgress[player]?.let(binding::slide) }
             observer.onCreated(binding)
@@ -99,6 +131,7 @@ object FragmentChromeFactory {
                     // Revoke the renderer and native leases together; retain root/actions for reattachment.
                     if (!bindings.current(owner, root)) return
                     runCatching {
+                        stopWaiting(root)
                         val mounted = bindings.hasBinding(owner)
                         bindings.detach(owner, root)
                         if (!mounted) observer.onDestroyed(root)

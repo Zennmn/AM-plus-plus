@@ -146,22 +146,23 @@ class PlayerMiniSlotGeometryTest {
 
     @Test
     fun phoneHandbackInvalidatesThePeekBeforeRestoringSheetAndMiniInTheSameFrame() {
-        val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
-        val handback = phone.substringAfter("if (ownershipChanged && !owned) {").substringBefore(".onFailure")
-        assertTrue(handback.startsWith(" lastPeek = -1"))
-        assertTrue(handback.contains("syncPeek() reconcileCollapsedPlayer() syncMiniPresentation()"))
+        val phone = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
+        assertTrue(phone.contains("if (ownershipChanged && !owned) lastPeek = -1"))
+        val prepare = phone.substringAfter("override fun prepareChrome").substringBefore("override fun prepareCapture")
+        assertTrue(prepare.indexOf("updateGeometry()") in 0 until prepare.indexOf("reconcileCollapsedPlayer()"))
+        assertTrue(prepare.contains("dimen(ChromeResource.SHADOW_HEIGHT) + miniDropPx()"))
         assertTrue(phone.contains("onSettled = { if (reconcilePeek) { lastPeek = -1"))
         assertTrue(phone.contains("miniRoot = root miniContent = content if (reconcilePeek) { lastPeek = -1"))
     }
 
     @Test
     fun standaloneChromeLeavesNativePeekToFallbackAndRoutesRenderFailures() {
-        val phone = normalized(source("dev/amenhancer/module/hook/PhoneGlassSession.kt"))
+        val phone = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
         val phoneFragment = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
         val tablet = normalized(source("dev/amenhancer/module/hook/FragmentTabletGlassSession.kt"))
         assertTrue(phone.contains("if (!standalone) { val peek = peekHeight()"))
         assertTrue(phone.contains("if (!standalone) nativePeek.latest?.let"))
-        assertTrue(phoneFragment.contains("!standalone && playerBehavior?.let(native::reconcileCollapsedSheet)"))
+        assertTrue(phoneFragment.contains("!standalone && playerBehavior?.let(hostBinding::reconcileCollapsedSheet)"))
         assertTrue(tablet.contains("!standalone && native.setMiniBottomGap"))
         assertTrue(tablet.contains("onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }"))
         assertTrue(phone.contains("traceName = \"AM++/nav\").also { navGlass = it it.onRenderFailure = ::scheduleFailure"))

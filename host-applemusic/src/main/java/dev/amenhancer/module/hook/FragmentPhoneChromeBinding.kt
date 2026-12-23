@@ -9,6 +9,21 @@ import dev.amenhancer.module.host.OwnedHostProperty
 import java.util.IdentityHashMap
 
 private val EmptyNextPadding = listOf(0, 0, 0, 0)
+private const val OBFUSCATED_CONSTRAINT_LAYOUT_PARAMS = "androidx.constraintlayout.widget.ConstraintLayout\$b"
+private val OBFUSCATED_CONSTRAINT_FIELDS = mapOf(
+    "leftToLeft" to "e",
+    "leftToRight" to "f",
+    "rightToLeft" to "g",
+    "rightToRight" to "h",
+    "topToTop" to "i",
+    "topToBottom" to "j",
+    "bottomToTop" to "k",
+    "bottomToBottom" to "l",
+    "startToEnd" to "s",
+    "startToStart" to "t",
+    "endToStart" to "u",
+    "endToEnd" to "v",
+)
 
 internal inline fun applyCollapsedPeek(
     sheet: View, parentHeight: Int, current: Int, height: Int, write: (Int) -> Unit,
@@ -35,7 +50,7 @@ internal class FragmentPhoneChromeBinding(
     private val ids = ChromeResource.entries.associateWith { role -> resources.optJSONObject(role.name)?.let {
         activity.resources.getIdentifier(it.getString("name"), it.getString("type"), ModuleConstants.TARGET_PACKAGE)
     } ?: 0 }
-    private val views = HashMap<ChromeResource, View?>()
+    private val views = HashMap<ChromeResource, View>()
     private val types = names.getJSONObject("views")
     private val scrollTypes = types.getJSONArray("scrollTypes").let { a -> (0 until a.length()).map(a::getString).toSet() }
     private val scrollClasses = IdentityHashMap<Class<*>, Boolean>()
@@ -53,10 +68,6 @@ internal class FragmentPhoneChromeBinding(
     private val selected = contract.navigationSelected
     private val select = contract.navigationSelect
     private val drawerId = activity.resources.getIdentifier(names.getString("drawerQualifier"), "bool", ModuleConstants.TARGET_PACKAGE)
-    private val blurViews = listOf("bottomNavigationBlur", "miniBlur").mapNotNull { role ->
-        activity.resources.getIdentifier(contract.resources.getString(role), "id", ModuleConstants.TARGET_PACKAGE)
-            .takeIf { it != 0 }?.let { contentRoot.findViewById<View>(it) }
-    }
     private var callbacks: FragmentPhoneGlassCallbacks? = null
     private var closed = false
     private var writing = false
@@ -65,10 +76,6 @@ internal class FragmentPhoneChromeBinding(
     private var elevation: OwnedHostProperty<Float>? = null
     private var nextPadding: OwnedHostProperty<List<Int>>? = null
     private var direction: OwnedHostProperty<Int>? = null
-    private var translation: OwnedHostProperty<Float>? = null
-    private var translationBaseline = 0f
-    /** The root [translation] currently owns; ownership follows the view, not the content. */
-    private var translationRoot: View? = null
     private var peekWrites = 0
     private var collapseOwner: Any? = null
     private var collapseSheet: View? = null
@@ -89,7 +96,7 @@ internal class FragmentPhoneChromeBinding(
     override fun regions() = PlayerRegions(nav, NavigationPlacement.BOTTOM, find(ChromeResource.MINI_PLAYER), find(ChromeResource.PLAYER_SHEET_CONTAINER), true)
     override fun resourceId(role: ChromeResource): Int = ids.getValue(role)
     override fun find(role: ChromeResource): View? {
-        if (views.containsKey(role)) return views[role]
+        views[role]?.let { return it }
         val id = resourceId(role)
         if (id == 0) return null
         // Follow the semantic player hierarchy before searching sibling content pages.
@@ -106,7 +113,7 @@ internal class FragmentPhoneChromeBinding(
             else -> null
         }
         val view: View? = scope?.findViewById<View>(id) ?: contentRoot.findViewById<View>(id)
-        views[role] = view
+        if (view != null) views[role] = view
         return view
     }
     override fun dimension(role: ChromeResource): Int = resourceId(role).takeIf { it != 0 }
@@ -120,7 +127,7 @@ internal class FragmentPhoneChromeBinding(
             return
         }
         views.values.removeAll { view ->
-            if (view == null || !view.isAttachedToWindow) return@removeAll true
+            if (!view.isAttachedToWindow) return@removeAll true
             var ancestor: View? = view
             while (ancestor != null && ancestor !== contentRoot) ancestor = ancestor.parent as? View
             ancestor == null
@@ -249,8 +256,12 @@ internal class FragmentPhoneChromeBinding(
     }
 
     private fun ViewGroup.LayoutParams.setConstraint(name: String, value: Int) {
-        val field = generateSequence<Class<*>>(javaClass) { it.superclass }
-            .firstNotNullOfOrNull { runCatching { it.getDeclaredField(name) }.getOrNull() }
+        fun lookup(fieldName: String) = generateSequence<Class<*>>(javaClass) { it.superclass }
+            .firstNotNullOfOrNull { runCatching { it.getDeclaredField(fieldName) }.getOrNull() }
+        val field = lookup(name)
+            ?: OBFUSCATED_CONSTRAINT_FIELDS[name]
+                ?.takeIf { javaClass.name == OBFUSCATED_CONSTRAINT_LAYOUT_PARAMS }
+                ?.let(::lookup)
             ?: error("ConstraintLayout.LayoutParams.$name was not found on ${javaClass.name}")
         field.isAccessible = true
         field.setInt(this, value)
@@ -260,60 +271,34 @@ internal class FragmentPhoneChromeBinding(
         this.callbacks = callbacks
         return HostSubscription { if (this.callbacks === callbacks) this.callbacks = null }
     }
-    fun alpha(view: View, value: Float): Float? = if (closed || writing) null else callbacks?.alpha(view, value)
     fun padding(view: View): Int? = if (closed || writing) null else callbacks?.padding(view)
     fun peek(owner: Any, value: Int): Int? = if (closed || peekWrites > 0) null else callbacks?.peek(owner, value)
-    fun replacesBlur(view: View): Boolean = !closed && callbacks?.replacing == true && blurViews.any { it === view }
 
-    override fun syncMiniPresentation(miniRoot: View?, miniDropPx: Float) {
-        val content = find(ChromeResource.MINI_PLAYER_CONTENT) ?: return
+    fun syncMiniPresentation(content: View?) {
+        if (content == null) { restorePresentation(); return }
         writing = true
         try {
             if (content !== mini) {
                 restorePresentation()
                 mini = content
-                elevation = OwnedHostProperty({ content.elevation }, { content.elevation = it }).also(presentation::add)
+                elevation = OwnedHostProperty({ content.elevation }, { if (content.elevation != it) content.elevation = it }).also(presentation::add)
                 find(ChromeResource.MINI_PLAYER_NEXT_BTN)?.let { next ->
                     nextPadding = OwnedHostProperty({ listOf(next.paddingLeft, next.paddingTop, next.paddingRight, next.paddingBottom) },
-                        { next.setPadding(it[0], it[1], it[2], it[3]) }).also(presentation::add)
+                        { if (next.paddingLeft != it[0] || next.paddingTop != it[1] || next.paddingRight != it[2] ||
+                            next.paddingBottom != it[3]) next.setPadding(it[0], it[1], it[2], it[3]) }).also(presentation::add)
                 }
                 extra("buttons", content)?.let { buttons ->
-                    direction = OwnedHostProperty({ buttons.layoutDirection }, { buttons.layoutDirection = it }).also(presentation::add)
-                }
-            }
-            // The mini root is owned independently of the content identity. It can arrive a frame
-            // or more after the content does, and tying its ownership to the `content !== mini`
-            // branch meant that a first call with a null root left `translation` null forever —
-            // the module's resting offset was then never written and the collapsed row's centring
-            // never reached the native controls, only the glass drawn over them.
-            if (translationRoot !== miniRoot) {
-                translation?.let { presentation.remove(it); it.close() }
-                translation = null
-                translationRoot = miniRoot
-                miniRoot?.let { root ->
-                    // Read plainly: at this point the module has never written to this root, so its
-                    // translation is the native resting value by definition. Subtracting the drop
-                    // here would be wrong — it would bake a negative offset into the baseline and
-                    // cancel the very drop this call is meant to apply. `restorePresentation()`
-                    // above has already returned any previous root to its native value, so a
-                    // re-capture after a content change is equally clean.
-                    translationBaseline = root.translationY
-                    translation = OwnedHostProperty({ root.translationY }, { root.translationY = it }).also(presentation::add)
+                    direction = OwnedHostProperty({ buttons.layoutDirection }, { if (buttons.layoutDirection != it) buttons.layoutDirection = it }).also(presentation::add)
                 }
             }
             elevation?.set(0f)
             nextPadding?.set(EmptyNextPadding)
             direction?.set(View.LAYOUT_DIRECTION_LTR)
-            // The collapse drop is added to the baseline the module already writes, so the mini's
-            // resting offset and its centring on the collapsed row are one value from one owner.
-            translation?.set(translationBaseline + dimension(ChromeResource.SHADOW_HEIGHT) +
-                if (miniDropPx.isFinite()) miniDropPx else 0f)
         } finally { writing = false }
     }
     private fun restorePresentation() {
         presentation.forEach(AutoCloseable::close); presentation.clear()
         mini = null; elevation = null; nextPadding = null; direction = null
-        translation = null; translationRoot = null
     }
     override fun close() {
         if (closed) return

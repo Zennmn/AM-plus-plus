@@ -28,8 +28,7 @@ internal fun retryPhoneGlass(error: Throwable, attached: Boolean, standalonePlay
 /** One registration per process, with independent lifetimes for each Fragment view. */
 internal object FragmentContentRuntime {
     private val sessions = IdentityHashMap<Any, FragmentGlassSessionLifecycle>()
-    private val firstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
-    private val playerFirstDraws = IdentityHashMap<Any, FragmentGlassFirstDraw>()
+    private val frames = IdentityHashMap<Any, FragmentChromeFrame>()
     private val players = IdentityHashMap<Any, StandalonePlayerSession>()
     private val nativeFallbacks = WeakHashMap<Any, Unit>()
     private var expandedPlayer: ExpandedPlayerState? = null
@@ -39,7 +38,6 @@ internal object FragmentContentRuntime {
             ?: expandedPlayer?.takeIf { it.taskId == taskId }
 
     private fun closePlayer(identity: Any) {
-        playerFirstDraws.remove(identity)?.close()
         val session = players.remove(identity) ?: return
         try {
             // A replacement can bind before the departing view finishes its exit.
@@ -52,7 +50,8 @@ internal object FragmentContentRuntime {
 
     private fun releaseGlass(identity: Any) {
         players[identity]?.dropGlass()
-        firstDraws.remove(identity)?.close()
+        frames[identity]?.glassReady()
+        (identity as? View)?.invalidate()
         sessions.remove(identity)?.close()
     }
 
@@ -99,19 +98,20 @@ internal object FragmentContentRuntime {
         }
         val observer = object : FragmentPlayerSurfaceObserver {
             override fun onPreparing(root: ViewGroup) {
-                if (player && root !in players && root !in nativeFallbacks && root !in playerFirstDraws &&
-                    activity(root.context)?.let { expandedPlayerFor(it.taskId) } != null) {
-                    playerFirstDraws[root] = FragmentGlassFirstDraw(root) { true }
-                }
-                if (glass && config.settings().phoneLiquidGlassEnabled) firstDraws.getOrPut(root) {
-                    FragmentGlassFirstDraw(root) { config.settings().phoneLiquidGlassEnabled }
-                }
+                if (frames.containsKey(root)) return
+                val restoring = player && root !in nativeFallbacks &&
+                    activity(root.context)?.let { expandedPlayerFor(it.taskId) } != null
+                frames[root] = FragmentChromeFrame(root, glass && config.settings().phoneLiquidGlassEnabled, restoring,
+                    { players[root] }, { sessions[root] }) { error -> glassFailed(root, error) }
             }
             override fun onCreated(surface: FragmentPlayerSurfacePort) {
                 val identity = surface.viewSessionIdentity
                 players.remove(identity)?.close()
                 sessions.remove(identity)?.close()
-                val playerDraw = playerFirstDraws.remove(identity)
+                val driver = frames.getValue(identity)
+                driver.surface = surface
+                val playerDraw = driver.restore
+                driver.restore = null
                 if (player && identity !in nativeFallbacks) {
                     var playback: StandalonePlaybackPort? = null
                     try {
@@ -119,9 +119,9 @@ internal object FragmentContentRuntime {
                         val restore = expandedPlayerFor(taskId)
                         if (expandedPlayer?.taskId == taskId) expandedPlayer = null
                         val frame = if (restore == null) {
-                            playerDraw?.close()
+                            playerDraw?.ready()
                             null
-                        } else (playerDraw?.takeFrame() ?: GlassFirstFrame()).takeIf { it.pending }
+                        } else (playerDraw ?: GlassFirstFrame()).takeIf { it.pending }
                         val port = surface.standalonePlayback().also { playback = it }
                         val session = StandalonePlayerSession(surface, port, config, { sessions[identity] },
                             restore.takeIf { frame != null }, frame, { report(FeatureState.ACTIVE) }) { error ->
@@ -134,7 +134,7 @@ internal object FragmentContentRuntime {
                         players[identity] = session
                         session.start()
                     } catch (error: Throwable) {
-                        playerDraw?.close()
+                        playerDraw?.ready()
                         nativeFallbacks[identity] = Unit
                         val session = players.remove(identity)
                         runCatching {
@@ -142,18 +142,21 @@ internal object FragmentContentRuntime {
                         }.onFailure(error::addSuppressed)
                         report(FeatureState.FAILED, error)
                     }
-                } else playerDraw?.close()
+                } else playerDraw?.ready()
                 if (Build.VERSION.SDK_INT >= 33 && glass) mountGlass(surface)
             }
             @RequiresApi(33)
             private fun mountGlass(surface: FragmentPlayerSurfacePort, retried: Boolean = false) {
                 val identity = surface.viewSessionIdentity
-                sessions.remove(identity)?.let { it.close(); surface.resetPhoneChrome() }
-                if (!config.settings().phoneLiquidGlassEnabled) return
+                sessions.remove(identity)?.close()
+                if (!config.settings().phoneLiquidGlassEnabled) {
+                    frames[identity]?.glassReady()
+                    return
+                }
                 try {
-                    val pendingDraw = firstDraws[identity]
+                    val driver = frames[identity]
                     val ready = {
-                        if (firstDraws[identity] === pendingDraw) firstDraws.remove(identity)?.close()
+                        driver?.glassReady()
                         config.reportHealth(FeatureHealth(ModuleConstants.FEATURE_PHONE_LIQUID_GLASS,
                             FeatureState.ACTIVE, "Fragment 玻璃已渲染：原生布局、导航透镜及完整迷你播放器", build.displayName))
                     }
@@ -172,6 +175,7 @@ internal object FragmentContentRuntime {
                 } catch (error: Throwable) { glassFailed(identity, error) }
             }
             override fun onDestroyed(identity: Any) {
+                frames.remove(identity)?.close()
                 try { closePlayer(identity) } finally { releaseGlass(identity) }
             }
             override fun onMiniTouch(identity: Any, event: MotionEvent): Boolean? =
@@ -183,9 +187,9 @@ internal object FragmentContentRuntime {
                     expandedPlayer?.taskId == (identity as? View)?.let { activity(it.context)?.taskId }) {
                     expandedPlayer = null
                 }
-                val affected = if (identity == null) players.keys + playerFirstDraws.keys else listOf(identity)
+                val affected = if (identity == null) frames.keys.toList() else listOf(identity)
                 affected.forEach { key ->
-                    playerFirstDraws.remove(key)?.close()
+                    frames[key]?.restore?.ready()
                     nativeFallbacks[key] = Unit
                     players.remove(key)?.restoreNativeAfterFailure(error)
                 }
@@ -196,7 +200,7 @@ internal object FragmentContentRuntime {
                 if (identity != null) {
                     releaseGlass(identity)
                 } else {
-                    firstDraws.values.forEach { it.close() }; firstDraws.clear()
+                    frames.values.forEach { it.glassReady() }
                     sessions.values.forEach { it.close() }; sessions.clear()
                 }
                 ModernXposedRuntime.log("Fragment glass restored native chrome", error)
@@ -235,8 +239,7 @@ internal object FragmentContentRuntime {
                         .forEach(::closePlayer)
                     fun belongsToActivity(identity: Any) =
                         (identity as? View)?.let { this@FragmentContentRuntime.activity(it.context) } === activity
-                    playerFirstDraws.keys.filter(::belongsToActivity).forEach { playerFirstDraws.remove(it)?.close() }
-                    firstDraws.keys.filter(::belongsToActivity).forEach { firstDraws.remove(it)?.close() }
+                    frames.keys.filter(::belongsToActivity).forEach { frames.remove(it)?.close() }
                     sessions.entries.filter { (_, session) -> session.activity === activity }
                         .map { it.key }.forEach { sessions.remove(it)?.close() }
                 }

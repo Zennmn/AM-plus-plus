@@ -110,8 +110,11 @@ internal class FragmentChromeContract(loader: ClassLoader, names: JSONObject) : 
         val floating = java.lang.Float.TYPE
         val boolean = java.lang.Boolean.TYPE
         val void = Void.TYPE
+        val composer = members.method("renderTab").parameterTypes.getOrNull(3)
+            ?.takeUnless { it.isPrimitive }
+            ?: error("Chrome role signature mismatch: renderTab")
         shape("renderTab", void, model, java.lang.Long.TYPE, members.type(names.getString("navigationCallbackClass")),
-            members.type(names.getString("composerClass")), integer)
+            composer, integer)
         shape("kindId", integer); shape("kindIcon", integer); shape("kindLabel", String::class.java)
         shape("invokeCallback", Any::class.java, Any::class.java)
         shape("slide", void, android.view.View::class.java, floating)

@@ -2,22 +2,13 @@ package dev.amenhancer.module.hook
 
 import android.app.Activity
 import android.os.Build
-import android.graphics.Rect
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.ViewTreeObserver
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.host.OwnedHostProperty
 import java.util.IdentityHashMap
-
-internal fun restoreCollapsedMini(endpoint: Float, behaviorState: Int?, miniRoot: View?, miniContent: View?) {
-    if (endpoint != 0f || behaviorState != 4 || miniRoot?.visibility != View.VISIBLE) return
-    // d(0f) skips the intermediate slide that reveals content and can exit before restoring alpha.
-    if (miniContent?.visibility == View.INVISIBLE) miniContent.visibility = View.VISIBLE
-    if (miniRoot.alpha < 1f) miniRoot.alpha = 1f
-}
 
 internal class FragmentSurfaceBinding(
     private val owner: Any,
@@ -26,8 +17,8 @@ internal class FragmentSurfaceBinding(
     private val contract: FragmentContentContract,
     callbacks: IdentityHashMap<Any, Any>,
     private val statusBarInsets: PlayerStatusBarInsets?,
-    private val fail: (Throwable) -> Unit,
-) : FragmentPlayerSurfacePort, ViewTreeObserver.OnPreDrawListener {
+    private val rebind: () -> Unit,
+) : FragmentPlayerSurfacePort {
     private val ids = HashMap<String, Int>()
     private fun id(role: String) = ids.getOrPut(role) {
         root.resources.getIdentifier(contract.resources.getString(role), "id", ModuleConstants.TARGET_PACKAGE)
@@ -39,8 +30,8 @@ internal class FragmentSurfaceBinding(
     private val placement = if (top != null) NavigationPlacement.TOP else NavigationPlacement.BOTTOM
     private val source = checkNotNull(find("backdropSource"))
     private val sheet = checkNotNull(find("playerSheet"))
-    private val navBlur = find(if (top != null) "topNavigationBlur" else "bottomNavigationBlur")
-    private val miniBlur = find("miniBlur")
+    private var navBlur = find(if (top != null) "topNavigationBlur" else "bottomNavigationBlur")
+    private var miniBlur: View? = null
     private var mini: View? = null
     private var miniTouch: View? = null
     private var playerIdentity: Any? = null
@@ -49,31 +40,142 @@ internal class FragmentSurfaceBinding(
     private var playerBackground: View? = null
     private var playerMotion: View? = null
     private val accentId = root.resources.getIdentifier(contract.names.getString("accentColor"), "color", ModuleConstants.TARGET_PACKAGE)
-    private val observers = LinkedHashSet<(FragmentPlayerSurfaceSnapshot) -> Unit>()
     private val chrome = contract as? FragmentChromeContract
     private val hasTabletChrome = chrome != null && placement == NavigationPlacement.TOP
     private val chromeNavigation = chrome?.let { FragmentChromeNavigation(owner, nav, placement, it, callbacks) }
     override val navigation get() = checkNotNull(chromeNavigation)
     override val pageFamily = HostPageFamily.FRAGMENT_VIEW
     override val viewSessionIdentity: Any get() = root
-    private val alphas = IdentityHashMap<View, FragmentNativeAlphaLease>()
-    private fun alphaLease(view: View) = FragmentNativeAlphaLease({ view.alpha }, { view.alpha = it })
-    private val backgrounds = IdentityHashMap<View, OwnedHostProperty<android.graphics.drawable.Drawable?>>()
-    private val clip = OwnedHostProperty({ nav.clipBounds?.let(::Rect) }, { nav.clipBounds = it })
-    private val accessibility = OwnedHostProperty({ nav.importantForAccessibility }, { nav.importantForAccessibility = it })
-    private var miniReady = false
+    /** All roles of the same View accumulate here before any setter runs. */
+    private class NativeView(val view: View) {
+        val alpha = FragmentNativeAlphaLease({ view.alpha }, { view.alpha = it })
+        private fun <T> property(read: () -> T, write: (T) -> Unit) =
+            OwnedHostProperty(read) { if (read() != it) write(it) }
+        private val accessibility = property({ view.importantForAccessibility }, { view.importantForAccessibility = it })
+        private val background = property({ view.background }, { view.background = it })
+        private val outline = property({ view.outlineProvider }, { view.outlineProvider = it })
+        private val outlineClip = property({ view.clipToOutline }, { view.clipToOutline = it })
+        private val children = (view as? ViewGroup)?.let { group -> property({ group.clipChildren }, { group.clipChildren = it }) }
+        private val padding = (view as? ViewGroup)?.let { group -> property({ group.clipToPadding }, { group.clipToPadding = it }) }
+        private val pivot = property({
+            if (Build.VERSION.SDK_INT >= 28 && view.isPivotSet) view.pivotX to view.pivotY else null
+        }, { point ->
+            if (point != null) {
+                if (view.pivotX != point.first) view.pivotX = point.first
+                if (view.pivotY != point.second) view.pivotY = point.second
+            } else if (Build.VERSION.SDK_INT >= 28) view.resetPivot()
+        })
+        private val transform = FragmentContentTransformOwner(
+            { FragmentContentTransform(view.scaleX, view.scaleY, view.translationX, view.translationY) }, {
+                if (view.scaleX != it.scaleX) view.scaleX = it.scaleX
+                if (view.scaleY != it.scaleY) view.scaleY = it.scaleY
+                if (view.translationX != it.translationX) view.translationX = it.translationX
+                if (view.translationY != it.translationY) view.translationY = it.translationY
+            })
+        var used = false
+        var glass = false
+        var takeover = false
+        var factor = 1f
+        var hidden = false
+        var gone = false
+        var inaccessible = false
+        var transparent = false
+        var overflow = false
+        var clearOutline = false
+        var unclipOutline = false
+        var offset = 0f
+        var scale = 1f
+        var pivotY = 0f
+        var press: FragmentContentTransform? = null
+        private var lastVisibility: Int? = null
+        private var originalVisibility = view.visibility
+        val hostVisibility get() = if (view.visibility == lastVisibility) originalVisibility else view.visibility
+
+        fun revealContent() {
+            originalVisibility = View.VISIBLE
+            if (lastVisibility == null && view.visibility == View.INVISIBLE) view.visibility = View.VISIBLE
+        }
+
+        fun restoreOpacity() {
+            alpha.observe()
+            if (alpha.native >= 1f) return
+            val effective = alpha.hostWrite(1f) ?: 1f
+            if (view.alpha != effective) view.alpha = effective
+        }
+
+        fun reset() {
+            used = false
+            glass = false
+            takeover = false
+            factor = 1f
+            hidden = false
+            gone = false
+            inaccessible = false
+            transparent = false
+            overflow = false
+            clearOutline = false
+            unclipOutline = false
+            offset = 0f
+            scale = 1f
+            pivotY = 0f
+        }
+
+        fun applyTransform() {
+            val p = press
+            if (p == null && scale == 1f && offset == 0f) transform.close()
+            else transform.apply(scale * (p?.scaleX ?: 1f), scale * (p?.scaleY ?: 1f),
+                p?.translationX ?: 0f, offset + (p?.translationY ?: 0f))
+        }
+
+        fun apply(pressEnabled: Boolean) {
+            alpha.scale(if (glass || takeover) 0f else factor)
+            originalVisibility = hostVisibility
+            lastVisibility = when {
+                gone -> View.GONE
+                hidden && originalVisibility == View.VISIBLE -> View.INVISIBLE
+                else -> null
+            }
+            val visible = lastVisibility ?: originalVisibility
+            if (view.visibility != visible) view.visibility = visible
+            if (inaccessible) accessibility.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS) else accessibility.close()
+            if (transparent) background.set(null) else background.close()
+            if (clearOutline) outline.set(null) else outline.close()
+            if (unclipOutline) outlineClip.set(false) else outlineClip.close()
+            if (overflow) {
+                children?.set(false)
+                padding?.set(false)
+            } else {
+                children?.close()
+                padding?.close()
+            }
+            if (scale != 1f) pivot.set(view.width * .5f to pivotY) else pivot.close()
+            if (!pressEnabled) press = null
+            applyTransform()
+        }
+    }
+
+    private val views = IdentityHashMap<View, NativeView>()
+    private fun record(view: View) = views.getOrPut(view) { NativeView(view) }.also { it.used = true }
+    private var writing = false
+    private inline fun write(action: () -> Unit) {
+        val previous = writing
+        writing = true
+        try { action() } finally { writing = previous }
+    }
+    private var replacedNav: View? = null
+    private var replacedMini: View? = null
+    private var pressedContent: View? = null
+    private var playerOwned = false
     private var navReady = false
+    private var discarded = false
     private var closed = false
     private val progress = FragmentPlayerProgress()
     private val expansion get() = progress.value
-    private var writing = false
-    private val tree = root.viewTreeObserver
-    private var navigationLayoutChanged = false
-    private val layout = ViewTreeObserver.OnGlobalLayoutListener {
-        resolveMini()
-        navigationLayoutChanged = true
-    }
-    private val miniStartup = if (chrome == null || miniBlur == null) null else FragmentMiniStartup(owner, root, miniBlur, chrome)
+    private var miniStartup: FragmentMiniStartup? = null
+    private var chromeRevision = 0L
+    private var rebindPending = false
+    private var restoreMini = false
+    private var phoneSource: View? = null
     override val tabletChrome: FragmentTabletChromeBinding? by lazy {
         if (!hasTabletChrome || chrome == null) null else FragmentTabletChromeBinding(root, { region ->
             when (region) {
@@ -85,24 +187,27 @@ internal class FragmentSurfaceBinding(
                 TabletChromeRegion.SHEET -> sheet
                 TabletChromeRegion.PLAYER -> materialParent
             }
-        }, ::find, chrome,
+        }, chrome,
             { playerIdentity?.let(contract.playerBehavior::get) })
     }
-    override fun resetPhoneChrome() { phone?.close(); phone = null }
+    override fun resetPhoneChrome() {
+        write { phone?.close() }
+        phone = null
+        phoneSource = null
+    }
     private var phone: FragmentPhoneChromeBinding? = null
     override val phoneChrome: FragmentPhoneChromeBinding?
         get() = if (chrome == null || placement != NavigationPlacement.BOTTOM) null
-            else phone ?: FragmentPhoneChromeBinding(owner, activity, root, chrome).also { phone = it }
+            else phone ?: FragmentPhoneChromeBinding(owner, activity, root, chrome).also {
+                phone = it
+                phoneSource = it.find(ChromeResource.NAVIGATION_HOST_GROUP)
+            }
 
     private var back: (() -> Boolean)? = null
     private var predictiveBack: FragmentPlayerPredictiveBack? = null
     private var coordinator: View? = null
     private var nativeMini: View? = null
     private var playerTransitioning = false
-    private var motionStateChanged = false
-    private val hidden = IdentityHashMap<View, OwnedHostProperty<Int>>()
-    private val hiddenBackgrounds = IdentityHashMap<View, OwnedHostProperty<Int>>()
-
     override fun standalonePlayback(): StandalonePlaybackPort {
         val playback = checkNotNull(FragmentChromeFactory.playback)
         fun resource(key: String) = root.resources.getIdentifier(playback.resources.getString(key), "id", ModuleConstants.TARGET_PACKAGE)
@@ -110,15 +215,38 @@ internal class FragmentSurfaceBinding(
         val anchor = checkNotNull(root.findViewById<View>(resource("coordinator")))
         check(anchor.parent === root)
         coordinator = anchor
-        playerMotion = find("playerMotion")
+        playerMotion = sheet.findViewById(id("playerMotion"))
         ids["nativeMini"] = resource("mini")
-        nativeMini = find("nativeMini")
+        nativeMini = sheet.findViewById(id("nativeMini"))
         return playback.Session(owner, activity, anchor, sheet, contract,
             { back?.invoke() == true }, { predictiveBack }, { nativeMini ?: miniTouch ?: mini }, onMotionState = { state ->
+                chromeRevision++
                 playerTransitioning = state in 1..2
-                motionStateChanged = true
-            }) { endpoint, state ->
-            restoreCollapsedMini(endpoint, state, nativeMini ?: miniTouch, mini)
+                root.invalidate()
+            }, ::nativeEndpoint)
+    }
+
+    internal fun nativeEndpoint(endpoint: Float, state: Int?) {
+        restoreMini = endpoint == 0f && state == 4
+        if (restoreMini) {
+            chromeRevision++
+            progress.slide(0f)
+            root.invalidate()
+        }
+    }
+
+    // The endpoint callback can omit the intermediate slide that reveals the Mini. Correct the
+    // native baseline only after resolving the new tree, before testing material visibility.
+    private fun reconcileMini() {
+        if (!restoreMini || expansion != 0f || back != null) return
+        val panel = nativeMini ?: miniTouch ?: return
+        val content = mini ?: return
+        restoreMini = false
+        if (panel.visibility != View.VISIBLE) return
+        write {
+            val child = record(content)
+            if (child.hostVisibility == View.INVISIBLE) child.revealContent()
+            record(panel).restoreOpacity()
         }
     }
 
@@ -130,85 +258,69 @@ internal class FragmentSurfaceBinding(
         if (back == null) {
             predictiveBack = null
             playerTransitioning = false
-            motionStateChanged = false
         }
-        applyOwnership()
+        root.invalidate()
     }
 
     override fun ownPredictiveBack(callbacks: FragmentPlayerPredictiveBack?) {
         predictiveBack = callbacks
     }
 
-    fun discardPlayerView() {
-        // The outgoing root can still be drawn after the native alpha leases are restored.
-        if (back != null && root.isAttachedToWindow) checkNotNull(coordinator).visibility = View.INVISIBLE
-    }
-
-    fun blocksPlayerTouch(view: View) = back != null && view === coordinator
-
-    private fun hidePlayerBackground(view: View?) {
-        if (view?.visibility == View.VISIBLE) {
-            hiddenBackgrounds.getOrPut(view) {
-                OwnedHostProperty({ view.visibility }, { view.visibility = it })
-            }.set(View.INVISIBLE)
-        }
-    }
-
-    private fun updatePlayerOwnership() {
-        if (back != null) {
-            // The coordinator already contains both the mini and full player. Leave descendant
-            // alpha factors with the phone/tablet glass session so they survive a round trip.
-            for (view in listOfNotNull(coordinator, miniBlur)) {
-                if (view !== miniBlur || !hasTabletChrome) {
-                    alphas.getOrPut(view) { alphaLease(view) }.hide(true)
-                }
-                val access = hidden.getOrPut(view) {
-                    OwnedHostProperty({ view.importantForAccessibility }, { view.importantForAccessibility = it })
-                }
-                if (view.importantForAccessibility != View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
-                    access.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
-            }
-            if (hasTabletChrome) tabletChrome?.setMiniHidden(true)
-            // The 42 ms blur task tests the switcher's own visibility, not its ancestor alpha.
-            hidePlayerBackground(playerBackground)
-            hidePlayerBackground(playerMotion)
-        } else {
-            if (hidden.isNotEmpty()) {
-                hidden.forEach { (view, access) -> alphas[view]?.hide(false); access.close() }
-                hidden.clear()
-            }
-            if (hasTabletChrome) tabletChrome?.setMiniHidden(false)
-            if (hiddenBackgrounds.isNotEmpty()) {
-                hiddenBackgrounds.values.forEach { it.close() }
-                hiddenBackgrounds.clear()
-            }
-        }
-    }
+    fun discardPlayerView() { discarded = playerOwned && root.isAttachedToWindow }
+    fun blocksPlayerTouch(view: View) = playerOwned && view === coordinator
 
     init {
         check(root !== sheet && root !== source) { "Glass requires a content-root sibling island" }
-        val initialAlphas = if (hasTabletChrome) listOf(nav) else listOfNotNull(nav, navBlur, miniBlur)
-        initialAlphas.forEach { alphas[it] = alphaLease(it) }
         resolveMini()
-        tree.addOnPreDrawListener(this)
-        tree.addOnGlobalLayoutListener(layout)
-        miniStartup?.start()
+    }
+
+    override fun syncAnchors(): FragmentPlayerSurfaceSnapshot? {
+        if (closed) return null
+        val currentNav = find(if (top == null) "bottomNavigation" else "topNavigation")
+        val currentSource = find("backdropSource")
+        val currentSheet = find("playerSheet")
+        val currentCoordinator = coordinator?.let { root.findViewById<View>(it.id) }
+        val currentPhoneSource = phone?.let { root.findViewById<View>(it.resourceId(ChromeResource.NAVIGATION_HOST_GROUP)) }
+        if (currentNav !== nav || currentSource !== source || currentSheet !== sheet || currentCoordinator !== coordinator ||
+            currentPhoneSource !== phoneSource) {
+            // These identities also belong to the playback or navigation port. Rebind them together.
+            if (!rebindPending && currentNav != null && currentSource != null && currentSheet != null &&
+                (coordinator == null || currentCoordinator != null) && (phone == null || currentPhoneSource != null)) {
+                rebindPending = true
+                root.post { if (!closed) rebind() }
+            }
+            return null
+        }
+        navBlur = find(if (top == null) "bottomNavigationBlur" else "topNavigationBlur")
+        resolveMini()
+        reconcileMini()
+        views.values.forEach {
+            val before = it.alpha.native
+            it.alpha.observe()
+            if (before != it.alpha.native) chromeRevision++
+        }
+        if (hasTabletChrome && !playerTransitioning) chromeNavigation?.refresh()
+        return snapshot()
     }
 
     private fun resolveMini() {
-        if (coordinator != null) nativeMini = find("nativeMini")
-        val next = find("miniContent")
-        if (next !== mini) {
-            setMiniGlassReady(false)
-            mini = next
+        if (coordinator != null) nativeMini = sheet.findViewById(id("nativeMini"))
+        val blur = find("miniBlur")
+        if (blur !== miniBlur) {
+            miniStartup?.close()
+            miniBlur = blur
+            miniStartup = if (chrome == null || blur == null) null else
+                FragmentMiniStartup(owner, root, blur, chrome).also { it.start() }
         }
+        val next = sheet.findViewById<View>(id("miniContent"))
+        mini = next
         playerIdentity = contract.playerOf.invoke(owner)
         // Android <include android:id="mini_player"> replaces the inflated touch-panel ID.
-        miniTouch = (next?.parent as? android.widget.FrameLayout) ?: find("miniTouchPanel")
-        materialParent = find("playerRoot") as? ViewGroup
-        playerContent = find("playerContent")
-        playerBackground = find("playerBackground")
-        if (coordinator != null) playerMotion = find("playerMotion")
+        miniTouch = (next?.parent as? android.widget.FrameLayout) ?: sheet.findViewById(id("miniTouchPanel"))
+        materialParent = sheet.findViewById<View>(id("playerRoot")) as? ViewGroup
+        playerContent = sheet.findViewById(id("playerContent"))
+        playerBackground = sheet.findViewById(id("playerBackground"))
+        playerMotion = sheet.findViewById(id("playerMotion"))
     }
 
     override fun regions() = PlayerRegions(nav, placement, mini, sheet, true)
@@ -224,8 +336,8 @@ internal class FragmentSurfaceBinding(
         }
         val night = root.resources.configuration.uiMode and 0x30 == 0x20
         return FragmentPlayerSurfaceSnapshot(root, source, nav, navBlur, mini, nativeMini ?: miniTouch, miniBlur, sheet, materialParent, playerContent,
-            expansion, alphas.getValue(nav).native, if (accentId != 0) activity.getColor(accentId) else 0xfffa233b.toInt(),
-            if (night) android.graphics.Color.WHITE else android.graphics.Color.BLACK)
+            expansion, record(nav).alpha.native, if (accentId != 0) activity.getColor(accentId) else 0xfffa233b.toInt(),
+            if (night) android.graphics.Color.WHITE else android.graphics.Color.BLACK, chromeRevision)
     }
 
     fun isPlayer(player: Any?): Boolean {
@@ -236,24 +348,11 @@ internal class FragmentSurfaceBinding(
         return current === player
     }
     fun ownsSheet(view: View): Boolean = sheet === view
-    fun replacesBlur(view: View): Boolean = !closed && (tabletChrome?.replacesBlur(view) == true ||
-        phoneChrome?.replacesBlur(view) == true ||
-        (navReady && view === navBlur) || (miniReady && view === miniBlur))
+    fun replacesBlur(view: View): Boolean = !closed && (view === replacedNav || view === replacedMini)
     fun slide(value: Float) {
-        if (!progress.slide(value) || closed) return
-        // Like the reference branch: drive material opacity on every native callback, not
-        // only a later layout/poll which may skip the entire 35–60% fade interval.
-        val state = snapshot()
-        publish(state)
+        if (closed || !progress.slide(value)) return
+        if (expansion != 0f) restoreMini = false
         root.invalidate()
-    }
-    private fun deliver(observer: (FragmentPlayerSurfaceSnapshot) -> Unit, state: FragmentPlayerSurfaceSnapshot) {
-        runCatching { observer(state) }.onFailure {
-            ModernXposedRuntime.log("Fragment player surface observer failed", it)
-        }
-    }
-    private fun publish(state: FragmentPlayerSurfaceSnapshot) {
-        observers.toList().forEach { deliver(it, state) }
     }
     fun isMiniTouchPanel(view: View): Boolean = miniTouch === view
     private val isolatesNavigationTouch: Boolean
@@ -267,96 +366,139 @@ internal class FragmentSurfaceBinding(
      * Compose page's scrolling, which never reaches a native scroll container.
      */
     fun isContentRoot(view: View): Boolean = root === view
-    /** Called before View.setAlpha: remember even host writes equal to our hidden value. */
+    /** Record the requested value before Android can early-return on an effective 0 -> 0. */
     fun nativeAlphaWrite(view: View, alpha: Float): Float? {
         if (closed || writing) return null
-        tabletChrome?.alphaWrite(view, alpha)?.let { return it }
-        phoneChrome?.alpha(view, alpha)?.let { return it }
-        val lease = alphas[view] ?: return null
-        return lease.hostWrite(alpha)
+        val lease = views[view]?.alpha ?: return null
+        val changed = lease.native != alpha
+        val effective = lease.hostWrite(alpha)
+        if (changed) {
+            chromeRevision++
+            root.invalidate()
+        }
+        return effective
     }
 
-    override fun setNavigationGlassReady(ready: Boolean) {
-        if (closed || navReady == ready) return
-        if (ready && isolatesNavigationTouch) {
-            // Cancel any native press before the dispatch gate closes. Otherwise a release of
-            // glass ownership could deliver an UP to a tab whose DOWN preceded the takeover.
+    override fun nativeOpacity(view: View): Float {
+        var current = view
+        var result = 1f
+        while (current !== root) {
+            val state = views[current]
+            if ((state?.hostVisibility ?: current.visibility) != View.VISIBLE) return 0f
+            result *= (state?.alpha?.native ?: current.alpha).coerceIn(0f, 1f)
+            current = current.parent as? View ?: return 0f
+        }
+        return if (root.isShown) result else 0f
+    }
+
+    override fun transformMini(content: View, sx: Float, sy: Float, x: Float, y: Float) {
+        if (closed || content !== pressedContent) return
+        val state = views[content] ?: return
+        state.press = if (sx == 1f && sy == 1f && x == 0f && y == 0f) null else FragmentContentTransform(sx, sy, x, y)
+        write { state.applyTransform() }
+    }
+
+    override fun commitChrome(state: FragmentChromeState) {
+        if (closed) return
+        if (state.navReady && !navReady && isolatesNavigationTouch) {
             val now = SystemClock.uptimeMillis()
             val cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0f, 0f, 0)
             try { nav.dispatchTouchEvent(cancel) } finally { cancel.recycle() }
         }
-        navReady = ready
-        applyOwnership()
-    }
-    override fun setMiniGlassReady(ready: Boolean) {
-        if (closed || miniReady == ready) return
-        miniReady = ready
-        applyOwnership()
+        navReady = state.navReady
+        playerOwned = back != null
+        replacedNav = navBlur.takeIf { navReady }
+        replacedMini = miniBlur.takeIf { state.miniReady || playerOwned }
+        pressedContent = mini.takeIf { state.miniReady && !playerOwned && state.nativeSlide == 0f }
+        views.values.forEach { it.reset() }
+        record(nav).apply {
+            glass = navReady
+            hidden = navReady && hasTabletChrome
+            gone = navReady && !hasTabletChrome
+            inaccessible = navReady
+        }
+        navBlur?.let { record(it).glass = navReady }
+        miniBlur?.let {
+            val material = record(it)
+            material.glass = material.glass || state.miniReady
+            material.takeover = playerOwned
+            material.inaccessible = material.inaccessible || playerOwned
+        }
+        coordinator?.let { record(it).apply { takeover = playerOwned; inaccessible = playerOwned } }
+        mini?.let { record(it).transparent = state.miniReady }
+        val miniRoot = nativeMini ?: miniTouch
+        miniRoot?.let { record(it) }
+        // The host's 42 ms task checks the switcher's own visibility.
+        playerBackground?.let { record(it).hidden = playerOwned }
+        playerMotion?.let { record(it).hidden = playerOwned }
+        val phone = this.phone
+        if (navReady) phone?.find(ChromeResource.NAVIGATION_TABS_DIVIDER)?.let { record(it).gone = true }
+        fun overflow(start: View?) {
+            var parent = start
+            while (parent != null && (if (hasTabletChrome) parent !== root else parent.layoutParams != null)) {
+                if (parent is ViewGroup) record(parent).overflow = true
+                parent = parent.parent as? View
+            }
+        }
+        if (!hasTabletChrome && navReady) overflow(root)
+        if (state.miniReady) {
+            overflow(materialParent)
+            if (!hasTabletChrome) miniRoot?.let {
+                overflow(it)
+                record(it).apply {
+                    transparent = true
+                    offset = state.miniOffset
+                    scale = state.hintScale
+                    pivotY = state.hintPivot
+                }
+            }
+        }
+        state.nativeSlide?.let { slide ->
+            val frame = FragmentPlayerSurfaceMotion.tabletFrame(slide)
+            playerBackground?.let { record(it).apply {
+                factor = frame.expansion
+                hidden = hidden || (slide == 0f && phone?.canHideCollapsedPlayerBackground == true)
+            } }
+            playerMotion?.let { record(it).factor = frame.motion }
+            playerContent?.let { record(it).factor = frame.expansion }
+            if (!hasTabletChrome) {
+                phone?.find(ChromeResource.PLAYER_TOP_SHADOW)?.let { record(it).factor = frame.expansion }
+                record(sheet).clearOutline = slide == 0f
+            }
+            materialParent?.let { record(it).apply {
+                transparent = frame.expansion < 1f
+                unclipOutline = hasTabletChrome && transparent
+            } }
+        }
+        write {
+            phone?.syncMiniPresentation(mini.takeIf { state.miniReady })
+            val iterator = views.values.iterator()
+            while (iterator.hasNext()) {
+                val item = iterator.next()
+                item.apply(item.view === pressedContent)
+                if (!item.used) iterator.remove()
+            }
+        }
     }
 
-    private fun applyOwnership() {
-        if (closed) return
-        writing = true
-        try {
-            alphas.getValue(nav).hide(navReady)
-            if (navReady) accessibility.set(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS)
-            else accessibility.close()
-            if (!hasTabletChrome) navBlur?.let { alphas.getValue(it).hide(navReady) }
-            updatePlayerOwnership()
-            if (!hasTabletChrome) miniBlur?.let { alphas.getValue(it).hide(miniReady || back != null) }
-            mini?.let { view ->
-                if (miniReady) backgrounds.getOrPut(view) {
-                    OwnedHostProperty({ view.background }, { view.background = it })
-                }.set(null)
-                else backgrounds.remove(view)?.close()
-            }
-        } finally { writing = false }
-    }
-
-    override fun onPreDraw(): Boolean {
-        if (closed) return true
-        val refreshSurface = back == null || navigationLayoutChanged || motionStateChanged
-        if (!refreshSurface && playerTransitioning) return true
-        try {
-            alphas.values.forEach { it.observe() }
-            // The fading bar retains its menu during motion. Layout and explicit selection can refresh it.
-            if (back == null || !playerTransitioning || navigationLayoutChanged) {
-                chromeNavigation?.refresh()
-            }
-            applyOwnership()
-            if (refreshSurface) {
-                navigationLayoutChanged = false
-                motionStateChanged = false
-                publish(snapshot())
-            }
-        } catch (error: Throwable) { root.post { fail(error) } }
-        return true
-    }
-    override fun observe(observer: (FragmentPlayerSurfaceSnapshot) -> Unit): HostSubscription {
-        if (closed) return HostSubscription {}
-        observers += observer
-        deliver(observer, snapshot())
-        return HostSubscription { observers -= observer }
-    }
     override fun close() {
         if (closed) return
+        reconcileMini()
         closed = true
         miniStartup?.close()
-        if (tree.isAlive) { tree.removeOnPreDrawListener(this); tree.removeOnGlobalLayoutListener(layout) }
-        observers.clear()
         chromeNavigation?.close()
         tabletChrome?.close()
-        phone?.close()
         back = null
         predictiveBack = null
-        writing = true
-        try {
-            updatePlayerOwnership()
-            alphas.values.forEach { it.hide(false) }
-            backgrounds.values.forEach { it.close() }
-            clip.close(); accessibility.close()
-        } finally { writing = false }
-        mini = null; miniTouch = null
+        write {
+            phone?.close()
+            views.values.forEach {
+                it.reset()
+                // An outgoing expanded root can still draw during its exit transition.
+                it.hidden = discarded && it.view === coordinator
+                it.apply(false)
+            }
+        }
+        views.clear()
     }
-
 }

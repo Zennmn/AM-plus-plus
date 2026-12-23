@@ -19,9 +19,11 @@ class FragmentNativeAlphaLease(private val read: () -> Float, private val write:
         observe()
         val old = factor
         factor = value
-        if (value != 1f) write(own(native * value))
-        else if (old != 1f) {
-            if (read() == last) write(own(native))
+        if (value != 1f) {
+            val desired = own(native * value)
+            if (read() != desired) write(desired)
+        } else if (old != 1f) {
+            if (read() == last && read() != native) write(own(native))
             last = null
         }
     }

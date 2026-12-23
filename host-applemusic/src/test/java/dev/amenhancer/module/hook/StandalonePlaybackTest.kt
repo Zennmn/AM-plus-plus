@@ -179,36 +179,6 @@ class StandaloneMiniRestoreTest {
         assertTrue(sheet.isLayoutRequested)
         assertEquals(760, sheet.top)
     }
-
-    @Test fun collapsedEndpointRestoresShownContentAndAlphaAcrossRepeatedHandoffs() {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        val root = FrameLayout(activity)
-        val content = View(activity)
-        root.addView(content)
-        activity.setContentView(root)
-        for (alpha in listOf(0f, .4f, 1f)) {
-            content.visibility = View.INVISIBLE
-            root.alpha = alpha
-            restoreCollapsedMini(0f, 4, root, content)
-            assertTrue(content.isShown)
-            assertEquals(1f, root.alpha, 0f)
-        }
-    }
-
-    @Test fun expandedHiddenAndMovingSheetsKeepNativeVisibility() {
-        val activity = Robolectric.buildActivity(Activity::class.java).create().get()
-        val root = FrameLayout(activity).apply { alpha = 0f }
-        val content = View(activity).apply { visibility = View.INVISIBLE }
-        for ((endpoint, state) in listOf(1f to 3, 1f to 4, 0f to 5, 0f to 3, 0f to 2, 0f to 1)) {
-            restoreCollapsedMini(endpoint, state, root, content)
-            assertEquals(View.INVISIBLE, content.visibility)
-            assertEquals(0f, root.alpha, 0f)
-        }
-        root.visibility = View.GONE
-        restoreCollapsedMini(0f, 4, root, content)
-        assertEquals(View.INVISIBLE, content.visibility)
-        assertEquals(0f, root.alpha, 0f)
-    }
 }
 
 @RunWith(RobolectricTestRunner::class)

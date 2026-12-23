@@ -5,11 +5,8 @@ import androidx.core.view.isInvisible
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.ModuleSettings
 
-import android.app.Activity
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.graphics.RenderNode
 import android.graphics.drawable.Drawable
 import android.view.MotionEvent
@@ -47,7 +44,6 @@ import dev.amenhancer.glass.NativeLiquidButton
 import dev.amenhancer.glass.GlassNavigation
 import dev.amenhancer.glass.GlassNavigationStyle
 import dev.amenhancer.glass.GlassTab
-import java.util.IdentityHashMap
 import kotlin.math.roundToInt
 
 internal fun tabletNeedsCapture(active: Boolean, navOpacity: Float, miniOpacity: Float, standaloneMini: Boolean) =
@@ -68,9 +64,10 @@ internal fun tabletPlayerMiniSlotBounds(
     anchorHeight: Int,
     bottomInset: Int,
     bottomGapPx: Int,
+    measuredTop: Int? = null,
 ): PlayerMiniSlotFrame? {
     if (rootWidth <= 0 || rootHeight <= 0 || anchorWidth <= 0 || anchorHeight <= 0) return null
-    val bottom = rootHeight - bottomInset - bottomGapPx
+    val bottom = measuredTop?.plus(anchorHeight) ?: (rootHeight - bottomInset - bottomGapPx)
     val top = bottom - anchorHeight
     val right = anchorLeft + anchorWidth
     if (anchorLeft < 0 || right <= anchorLeft || right > rootWidth || top < 0 || bottom <= top || bottom > rootHeight) return null
@@ -84,8 +81,8 @@ internal class FragmentTabletGlassSession(
     private val config: dev.amenhancer.module.config.TargetConfigClient,
     private val ready: () -> Unit,
     private val failure: (Throwable) -> Unit,
-) : FragmentGlassSessionLifecycle,
-    ViewTreeObserver.OnPreDrawListener {
+    private val context: Context = moduleContext(surface.activity),
+) : FragmentGlassSessionLifecycle {
     override val activity = surface.activity
     private var surfaceSnapshot = surface.snapshot()
     val root = surfaceSnapshot.contentRoot
@@ -95,7 +92,7 @@ internal class FragmentTabletGlassSession(
     private val layoutListener = ViewTreeObserver.OnGlobalLayoutListener { chromeDirty = true }
     private var overlay: FrameLayout? = null
     val playerBackdrop get() = backdrop?.takeIf {
-        !closed && (replacing || (standalone && standaloneSampling && it.ready))
+        !closed && it.ready && (miniReady || replacing || standalone && standaloneSampling)
     }
     private var backdrop: ViewBackdrop? = null
     private var backdropSource: View? = null
@@ -112,8 +109,6 @@ internal class FragmentTabletGlassSession(
     private var standalone by mutableStateOf(false)
     private var standaloneSampling = false
     private var standaloneProgress: Float? = null
-    private var standaloneFade = 1f
-    private var nativeNavigationOpacity = 0f
     private var standaloneTransitioning by mutableStateOf(false)
     private var tabs by mutableStateOf(emptyList<GlassTab>())
     private var selectedId by mutableIntStateOf(View.NO_ID)
@@ -147,8 +142,7 @@ internal class FragmentTabletGlassSession(
     private var active by mutableStateOf(true)
     private val adaptiveNavigation by derivedStateOf { adaptiveForeground && active && !navigationSamplingBlocked }
     private var nextSettingsCheck = android.os.SystemClock.uptimeMillis() + 500L
-    var replacing = false
-        private set
+    private var replacing = false
 
     private inner class Surface(val anchor: View, val content: View, val glass: GlassHostView) {
         val input = NativeButtonInput()
@@ -156,12 +150,6 @@ internal class FragmentTabletGlassSession(
         var pressed = false
     }
 
-    private val captureWait = dev.amenhancer.module.host.GlassCaptureWait()
-    private val subscription = surface.observe { state ->
-        if (surfaceSnapshot != state) chromeDirty = true
-        surfaceSnapshot = state
-        if (state.expansion != slide) onSlide(state.expansion)
-    }
     private val navigationSubscription = surface.navigation.observe {
         if (navigationSnapshot != it) chromeDirty = true
         navigationSnapshot = it
@@ -169,12 +157,12 @@ internal class FragmentTabletGlassSession(
 
     init { start() }
 
-    fun safely(action: FragmentTabletGlassSession.() -> Unit) {
-        if (closed || failurePending) return
+    private fun safely(action: FragmentTabletGlassSession.() -> Unit) {
+        if (closed || failurePending || failed) return
         try { action() } catch (error: Throwable) { fail(error) }
     }
 
-    fun start() {
+    private fun start() {
         if (closed || observer != null) return
         if (!root.isAttachedToWindow) {
             root.post { safely { start() } }
@@ -182,147 +170,183 @@ internal class FragmentTabletGlassSession(
         }
         observer = root.viewTreeObserver.also {
             it.addOnGlobalLayoutListener(layoutListener)
-            it.addOnPreDrawListener(this)
         }
         root.invalidate()
     }
 
-    override fun onPreDraw(): Boolean {
-        if (closed || failurePending) return true
-        var draw = true
-        var skipped = false
-        safely {
-            val now = android.os.SystemClock.uptimeMillis()
-            if (now >= nextSettingsCheck) {
-                nextSettingsCheck = now + 500L
-                val latest = config.settings()
-                if (latest != settings) chromeDirty = true
-                settings = latest
-                bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
-                    settings.phoneLiquidGlassBottomGapDp)
-                updateGlassMaterial(settings)
-            }
-            if (configuration != root.resources.configuration) {
-                chromeDirty = true
-                configuration = Configuration(root.resources.configuration)
-            }
-            if (!settings.phoneLiquidGlassEnabled || !eligible()) {
-                if (overlay != null) scheduleRemove()
-                return@safely
-            }
-            if (failed) return@safely
-            if (overlay == null) {
-                // Never add/remove Views during traversal.
-                if (!activationPending) {
-                    activationPending = true
-                    root.post {
-                        activationPending = false
-                        safely { if (settings.phoneLiquidGlassEnabled) buildMaterials() }
-                    }
-                }
-                return@safely
-            }
-            val nav = navigation ?: return@safely
-            val min = mini ?: return@safely
-            if (min.content !== find(TabletChromeRegion.MINI) || playerRoot !== find(TabletChromeRegion.PLAYER) ||
-                nav.content !== find(TabletChromeRegion.NAVIGATION) || nav.anchor !== find(TabletChromeRegion.NAVIGATION_MATERIAL) ||
-                min.anchor !== find(TabletChromeRegion.MINI_MATERIAL)) {
-                scheduleRemove()
-                return@safely
-            }
-            if (replacing && !activationPending && tabletGlassAtRest(standaloneProgress, standaloneTransitioning,
-                    standaloneSampling, chromeDirty, nav.glass.isInvisible, min.glass.isGone)) {
-                skipped = true
-                return@safely
-            }
-            chromeDirty = false
-            if (!standalone && native.setMiniBottomGap((bottomGapDp * root.resources.displayMetrics.density).roundToInt())) {
-                // Let the native sheet and the sibling material lay out together before sampling bounds.
-                root.postInvalidateOnAnimation()
-                draw = false
-                return@safely
-            }
-            val progress = standaloneProgress ?: slide
-            if (progress <= .001f) refreshNavigation()
-            if (!standalone) refreshCollapsedMini(min)
-            val transition = FragmentPlayerSurfaceMotion.tabletFrame(progress)
-            val miniOpacity = if (!standalone && miniWasVisible) transition.alpha else 0f
-            val miniVisible = miniOpacity > .001f
-            if (!standalone) {
-                updateMiniForeground(adaptiveForeground && active && replacing && slide <= .001f && miniVisible && backdrop?.ready == true)
-            }
-            applyMiniOpacity(min, miniOpacity)
-            // A resized anchor makes navigation temporarily unready/transparent. Still follow
-            // its bounds, otherwise readiness can never recover without rebuilding the session.
-            val layoutChanged = position(nav) or
-                (if (!standalone && (miniVisible || !replacing)) positionMini(transition.expansion) else false)
-            // Positioning can request layout; native ownership, glass and capture must agree
-            // on readiness after those writes, including frames that only move the anchor.
-            val navigationStable = navigationReady() && navigationLaidOut()
-            if (layoutChanged || !navigationStable) chromeDirty = true
-            nativeNavigationOpacity = if (navigationStable) native.navigationOpacity() else 0f
-            val navOpacity = nativeNavigationOpacity * transition.alpha
-            val visible = tabletNeedsCapture(active, navOpacity, miniOpacity, standalone && standaloneSampling)
-            val captureChanged = backdrop?.setCaptureEnabled(visible) == true
-            if (!standalone && slide == 0f && visible) {
-                val background = backdrop
-                val source = backdropSource
-                if (background != null && !background.isBorrowingHostRenderNode && source != null) {
-                    backdropStrip.update(background, source, nav.glass.takeIf { navOpacity > .001f },
-                        min.glass.takeIf { miniVisible })
-                }
-            }
-            if (!replacing && navigationStable && backdrop?.ready == true && !layoutChanged) {
-                if (!activationPending) {
-                    activationPending = true
-                    root.post {
-                        activationPending = false
-                        safely { activate() }
-                    }
-                }
-            }
-            if (replacing) {
-                syncNativeNavigation(navigationStable)
-                overlay?.z = maxOf(nav.anchor.z, nav.content.z)
-                if (!standalone) {
-                    updatePlayerLayers(transition)
-                }
-                navigationSamplingBlocked = transition.expansion >= 1f
-                applyNavigationOpacity(nav, navOpacity)
-                // Moving the glass does not change its sampling source or require canceling native frames.
-                val waitingForCapture = visible && backdrop?.ready != true
-                check(!captureWait.timedOut(now, waitingForCapture)) {
-                    "Tablet glass backdrop resume timed out; restoring native drawing"
-                }
-                if (visible && (captureChanged || waitingForCapture)) {
-                    root.postInvalidateOnAnimation()
-                    draw = false
+    private var lastInsets: android.view.WindowInsets? = null
+    private var sheetTop = 0
+    private var captureNeeded = false
+    private var navOpacity = 0f
+    private var miniOpacity = 0f
+    private var miniReady = false
+    private var reported = false
+    private var skipped = false
+    private var layoutPending = false
+
+    private fun sourceFor(target: View): View {
+        if (target is ViewGroup && target.childCount == 1 && target.background == null && target.foreground == null) {
+            val child = target.getChildAt(0)
+            if (child.context === target.context) return child
+        }
+        return target
+    }
+
+    override fun syncAnchors(snapshot: FragmentPlayerSurfaceSnapshot) {
+        if (closed) return
+        val insets = root.rootWindowInsets
+        if (snapshot != surfaceSnapshot || insets != lastInsets || sheetTop != snapshot.playerSheet.top) chromeDirty = true
+        sheetTop = snapshot.playerSheet.top
+        surfaceSnapshot = snapshot
+        lastInsets = insets
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now >= nextSettingsCheck) {
+            nextSettingsCheck = now + 500L
+            val latest = config.settings()
+            if (latest != settings) chromeDirty = true
+            settings = latest
+            bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(settings.phoneLiquidGlassBottomGapDp)
+            updateGlassMaterial(settings)
+        }
+        if (configuration != root.resources.configuration) {
+            chromeDirty = true
+            configuration = Configuration(root.resources.configuration)
+        }
+        if (!settings.phoneLiquidGlassEnabled || !eligible()) {
+            if (overlay != null) scheduleRemove()
+            return
+        }
+        if (activationPending || failurePending) return
+        val changed = overlay != null && (navigation?.anchor !== snapshot.navigationBlur ||
+            navigation?.content !== snapshot.navigation || backdropSource !== sourceFor(snapshot.backdropSource) ||
+            overlay?.parent !== root)
+        val parent = snapshot.materialParent
+        val canMountMini = parent != null && snapshot.miniBlur?.parent === root &&
+            contains(snapshot.playerSheet, parent) && snapshot.miniContent?.let { contains(parent, it) } == true
+        val needsMini = !matchesMini() && (mini != null || canMountMini)
+        val needsNav = overlay == null && snapshot.navigationBlur?.parent === root
+        if (changed || needsNav || overlay != null && needsMini) {
+            chromeDirty = true
+            activationPending = true
+            root.post {
+                activationPending = false
+                safely {
+                    if (changed) removeMaterials()
+                    if (overlay == null) buildMaterials()
+                    if (overlay != null && !matchesMini()) mountMini(canMountMini)
+                    root.invalidate()
                 }
             }
         }
-        if (!skipped && draw && !failurePending) backdrop?.syncLiveConsumerPositions()
-        return draw && !failurePending
+    }
+
+    private fun matchesMini(): Boolean {
+        val current = mini ?: return false
+        return current.anchor === surfaceSnapshot.miniBlur && current.content === surfaceSnapshot.miniContent &&
+            playerRoot === surfaceSnapshot.materialParent && current.anchor.parent === root &&
+            miniFrame?.parent === playerRoot && current.glass.parent === miniFrame &&
+            current.content.isAttachedToWindow && current.anchor.isAttachedToWindow &&
+            playerRoot?.let { contains(it, current.content) && contains(surfaceSnapshot.playerSheet, it) } == true
+    }
+
+    override fun prepareChrome(): FragmentChromeState {
+        skipped = false
+        captureNeeded = false
+        miniOpacity = 0f
+        layoutPending = false
+        val nav = navigation ?: return FragmentChromeState()
+        if (closed || failurePending || !eligible() || !settings.phoneLiquidGlassEnabled ||
+            nav.anchor.parent !== root || nav.anchor !== surfaceSnapshot.navigationBlur ||
+            backdropSource !== sourceFor(surfaceSnapshot.backdropSource) || backdropSource?.isAttachedToWindow != true
+        ) return FragmentChromeState()
+        val min = mini?.takeIf { matchesMini() }
+        val progress = standaloneProgress ?: surfaceSnapshot.expansion
+        if (!standalone && progress != slide) onSlide(progress)
+        val dirty = chromeDirty || activationPending || miniFrame?.pending == true || nav.glass.isLayoutRequested ||
+            nav.anchor.isLayoutRequested || root.isLayoutRequested || backdropSource?.isLayoutRequested == true ||
+            surfaceSnapshot.playerSheet.isLayoutRequested || playerRoot?.isLayoutRequested == true ||
+            min?.anchor?.isLayoutRequested == true || min?.content?.isLayoutRequested == true
+        if (min != null && tabletGlassAtRest(standaloneProgress, standaloneTransitioning,
+                standaloneSampling, dirty, nav.glass.isInvisible, min.glass.isGone)) {
+            skipped = true
+            return FragmentChromeState(navReady = replacing)
+        }
+        chromeDirty = false
+        if (!standalone && native.setMiniBottomGap((bottomGapDp * root.resources.displayMetrics.density).roundToInt())) {
+            layoutPending = true
+        }
+        if (progress <= .001f) refreshNavigation()
+        val transition = FragmentPlayerSurfaceMotion.tabletFrame(progress)
+        val navStable = !position(nav) && navigationReady() && navigationLaidOut()
+        navOpacity = if (navStable) surface.nativeOpacity(nav.content) * tabletNavigationFade(transition.alpha, standaloneProgress) else 0f
+        if (!standalone && min != null) refreshCollapsedMini(min)
+        miniOpacity = if (!standalone && min != null && miniWasVisible) transition.alpha else 0f
+        if (miniOpacity > .001f && min != null) {
+            if (min.glass.isGone) min.glass.visibility = View.VISIBLE
+            positionMini(transition.expansion)
+        }
+        navigationSamplingBlocked = transition.expansion >= 1f
+        glassExpansion = transition.expansion
+        captureNeeded = tabletNeedsCapture(active, navOpacity, miniOpacity, standalone && standaloneSampling)
+        val sampled = active && backdrop?.ready == true && backdropSource?.let { it.width > 0 && it.height > 0 } == true
+        val returning = slide <= .001f
+        val current = min != null && miniFrame?.isCurrent == true && !failurePending && !layoutPending &&
+            (!returning || miniWasVisible && collapsedMini != null && !root.isLayoutRequested &&
+                !surfaceSnapshot.playerSheet.isLayoutRequested && !min.anchor.isLayoutRequested &&
+                !min.content.isLayoutRequested && playerRoot?.isLayoutRequested == false)
+        // Once the capsule fades out, native motion still fades in over the 60–85% interval.
+        val replace = sampled && !standalone && current && miniOpacity > .001f
+        val animateNative = !standalone && sampled && (replace || !returning && min != null && miniWasVisible)
+        return FragmentChromeState(navReady = sampled && navStable, miniReady = replace,
+            nativeSlide = slide.takeIf { animateNative })
+    }
+
+    override fun prepareCapture(): ViewBackdrop? {
+        if (skipped) return null
+        val bg = backdrop ?: return null
+        bg.setCaptureEnabled(captureNeeded)
+        if (!captureNeeded) return null
+        if (!standalone && slide == 0f && !bg.isBorrowingHostRenderNode) {
+            backdropStrip.update(bg, checkNotNull(backdropSource), navigation?.glass?.takeIf { navOpacity > .001f },
+                mini?.glass?.takeIf { miniOpacity > .001f })
+        } else bg.setCaptureStrip(null)
+        return bg
+    }
+
+    override fun publish(state: FragmentChromeState): FragmentChromeState {
+        if (skipped && state.navReady == replacing) return state
+        miniFrame?.flush()
+        // A source draw may synchronously detach a consumer. Never publish an obsolete layer.
+        miniReady = state.miniReady && matchesMini() && miniFrame?.isCurrent == true && backdrop?.ready == true && !failurePending
+        if (state.miniReady && !miniReady) root.postInvalidateOnAnimation()
+        replacing = state.navReady
+        navigation?.let { nav ->
+            overlay?.z = maxOf(nav.anchor.z, nav.content.z)
+            applyNavigationOpacity(nav, if (replacing) navOpacity else 0f)
+        }
+        mini?.let { applyMiniOpacity(it, if (miniReady) miniOpacity else 0f) }
+        updateMiniForeground(adaptiveForeground && active && miniReady && slide <= .001f && miniOpacity > .001f)
+        backdrop?.syncLiveConsumerPositions()
+        if (replacing && !reported) { reported = true; ready() }
+        if (layoutPending) root.postInvalidateOnAnimation()
+        return if (state.miniReady == miniReady) state else state.copy(miniReady = false, nativeSlide = null)
     }
 
     private fun buildMaterials() {
         if (overlay != null || failed || !root.isAttachedToWindow || !eligible()) return
-        val nativeTabs = find(TabletChromeRegion.NAVIGATION) ?: error("Native tablet top navigation missing")
-        val topBlur = find(TabletChromeRegion.NAVIGATION_MATERIAL) ?: error("Native tablet navigation material missing")
-        val miniBlur = find(TabletChromeRegion.MINI_MATERIAL) ?: error("Native mini material missing")
-        val content = find(TabletChromeRegion.MINI) ?: error("Native mini content missing")
-        val backdropView = find(TabletChromeRegion.BACKDROP) ?: error("Native content sampling target missing")
-        check(topBlur.parent === root && miniBlur.parent === root)
-        check(!contains(backdropView, nativeTabs) && !contains(backdropView, content)) { "Glass sampling target contains native chrome" }
+        val nativeTabs = find(TabletChromeRegion.NAVIGATION) ?: return
+        val topBlur = find(TabletChromeRegion.NAVIGATION_MATERIAL) ?: return
+        val backdropView = find(TabletChromeRegion.BACKDROP) ?: return
+        if (topBlur.parent !== root || !nativeTabs.isAttachedToWindow || !backdropView.isAttachedToWindow) return
+        check(!contains(backdropView, nativeTabs)) { "Glass sampling target contains native chrome" }
         bottomGapDp = ModuleSettings.normalizePhoneLiquidGlassBottomGapDp(
             settings.phoneLiquidGlassBottomGapDp)
-        miniForeground = GlassMiniForeground(content)
         // Native transform ownership is maintained by the host port.
         slide = surfaceSnapshot.expansion
         sheetMoving = slide > 0f && slide < 1f
         refreshNavigation()
         val target = backdropView as? ViewGroup
-        val contentHost = target?.takeIf { it.childCount == 1 && it.background == null && it.foreground == null }
-            ?.getChildAt(0)?.takeIf { it.context === backdropView.context && !contains(it, nativeTabs) && !contains(it, content) }
+        val contentHost = sourceFor(backdropView).takeUnless { it === backdropView }
         backdropSource = contentHost ?: backdropView
         val bg = if (target != null && contentHost != null) {
             // Borrow from the child's parent. The outer root also contains our material layers.
@@ -333,7 +357,6 @@ internal class FragmentTabletGlassSession(
         backdrop = bg
         bg.chromeMotion = { sheetMoving || standaloneTransitioning || !adaptiveNavigation }
         bg.deferWindowBackgroundInvalidation = standaloneTransitioning
-        bg.start()
         val frame = object : FrameLayout(activity) {
             override fun dispatchTouchEvent(event: MotionEvent): Boolean = dispatchNavigation(event)
         }.apply {
@@ -347,95 +370,95 @@ internal class FragmentTabletGlassSession(
         frame.z = maxOf(topBlur.z, nativeTabs.z)
         root.addView(frame, root.indexOfChild(nativeTabs) + 1, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        val context = moduleContext()
-        fun surface(anchor: View, native: View, navigation: Boolean): Surface {
-            // The default 24dp shadow extends 48dp plus its 4dp offset. Fade the
-            // padded Compose layer, not the smaller capsule/hit rectangle: fractional
-            // View alpha on that rectangle clips the shadow before the tabs fade.
-            val glass = GlassHostView(context, bleedDp = if (navigation) 64 else GlassPolicy.MINI_GLASS_BLEED_DP).apply {
-                onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }
-                contentAlpha = 0f
-                importantForAccessibility = if (navigation) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
-                    else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            }
-            val surface = Surface(anchor, native, glass)
-            glass.content {
-                HostConfiguration {
-                    if (navigation) {
-                        Box(Modifier.onGloballyPositioned { coordinates ->
-                            val size = coordinates.size
-                            if (navContentWidth != size.width || navContentHeight != size.height) {
-                                chromeDirty = true
-                                navContentWidth = size.width
-                                navContentHeight = size.height
-                                root.postInvalidateOnAnimation()
-                            }
-                        }) {
-                            GlassNavigation(tabs, selectedId, accent, foreground, bg, ::selectTab,
-                                panelHeight = panelHeight, diffusion = glassDiffusion, clear = clearGlass,
-                                style = GlassNavigationStyle.TabletLabels, drawerIcon = drawerIcon,
-                                drawerDescription = ModuleText.OPEN_SIDEBAR.text(), onDrawer = { safely { this@FragmentTabletGlassSession.surface.navigation.openDrawer() } },
-                                adaptiveForeground = adaptiveNavigation)
+        navigation = createSurface(topBlur, nativeTabs, true)
+        position(checkNotNull(navigation))
+    }
+
+    private fun createSurface(anchor: View, native: View, navigation: Boolean): Surface {
+        val frame = checkNotNull(overlay)
+        val bg = checkNotNull(backdrop)
+        // The default 24dp shadow extends 48dp plus its 4dp offset. Fade the
+        // padded Compose layer, not the smaller capsule/hit rectangle: fractional
+        // View alpha on that rectangle clips the shadow before the tabs fade.
+        val glass = GlassHostView(context, bleedDp = if (navigation) 64 else GlassPolicy.MINI_GLASS_BLEED_DP).apply {
+            onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }
+            contentAlpha = 0f
+            importantForAccessibility = if (navigation) View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+                else View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
+        val surface = Surface(anchor, native, glass)
+        glass.content {
+            HostConfiguration {
+                if (navigation) {
+                    Box(Modifier.onGloballyPositioned { coordinates ->
+                        val size = coordinates.size
+                        if (navContentWidth != size.width || navContentHeight != size.height) {
+                            chromeDirty = true
+                            navContentWidth = size.width
+                            navContentHeight = size.height
+                            root.postInvalidateOnAnimation()
                         }
-                    } else {
-                        val miniView = LocalView.current
-                        val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
-                            { color -> if (miniForegroundEnabled && mini?.glass === glass) miniForeground?.apply(color) }
-                        } else null
-                        Box(Modifier.fillMaxSize().onGloballyPositioned {
-                            bg.trackMovingConsumer(miniView, it, alwaysLive = true)
-                        }) {
-                            NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
-                                readExpansion = { if (standalone) 0f else glassExpansion },
-                                miniHeightDp = miniHeightDp,
-                                onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
-                                transformMini(sx, sy, x, y)
-                            }
+                    }) {
+                        GlassNavigation(tabs, selectedId, accent, foreground, bg, ::selectTab,
+                            panelHeight = panelHeight, diffusion = glassDiffusion, clear = clearGlass,
+                            style = GlassNavigationStyle.TabletLabels, drawerIcon = drawerIcon,
+                            drawerDescription = ModuleText.OPEN_SIDEBAR.text(), onDrawer = { safely { this@FragmentTabletGlassSession.surface.navigation.openDrawer() } },
+                            adaptiveForeground = adaptiveNavigation)
+                    }
+                } else {
+                    val miniView = LocalView.current
+                    val miniForegroundSink: ((Color?) -> Unit)? = if (miniForegroundEnabled) {
+                        { color -> if (miniForegroundEnabled && mini?.glass === glass) miniForeground?.apply(color) }
+                    } else null
+                    Box(Modifier.fillMaxSize().onGloballyPositioned {
+                        bg.trackMovingConsumer(miniView, it, alwaysLive = true)
+                    }) {
+                        NativeLiquidButton(bg, surface.input, diffusion = glassDiffusion, clear = clearGlass,
+                            readExpansion = { if (standalone) 0f else glassExpansion },
+                            miniHeightDp = miniHeightDp,
+                            onForegroundColor = miniForegroundSink) { sx, sy, x, y ->
+                            if (mini?.glass === glass) this@FragmentTabletGlassSession.surface.transformMini(native, sx, sy, x, y)
                         }
                     }
                 }
             }
-            if (navigation) frame.addView(glass, FrameLayout.LayoutParams(1, 1))
-            else checkNotNull(miniFrame).attach(glass)
-            return surface
         }
-        val nativePlayer = find(TabletChromeRegion.PLAYER) as? ViewGroup ?: error("Native player content missing")
+        if (navigation) frame.addView(glass, FrameLayout.LayoutParams(1, 1))
+        else checkNotNull(miniFrame).attach(glass)
+        return surface
+    }
+
+    private fun mountMini(canMount: Boolean) {
+        mini?.let(::release)
+        updateMiniForeground(false)
+        miniFrame?.let { (it.parent as? ViewGroup)?.removeView(it) }
+        miniFrame = null
+        mini = null
+        playerRoot = null
+        miniForeground = null
+        miniWasVisible = false
+        collapsedMini = null
+        if (!canMount) return
+        val nativePlayer = find(TabletChromeRegion.PLAYER) as? ViewGroup ?: return
+        val miniBlur = find(TabletChromeRegion.MINI_MATERIAL) ?: return
+        val content = find(TabletChromeRegion.MINI) ?: return
+        if (miniBlur.parent !== root || !contains(nativePlayer, content) || !nativePlayer.isAttachedToWindow) return
+        miniForeground = GlassMiniForeground(content)
         playerRoot = nativePlayer
         val miniLayer = FragmentTabletGlassLayer(activity)
         miniFrame = miniLayer
         // Ordinary player content, not FragmentContainerView: follows native sheet translation.
         nativePlayer.addView(miniLayer, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-        navigation = surface(topBlur, nativeTabs, true)
-        val miniSurface = surface(miniBlur, content, false)
-        mini = miniSurface
-        position(checkNotNull(navigation))
-        refreshCollapsedMini(miniSurface)
-        positionMini(FragmentPlayerSurfaceMotion.tabletFrame(slide).expansion)
-        root.invalidate()
+        mini = createSurface(miniBlur, content, false)
     }
-
-    private fun activate() {
-        if (closed || overlay == null || failed || !settings.phoneLiquidGlassEnabled ||
-            !eligible() || backdrop?.ready != true ||
-            !navigationReady() || !navigationLaidOut()) return
-        replacing = true
-        stripMiniBackground()
-        syncNativeNavigation()
-        native.allowOverflow()
-        ready()
-        root.invalidate()
-        ModernXposedRuntime.log("7.0 tablet glass: navigation attached; tabs=${tabs.size}, selected=$selectedId, content=${navContentWidth}x$navContentHeight")
-    }
-
-    private fun stripMiniBackground() { native.replaceMini(true) }
 
     private fun position(surface: Surface): Boolean {
         val anchor = surface.anchor
         val bounds = if (standalone && anchor.parent === root && anchor.matrix.isIdentity) {
             FragmentTabletGlassPolicy.bounds(0, 0, anchor.left, anchor.top, anchor.width, anchor.height)
         } else {
-            root.getLocationOnScreen(layoutOrigin)
-            anchor.getLocationOnScreen(layoutPoint)
+            root.getLocationInWindow(layoutOrigin)
+            anchor.getLocationInWindow(layoutPoint)
             FragmentTabletGlassPolicy.bounds(layoutOrigin[0], layoutOrigin[1], layoutPoint[0], layoutPoint[1],
                 anchor.width, anchor.height)
         } ?: return false
@@ -463,17 +486,22 @@ internal class FragmentTabletGlassSession(
     }
 
     private fun refreshCollapsedMini(surface: Surface) {
-        val player = playerRoot ?: return
+        val layer = miniFrame ?: return
         if (slide <= 0.001f) {
-            player.getLocationOnScreen(layoutOrigin)
-            surface.anchor.getLocationOnScreen(layoutPoint)
-            val bounds = FragmentTabletGlassPolicy.bounds(layoutOrigin[0], layoutOrigin[1], layoutPoint[0], layoutPoint[1],
-                surface.anchor.width, surface.anchor.height)
+            val slot = measuredSlot(surface.anchor, 0)
+            root.getLocationInWindow(layoutOrigin)
+            layer.getLocationInWindow(layoutPoint)
+            val bounds = slot?.let {
+                FragmentTabletGlassPolicy.bounds(layoutPoint[0], layoutPoint[1],
+                    layoutOrigin[0] + it.left, layoutOrigin[1] + it.top, it.right - it.left, it.bottom - it.top)
+            }
             collapsedMini = bounds
             bounds?.height?.takeIf { it > 0 }?.let {
                 miniHeightDp = (it / root.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
             }
-            miniWasVisible = surface.anchor.isShown && surface.content.isShown && opacity(surface.anchor) > 0.001f
+            miniWasVisible = bounds != null && surface.anchor.isShown && surface.content.isShown &&
+                surface.content.width > 0 && surface.content.height > 0 &&
+                this.surface.nativeOpacity(surface.anchor) > .001f && this.surface.nativeOpacity(surface.content) > .001f
         }
     }
 
@@ -511,10 +539,6 @@ internal class FragmentTabletGlassSession(
         return selectedId
     }
 
-    private fun syncNativeNavigation(ready: Boolean = navigationReady() && navigationLaidOut()) {
-        native.replaceNavigation(ready)
-    }
-
     private fun dispatchNavigation(event: MotionEvent): Boolean {
         val nav = navigation ?: return false
         if (!replacing || !navigationReady() || !navigationLaidOut()) return false
@@ -533,65 +557,32 @@ internal class FragmentTabletGlassSession(
         return true
     }
 
-    fun ownsSheet(sheet: View): Boolean = find(TabletChromeRegion.SHEET) === sheet
-
     fun setStandaloneMotion(progress: Float?, sampling: Boolean, transitioning: Boolean) {
         val owned = progress != null
         val ownershipChanged = standalone != owned
         val samplingChanged = standaloneSampling != sampling
-        val fade = if (progress == standaloneProgress) standaloneFade else tabletNavigationFade(1f, progress)
-        val fadeChanged = standaloneFade != fade
         val moving = owned && transitioning
-        val motionChanged = moving != standaloneTransitioning
-        if (progress != standaloneProgress || samplingChanged || motionChanged) chromeDirty = true
+        if (!ownershipChanged && !samplingChanged && moving == standaloneTransitioning && progress == standaloneProgress) return
+        chromeDirty = true
         standaloneProgress = progress
-        standaloneFade = fade
-        if (motionChanged) {
-            standaloneTransitioning = moving
-            backdrop?.deferWindowBackgroundInvalidation = moving
-        }
-        if (!ownershipChanged && !samplingChanged && !motionChanged) {
-            if (owned && fadeChanged && replacing) navigation?.let { nav ->
-                applyNavigationOpacity(nav, nativeNavigationOpacity * fade)
-            }
-            return
-        }
-        if (owned && ownershipChanged) {
-            mini?.let(::resetMiniPress)
-            backdrop?.setCaptureStrip(null)
-        }
+        standaloneTransitioning = moving
+        backdrop?.deferWindowBackgroundInvalidation = moving
+        if (owned && ownershipChanged) mini?.let(::resetMiniPress)
         standalone = owned
         standaloneSampling = sampling
-        if (standaloneSampling && samplingChanged && active) {
-            backdrop?.setCaptureEnabled(true)
-        }
-        if (ownershipChanged && !owned && replacing) safely {
-            onSlide(surface.snapshot().expansion)
-            val transition = FragmentPlayerSurfaceMotion.tabletFrame(slide)
-            val min = mini ?: return@safely
-            refreshCollapsedMini(min)
-            val miniOpacity = if (miniWasVisible) transition.alpha else 0f
-            applyMiniOpacity(min, miniOpacity)
-            if (miniOpacity > .001f) positionMini(transition.expansion)
-            updatePlayerLayers(transition)
-            val navOpacity = nativeNavigationOpacity * transition.alpha
-            navigation?.let { applyNavigationOpacity(it, navOpacity) }
-            backdrop?.setCaptureEnabled(tabletNeedsCapture(active, navOpacity, miniOpacity, false))
-        }
         root.invalidate()
     }
 
     private fun applyMiniOpacity(min: Surface, opacity: Float) {
+        // Keep the child measurable while the native material covers a pending layout/capture.
         val visible = opacity > .001f
-        val visibility = if (visible) View.VISIBLE else View.GONE
+        val visibility = if (miniOpacity > .001f) View.VISIBLE else View.GONE
         if (min.glass.visibility != visibility) {
             if (!visible && !standalone) resetMiniPress(min)
             min.glass.visibility = visibility
         }
-        if (replacing) {
-            min.glass.contentAlpha = opacity
-            if (!visible) release(min)
-        }
+        if (min.glass.contentAlpha != opacity) min.glass.contentAlpha = opacity
+        if (!visible) release(min)
     }
 
     private fun applyNavigationOpacity(nav: Surface, opacity: Float) {
@@ -605,15 +596,23 @@ internal class FragmentTabletGlassSession(
         if (closed || !root.isLaidOut || root.width <= 0 || root.height <= 0) return null
         val anchor = find(TabletChromeRegion.MINI_MATERIAL) ?: return null
         if (anchor.parent !== root || !anchor.isAttachedToWindow) return null
-        val gap = (bottomGapDp * root.resources.displayMetrics.density).roundToInt()
-        val frame = tabletPlayerMiniSlotBounds(root.width, root.height, anchor.left, anchor.width, anchor.height,
-            inset, gap) ?: return null
-        return PlayerMiniSlot(frame, inset, 0f, 0f, 0f, mini?.glass, mini?.input)
+        val frame = measuredSlot(anchor, inset) ?: return null
+        val current = mini?.takeIf { matchesMini() }
+        return PlayerMiniSlot(frame, inset, 0f, 0f, 0f, current?.glass, current?.input)
     }
 
-    fun onSlide(progress: Float) {
+    private fun measuredSlot(anchor: View, inset: Int): PlayerMiniSlotFrame? {
+        val gap = (bottomGapDp * root.resources.displayMetrics.density).roundToInt()
+        root.getLocationInWindow(layoutOrigin)
+        anchor.getLocationInWindow(layoutPoint)
+        return tabletPlayerMiniSlotBounds(root.width, root.height, layoutPoint[0] - layoutOrigin[0],
+            anchor.width, anchor.height, inset, gap, (layoutPoint[1] - layoutOrigin[1]).takeIf {
+                anchor.isLaidOut && !anchor.isLayoutRequested && anchor.visibility == View.VISIBLE
+            })
+    }
+
+    private fun onSlide(progress: Float) {
         val next = progress.coerceIn(0f, 1f)
-        if (!standalone && next > 0f && slide == 0f) backdrop?.setCaptureStrip(null)
         if (slide != next) chromeDirty = true
         slide = next
         sheetMoving = next > 0f && next < 1f
@@ -623,21 +622,9 @@ internal class FragmentTabletGlassSession(
         }
     }
 
-    private fun updatePlayerLayers(frame: FragmentTabletGlassFrame) {
-        stripMiniBackground()
-        native.playerLayers(frame, slide)
-        glassExpansion = frame.expansion
-    }
-
-    private fun transformMini(sx: Float, sy: Float, x: Float, y: Float) {
-        if (replacing && !standalone && slide <= .001f) native.transformMini(sx, sy, x, y)
-        else native.transformMini(1f, 1f, 0f, 0f)
-    }
-    private fun opacity(view: View): Float = native.opacity(view)
-
     override fun observeMiniTouch(event: MotionEvent): Boolean? {
         val surface = mini ?: return null
-        if (!replacing || standalone) return null
+        if (!miniReady || standalone) return null
         surface.glass.getLocationOnScreen(touchLocation)
         val x = event.rawX - touchLocation[0]
         val y = event.rawY - touchLocation[1]
@@ -675,18 +662,17 @@ internal class FragmentTabletGlassSession(
         surface.press.finish()
     }
 
-    override fun foreground(value: Boolean) {
-        if (active != value) chromeDirty = true
-        active = value
-        navigation?.glass?.foreground(value)
-        mini?.glass?.foreground(value)
-        if (!value) {
+    override fun foreground(active: Boolean) {
+        if (this.active != active) chromeDirty = true
+        this.active = active
+        navigation?.glass?.foreground(active)
+        mini?.glass?.foreground(active)
+        if (!active) {
             updateMiniForeground(false)
-            captureWait.timedOut(0L, false)
             navigation?.let(::release)
             mini?.let(::resetMiniPress)
-            backdrop?.setCaptureEnabled(false)
-        } else root.invalidate()
+        }
+        root.invalidate()
     }
 
     private fun updateMiniForeground(enabled: Boolean) {
@@ -718,8 +704,7 @@ internal class FragmentTabletGlassSession(
     private fun removeMaterials() {
         chromeDirty = true
         updateMiniForeground(false)
-        captureWait.timedOut(0L, false)
-        replacing = false; navGesture = null; navContentWidth = 0; navContentHeight = 0
+        replacing = false; miniReady = false; navGesture = null; navContentWidth = 0; navContentHeight = 0
         listOfNotNull(navigation, mini).forEach(::release)
         native.restore()
         miniFrame?.let { (it.parent as? ViewGroup)?.removeView(it) }; miniFrame = null
@@ -736,7 +721,7 @@ internal class FragmentTabletGlassSession(
         root.post {
             failurePending = false
             failed = true
-            runCatching { removeMaterials() }
+            runCatching { removeMaterials() }.onFailure(error::addSuppressed)
             failure(error)
         }
     }
@@ -746,11 +731,9 @@ internal class FragmentTabletGlassSession(
         closed = true
         observer?.takeIf { it.isAlive }?.let {
             it.removeOnGlobalLayoutListener(layoutListener)
-            it.removeOnPreDrawListener(this)
         }
         observer = null
         navigationSubscription.close()
-        subscription.close()
         removeMaterials()
     }
 
@@ -768,21 +751,5 @@ internal class FragmentTabletGlassSession(
                 LayoutDirection.Rtl else LayoutDirection.Ltr,
             content = content,
         )
-    }
-
-    private fun moduleContext(): Context {
-        val info = checkNotNull(ModernXposedRuntime.activeModule()).moduleApplicationInfo
-        val resources = activity.packageManager.getResourcesForApplication(info)
-        @Suppress("DEPRECATION")
-        val isolated = Resources(resources.assets, root.resources.displayMetrics, Configuration(root.resources.configuration))
-        val theme = isolated.newTheme().apply {
-            applyStyle(info.theme.takeIf { it != 0 } ?: android.R.style.Theme_Material_Light_NoActionBar, true)
-        }
-        return object : ContextWrapper(activity) {
-            override fun getResources(): Resources = isolated
-            override fun getAssets() = isolated.assets
-            override fun getClassLoader(): ClassLoader = GlassHostView::class.java.classLoader!!
-            override fun getTheme(): Resources.Theme = theme
-        }
     }
 }

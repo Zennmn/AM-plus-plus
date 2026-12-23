@@ -274,7 +274,7 @@ internal class StandalonePlayerSession(
     private val root: ViewGroup
     private val nativeSheet: View
     private val navigation: View
-    private val navigationBlur: View?
+    private var navigationBlur: View?
     init {
         val snapshot = surface.snapshot()
         root = snapshot.contentRoot
@@ -286,7 +286,7 @@ internal class StandalonePlayerSession(
     private var layer = GlassHostView(moduleContext(activity), bleedDp = 0)
     private val scope = CoroutineScope(AndroidUiDispatcher.CurrentThread + SupervisorJob())
     private val sheet = PlayerSheetState(scope, StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f),
-        playback.expanded, onFrame = ::syncMotion, onTargetChanged = ::onTargetChanged)
+        playback.expanded, onFrame = { _, _ -> motionPending = true; root.invalidate() }, onTargetChanged = ::onTargetChanged)
     private var state by mutableStateOf(StandalonePlayerState())
     private val qualityDetailsOpen get() = state.page.overlay == PlayerOverlay.QualityDetails
     private val editorialPlayer = EditorialArtworkPlayer(layer.context, ::prepareEditorialArtwork, ::canPlayEditorialArtwork)
@@ -305,7 +305,7 @@ internal class StandalonePlayerSession(
     private var geometryDirty = true
     private var geometryBackdrop: Backdrop? = null
     private var phoneMiniSlotRevision = 0
-    private var phoneMiniSlotBounds: PlayerMiniSlotFrame? = null
+    private var lastSlotBounds: PlayerMiniSlotFrame? = null
     private val layout = ViewTreeObserver.OnGlobalLayoutListener {
         geometryDirty = true
         if (!windowVisible) statusBar.close()
@@ -336,7 +336,27 @@ internal class StandalonePlayerSession(
     private var lastY = 0f
     private var draggingMini = false
     private var cancelling = false
-    private val preDraw = ViewTreeObserver.OnPreDrawListener {
+    private var motionPending = false
+    private var lastMini: View? = null
+    private var lastBlur: View? = null
+    private var lastInsets: WindowInsets? = null
+
+    fun syncFrame(anchors: FragmentPlayerSurfaceSnapshot): Boolean {
+        if (closed || failing) return false
+        val wasOwned = ownership.owned
+        val insets = layer.rootWindowInsets
+        if (anchors.miniContent !== lastMini || anchors.miniBlur !== lastBlur || lastInsets != insets ||
+            anchors.navigationBlur !== navigationBlur) {
+            lastMini = anchors.miniContent
+            lastBlur = anchors.miniBlur
+            lastInsets = insets
+            navigationBlur = anchors.navigationBlur
+            geometryDirty = true
+        }
+        if (motionPending) {
+            motionPending = false
+            syncMotion(sheet.p, sheet.status)
+        }
         restore?.let { saved ->
             runCatching {
                 if (!saved.canRestore(playback.serviceGeneration, collapsed = root.isLaidOut && playback.collapsedOrHidden)) {
@@ -356,11 +376,16 @@ internal class StandalonePlayerSession(
             } else refreshOwnedGeometry()
             syncStatusBar()
         }.onFailure(::fail)
+        if (ownership.owned) syncGlass(true)
+        return wasOwned && !ownership.owned
+    }
+
+    fun allowDraw(): Boolean {
         // An expand request can arrive in pre-draw, after the resting mini was composed.
         val restoring = restoreFrame != null
         val frame = restoreFrame ?: ownership.handoff
         val windowDraws = if (restoring) root.isShown && root.windowVisibility == View.VISIBLE else active
-        if (windowDraws && !closed && !failing && frame?.pending == true) {
+        return if (windowDraws && !closed && !failing && frame?.pending == true) {
             val allow = ownership.allowFirstDraw(frame, SystemClock.uptimeMillis(), restoring, ::discardRestore, ::fail)
             if (!allow && frame.pending) root.postInvalidateOnAnimation()
             allow
@@ -369,7 +394,6 @@ internal class StandalonePlayerSession(
 
     fun start() {
         mountLayer()
-        root.viewTreeObserver.addOnPreDrawListener(preDraw)
         root.viewTreeObserver.addOnGlobalLayoutListener(layout)
         playback.onExpand(::open)
         playback.start(::publish, ::fail)
@@ -380,6 +404,7 @@ internal class StandalonePlayerSession(
             state.currentQueueId == null || back == null || !root.isAttachedToWindow || !layer.isLaidOut) return false
         return try {
             if (restore != null && !playback.expanded) discardRestore()
+            if (ownership.owned && (sheet.status == PlayerSheetStatus.DRAGGING || sheet.status == PlayerSheetStatus.SETTLING)) return true
             if (!ownership.owned) {
                 val snapshot = surface.snapshot()
                 sheet.reset(playback.expanded)
@@ -599,7 +624,7 @@ internal class StandalonePlayerSession(
                         SideEffect {
                             runCatching {
                                 ownership.onComposed(frame, ::showPlayer)
-                                syncStatusBar()
+                                root.invalidate()
                             }.onFailure(::fail)
                         }
                     }
@@ -653,7 +678,6 @@ internal class StandalonePlayerSession(
         val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
         if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
         val pressed = sheet.geometry
-        syncGlass(true)
         if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
             // Keep the return slot unpressed, including the content and artwork matrices.
             updateGeometry(snapshot, returning = true) { artworkView }
@@ -669,7 +693,8 @@ internal class StandalonePlayerSession(
         }
         wasExpanded = sheet.status == PlayerSheetStatus.EXPANDED
         if (wasExpanded) ownMusicVideoCard()
-        playback.syncMotion(sheet.p, if (sheet.p == 1f) 3 else 4)
+        motionPending = true
+        root.invalidate()
     }
 
     private fun showPlayer() {
@@ -703,8 +728,7 @@ internal class StandalonePlayerSession(
             if (status == PlayerSheetStatus.COLLAPSED) {
                 updateGeometry(surface.snapshot(), returning = true)
                 if (!qualityDetailsOpen) ownership.clear()
-            } else syncGlass(true)
-            syncStatusBar()
+            }
         }.onFailure(::fail)
     }
 
@@ -742,7 +766,7 @@ internal class StandalonePlayerSession(
         if (playerMotionNeedsResync(sheet.status, syncedSheetTop, nativeSheet.top, motionEndpoints, endpoints)) {
             motionEndpoints = endpoints
             syncMotion(1f, PlayerSheetStatus.EXPANDED)
-        } else syncGlass(true)
+        }
     }
 
     private fun updateLayerZ(status: PlayerSheetStatus) {
@@ -824,9 +848,9 @@ internal class StandalonePlayerSession(
             phoneMiniSlotRevision = 0
             slot = null
         }
-        val phoneSlotBounds = if (isPhone) slot?.bounds else null
-        val phoneSlotMoved = phoneMiniSlotBounds != phoneSlotBounds
-        phoneMiniSlotBounds = phoneSlotBounds
+        val slotBoundsInRoot = slot?.bounds
+        val slotMoved = lastSlotBounds != slotBoundsInRoot
+        lastSlotBounds = slotBoundsInRoot
         val backdrop = geometryBackdrop.takeIf { slot != null }
         val safe = PlayerInsets(maxOf(bars.left, cutout?.left ?: 0), maxOf(bars.top, cutout?.top ?: 0),
             maxOf(bars.right, cutout?.right ?: 0), maxOf(bars.bottom, cutout?.bottom ?: 0, slot?.bottomInset ?: 0))
@@ -835,7 +859,7 @@ internal class StandalonePlayerSession(
         val collapsedTop = coordinatorTop + endpoints.x
         val expandedTop = coordinatorTop + endpoints.y
         val frozen = previous.takeIf { ownership.owned && !returning && it.hostBounds == host &&
-            sheet.status != PlayerSheetStatus.EXPANDED && !phoneSlotMoved &&
+            sheet.status != PlayerSheetStatus.EXPANDED && !slotMoved &&
             it.collapsedSheetTop == collapsedTop && it.expandedSheetTop == expandedTop && it.systemBars == safe &&
             it.collapseHorizontal == (slot?.horizontal ?: 0f) && it.collapseVertical == (slot?.vertical ?: 0f) &&
             it.collapseContent == (slot?.content ?: 0f) }
@@ -1031,7 +1055,7 @@ internal class StandalonePlayerSession(
                 }
             }
         }
-        syncStatusBar()
+        root.invalidate()
         refreshEditorialArtwork()
     }
 
@@ -1136,7 +1160,6 @@ internal class StandalonePlayerSession(
         val latest = config.settings()
         if (settings != latest) geometryDirty = true
         settings = latest
-        syncStatusBar()
         playback.refresh()
         root.invalidate()
     }
@@ -1233,7 +1256,6 @@ internal class StandalonePlayerSession(
         closed = true
         finishRestore()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
-            it.removeOnPreDrawListener(preDraw)
             it.removeOnGlobalLayoutListener(layout)
         }
         releaseTouch()

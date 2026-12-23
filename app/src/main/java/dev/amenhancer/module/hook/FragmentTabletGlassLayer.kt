@@ -11,6 +11,19 @@ internal class FragmentTabletGlassLayer(context: Context) : FrameLayout(context)
     private var surface: GlassHostView? = null
     private var bounds: FragmentTabletGlassPolicy.Bounds? = null
     private var dirty = true
+    val pending get() = dirty || isLayoutRequested || surface?.let {
+        it.visibility != View.GONE && it.isLayoutRequested
+    } == true
+    val isCurrent: Boolean get() = surface?.let { view ->
+        val rect = bounds ?: return false
+        isAttachedToWindow && isLaidOut && !pending && view.isAttachedToWindow && view.isLaidOut && view.visibility == View.VISIBLE &&
+            view.left == rect.left && view.top == rect.top && view.width == rect.width && view.height == rect.height
+    } == true
+
+    fun flush() {
+        if (!isLaidOut || !pending) return
+        if (surface?.visibility == View.GONE) dirty = false else layoutSurface()
+    }
     init { clipChildren = false; clipToPadding = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS }
 
     fun attach(view: GlassHostView) {
@@ -23,7 +36,8 @@ internal class FragmentTabletGlassLayer(context: Context) : FrameLayout(context)
     @android.annotation.SuppressLint("MissingSuperCall") // Reference boundary: only this glass child is measured.
     override fun requestLayout() {
         dirty = true
-        if (isLaidOut && surface != null && bounds != null) postInvalidateOnAnimation() else super.requestLayout()
+        // A Mini mounted while expanded has no bounds yet. Its first reveal is local too.
+        if (isLaidOut && surface != null) postInvalidateOnAnimation() else super.requestLayout()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
@@ -54,10 +68,12 @@ internal class FragmentTabletGlassLayer(context: Context) : FrameLayout(context)
         val view = surface ?: return
         val rect = bounds ?: return
         if (view.visibility == View.GONE) return
+        val requested = dirty || view.isLayoutRequested
+        if (requested) view.forceLayout()
         measureSurface()
-        if (dirty || view.isLayoutRequested || view.left != rect.left || view.top != rect.top || view.width != rect.width || view.height != rect.height) {
+        dirty = false
+        if (requested || view.isLayoutRequested || view.left != rect.left || view.top != rect.top || view.width != rect.width || view.height != rect.height) {
             view.layout(rect.left, rect.top, rect.left + rect.width, rect.top + rect.height)
         }
-        dirty = false
     }
 }

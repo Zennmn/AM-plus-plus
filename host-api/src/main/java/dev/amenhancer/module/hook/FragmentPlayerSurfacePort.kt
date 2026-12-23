@@ -23,6 +23,18 @@ data class FragmentPlayerSurfaceSnapshot(
     val nativeNavigationAlpha: Float,
     val accentColor: Int,
     val foregroundColor: Int,
+    /** Host writes can change a resting surface without changing its effective View alpha. */
+    val chromeRevision: Long = 0L,
+)
+
+/** Replacement and presentation inputs for one traversal. ownPlayer stages the takeover. */
+data class FragmentChromeState(
+    val navReady: Boolean = false,
+    val miniReady: Boolean = false,
+    val nativeSlide: Float? = null,
+    val miniOffset: Float = 0f,
+    val hintScale: Float = 1f,
+    val hintPivot: Float = 0f,
 )
 
 interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
@@ -37,10 +49,11 @@ interface FragmentPlayerSurfacePort : PlayerSurfacePort, AutoCloseable {
     fun ownPlayer(back: (() -> Boolean)?) = Unit
     fun ownPredictiveBack(callbacks: FragmentPlayerPredictiveBack?) = Unit
     fun snapshot(): FragmentPlayerSurfaceSnapshot
-    /** Suppression belongs to this view identity and requires a fully rendered replacement. */
-    fun setNavigationGlassReady(ready: Boolean)
-    fun setMiniGlassReady(ready: Boolean)
-    fun observe(observer: (FragmentPlayerSurfaceSnapshot) -> Unit): HostSubscription
+    /** Null while structural anchors are being rebound. */
+    fun syncAnchors(): FragmentPlayerSurfaceSnapshot?
+    fun commitChrome(state: FragmentChromeState)
+    fun nativeOpacity(view: View): Float
+    fun transformMini(content: View, sx: Float, sy: Float, x: Float, y: Float)
 }
 
 /** Host predictive-back hooks; start returns whether the player consumed the gesture. */

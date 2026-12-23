@@ -47,4 +47,19 @@ class FragmentNativeAlphaLeaseTest {
         lease.hide(false)
         assertEquals(.4f, alpha, 0f)
     }
+    @Test fun repeatedFramesAndSuppressedHostWritesDoNotRepeatSetters() {
+        var alpha = .6f
+        var writes = 0
+        val lease = FragmentNativeAlphaLease({ alpha }, { writes++; alpha = it })
+        repeat(3) { lease.scale(.5f) }
+        assertEquals(.3f, alpha, .001f)
+        assertEquals(1, writes)
+        alpha = checkNotNull(lease.hostWrite(.8f))
+        lease.scale(.5f)
+        assertEquals(.4f, alpha, .001f)
+        assertEquals(1, writes)
+        repeat(3) { lease.hide(false) }
+        assertEquals(.8f, alpha, .001f)
+        assertEquals(2, writes)
+    }
 }

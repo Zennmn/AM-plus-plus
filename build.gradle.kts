@@ -11,7 +11,7 @@ plugins {
 subprojects {
     // Match the @Config SDKs used by each Robolectric suite.
     val robolectricSdkVersion = when (name) {
-        "host-applemusic", "player" -> "13-robolectric-9030017-i7"
+        "app", "host-applemusic", "player" -> "13-robolectric-9030017-i7"
         "lyrics" -> "15-robolectric-13954326-i7"
         else -> null
     }

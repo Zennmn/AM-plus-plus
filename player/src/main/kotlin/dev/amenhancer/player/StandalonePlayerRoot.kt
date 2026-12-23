@@ -361,7 +361,8 @@ fun StandalonePlayerRoot(
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = {
-            !childTouchActive && sing?.pressed != true && !qualityOpen && !moreOpen && !(menuActive && menuState.blocking)
+            !sheet.transitioning && !childTouchActive && sing?.pressed != true && !qualityOpen && !moreOpen &&
+                !(menuActive && menuState.blocking)
         },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
