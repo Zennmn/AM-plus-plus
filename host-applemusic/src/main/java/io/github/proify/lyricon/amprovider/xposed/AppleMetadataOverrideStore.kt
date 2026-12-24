@@ -8,6 +8,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** Host evidence survives mode changes. The published overlay belongs to the active mode. */
 internal class AppleMetadataOverrideStore(
     private val onAccountObserved: ((String, AccountMetadata) -> Unit)? = null,
+    private val libraryGenre: (String) -> String? = { null },
 ) {
     private data class Override(val alias: Alias, val published: Boolean)
 
@@ -19,40 +20,91 @@ internal class AppleMetadataOverrideStore(
 
     fun record(id: String, type: LocalizedEntityType, account: AccountMetadata) {
         catalogTypes.putIfAbsent(id, type)
-        val merged = accountValues.merge(id, account) { previous, incoming ->
-            // Catalog Attributes carry stronger evidence than a queue or playback text snapshot.
-            val (first, second) = if (incoming.isrc != null) incoming to previous else previous to incoming
-            AccountMetadata(
-                title = first.title ?: second.title,
-                artist = first.artist ?: second.artist,
-                album = first.album ?: second.album,
-                genres = (first.genres + second.genres).distinct(),
-                isrc = first.isrc ?: second.isrc,
-                durationMillis = first.durationMillis ?: second.durationMillis,
-                trackType = first.trackType ?: second.trackType,
-                explicit = first.explicit ?: second.explicit,
-                albumCatalogId = first.albumCatalogId ?: second.albumCatalogId,
-            )
-        }
-        if (type == LocalizedEntityType.SONG && merged != null) {
-            onAccountObserved?.invoke(id, merged)
-            val albumId = merged.albumCatalogId ?: return
-            val language = AppleOriginalMetadataPolicy.originalLanguage(merged.genres, merged.isrc) ?: return
-            albumSongLanguages.merge(albumId, setOf(language)) { previous, incoming ->
-                if (previous.containsAll(incoming)) previous else previous + incoming
-            }
-        }
+        val merged = accountValues.compute(id) { _, previous ->
+            val combined = if (previous == null) account else mergeAccounts(previous, account)
+            withLibraryGenre(id, type, combined)
+        } ?: return
+        observe(id, type, merged)
     }
 
     fun accountMetadata(mediaId: String): AccountMetadata? {
         val account = accountValues[mediaId] ?: return null
-        val inheritedGenres = if (catalogTypes[mediaId] == LocalizedEntityType.SONG && account.genres.isEmpty()) {
-            account.albumCatalogId?.let(accountValues::get)?.genres.orEmpty()
+        val isSong = catalogTypes[mediaId] == LocalizedEntityType.SONG
+        val inheritedGenres = if (isSong && account.genres.isEmpty()) {
+            account.albumCatalogId?.takeIf { it != mediaId }?.let(accountValues::get)?.genres.orEmpty()
         } else emptyList()
-        val withGenres = if (inheritedGenres.isEmpty()) account else account.copy(genres = inheritedGenres)
+        val resolvedGenres = when {
+            account.genres.isNotEmpty() -> account.genres
+            inheritedGenres.isNotEmpty() -> inheritedGenres
+            isSong -> libraryGenre(mediaId)?.trim()?.takeIf(String::isNotEmpty)?.let(::listOf).orEmpty()
+            else -> emptyList()
+        }
+        val withGenres = if (resolvedGenres == account.genres) account else account.copy(genres = resolvedGenres)
         val languages = if (catalogTypes[mediaId] == LocalizedEntityType.ALBUM) albumSongLanguages[mediaId] else null
         return if (languages == null) withGenres else withGenres.copy(relatedSongLanguages = languages)
     }
+
+    fun backfillLibraryGenres(): Boolean {
+        var changed = false
+        accountValues.keys.toList().forEach { id ->
+            if (catalogTypes[id] != LocalizedEntityType.SONG) return@forEach
+            var updated: AccountMetadata? = null
+            accountValues.computeIfPresent(id) { _, account ->
+                val genre = emptySongLibraryGenre(id, account) ?: return@computeIfPresent account
+                account.copy(genres = listOf(genre)).also { updated = it }
+            }
+            updated?.let { merged ->
+                changed = true
+                observe(id, LocalizedEntityType.SONG, merged)
+            }
+        }
+        return changed
+    }
+
+    private fun mergeAccounts(previous: AccountMetadata, incoming: AccountMetadata): AccountMetadata {
+        // Catalog Attributes carry stronger evidence than a queue or playback text snapshot.
+        val (first, second) = if (incoming.isrc != null) incoming to previous else previous to incoming
+        return AccountMetadata(
+            title = first.title ?: second.title,
+            artist = first.artist ?: second.artist,
+            album = first.album ?: second.album,
+            genres = (first.genres + second.genres).distinct(),
+            isrc = first.isrc ?: second.isrc,
+            durationMillis = first.durationMillis ?: second.durationMillis,
+            trackType = first.trackType ?: second.trackType,
+            explicit = first.explicit ?: second.explicit,
+            albumCatalogId = first.albumCatalogId ?: second.albumCatalogId,
+        )
+    }
+
+    private fun withLibraryGenre(
+        id: String,
+        type: LocalizedEntityType,
+        account: AccountMetadata,
+    ): AccountMetadata {
+        if (type != LocalizedEntityType.SONG) return account
+        val genre = emptySongLibraryGenre(id, account) ?: return account
+        return account.copy(genres = listOf(genre))
+    }
+
+    private fun emptySongLibraryGenre(id: String, account: AccountMetadata): String? {
+        if (account.genres.isNotEmpty()) return null
+        val albumGenres = account.albumCatalogId?.takeIf { it != id }
+            ?.let(accountValues::get)?.genres.orEmpty()
+        if (albumGenres.isNotEmpty()) return null
+        return libraryGenre(id)?.trim()?.takeIf(String::isNotEmpty)
+    }
+
+    private fun observe(id: String, type: LocalizedEntityType, merged: AccountMetadata) {
+        if (type != LocalizedEntityType.SONG) return
+        onAccountObserved?.invoke(id, merged)
+        val albumId = merged.albumCatalogId ?: return
+        val language = AppleOriginalMetadataPolicy.originalLanguage(merged.genres, merged.isrc) ?: return
+        albumSongLanguages.merge(albumId, setOf(language)) { previous, incoming ->
+            if (previous.containsAll(incoming)) previous else previous + incoming
+        }
+    }
+
     fun verifiedAccountMetadata(): Sequence<Map.Entry<String, AccountMetadata>> = accountValues.entries.asSequence()
     fun hasVerifiedCatalogId(mediaId: String): Boolean = catalogTypes.containsKey(mediaId)
     fun entityType(mediaId: String): LocalizedEntityType? = catalogTypes[mediaId]

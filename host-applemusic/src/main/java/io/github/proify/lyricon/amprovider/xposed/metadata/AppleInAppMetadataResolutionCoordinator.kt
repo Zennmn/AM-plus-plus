@@ -13,8 +13,13 @@ internal class AppleInAppMetadataResolutionCoordinator(
     val mode: TitleCorrectionMode,
     private val isActive: () -> Boolean,
     private val onResolved: (String) -> Unit,
-    private val accountRegionQuery: (String, (CatalogResult<CatalogPage>) -> Unit) -> Unit =
-        catalogResolver::queryAccountRegionSong,
+    private val accountRegionQuery: (
+        Collection<String>,
+        RequestPriority,
+        (List<String>, CatalogResult<CatalogPage>) -> Unit,
+    ) -> Unit = { ids, priority, callback ->
+        catalogResolver.queryAccountRegionSongs(ids, priority, callback)
+    },
 ) {
     private val selection = mode.contentUiLanguageSelection
     private val original = mode == TitleCorrectionMode.ORIGINAL_HYPER
@@ -32,8 +37,12 @@ internal class AppleInAppMetadataResolutionCoordinator(
         }
     }
 
-    fun ensureOverrides(mediaIds: Collection<String>, priority: RequestPriority) {
-        ensure(mediaIds, priority, allowAccountRegionLookup = false)
+    fun ensureOverrides(
+        mediaIds: Collection<String>,
+        priority: RequestPriority,
+        allowAccountRegionLookup: Boolean = priority == RequestPriority.VISIBLE,
+    ) {
+        ensure(mediaIds, priority, allowAccountRegionLookup)
     }
 
     fun ensureCurrentSong(
@@ -59,6 +68,7 @@ internal class AppleInAppMetadataResolutionCoordinator(
         }
         catalogResolver.promotePendingRequests(ids, priority)
         val lookups = mutableListOf<AppleInternalCatalogResolver.LocalizedLookup>()
+        val fallbackIds = mutableListOf<String>()
         ids.forEach { id ->
             val type = metadataStore.entityType(id) ?: return@forEach
             if (metadataStore.hasPublishedAlias(id, original)) return@forEach
@@ -68,16 +78,17 @@ internal class AppleInAppMetadataResolutionCoordinator(
             }
             pending.add(id)
             if (allowAccountRegionLookup) currentRequested.add(id)
-            register(id, type, priority, lookups)
+            register(id, type, lookups, fallbackIds)
         }
         if (lookups.isNotEmpty()) resolveLookups(lookups, priority)
+        if (fallbackIds.isNotEmpty()) resolveCachedOrFallbacks(fallbackIds, priority)
     }
 
     private fun register(
         id: String,
         type: LocalizedEntityType,
-        priority: RequestPriority,
         lookups: MutableList<AppleInternalCatalogResolver.LocalizedLookup>,
+        fallbackIds: MutableList<String>,
     ) {
         if (!original || type != LocalizedEntityType.SONG) {
             lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), type)
@@ -91,7 +102,7 @@ internal class AppleInAppMetadataResolutionCoordinator(
         val fallbackEligible = account != null &&
             AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(account.genres, account.isrc)
         if (fallbackEligible) {
-            resolveCachedOrFallback(id, priority)
+            fallbackIds += id
             return
         }
         if (catalogResolver.canUseOriginalLocalizedCache(mode, id, type)) {
@@ -104,42 +115,45 @@ internal class AppleInAppMetadataResolutionCoordinator(
         lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), type)
     }
 
-    private fun resolveCachedOrFallback(id: String, priority: RequestPriority) {
-        catalogResolver.resolveCachedOriginalLocalizedMetadata(mode, id) { alias ->
-            val current = currentRequested.remove(id)
+    private fun resolveCachedOrFallbacks(ids: List<String>, priority: RequestPriority) {
+        catalogResolver.resolveCachedOriginalLocalizedMetadataBatch(mode, ids) { aliases ->
             if (!isActive()) {
-                finishPending(id)
-                return@resolveCachedOriginalLocalizedMetadata
+                ids.forEach(::finishPending)
+                return@resolveCachedOriginalLocalizedMetadataBatch
             }
-            if (alias != null && catalogResolver.isOriginalSongAliasUsable(mode, id, alias)) {
-                finishPending(id)
-                if (metadataStore.commitSongAlias(id, alias, original)) onResolved(id)
-                return@resolveCachedOriginalLocalizedMetadata
+            val lookups = mutableListOf<AppleInternalCatalogResolver.LocalizedLookup>()
+            val accountLookupIds = mutableListOf<String>()
+            ids.forEach { id ->
+                val current = currentRequested.remove(id)
+                val alias = aliases[id]
+                if (alias != null && catalogResolver.isOriginalSongAliasUsable(mode, id, alias)) {
+                    finishPending(id)
+                    if (metadataStore.commitSongAlias(id, alias, original)) onResolved(id)
+                    return@forEach
+                }
+                val latest = metadataStore.accountMetadata(id)
+                if (latest != null && AppleOriginalMetadataPolicy.originalLanguage(latest.genres, latest.isrc) != null) {
+                    lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)
+                    return@forEach
+                }
+                if (latest == null ||
+                    !AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(latest.genres, latest.isrc)
+                ) {
+                    finishPending(id)
+                    return@forEach
+                }
+                if (catalogResolver.originalRegionalLanguage(latest) != null) {
+                    lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)
+                    return@forEach
+                }
+                if (!current) {
+                    finishPending(id)
+                    return@forEach
+                }
+                accountLookupIds += id
             }
-            val latest = metadataStore.accountMetadata(id)
-            if (latest != null && AppleOriginalMetadataPolicy.originalLanguage(latest.genres, latest.isrc) != null) {
-                resolveLookups(
-                    listOf(AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)),
-                    priority,
-                )
-                return@resolveCachedOriginalLocalizedMetadata
-            }
-            if (latest == null || !AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(latest.genres, latest.isrc)) {
-                finishPending(id)
-                return@resolveCachedOriginalLocalizedMetadata
-            }
-            if (catalogResolver.originalRegionalLanguage(latest) != null) {
-                resolveLookups(
-                    listOf(AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)),
-                    priority,
-                )
-                return@resolveCachedOriginalLocalizedMetadata
-            }
-            if (!current) {
-                finishPending(id)
-                return@resolveCachedOriginalLocalizedMetadata
-            }
-            requestAccountRegionLookup(id, priority)
+            if (lookups.isNotEmpty()) resolveLookups(lookups, priority)
+            if (accountLookupIds.isNotEmpty()) requestAccountRegionLookups(accountLookupIds, priority)
         }
     }
 
@@ -148,82 +162,112 @@ internal class AppleInAppMetadataResolutionCoordinator(
         if (metadataStore.commitSongAlias(id, alias, original)) onResolved(id)
     }
 
-    private fun requestAccountRegionLookup(id: String, priority: RequestPriority) {
-        if (!accountLookupInFlight.add(id)) return
-        val account = metadataStore.accountMetadata(id)
-        if (account == null ||
-            !AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(account.genres, account.isrc) ||
-            catalogResolver.accountRegionLookupBackedOff(id)
-        ) {
-            accountLookupInFlight.remove(id)
-            finishPending(id)
-            return
-        }
-        catalogResolver.checkAccountRegionLookupNegative(id) { negative ->
-            if (!isActive() || negative) {
+    private fun requestAccountRegionLookups(ids: Collection<String>, priority: RequestPriority) {
+        val eligible = ids.filterTo(linkedSetOf()) { id ->
+            if (!accountLookupInFlight.add(id)) return@filterTo false
+            val account = metadataStore.accountMetadata(id)
+            if (account == null ||
+                !AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(account.genres, account.isrc) ||
+                catalogResolver.accountRegionLookupBackedOff(id)
+            ) {
                 accountLookupInFlight.remove(id)
                 finishPending(id)
-                return@checkAccountRegionLookupNegative
+                false
+            } else {
+                true
             }
-            accountRegionQuery(id) { result ->
-                if (!isActive()) {
+        }
+        if (eligible.isEmpty()) return
+        catalogResolver.checkAccountRegionLookupNegatives(eligible) { negatives ->
+            if (!isActive()) {
+                eligible.forEach { id ->
                     accountLookupInFlight.remove(id)
                     finishPending(id)
-                    return@accountRegionQuery
                 }
+                return@checkAccountRegionLookupNegatives
+            }
+            negatives.forEach { id ->
                 accountLookupInFlight.remove(id)
-                handleAccountRegionResult(id, priority, result)
+                finishPending(id)
+            }
+            val pendingIds = eligible.filterNot(negatives::contains)
+            if (pendingIds.isEmpty()) return@checkAccountRegionLookupNegatives
+            accountRegionQuery(pendingIds, priority) { resultIds, result ->
+                handleAccountRegionResults(resultIds, priority, result)
             }
         }
     }
 
-    private fun handleAccountRegionResult(
-        id: String,
+    private fun handleAccountRegionResults(
+        ids: List<String>,
         priority: RequestPriority,
         result: CatalogResult<CatalogPage>,
     ) {
-        when (val outcome = evaluateAccountRegionSong(id, result)) {
-            is AccountRegionSongResult.Strong -> {
-                val account = metadataStore.accountMetadata(id) ?: return finishPending(id)
-                val confirmed = account.copy(
-                    title = account.title ?: outcome.metadata.title,
-                    artist = account.artist ?: outcome.metadata.artist,
-                    album = account.album ?: outcome.metadata.album,
-                    genres = (outcome.metadata.genres + account.genres).distinct(),
-                    isrc = outcome.metadata.isrc ?: account.isrc,
-                    durationMillis = outcome.metadata.durationMillis ?: account.durationMillis,
-                    trackType = LocalizedEntityType.SONG.path,
-                    explicit = outcome.metadata.explicit ?: account.explicit,
-                    albumCatalogId = account.albumCatalogId ?: outcome.metadata.albumCatalogId,
-                )
-                metadataStore.record(id, LocalizedEntityType.SONG, confirmed)
-                catalogResolver.rememberOriginalRegionalEvidence(metadataStore.accountMetadata(id) ?: confirmed)
-                resolveLookups(
-                    listOf(AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)),
-                    priority,
-                )
+        val lookups = mutableListOf<AppleInternalCatalogResolver.LocalizedLookup>()
+        val negativeIds = mutableListOf<String>()
+        ids.forEach { id ->
+            accountLookupInFlight.remove(id)
+            if (!isActive()) {
+                finishPending(id)
+                return@forEach
             }
-            is AccountRegionSongResult.Negative -> {
-                outcome.metadata?.let { metadata ->
-                    val account = metadataStore.accountMetadata(id)
-                    if (account != null) {
-                        catalogResolver.rememberOriginalRegionalEvidence(
-                            account.copy(
-                                genres = (metadata.genres + account.genres).distinct(),
-                                isrc = metadata.isrc,
-                                trackType = LocalizedEntityType.SONG.path,
-                            )
-                        )
+            if (result == CatalogResult.Missing) {
+                finishPending(id)
+                return@forEach
+            }
+            val latest = metadataStore.accountMetadata(id)
+            if (latest != null &&
+                AppleOriginalMetadataPolicy.originalLanguage(latest.genres, latest.isrc) != null
+            ) {
+                lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)
+                return@forEach
+            }
+            when (val outcome = evaluateAccountRegionSong(id, result)) {
+                is AccountRegionSongResult.Strong -> {
+                    val account = latest
+                    if (account == null) {
+                        finishPending(id)
+                        return@forEach
                     }
+                    val confirmed = account.copy(
+                        title = account.title ?: outcome.metadata.title,
+                        artist = account.artist ?: outcome.metadata.artist,
+                        album = account.album ?: outcome.metadata.album,
+                        genres = (outcome.metadata.genres + account.genres).distinct(),
+                        isrc = outcome.metadata.isrc ?: account.isrc,
+                        durationMillis = outcome.metadata.durationMillis ?: account.durationMillis,
+                        trackType = LocalizedEntityType.SONG.path,
+                        explicit = outcome.metadata.explicit ?: account.explicit,
+                        albumCatalogId = account.albumCatalogId ?: outcome.metadata.albumCatalogId,
+                    )
+                    metadataStore.record(id, LocalizedEntityType.SONG, confirmed)
+                    catalogResolver.rememberOriginalRegionalEvidence(metadataStore.accountMetadata(id) ?: confirmed)
+                    lookups += AppleInternalCatalogResolver.LocalizedLookup(id, emptyList(), LocalizedEntityType.SONG)
                 }
-                catalogResolver.markAccountRegionLookupNegative(id)
-                finishPending(id)
-            }
-            AccountRegionSongResult.Inconclusive -> {
-                catalogResolver.rememberAccountRegionLookupFailure(id)
-                finishPending(id)
+                is AccountRegionSongResult.Negative -> {
+                    outcome.metadata?.let { metadata ->
+                        val account = metadataStore.accountMetadata(id)
+                        if (account != null) {
+                            catalogResolver.rememberOriginalRegionalEvidence(
+                                account.copy(
+                                    genres = (metadata.genres + account.genres).distinct(),
+                                    isrc = metadata.isrc,
+                                    trackType = LocalizedEntityType.SONG.path,
+                                )
+                            )
+                        }
+                    }
+                    negativeIds += id
+                    finishPending(id)
+                }
+                AccountRegionSongResult.Inconclusive -> {
+                    catalogResolver.rememberAccountRegionLookupFailure(id)
+                    finishPending(id)
+                }
             }
         }
+        if (lookups.isNotEmpty()) resolveLookups(lookups, priority)
+        if (negativeIds.isNotEmpty()) catalogResolver.markAccountRegionLookupsNegative(negativeIds)
     }
 
     private fun resolveLookups(

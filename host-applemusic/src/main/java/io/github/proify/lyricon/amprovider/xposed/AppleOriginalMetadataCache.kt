@@ -270,42 +270,61 @@ internal class AppleOriginalMetadataCache(
 
     fun checkAccountLookupNegative(catalogId: String, onResult: (Boolean) -> Unit) {
         val normalizedId = catalogId.trim()
-        if (!enabled || normalizedId.isEmpty()) {
+        if (normalizedId.isEmpty()) {
             onResult(false)
+            return
+        }
+        checkAccountLookupNegatives(listOf(normalizedId)) { negatives -> onResult(normalizedId in negatives) }
+    }
+
+    fun checkAccountLookupNegatives(catalogIds: Collection<String>, onResult: (Set<String>) -> Unit) {
+        val normalizedIds = catalogIds.asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .toList()
+        if (!enabled || normalizedIds.isEmpty()) {
+            onResult(emptySet())
             return
         }
         val cached = synchronized(accountLookupNegativeLock) {
-            accountLookupNegative.containsKey(normalizedId)
+            normalizedIds.filterTo(linkedSetOf()) { accountLookupNegative.containsKey(it) }
         }
-        if (cached) {
-            onResult(true)
-            return
-        }
-        if (synchronized(warmLock) { warmed }) {
-            onResult(false)
+        val remaining = normalizedIds.filterNot(cached::contains)
+        if (remaining.isEmpty() || synchronized(warmLock) { warmed }) {
+            onResult(cached)
             return
         }
         interactiveExecutor.execute {
-            val negative = if (enabled) {
-                runCatching { readAccountLookupNegative(normalizedId) }
-                    .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存读取失败", it) }
-                    .getOrNull() == true
+            val found = if (enabled) {
+                runCatching { readAccountLookupNegatives(remaining) }
+                    .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存批量读取失败", it) }
+                    .getOrDefault(emptySet())
             } else {
-                false
+                emptySet()
             }
-            if (negative) mergeAccountLookupNegativeIntoMemory(listOf(normalizedId))
-            mainHandler.post { onResult(negative && enabled) }
+            if (found.isNotEmpty()) mergeAccountLookupNegativeIntoMemory(found)
+            val negatives = if (enabled) cached + found else emptySet()
+            mainHandler.post { onResult(negatives) }
         }
     }
 
     fun rememberAccountLookupNegative(catalogId: String) {
-        val normalizedId = catalogId.trim()
-        if (!enabled || normalizedId.isEmpty()) return
-        mergeAccountLookupNegativeIntoMemory(listOf(normalizedId))
+        rememberAccountLookupNegatives(listOf(catalogId))
+    }
+
+    fun rememberAccountLookupNegatives(catalogIds: Collection<String>) {
+        val normalizedIds = catalogIds.asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .toList()
+        if (!enabled || normalizedIds.isEmpty()) return
+        mergeAccountLookupNegativeIntoMemory(normalizedIds)
         interactiveExecutor.execute {
             if (!enabled) return@execute
-            runCatching { writeAccountLookupNegative(normalizedId) }
-                .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存写入失败", it) }
+            runCatching { writeAccountLookupNegatives(normalizedIds) }
+                .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存批量写入失败", it) }
         }
     }
 
@@ -600,17 +619,27 @@ internal class AppleOriginalMetadataCache(
         }
     }
 
-    private fun readAccountLookupNegative(catalogId: String): Boolean =
-        helper.readableDatabase.query(
-            ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
-            arrayOf(COLUMN_CATALOG_ID),
-            "$COLUMN_CATALOG_ID = ?",
-            arrayOf(catalogId),
-            null,
-            null,
-            null,
-            "1",
-        ).use { cursor -> cursor.moveToFirst() }
+    private fun readAccountLookupNegatives(catalogIds: List<String>): Set<String> {
+        val found = linkedSetOf<String>()
+        catalogIds.chunked(500).forEach { batch ->
+            val placeholders = batch.joinToString(",") { "?" }
+            helper.readableDatabase.query(
+                ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
+                arrayOf(COLUMN_CATALOG_ID),
+                "$COLUMN_CATALOG_ID IN ($placeholders)",
+                batch.toTypedArray(),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.stringColumn(COLUMN_CATALOG_ID).trim()
+                    if (id.isNotEmpty()) found += id
+                }
+            }
+        }
+        return found
+    }
 
     private fun readAccountLookupNegativeIds(): List<String> {
         val ids = ArrayList<String>()
@@ -632,19 +661,22 @@ internal class AppleOriginalMetadataCache(
         return ids
     }
 
-    private fun writeAccountLookupNegative(catalogId: String) {
+    private fun writeAccountLookupNegatives(catalogIds: List<String>) {
         val db = helper.writableDatabase
+        val updatedAt = System.currentTimeMillis()
         db.beginTransaction()
         try {
-            db.insertWithOnConflict(
-                ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
-                null,
-                ContentValues().apply {
-                    put(COLUMN_CATALOG_ID, catalogId)
-                    put(COLUMN_UPDATED_AT, System.currentTimeMillis())
-                },
-                SQLiteDatabase.CONFLICT_REPLACE,
-            )
+            catalogIds.forEach { catalogId ->
+                db.insertWithOnConflict(
+                    ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
+                    null,
+                    ContentValues().apply {
+                        put(COLUMN_CATALOG_ID, catalogId)
+                        put(COLUMN_UPDATED_AT, updatedAt)
+                    },
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
             trimTable(db, ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME, COLUMN_CATALOG_ID)
             db.setTransactionSuccessful()
         } finally {

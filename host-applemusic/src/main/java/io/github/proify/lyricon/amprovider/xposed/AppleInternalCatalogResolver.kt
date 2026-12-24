@@ -94,6 +94,10 @@ internal class AppleInternalCatalogResolver(
     internal var localizedBatchScheduled = false
     internal var localizedBatchesRunning = 0
     internal var localizedBackgroundBatchesRunning = 0
+    internal val accountRegionPending = LinkedHashMap<Long, AccountRegionLookupRequest>()
+    internal var accountRegionBatchScheduled = false
+    internal var accountRegionBatchesRunning = 0
+    internal var accountRegionRequestSequence = 0L
     internal val lockedIsrcFallbackPending = mutableListOf<LockedIsrcFallbackTask>()
     internal var lockedIsrcFallbackRunning = 0
     internal val requestPriorityByMediaId =
@@ -220,6 +224,54 @@ internal class AppleInternalCatalogResolver(
             val account = accountMetadata(id)
             val alias = originalLocalizedAlias(id, mode, account, allowHostStorefrontLookup = true) { key -> entries[key] }
             onResolved(alias)
+        }
+    }
+
+    internal fun resolveCachedOriginalLocalizedMetadataBatch(
+        mode: TitleCorrectionMode,
+        mediaIds: Collection<String>,
+        onResolved: (Map<String, Alias?>) -> Unit,
+    ) {
+        val requested = mediaIds.asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+            .toList()
+        if (requested.isEmpty()) {
+            onResolved(emptyMap())
+            return
+        }
+        val normalized = requested.mapNotNull { raw ->
+            catalogEntityId(raw, LocalizedEntityType.SONG.path)?.let { raw to it }
+        }.toMap()
+        val eligible = normalized.filter { (_, id) ->
+            canUseOriginalLocalizedCache(mode, id, LocalizedEntityType.SONG)
+        }
+        if (eligible.isEmpty()) {
+            onResolved(requested.associateWith { null })
+            return
+        }
+        val keysByRaw = eligible.mapValues { (_, id) ->
+            AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES.map { language ->
+                localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.SONG, id, language)
+            }
+        }
+        persistentLocalizedCache.getMany(keysByRaw.values.flatten().distinct()) { entries ->
+            val aliases = requested.associateWith { raw ->
+                val id = normalized[raw]
+                val keys = keysByRaw[raw]
+                if (id == null || keys == null ||
+                    !canUseOriginalLocalizedCache(mode, id, LocalizedEntityType.SONG)
+                ) {
+                    null
+                } else {
+                    val account = accountMetadata(id)
+                    originalLocalizedAlias(id, mode, account, allowHostStorefrontLookup = true) { key ->
+                        entries[key]
+                    }
+                }
+            }
+            onResolved(aliases)
         }
     }
 
@@ -494,8 +546,16 @@ internal class AppleInternalCatalogResolver(
         onResult: (Boolean) -> Unit,
     ) = persistentOriginalCache.checkAccountLookupNegative(catalogId, onResult)
 
+    internal fun checkAccountRegionLookupNegatives(
+        catalogIds: Collection<String>,
+        onResult: (Set<String>) -> Unit,
+    ) = persistentOriginalCache.checkAccountLookupNegatives(catalogIds, onResult)
+
     internal fun markAccountRegionLookupNegative(catalogId: String) =
         persistentOriginalCache.rememberAccountLookupNegative(catalogId)
+
+    internal fun markAccountRegionLookupsNegative(catalogIds: Collection<String>) =
+        persistentOriginalCache.rememberAccountLookupNegatives(catalogIds)
 
     fun resolveForContentUiLanguage(
         mediaId: String,
@@ -624,6 +684,13 @@ internal class AppleInternalCatalogResolver(
         val start: (() -> Unit) -> Unit,
     )
 
+    internal data class AccountRegionLookupRequest(
+        val key: Long,
+        val mediaIds: List<String>,
+        val priority: RequestPriority,
+        val callback: (List<String>, CatalogResult<CatalogPage>) -> Unit,
+    )
+
     internal data class OriginalEntityRequest(
         val requestKey: String,
         val mediaId: String,
@@ -744,6 +811,9 @@ internal class AppleInternalCatalogResolver(
         internal const val MAX_BACKGROUND_LOCALIZED_BATCHES_RUNNING = 2
         internal const val MAX_LOCKED_ISRC_FALLBACK_RUNNING = 2
         internal const val LOCALIZED_BATCH_DELAY_MS = 32L
+        internal const val ACCOUNT_REGION_BATCH_SIZE = 50
+        internal const val MAX_ACCOUNT_REGION_BATCHES_RUNNING = 2
+        internal const val ACCOUNT_REGION_BATCH_DELAY_MS = LOCALIZED_BATCH_DELAY_MS
         internal const val ORIGINAL_ENTITY_BATCH_SIZE = 50
         internal const val MAX_ORIGINAL_ENTITY_BATCHES_RUNNING = 3
         internal const val MAX_BACKGROUND_ORIGINAL_ENTITY_BATCHES_RUNNING = 2

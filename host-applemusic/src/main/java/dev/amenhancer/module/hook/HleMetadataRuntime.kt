@@ -17,6 +17,8 @@ internal class HleMetadataRuntime(
     private val classLoader: ClassLoader,
     private val profile: AppleMusicHostProfile,
     symbols: TargetSymbolResolver,
+    private val libraryGenreIndex: AppleLibraryGenreIndex =
+        AppleLibraryGenreIndex(application.getDatabasePath("MediaLibrary.sqlitedb")),
 ) {
     private val moduleInfo = runCatching { module.getModuleApplicationInfo() }.getOrNull()
     private val hookResolver = AppleMusicHookResolver(
@@ -27,18 +29,31 @@ internal class HleMetadataRuntime(
             moduleInfo?.splitSourceDirs.orEmpty(),
     )
     private val runtime = AppleMusicProviderRuntime(module, classLoader).also { it.attach(application, hookResolver) }
-    private val metadataStore = AppleMetadataOverrideStore { _, account ->
-        val active = resolution
-        if (active?.mode == TitleCorrectionMode.ORIGINAL_HYPER) {
-            active.catalogResolver.rememberOriginalRegionalEvidence(account)
-        }
-    }
+    private val metadataStore = AppleMetadataOverrideStore(
+        onAccountObserved = { _, account ->
+            val active = resolution
+            if (active?.mode == TitleCorrectionMode.ORIGINAL_HYPER) {
+                active.catalogResolver.rememberOriginalRegionalEvidence(account)
+            }
+        },
+        libraryGenre = libraryGenreIndex::genre,
+    )
     @Volatile private var resolution: AppleInAppMetadataResolutionCoordinator? = null
     private val bridge = HleMetadataSurfaceBridge(runtime, profile, symbols, metadataStore, ::effectiveAlias,
         correctionEnabled = { resolution != null }, request = ::request, requestCurrent = ::requestCurrentSong)
     private val resolvers = mutableMapOf<TitleCorrectionMode, AppleInternalCatalogResolver>()
     private val aliasLock = Any()
     private var installed: TargetCapabilityInstall? = null
+
+    init {
+        libraryGenreIndex.loadAsync {
+            val changed = metadataStore.backfillLibraryGenres()
+            if (!changed || resolution == null) return@loadAsync
+            runtime.mainHandler.post {
+                if (resolution != null) bridge.onConfigurationChanged()
+            }
+        }
+    }
 
     fun installArtwork() {
         val artwork = AppleListenNowArtworkHooks(runtime)
@@ -124,10 +139,17 @@ internal class HleMetadataRuntime(
         }
     }
 
-    private fun request(ids: Collection<String>, priority: RequestPriority) {
+    private fun request(
+        ids: Collection<String>,
+        priority: RequestPriority,
+        allowAccountRegionLookup: Boolean,
+    ) {
         if (resolution == null || ids.isEmpty()) return
-        if (Looper.myLooper() == runtime.mainHandler.looper) resolution?.ensureOverrides(ids, priority)
-        else runtime.mainHandler.post { resolution?.ensureOverrides(ids, priority) }
+        if (Looper.myLooper() == runtime.mainHandler.looper) {
+            resolution?.ensureOverrides(ids, priority, allowAccountRegionLookup)
+        } else {
+            runtime.mainHandler.post { resolution?.ensureOverrides(ids, priority, allowAccountRegionLookup) }
+        }
     }
 
     private fun requestCurrentSong(id: String) {
@@ -147,6 +169,6 @@ internal class HleMetadataRuntime(
                 ))
                 id
             }.toList()
-        request(ids, RequestPriority.VISIBLE)
+        request(ids, RequestPriority.VISIBLE, allowAccountRegionLookup = false)
     }
 }

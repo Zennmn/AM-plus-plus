@@ -221,7 +221,7 @@ class OriginalRegionalFallbackTest {
     }
 
     @Test
-    fun listsNeverQueryAccountButCurrentSongDoes() {
+    fun visibleListsBatchQueryAccountWhileBackgroundAndPrefetchDoNot() {
         val application = RuntimeEnvironment.getApplication()
         val store = AppleMetadataOverrideStore()
         store.record(
@@ -231,28 +231,28 @@ class OriginalRegionalFallbackTest {
         withDefaultLocale(Locale.US) {
             val resolver = createResolver(application, store, holderHookResolver(application, "us"))
             warmOriginalCache(resolver)
-            val queries = mutableListOf<String>()
+            val queries = mutableListOf<List<String>>()
             val coordinator = AppleInAppMetadataResolutionCoordinator(
                 resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { id, callback ->
-                queries += id
-                callback(CatalogResult.Failed)
+            ) { ids, _, callback ->
+                val batch = ids.toList()
+                queries += batch
+                callback(batch, CatalogResult.Failed)
             }
-
-            coordinator.ensureOverrides(listOf("301"), RequestPriority.VISIBLE)
-            drainLocalizedCache(resolver.persistentLocalizedCache)
-            idleMain()
-            assertTrue(queries.isEmpty())
-            assertEquals(0, AppleInternalCatalogResolver.pendingCatalogRequestCount())
 
             coordinator.ensureOverrides(listOf("301"), RequestPriority.BACKGROUND)
             drainLocalizedCache(resolver.persistentLocalizedCache)
             idleMain()
             assertTrue(queries.isEmpty())
 
-            coordinator.ensureCurrentSong("301")
+            coordinator.ensureOverrides(listOf("301"), RequestPriority.VISIBLE, allowAccountRegionLookup = false)
+            drainLocalizedCache(resolver.persistentLocalizedCache)
+            idleMain()
+            assertTrue(queries.isEmpty())
+
+            coordinator.ensureOverrides(listOf("301"), RequestPriority.VISIBLE)
             awaitMain { queries.size == 1 }
-            assertEquals(listOf("301"), queries)
+            assertEquals(listOf(listOf("301")), queries)
         }
     }
 
@@ -282,28 +282,32 @@ class OriginalRegionalFallbackTest {
         withDefaultLocale(Locale.US) {
             val resolver = createResolver(application, store, holderHookResolver(application, "us"))
             warmOriginalCache(resolver)
-            val queries = mutableListOf<String>()
-            var pendingCallback: ((CatalogResult<CatalogPage>) -> Unit)? = null
+            val queries = mutableListOf<List<String>>()
+            var pendingIds: List<String> = emptyList()
+            var pendingCallback: ((List<String>, CatalogResult<CatalogPage>) -> Unit)? = null
             val coordinator = AppleInAppMetadataResolutionCoordinator(
                 resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { id, callback ->
-                queries += id
+            ) { ids, _, callback ->
+                val batch = ids.toList()
+                queries += batch
+                pendingIds = batch
                 pendingCallback = callback
             }
 
             coordinator.ensureCurrentSong("302")
             awaitMain { queries.size == 1 }
             coordinator.ensureCurrentSong("302")
-            assertEquals(listOf("302"), queries)
-            pendingCallback?.invoke(CatalogResult.Failed)
+            assertEquals(listOf(listOf("302")), queries)
+            pendingCallback?.invoke(pendingIds, CatalogResult.Failed)
             idleMain()
 
             coordinator.ensureCurrentSong("303")
             coordinator.ensureCurrentSong("304")
             coordinator.ensureCurrentSong("305")
+            coordinator.ensureOverrides(listOf("303", "304", "305"), RequestPriority.VISIBLE)
             drainLocalizedCache(resolver.persistentLocalizedCache)
             idleMain()
-            assertEquals(listOf("302"), queries)
+            assertEquals(listOf(listOf("302")), queries)
         }
     }
 
@@ -319,7 +323,7 @@ class OriginalRegionalFallbackTest {
         withDefaultLocale(Locale.US) {
             val resolver = createResolver(application, store, holderHookResolver(application, "us"), namespace)
             warmOriginalCache(resolver)
-            val queries = mutableListOf<String>()
+            val queries = mutableListOf<List<String>>()
             val page = CatalogPage(
                 entities = listOf(
                     CatalogSong(
@@ -335,9 +339,10 @@ class OriginalRegionalFallbackTest {
             )
             val coordinator = AppleInAppMetadataResolutionCoordinator(
                 resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { id, callback ->
-                queries += id
-                callback(CatalogResult.Hit(page))
+            ) { ids, _, callback ->
+                val batch = ids.toList()
+                queries += batch
+                callback(batch, CatalogResult.Hit(page))
             }
             coordinator.ensureCurrentSong("401")
             awaitMain { queries.size == 1 }
@@ -351,7 +356,7 @@ class OriginalRegionalFallbackTest {
             coordinator.ensureCurrentSong("401")
             drainLocalizedCache(resolver.persistentLocalizedCache)
             idleMain()
-            assertEquals(listOf("401"), queries)
+            assertEquals(listOf(listOf("401")), queries)
 
             val restartedStore = AppleMetadataOverrideStore()
             restartedStore.record(
@@ -362,12 +367,13 @@ class OriginalRegionalFallbackTest {
                 application, restartedStore, holderHookResolver(application, "us"), namespace,
             )
             warmOriginalCache(restarted)
-            val restartedQueries = mutableListOf<String>()
+            val restartedQueries = mutableListOf<List<String>>()
             val restartedCoordinator = AppleInAppMetadataResolutionCoordinator(
                 restarted, restartedStore, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { id, callback ->
-                restartedQueries += id
-                callback(CatalogResult.Failed)
+            ) { ids, _, callback ->
+                val batch = ids.toList()
+                restartedQueries += batch
+                callback(batch, CatalogResult.Failed)
             }
             restartedCoordinator.ensureCurrentSong("401")
             drainLocalizedCache(restarted.persistentLocalizedCache)
@@ -396,9 +402,9 @@ class OriginalRegionalFallbackTest {
             var queries = 0
             val coordinator = AppleInAppMetadataResolutionCoordinator(
                 resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { _, callback ->
+            ) { ids, _, callback ->
                 queries += 1
-                callback(CatalogResult.Failed)
+                callback(ids.toList(), CatalogResult.Failed)
             }
             coordinator.ensureCurrentSong("501")
             awaitMain { queries == 1 }
@@ -420,9 +426,9 @@ class OriginalRegionalFallbackTest {
             var restartedQueries = 0
             val restartedCoordinator = AppleInAppMetadataResolutionCoordinator(
                 restarted, restartedStore, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
-            ) { _, callback ->
+            ) { ids, _, callback ->
                 restartedQueries += 1
-                callback(CatalogResult.Failed)
+                callback(ids.toList(), CatalogResult.Failed)
             }
             restartedCoordinator.ensureCurrentSong("501")
             drainLocalizedCache(restarted.persistentLocalizedCache)
@@ -463,8 +469,8 @@ class OriginalRegionalFallbackTest {
             )
             val coordinator = AppleInAppMetadataResolutionCoordinator(
                 resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, { resolved += it },
-            ) { _, callback ->
-                callback(CatalogResult.Hit(page))
+            ) { ids, _, callback ->
+                callback(ids.toList(), CatalogResult.Hit(page))
             }
             coordinator.ensureCurrentSong("601")
             awaitMain { store.hasPublishedAlias("601", original = true) }
@@ -483,6 +489,139 @@ class OriginalRegionalFallbackTest {
             assertTrue(resolver.localizedPending.isEmpty())
             assertEquals(0, AppleInternalCatalogResolver.pendingCatalogRequestCount())
         }
+    }
+
+    @Test
+    fun visibleBatchCoalescesStrongAndNonEastAsianAndPersistsNegative() {
+        val application = RuntimeEnvironment.getApplication()
+        val namespace = "batchnegative" + resolverSequence.incrementAndGet()
+        val store = AppleMetadataOverrideStore()
+        store.record(
+            "701", SONG,
+            AccountMetadata("East", "Solo 1", "Album 1", genres = listOf("Rock"), trackType = "songs"),
+        )
+        store.record(
+            "702", SONG,
+            AccountMetadata("West", "Solo 2", "Album 2", genres = listOf("Rock"), trackType = "songs"),
+        )
+        store.record(
+            "703", SONG,
+            AccountMetadata("Missing", "Solo 3", "Album 3", genres = listOf("Rock"), trackType = "songs"),
+        )
+        withDefaultLocale(Locale.US) {
+            val resolver = createResolver(application, store, holderHookResolver(application, "us"), namespace)
+            warmOriginalCache(resolver)
+            val alias = Alias("中文歌曲", "中文歌手", "zh-Hans-CN", "中文专辑")
+            val key = localizedMetadataCacheKey(
+                TitleCorrectionMode.ORIGINAL_HYPER.contentUiLanguageSelection, SONG, "701", "zh-Hans-CN",
+            )
+            resolver.localizedCache[key] = alias
+            val page = CatalogPage(
+                entities = listOf(
+                    CatalogSong(
+                        "701",
+                        Alias("East", "Solo 1", "zh-Hans-CN", "Album 1"),
+                        AccountMetadata(
+                            title = "East", artist = "Solo 1", album = "Album 1",
+                            genres = listOf("Mandopop"), isrc = "CNABC2400001",
+                            durationMillis = 200_000L, trackType = "songs",
+                        ),
+                    ),
+                    CatalogSong(
+                        "702",
+                        Alias("West", "Solo 2", "en-US", "Album 2"),
+                        AccountMetadata(
+                            title = "West", artist = "Solo 2", album = "Album 2",
+                            genres = listOf("Rock"), isrc = "USABC2400001",
+                            durationMillis = 200_000L, trackType = "songs",
+                        ),
+                    ),
+                ),
+                complete = true,
+            )
+            val queries = mutableListOf<List<String>>()
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(
+                resolver, store, TitleCorrectionMode.ORIGINAL_HYPER, { true }, { resolved += it },
+            ) { ids, _, callback ->
+                val batch = ids.toList()
+                queries += batch
+                callback(batch, CatalogResult.Hit(page))
+            }
+            coordinator.ensureOverrides(listOf("701", "702", "703"), RequestPriority.VISIBLE)
+            awaitMain { queries.size == 1 && resolved.contains("701") }
+
+            assertEquals(1, queries.size)
+            assertEquals(setOf("701", "702", "703"), queries.single().toSet())
+            assertEquals(alias, store.songAlias("701", original = true))
+            assertEquals("CNABC2400001", store.accountMetadata("701")?.isrc)
+            assertTrue(store.accountMetadata("701")?.genres.orEmpty().contains("Mandopop"))
+            assertEquals(
+                ORIGINAL_REGION_CONFLICT,
+                resolver.persistentOriginalCache.cachedRegionalEvidence("album:album 2\u001Esolo 2"),
+            )
+            var negative701 = true
+            var negative702 = false
+            var negative703 = false
+            resolver.checkAccountRegionLookupNegative("701") { negative701 = it }
+            resolver.checkAccountRegionLookupNegative("702") { negative702 = it }
+            resolver.checkAccountRegionLookupNegative("703") { negative703 = it }
+            awaitMain { !negative701 && negative702 && negative703 }
+            assertFalse(negative701)
+            assertTrue(negative702)
+            assertTrue(negative703)
+            drainOriginalCache(resolver.persistentOriginalCache)
+
+            val restartedStore = AppleMetadataOverrideStore()
+            restartedStore.record(
+                "702", SONG,
+                AccountMetadata("West", "Solo 2", "Album 2", genres = listOf("Rock"), trackType = "songs"),
+            )
+            restartedStore.record(
+                "703", SONG,
+                AccountMetadata("Missing", "Solo 3", "Album 3", genres = listOf("Rock"), trackType = "songs"),
+            )
+            val restarted = createResolver(
+                application, restartedStore, holderHookResolver(application, "us"), namespace,
+            )
+            warmOriginalCache(restarted)
+            AppleInAppMetadataResolutionCoordinator(
+                restarted, restartedStore, TitleCorrectionMode.ORIGINAL_HYPER, { true }, {},
+            ).ensureOverrides(listOf("702", "703"), RequestPriority.VISIBLE)
+            drainLocalizedCache(restarted.persistentLocalizedCache)
+            idleMain()
+            if (restarted.accountRegionPending.isNotEmpty()) restarted.processAccountRegionBatch()
+            idleMain()
+            assertTrue(restarted.accountRegionPending.isEmpty())
+            assertEquals(0, restarted.accountRegionBatchesRunning)
+            assertNull(restarted.catalogAccess)
+            assertFalse(restarted.accountRegionLookupBackedOff("702"))
+            assertFalse(restarted.accountRegionLookupBackedOff("703"))
+        }
+    }
+
+    @Test
+    fun resolverAccountRegionBatchCapsFiftyAndSkipsPersistentNegatives() {
+        val application = RuntimeEnvironment.getApplication()
+        val resolver = createResolver(application)
+        val ids = (1..60).map { (9000 + it).toString() }
+        resolver.persistentOriginalCache.rememberAccountLookupNegatives(ids)
+        val batches = mutableListOf<List<String>>()
+        val results = mutableListOf<CatalogResult<CatalogPage>>()
+        resolver.queryAccountRegionSongs(ids, RequestPriority.VISIBLE) { resultIds, result ->
+            batches += resultIds
+            results += result
+        }
+        resolver.processAccountRegionBatch()
+        if (resolver.accountRegionPending.isNotEmpty()) resolver.processAccountRegionBatch()
+        idleMain()
+
+        assertEquals(listOf(50, 10), batches.map(List<String>::size))
+        assertEquals(ids.toSet(), batches.flatten().toSet())
+        assertTrue(results.all { it == CatalogResult.Missing })
+        assertTrue(resolver.accountRegionPending.isEmpty())
+        assertEquals(0, resolver.accountRegionBatchesRunning)
+        assertNull(resolver.catalogAccess)
     }
 
     private fun createResolver(

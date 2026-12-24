@@ -1,6 +1,7 @@
 package io.github.proify.lyricon.amprovider.xposed
 
 import android.app.Application
+import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -41,6 +42,7 @@ import io.github.proify.lyricon.amprovider.xposed.AppleMusicRuntimeMember.*
 import java.lang.reflect.Method
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -529,15 +531,27 @@ class TitleCorrectionResolutionTest {
             ),
         )
         assertEquals(
-            CatalogResult.Missing,
+            CatalogResult.Hit(unique.alias),
             AppleMetadataResolutionEngine.matchIsrcFallback(
-                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 202_001L))), true,
+                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 215_000L))), true,
+            ),
+        )
+        assertEquals(
+            CatalogResult.Hit(unique.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(
+                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 185_000L))), true,
             ),
         )
         assertEquals(
             CatalogResult.Missing,
             AppleMetadataResolutionEngine.matchIsrcFallback(
-                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 197_999L))), true,
+                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 215_001L))), true,
+            ),
+        )
+        assertEquals(
+            CatalogResult.Missing,
+            AppleMetadataResolutionEngine.matchIsrcFallback(
+                account, listOf(unique.copy(metadata = unique.metadata.copy(durationMillis = 184_999L))), true,
             ),
         )
         assertEquals(
@@ -595,6 +609,30 @@ class TitleCorrectionResolutionTest {
             metadata = unique.metadata.copy(title = "另一个名字"),
         )
         assertEquals(CatalogResult.Ambiguous, AppleMetadataResolutionEngine.matchIsrcFallback(account, listOf(unique, sameArtistAlbum), true))
+    }
+
+    @Test
+    fun matchIsrcFallbackAcceptsMasteringDriftAndRejectsMovieEditLength() {
+        val account = isrcAccount(duration = 420_573L)
+        val release = isrcCandidate(
+            "1485660820",
+            title = "愛にできることはまだあるかい",
+            artist = "RADWIMPS",
+            album = "天気の子 complete version - EP",
+            duration = 414_373L,
+        )
+        assertEquals(
+            CatalogResult.Hit(release.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(account, listOf(release), true),
+        )
+        assertEquals(
+            CatalogResult.Missing,
+            AppleMetadataResolutionEngine.matchIsrcFallback(
+                account,
+                listOf(release.copy(metadata = release.metadata.copy(durationMillis = 405_572L))),
+                true,
+            ),
+        )
     }
 
     @Test
@@ -1255,17 +1293,70 @@ class TitleCorrectionResolutionTest {
         application: Application,
         holderLookups: AtomicInteger,
         storefront: String = "us",
+        libraryGenreIndex: AppleLibraryGenreIndex? = null,
     ): HleMetadataRuntime {
         val profile = AppleMusicHostProfiles.all.first { it.versionCode == 1614L }
-        val runtime = HleMetadataRuntime(
-            module = ResolutionXposedModule(),
-            application = application,
-            classLoader = application.classLoader,
-            profile = profile,
-            symbols = unusedSymbols(),
-        )
+        val runtime = if (libraryGenreIndex == null) {
+            HleMetadataRuntime(
+                module = ResolutionXposedModule(),
+                application = application,
+                classLoader = application.classLoader,
+                profile = profile,
+                symbols = unusedSymbols(),
+            )
+        } else {
+            HleMetadataRuntime(
+                module = ResolutionXposedModule(),
+                application = application,
+                classLoader = application.classLoader,
+                profile = profile,
+                symbols = unusedSymbols(),
+                libraryGenreIndex = libraryGenreIndex,
+            )
+        }
         writePrivateField(runtime, "hookResolver", holderHookResolver(application, storefront, holderLookups))
         return runtime
+    }
+
+    @Test
+    fun libraryGenreIndexBackfillsSongsFeedsLayerTwoAndRefreshesActiveSurface() {
+        val application = RuntimeEnvironment.getApplication()
+        val path = application.getDatabasePath("MediaLibrary.sqlitedb").apply {
+            parentFile?.mkdirs()
+            delete()
+        }
+        SQLiteDatabase.openOrCreateDatabase(path, null).use { db ->
+            db.execSQL("CREATE TABLE item (item_pid INTEGER PRIMARY KEY, genre_id INTEGER)")
+            db.execSQL("CREATE TABLE item_store (item_pid INTEGER, subscription_store_item_id INTEGER)")
+            db.execSQL("CREATE TABLE genre (genre_id INTEGER PRIMARY KEY, genre TEXT)")
+            db.execSQL("INSERT INTO genre (genre_id, genre) VALUES (1, 'Mandopop')")
+            db.execSQL("INSERT INTO item (item_pid, genre_id) VALUES (1, 1)")
+            db.execSQL("INSERT INTO item_store (item_pid, subscription_store_item_id) VALUES (1, 424242)")
+        }
+        var loadTask: Runnable? = null
+        val index = AppleLibraryGenreIndex(path, Executor { task -> loadTask = task })
+        val runtime = createMetadataRuntime(application, AtomicInteger(), libraryGenreIndex = index)
+        runtime.setMode(ORIGINAL_HYPER)
+        val resolution = readPrivateField<AppleInAppMetadataResolutionCoordinator>(runtime, "resolution")
+        val store = readPrivateField<AppleMetadataOverrideStore>(runtime, "metadataStore")
+        store.record("424242", SONG, AccountMetadata("歌", "Artist", "Album", trackType = "songs"))
+        assertTrue(store.accountMetadata("424242")?.genres.isNullOrEmpty())
+        var refreshes = 0
+        val subscription = PlaybackManager.observeCatalogMetadata({ it() }, { true }) { refreshes++ }
+        try {
+            checkNotNull(loadTask).run()
+            idleMain()
+            assertEquals(listOf("Mandopop"), store.accountMetadata("424242")?.genres)
+            assertEquals(1, refreshes)
+            assertEquals(
+                "zh-Hans-CN",
+                resolution.catalogResolver.originalRegionalLanguage(
+                    AccountMetadata("Other", "Artist", "Album", genres = listOf("Rock"), trackType = "songs"),
+                ),
+            )
+        } finally {
+            subscription.close()
+        }
     }
 
     @Test

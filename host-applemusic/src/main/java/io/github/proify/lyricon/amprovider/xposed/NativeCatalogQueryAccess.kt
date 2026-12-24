@@ -7,6 +7,8 @@ import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.C
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogRequestLocalization
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogResponseSnapshot
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.RequestPriority
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.AccountRegionLookupRequest
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.CATALOG_REQUEST_TOKEN_PARAM
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.catalogRequestSequence
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.pendingCatalogRequests
@@ -52,7 +54,7 @@ internal fun AppleInternalCatalogResolver.queryByIsrc(
     },
 )
 
-/** Reads the currently playing song in the account's own region without adding a rewrite token. */
+/** Reads one song in the account's own region without adding a rewrite token. */
 internal fun AppleInternalCatalogResolver.queryAccountRegionSong(
     mediaId: String,
     onResult: (CatalogResult<CatalogPage>) -> Unit,
@@ -62,14 +64,44 @@ internal fun AppleInternalCatalogResolver.queryAccountRegionSong(
         onResult(CatalogResult.Failed)
         return
     }
-    queryResponse(
+    queryAccountRegionPage(listOf(songId), onResult)
+}
+
+/** Queues up to [AppleInternalCatalogResolver.ACCOUNT_REGION_BATCH_SIZE] IDs per account-region batch. */
+internal fun AppleInternalCatalogResolver.queryAccountRegionSongs(
+    mediaIds: Collection<String>,
+    priority: RequestPriority = RequestPriority.VISIBLE,
+    onResult: (List<String>, CatalogResult<CatalogPage>) -> Unit,
+) {
+    val requested = mediaIds.asSequence()
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .distinct()
+        .toList()
+    if (requested.isEmpty()) return
+    val valid = mutableListOf<String>()
+    requested.forEach { raw ->
+        val songId = catalogEntityId(raw, LocalizedEntityType.SONG.path)
+        if (songId == null) onResult(listOf(raw), CatalogResult.Failed) else valid += songId
+    }
+    if (valid.isEmpty()) return
+    val key = synchronized(accountRegionPending) {
+        accountRegionRequestSequence += 1L
+        accountRegionRequestSequence
+    }
+    enqueueAccountRegionRequest(AccountRegionLookupRequest(key, valid, priority, onResult))
+}
+
+internal fun AppleInternalCatalogResolver.queryAccountRegionPage(
+    songIds: List<String>,
+    onResult: (CatalogResult<CatalogPage>) -> Unit,
+) = queryResponse(
         target = null,
         entityType = LocalizedEntityType.SONG,
-        params = mapOf("ids" to songId),
+        params = mapOf("ids" to songIds.joinToString(",")),
         onResult = onResult,
         transform = { response -> CatalogResult.Hit(parseCatalogPage(response, "")) },
     )
-}
 
 internal fun catalogTransportStatus(status: Int?): CatalogResult<Nothing>? = when (status) {
     204, 404 -> CatalogResult.Missing

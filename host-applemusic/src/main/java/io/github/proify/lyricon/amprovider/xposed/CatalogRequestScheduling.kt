@@ -4,10 +4,15 @@ import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.L
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedRequest
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.OriginalEntityRequest
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.RequestPriority
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.AccountRegionLookupRequest
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogPage
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.ACCOUNT_REGION_BATCH_DELAY_MS
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.ACCOUNT_REGION_BATCH_SIZE
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.LOCALIZED_BATCH_DELAY_MS
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.LOCALIZED_BATCH_SIZE
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_BACKGROUND_LOCALIZED_BATCHES_RUNNING
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_BACKGROUND_ORIGINAL_ENTITY_BATCHES_RUNNING
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_ACCOUNT_REGION_BATCHES_RUNNING
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_LOCALIZED_BATCHES_RUNNING
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_LOCKED_ISRC_FALLBACK_RUNNING
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.MAX_ORIGINAL_ENTITY_BATCHES_RUNNING
@@ -16,6 +21,92 @@ import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.C
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.canStartRequest
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.higherPriority
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.selectNextRequestIndex
+
+private data class AccountRegionBatchMember(
+    val ids: List<String>,
+    val callback: (List<String>, CatalogResult<CatalogPage>) -> Unit,
+)
+
+internal fun AppleInternalCatalogResolver.enqueueAccountRegionRequest(request: AccountRegionLookupRequest) {
+    val shouldSchedule = synchronized(accountRegionPending) {
+        accountRegionPending[request.key] = request
+        if (accountRegionBatchScheduled || accountRegionBatchesRunning >= MAX_ACCOUNT_REGION_BATCHES_RUNNING) {
+            false
+        } else {
+            accountRegionBatchScheduled = true
+            true
+        }
+    }
+    if (shouldSchedule) mainHandler.postDelayed(::processAccountRegionBatch, ACCOUNT_REGION_BATCH_DELAY_MS)
+}
+
+internal fun AppleInternalCatalogResolver.processAccountRegionBatch() {
+    val batch: List<AccountRegionBatchMember>
+    synchronized(accountRegionPending) {
+        accountRegionBatchScheduled = false
+        if (accountRegionPending.isEmpty() ||
+            accountRegionBatchesRunning >= MAX_ACCOUNT_REGION_BATCHES_RUNNING
+        ) return
+        val pending = accountRegionPending.values.toList()
+        val first = pending[selectNextRequestIndex(pending.map(AccountRegionLookupRequest::priority)) ?: return]
+        val members = mutableListOf<AccountRegionBatchMember>()
+        var remaining = ACCOUNT_REGION_BATCH_SIZE
+        accountRegionPending.keys.toList().forEach { key ->
+            if (remaining <= 0) return@forEach
+            val request = accountRegionPending[key] ?: return@forEach
+            if (request.priority != first.priority) return@forEach
+            if (request.mediaIds.size <= remaining) {
+                members += AccountRegionBatchMember(request.mediaIds, request.callback)
+                accountRegionPending.remove(key)
+                remaining -= request.mediaIds.size
+            } else {
+                members += AccountRegionBatchMember(request.mediaIds.take(remaining), request.callback)
+                accountRegionPending[key] = request.copy(mediaIds = request.mediaIds.drop(remaining))
+                remaining = 0
+            }
+        }
+        if (members.isEmpty()) return
+        accountRegionBatchesRunning += 1
+        batch = members
+    }
+
+    val allIds = batch.flatMap(AccountRegionBatchMember::ids).distinct()
+    checkAccountRegionLookupNegatives(allIds) { negatives ->
+        fun deliver(result: CatalogResult<CatalogPage>?) {
+            batch.forEach { member ->
+                val negativeIds = member.ids.filter(negatives::contains)
+                if (negativeIds.isNotEmpty()) member.callback(negativeIds, CatalogResult.Missing)
+                val eligibleIds = member.ids.filterNot(negatives::contains)
+                if (eligibleIds.isNotEmpty() && result != null) member.callback(eligibleIds, result)
+            }
+            synchronized(accountRegionPending) {
+                accountRegionBatchesRunning -= 1
+            }
+            scheduleAccountRegionBatchIfCapacity()
+        }
+        val eligibleIds = allIds.filterNot(negatives::contains)
+        if (eligibleIds.isEmpty()) {
+            deliver(null)
+            return@checkAccountRegionLookupNegatives
+        }
+        queryAccountRegionPage(eligibleIds) { result -> deliver(result) }
+    }
+    scheduleAccountRegionBatchIfCapacity()
+}
+
+internal fun AppleInternalCatalogResolver.scheduleAccountRegionBatchIfCapacity() {
+    val shouldSchedule = synchronized(accountRegionPending) {
+        if (accountRegionPending.isEmpty() || accountRegionBatchScheduled ||
+            accountRegionBatchesRunning >= MAX_ACCOUNT_REGION_BATCHES_RUNNING
+        ) {
+            false
+        } else {
+            accountRegionBatchScheduled = true
+            true
+        }
+    }
+    if (shouldSchedule) mainHandler.post(::processAccountRegionBatch)
+}
 
 internal fun AppleInternalCatalogResolver.enqueueOriginalEntityRequest(request: OriginalEntityRequest) {
         val prioritized = request.copy(

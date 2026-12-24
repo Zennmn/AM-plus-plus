@@ -24,6 +24,7 @@ import kotlin.math.abs
 internal object AppleMetadataResolutionEngine {
     internal val ORIGINAL_CACHE_LANGUAGES = listOf("ja-JP", "ko-KR", "zh-Hans-CN")
     private val releaseFormPattern = Regex("""(?:^|\s)[-–—]\s*(single|ep)\s*$""", RegexOption.IGNORE_CASE)
+    private const val ISRC_FALLBACK_DURATION_TOLERANCE_MS = 15_000L
 
     fun entityTarget(
         mode: TitleCorrectionMode,
@@ -127,7 +128,7 @@ internal object AppleMetadataResolutionEngine {
                 AppleOriginalMetadataPolicy.normalizeIsrc(other.isrc) == isrc &&
                     other.trackType == "songs" &&
                     (account.explicit == null || other.explicit == account.explicit) &&
-                    otherDuration > 0L && abs(otherDuration - duration) <= 2_000L &&
+                    otherDuration > 0L && abs(otherDuration - duration) <= ISRC_FALLBACK_DURATION_TOLERANCE_MS &&
                     catalogNumericId(candidate.id) != null && isCompleteSongAlias(it)
             }
         }

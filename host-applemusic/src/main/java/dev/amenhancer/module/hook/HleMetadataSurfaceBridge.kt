@@ -14,7 +14,7 @@ internal class HleMetadataSurfaceBridge(
     private val store: AppleMetadataOverrideStore,
     private val effectiveAlias: (String) -> Alias?,
     private val correctionEnabled: () -> Boolean,
-    private val request: (Collection<String>, RequestPriority) -> Unit,
+    private val request: (Collection<String>, RequestPriority, Boolean) -> Unit,
     private val requestCurrent: (String) -> Unit,
 ) {
     private val refreshQueue = AppleInAppMetadataRefreshQueue(postToMain = { callback -> runtime.mainHandler.post { callback() } })
@@ -62,11 +62,13 @@ internal class HleMetadataSurfaceBridge(
         installation.install("recycler") { recycler.installHooks(); activeRecycler = recycler }
         installation.install("epoxy") {
             activeEpoxy = AppleEpoxyMetadataHooks.install(runtime, presentation.getJSONObject("epoxy"),
-                refreshQueue, effectiveAlias, ::requestBackground)
+                refreshQueue, effectiveAlias, ::requestDisplay)
         }
         installation.install("metadata-presentation") { compose.installHooks(); activeCompose = compose }
         installation.install("queue") {
-            val hooks = AppleQueueMetadataHooks(runtime, recycler, native, ::recordSong, effectiveAlias, request)
+            val hooks = AppleQueueMetadataHooks(runtime, recycler, native, ::recordSong, effectiveAlias) { ids, priority ->
+                this@HleMetadataSurfaceBridge.request(ids, priority, priority == RequestPriority.VISIBLE)
+            }
             hooks.installHooks()
             queue = hooks
         }
@@ -80,7 +82,7 @@ internal class HleMetadataSurfaceBridge(
         refreshQueue.enqueue(AppleMetadataRefreshIntent(
             kind = AppleMetadataRefreshKind.PAGE_RESOLUTION,
             mediaIds = setOf(id),
-            action = { page -> requestBackground(page.mediaIds.filter { effectiveAlias(it) == null }) },
+            action = { page -> requestDisplay(page.mediaIds.filter { effectiveAlias(it) == null }) },
         ))
     }
 
@@ -108,10 +110,10 @@ internal class HleMetadataSurfaceBridge(
     }
 
     private fun requestVisible(ids: Collection<String>) {
-        if (correctionEnabled() && ids.isNotEmpty()) request(ids, RequestPriority.VISIBLE)
+        if (correctionEnabled() && ids.isNotEmpty()) request(ids, RequestPriority.VISIBLE, true)
     }
-    private fun requestBackground(ids: Collection<String>) {
-        if (correctionEnabled() && ids.isNotEmpty()) request(ids, RequestPriority.BACKGROUND)
+    private fun requestDisplay(ids: Collection<String>) {
+        if (correctionEnabled() && ids.isNotEmpty()) request(ids, RequestPriority.BACKGROUND, true)
     }
     private fun recordSong(id: String, account: AccountMetadata) = store.record(id, LocalizedEntityType.SONG, account)
 }
