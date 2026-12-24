@@ -923,6 +923,17 @@ class TitleCorrectionResolutionTest {
         executor.submit { }.get(5, TimeUnit.SECONDS)
     }
 
+    private fun awaitPersistentWarm(resolver: AppleInternalCatalogResolver, selection: Int) {
+        drainCacheExecutor(resolver.persistentLocalizedCache)
+        readPrivateField<java.util.concurrent.ExecutorService>(resolver.persistentOriginalCache, "warmExecutor")
+            .submit { }.get(5, TimeUnit.SECONDS)
+        awaitMain {
+            resolver.warmedSelections.contains(selection) &&
+                readPrivateField<Boolean>(resolver.persistentOriginalCache, "warmed")
+        }
+        idleMain()
+    }
+
     private fun <T> withDefaultLocale(locale: Locale, block: () -> T): T {
         val previous = Locale.getDefault()
         Locale.setDefault(locale)
@@ -1319,7 +1330,7 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
-    fun libraryGenreIndexBackfillsSongsFeedsLayerTwoAndRefreshesActiveSurface() {
+    fun libraryGenreIndexBackfillsAndRefreshesSurface() {
         val application = RuntimeEnvironment.getApplication()
         val path = application.getDatabasePath("MediaLibrary.sqlitedb").apply {
             parentFile?.mkdirs()
@@ -1338,6 +1349,7 @@ class TitleCorrectionResolutionTest {
         val runtime = createMetadataRuntime(application, AtomicInteger(), libraryGenreIndex = index)
         runtime.setMode(ORIGINAL_HYPER)
         val resolution = readPrivateField<AppleInAppMetadataResolutionCoordinator>(runtime, "resolution")
+        awaitPersistentWarm(resolution.catalogResolver, ORIGINAL_HYPER.contentUiLanguageSelection)
         val store = readPrivateField<AppleMetadataOverrideStore>(runtime, "metadataStore")
         store.record("424242", SONG, AccountMetadata("歌", "Artist", "Album", trackType = "songs"))
         assertTrue(store.accountMetadata("424242")?.genres.isNullOrEmpty())
@@ -1780,7 +1792,7 @@ class TitleCorrectionResolutionTest {
                 resolver, store, MAINLAND_CHINA, { active }, { resolved += it },
             )
             coordinator.ensureOverrides(listOf("42"), RequestPriority.VISIBLE)
-            awaitMain(2_000L) { resolver.localizedPending.isNotEmpty() }
+            awaitMain { resolver.localizedPending.isNotEmpty() }
             val request = resolver.localizedPending.values.single()
             active = false
             val alias = Alias("标题", "艺人", "zh-Hans-CN", "专辑")
@@ -1827,8 +1839,7 @@ class TitleCorrectionResolutionTest {
         try {
             runtime.setMode(MAINLAND_CHINA)
             val cn = readPrivateField<AppleInAppMetadataResolutionCoordinator>(runtime, "resolution")
-            awaitMain { cn.catalogResolver.warmedSelections.contains(MAINLAND_CHINA.contentUiLanguageSelection) }
-            idleMain()
+            awaitPersistentWarm(cn.catalogResolver, MAINLAND_CHINA.contentUiLanguageSelection)
             refreshes = 0
             val songKey = localizedMetadataCacheKey(MAINLAND_CHINA.contentUiLanguageSelection, SONG, "42", "zh-Hans-CN")
             val alias = Alias("标题", "艺人", "zh-Hans-CN", "专辑")
@@ -1840,8 +1851,7 @@ class TitleCorrectionResolutionTest {
 
             runtime.setMode(JAPAN)
             val jp = readPrivateField<AppleInAppMetadataResolutionCoordinator>(runtime, "resolution")
-            awaitMain { jp.catalogResolver.warmedSelections.contains(JAPAN.contentUiLanguageSelection) }
-            idleMain()
+            awaitPersistentWarm(jp.catalogResolver, JAPAN.contentUiLanguageSelection)
             refreshes = 0
             jp.catalogResolver.finishPersistentCacheWarm(JAPAN.contentUiLanguageSelection, emptyMap())
             assertEquals(1, refreshes)
