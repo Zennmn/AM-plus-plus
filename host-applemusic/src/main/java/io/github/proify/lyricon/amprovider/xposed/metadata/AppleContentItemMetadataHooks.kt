@@ -22,10 +22,13 @@ internal class AppleContentItemMetadataHooks(
     private val record: (String, LocalizedEntityType, AccountMetadata) -> Unit,
     private val effectiveAlias: (String) -> Alias?,
     private val onRead: (String, Alias?) -> Unit,
+    private val accountMetadata: (String) -> AccountMetadata? = { null },
 ) {
     private val modelIds = WeakIdentityMap<Any, String>()
     private val navigationRows = WeakIdentityMap<Any, NavigationRow>()
     private val navigation = ThreadLocalStack<NavigationSong>()
+    private val nativeAlbumGenres = mutableMapOf<String, List<String>>()
+    private val pendingNativeSongs = mutableMapOf<String, LinkedHashMap<String, NativeSongMetadata>>()
     private val playbackItem by lazy { runtime.classLoader.loadClass("com.apple.android.music.model.BasePlaybackItem") }
     private val nativeSong by lazy { runtime.classLoader.loadClass("com.apple.android.music.model.Song") }
     private val nativeAlbum by lazy { runtime.classLoader.loadClass("com.apple.android.music.model.Album") }
@@ -129,7 +132,7 @@ internal class AppleContentItemMetadataHooks(
         val result = symbols.resolve(AppleMusicSymbols.NativeLibrarySongConverterMethod)
         val convert = checkNotNull(result.valueOrNull()) { result.summary }
         runtime.hookRegistrar.installScopedHook(convert, enter = { AppleMediaApiAttributeSnapshots.enterOriginal(); true },
-            after = { chain, _ -> chain.args[0]?.let(::associateNativeSong) },
+            after = { chain, _ -> chain.args[0]?.let { associateNativeSong(it) } },
             exit = AppleMediaApiAttributeSnapshots::exitOriginal)
     }
 
@@ -161,12 +164,20 @@ internal class AppleContentItemMetadataHooks(
             // The converter writes the native store property into id and the local key into persistentId.
             val id = catalogNumericId(AppleReflection.call(item, "getId"))
                 ?.takeUnless { it == AppleReflection.call(item, "getPersistentId").toString() } ?: return@readOriginal
+            val genres = listOfNotNull(AppleReflection.call(item, "getGenreName") as? String)
             record(id, LocalizedEntityType.ALBUM, AccountMetadata(
                 title = AppleReflection.call(item, "getTitle") as? String,
                 artist = AppleReflection.call(item, "getArtistName") as? String,
-                genres = listOfNotNull(AppleReflection.call(item, "getGenreName") as? String),
+                genres = genres,
                 trackType = LocalizedEntityType.ALBUM.path,
             ))
+            if (genres.isNotEmpty()) {
+                val pending = synchronized(nativeAlbumGenres) {
+                    nativeAlbumGenres[id] = genres
+                    pendingNativeSongs.remove(id)?.values?.toList().orEmpty()
+                }
+                pending.forEach { song -> record(song.id, LocalizedEntityType.SONG, song.metadata.copy(genres = genres)) }
+            }
             modelIds[item] = id
         }
     }
@@ -176,16 +187,28 @@ internal class AppleContentItemMetadataHooks(
         if (!nativeSong.isInstance(item)) return
         val id = catalogNumericId(AppleReflection.call(item, "getSubscriptionStoreId")) ?: return
         AppleMediaApiAttributeSnapshots.readOriginal {
-            record(id, LocalizedEntityType.SONG, AccountMetadata(
+            val albumId = catalogNumericId(AppleReflection.call(item, "getCollectionId"))
+            val knownGenres = albumId?.let { catalogAlbumId ->
+                synchronized(nativeAlbumGenres) { nativeAlbumGenres[catalogAlbumId] }
+                    ?: accountMetadata(catalogAlbumId)?.genres
+            }.orEmpty()
+            val metadata = AccountMetadata(
                 title = AppleReflection.call(item, "getTitle") as? String,
                 artist = AppleReflection.call(item, "getArtistName") as? String,
                 album = AppleReflection.call(item, "getCollectionName") as? String,
+                genres = knownGenres,
                 // BasePlaybackItem stores song duration in seconds. Neither it nor Song exposes a genre getter.
                 durationMillis = (AppleReflection.call(item, "getPlaybackDuration") as Long)
                     .takeIf { it > 0L }?.times(1_000L),
                 trackType = LocalizedEntityType.SONG.path,
-                albumCatalogId = catalogNumericId(AppleReflection.call(item, "getCollectionId")),
-            ))
+                albumCatalogId = albumId,
+            )
+            record(id, LocalizedEntityType.SONG, metadata)
+            if (albumId != null && knownGenres.isEmpty()) {
+                synchronized(nativeAlbumGenres) {
+                    pendingNativeSongs.getOrPut(albumId, ::LinkedHashMap)[id] = NativeSongMetadata(id, metadata)
+                }
+            }
         }
         modelIds[item] = id
     }
@@ -214,4 +237,5 @@ internal class AppleContentItemMetadataHooks(
 
     private data class NavigationSong(val item: Any, val id: String)
     private data class NavigationRow(val id: String, val artist: Boolean)
+    private data class NativeSongMetadata(val id: String, val metadata: AccountMetadata)
 }

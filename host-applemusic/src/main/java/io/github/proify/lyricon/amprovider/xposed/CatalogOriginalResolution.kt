@@ -1,5 +1,7 @@
 package io.github.proify.lyricon.amprovider.xposed
 
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
+import dev.amenhancer.module.config.TitleCorrectionMode
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogPage
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
@@ -166,17 +168,116 @@ internal fun AppleInternalCatalogResolver.finishRegionalRequest(
 internal fun AppleInternalCatalogResolver.tryIsrcFallback(request: LocalizedRequest): Boolean {
     if (request.entityType != LocalizedEntityType.SONG) return false
     val account = accountMetadata(request.mediaId) ?: return false
-    val isrc = fallbackIsrc(account) ?: return false
+    val isrc = fallbackIsrc(account)
+    if (isrc == null && account.trackType != null && account.trackType != LocalizedEntityType.SONG.path) {
+        return false
+    }
     enqueueLockedIsrcFallback(request) { done ->
-        queryByIsrc(isrc, request.storefront, request.language, account) { outcome ->
-            val result = if (outcome is CatalogResult.Hit && accountMetadata(request.mediaId) != account) {
-                CatalogResult.Ambiguous
-            } else {
-                outcome
+        if (isrc != null) {
+            queryByIsrc(isrc, request.storefront, request.language, account) { outcome ->
+                completeIsrcFallback(request, account, account, outcome, done)
             }
-            finishRegionalRequest(request, result, fromNetwork = true, account = account)
-            done()
+        } else {
+            queryAccountRegionSong(request.mediaId) { result ->
+                handleAccountRegionIsrcSupplement(request, account, result, done)
+            }
         }
     }
     return true
 }
+
+private fun AppleInternalCatalogResolver.completeIsrcFallback(
+    request: LocalizedRequest,
+    account: AccountMetadata,
+    previousAccount: AccountMetadata,
+    outcome: CatalogResult<Alias>,
+    done: () -> Unit,
+) {
+    val current = accountMetadata(request.mediaId)
+    val result = if (outcome is CatalogResult.Hit && current != account && current != previousAccount) {
+        CatalogResult.Ambiguous
+    } else {
+        outcome
+    }
+    finishRegionalRequest(request, result, fromNetwork = true, account = account)
+    done()
+}
+
+private fun AppleInternalCatalogResolver.handleAccountRegionIsrcSupplement(
+    request: LocalizedRequest,
+    account: AccountMetadata,
+    result: CatalogResult<CatalogPage>,
+    done: () -> Unit,
+) {
+    val page = when (result) {
+        is CatalogResult.Hit -> result.value
+        CatalogResult.Failed -> {
+            finishRegionalRequest(request, CatalogResult.Failed, fromNetwork = true, account = account)
+            done()
+            return
+        }
+        CatalogResult.Missing -> {
+            finishRegionalRequest(request, CatalogResult.Missing, fromNetwork = true, account = account)
+            done()
+            return
+        }
+        CatalogResult.Ambiguous, CatalogResult.Unchanged -> {
+            finishRegionalRequest(request, CatalogResult.Failed, fromNetwork = true, account = account)
+            done()
+            return
+        }
+    }
+    val entity = page.entities.firstOrNull { it.id == request.mediaId }
+    if (entity == null) {
+        val outcome = if (page.complete) CatalogResult.Missing else CatalogResult.Failed
+        finishRegionalRequest(request, outcome, fromNetwork = true, account = account)
+        done()
+        return
+    }
+    val remote = entity.metadata
+    if (remote.trackType != LocalizedEntityType.SONG.path) {
+        finishRegionalRequest(request, CatalogResult.Failed, fromNetwork = true, account = account)
+        done()
+        return
+    }
+
+    val supplemented = mergeFallbackAccountMetadata(account, remote)
+    if (supplemented != account) recordAccountMetadata(request.mediaId, supplemented)
+    val originalMode = contentUiLanguageSelection == TitleCorrectionMode.ORIGINAL_HYPER.contentUiLanguageSelection
+    if (originalMode && !originalFallbackMetadataSafe(supplemented, request.language)) {
+        rememberOriginalRegionalEvidence(supplemented)
+        finishRegionalRequest(request, CatalogResult.Missing, fromNetwork = true, account = supplemented)
+        done()
+        return
+    }
+
+    val isrc = fallbackIsrc(supplemented)
+    if (isrc == null) {
+        if (originalMode) rememberOriginalRegionalEvidence(supplemented)
+        finishRegionalRequest(request, CatalogResult.Missing, fromNetwork = true, account = supplemented)
+        done()
+        return
+    }
+    queryByIsrc(isrc, request.storefront, request.language, supplemented) { outcome ->
+        completeIsrcFallback(request, supplemented, account, outcome, done)
+    }
+}
+
+internal fun mergeFallbackAccountMetadata(
+    account: AccountMetadata,
+    remote: AccountMetadata,
+): AccountMetadata = account.copy(
+    title = account.title?.takeIf(String::isNotBlank) ?: remote.title,
+    artist = account.artist?.takeIf(String::isNotBlank) ?: remote.artist,
+    album = account.album?.takeIf(String::isNotBlank) ?: remote.album,
+    genres = (account.genres + remote.genres).distinct(),
+    isrc = remote.isrc?.takeIf { AppleOriginalMetadataPolicy.normalizeIsrc(it) != null } ?: account.isrc,
+    durationMillis = account.durationMillis?.takeIf { it > 0L } ?: remote.durationMillis,
+    trackType = account.trackType ?: LocalizedEntityType.SONG.path,
+    explicit = account.explicit ?: remote.explicit,
+    albumCatalogId = account.albumCatalogId ?: remote.albumCatalogId,
+)
+
+internal fun originalFallbackMetadataSafe(account: AccountMetadata, targetLanguage: String): Boolean =
+    !AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(account.genres, account.isrc) &&
+        AppleOriginalMetadataPolicy.originalLanguage(account.genres, account.isrc) == targetLanguage

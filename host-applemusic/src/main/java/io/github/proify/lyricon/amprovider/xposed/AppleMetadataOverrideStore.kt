@@ -46,8 +46,12 @@ internal class AppleMetadataOverrideStore(
 
     fun accountMetadata(mediaId: String): AccountMetadata? {
         val account = accountValues[mediaId] ?: return null
+        val inheritedGenres = if (catalogTypes[mediaId] == LocalizedEntityType.SONG && account.genres.isEmpty()) {
+            account.albumCatalogId?.let(accountValues::get)?.genres.orEmpty()
+        } else emptyList()
+        val withGenres = if (inheritedGenres.isEmpty()) account else account.copy(genres = inheritedGenres)
         val languages = if (catalogTypes[mediaId] == LocalizedEntityType.ALBUM) albumSongLanguages[mediaId] else null
-        return if (languages == null) account else account.copy(relatedSongLanguages = languages)
+        return if (languages == null) withGenres else withGenres.copy(relatedSongLanguages = languages)
     }
     fun verifiedAccountMetadata(): Sequence<Map.Entry<String, AccountMetadata>> = accountValues.entries.asSequence()
     fun hasVerifiedCatalogId(mediaId: String): Boolean = catalogTypes.containsKey(mediaId)

@@ -497,6 +497,7 @@ class OriginalRegionalFallbackTest {
         mainHandler = Handler(Looper.getMainLooper()),
         cacheNamespace = namespace,
         accountMetadata = { id -> store?.accountMetadata(id) },
+        recordAccountMetadata = { id, account -> store?.record(id, SONG, account) },
     )
 
     private fun appleMusicVersion() = AppleMusicVersion("7.0.0", 1614L)

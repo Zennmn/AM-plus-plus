@@ -23,6 +23,7 @@ import kotlin.math.abs
  */
 internal object AppleMetadataResolutionEngine {
     internal val ORIGINAL_CACHE_LANGUAGES = listOf("ja-JP", "ko-KR", "zh-Hans-CN")
+    private val releaseFormPattern = Regex("""(?:^|\s)[-–—]\s*(single|ep)\s*$""", RegexOption.IGNORE_CASE)
 
     fun entityTarget(
         mode: TitleCorrectionMode,
@@ -137,10 +138,36 @@ internal object AppleMetadataResolutionEngine {
             sameText(it.artist, account.artist, ignoreCase = true) &&
                 sameText(it.album, account.album, ignoreCase = true)
         }.ifEmpty { matches }
-        val first = releases.first()
-        return if (releases.all {
+        val accountForm = releaseForm(account.album)
+        val narrowed = releases.filter { candidate ->
+            val candidateForm = releaseForm(candidate.album)
+            when (accountForm) {
+                ReleaseForm.REGULAR -> candidateForm == ReleaseForm.REGULAR
+                ReleaseForm.SINGLE -> candidateForm == ReleaseForm.SINGLE
+                ReleaseForm.EP -> candidateForm == ReleaseForm.EP
+                null -> false
+            }
+        }.ifEmpty { releases }
+        val first = narrowed.first()
+        if (narrowed.all {
             sameText(it.title, first.title) && sameText(it.artist, first.artist) && sameText(it.album, first.album)
-        }) CatalogResult.Hit(first) else CatalogResult.Ambiguous
+        }) return CatalogResult.Hit(first)
+        if (!narrowed.all { sameText(it.title, first.title) && sameText(it.artist, first.artist) }) {
+            return CatalogResult.Ambiguous
+        }
+        val album = account.album?.takeIf(String::isNotBlank) ?: return CatalogResult.Ambiguous
+        return CatalogResult.Hit(first.copy(album = album))
+    }
+
+    private enum class ReleaseForm { REGULAR, SINGLE, EP }
+
+    private fun releaseForm(album: String?): ReleaseForm? {
+        if (album.isNullOrBlank()) return null
+        return when (releaseFormPattern.find(album.trim())?.groupValues?.get(1)?.lowercase(Locale.ROOT)) {
+            "single" -> ReleaseForm.SINGLE
+            "ep" -> ReleaseForm.EP
+            else -> ReleaseForm.REGULAR
+        }
     }
 
     private fun sameText(left: String?, right: String?, ignoreCase: Boolean = false): Boolean {

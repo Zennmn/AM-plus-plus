@@ -26,7 +26,9 @@ internal class HleMetadataSurfaceBridge(
     }
     private val compose by lazy { AppleComposeLockupMetadataHooks(runtime, presentation, effectiveAlias, ::requestVisible, refreshQueue) }
     private val contentReads by lazy {
-        AppleContentItemMetadataHooks(runtime, symbols, mediaApi, store::record, effectiveAlias, ::onDisplayRead)
+        AppleContentItemMetadataHooks(
+            runtime, symbols, mediaApi, store::record, effectiveAlias, ::onDisplayRead, store::accountMetadata,
+        )
     }
     private val playback: ApplePlaybackMetadataCoordinator = ApplePlaybackMetadataCoordinator(store) { key ->
         if (key != null) {

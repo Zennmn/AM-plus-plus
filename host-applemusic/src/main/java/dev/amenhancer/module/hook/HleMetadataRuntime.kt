@@ -80,6 +80,9 @@ internal class HleMetadataRuntime(
             val resolver = resolvers.getOrPut(next) {
                 AppleInternalCatalogResolver(application, classLoader, hookResolver, runtime.mainHandler,
                     cacheNamespace = next.cacheNamespace, accountMetadata = metadataStore::accountMetadata,
+                    recordAccountMetadata = { id, account ->
+                        metadataStore.record(id, LocalizedEntityType.SONG, account)
+                    },
                     onPersistentCacheWarm = { selection ->
                         if (resolution?.mode?.contentUiLanguageSelection == selection) bridge.onConfigurationChanged()
                     },

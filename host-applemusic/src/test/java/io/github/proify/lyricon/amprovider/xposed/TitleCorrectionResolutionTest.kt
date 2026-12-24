@@ -598,6 +598,93 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun matchIsrcFallbackDisambiguatesReleaseFormsAndKeepsAccountAlbumForSameRecording() {
+        val singleAccount = AccountMetadata(
+            "句号", "邓紫棋", "句号 - Single", isrc = "USABC2400001",
+            durationMillis = 200_000L, trackType = "songs", explicit = false,
+        )
+        val single = isrcCandidate(
+            "70", title = "句号", artist = "邓紫棋", album = "句号 - Single",
+        )
+        val albumEdition = isrcCandidate(
+            "71", title = "句号", artist = "邓紫棋", album = "摩天动物园",
+        )
+        assertEquals(
+            CatalogResult.Hit(single.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(singleAccount, listOf(albumEdition, single), true),
+        )
+
+        val epAccount = singleAccount.copy(album = "Release - EP")
+        val ep = isrcCandidate("72", title = "Release", artist = "Artist", album = "Release - EP")
+        val deluxe = isrcCandidate("73", title = "Release", artist = "Artist", album = "Release Deluxe")
+        assertEquals(
+            CatalogResult.Hit(ep.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(epAccount, listOf(deluxe, ep), true),
+        )
+
+        val regularAccount = singleAccount.copy(album = "摩天动物园")
+        assertEquals(
+            CatalogResult.Hit(albumEdition.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(regularAccount, listOf(single, albumEdition), true),
+        )
+
+        val account = isrcAccount().copy(title = "Song", artist = "Artist", album = "Original Album")
+        val releaseA = isrcCandidate("74", title = "译名", artist = "歌手", album = "Release A")
+        val releaseB = isrcCandidate("75", title = "译名", artist = "歌手", album = "Release B")
+        assertEquals(
+            CatalogResult.Hit(Alias("译名", "歌手", "zh-Hans-CN", "Original Album")),
+            AppleMetadataResolutionEngine.matchIsrcFallback(account, listOf(releaseA, releaseB), true),
+        )
+        val titleConflict = releaseB.copy(
+            alias = releaseB.alias.copy(title = "另一译名"),
+            metadata = releaseB.metadata.copy(title = "另一译名"),
+        )
+        val artistConflict = releaseB.copy(
+            alias = releaseB.alias.copy(artist = "另一歌手"),
+            metadata = releaseB.metadata.copy(artist = "另一歌手"),
+        )
+        assertEquals(
+            CatalogResult.Ambiguous,
+            AppleMetadataResolutionEngine.matchIsrcFallback(account, listOf(releaseA, titleConflict), true),
+        )
+        assertEquals(
+            CatalogResult.Ambiguous,
+            AppleMetadataResolutionEngine.matchIsrcFallback(account, listOf(releaseA, artistConflict), true),
+        )
+    }
+
+    @Test
+    fun accountRegionSupplementFillsMetadataAndRejectsUnsafeOriginalEvidence() {
+        val local = AccountMetadata(
+            title = "句号", artist = null, album = null,
+            durationMillis = 0L, trackType = null,
+        )
+        val remote = AccountMetadata(
+            title = "Remote Title", artist = "邓紫棋", album = "摩天动物园", genres = listOf("Mandopop"),
+            isrc = "CNABC2400001", durationMillis = 200_000L, trackType = "songs",
+            explicit = false, albumCatalogId = "500",
+        )
+        val merged = mergeFallbackAccountMetadata(local, remote)
+        assertEquals("句号", merged.title)
+        assertEquals("邓紫棋", merged.artist)
+        assertEquals("摩天动物园", merged.album)
+        assertEquals(listOf("Mandopop"), merged.genres)
+        assertEquals("CNABC2400001", merged.isrc)
+        assertEquals(200_000L, merged.durationMillis)
+        assertEquals("songs", merged.trackType)
+        assertEquals(false, merged.explicit)
+        assertEquals("500", merged.albumCatalogId)
+        assertTrue(originalFallbackMetadataSafe(merged, "zh-Hans-CN"))
+        assertTrue(originalFallbackMetadataSafe(merged.copy(isrc = "SGABC2400001"), "zh-Hans-CN"))
+        assertFalse(originalFallbackMetadataSafe(merged.copy(genres = listOf("Pop"), isrc = "USABC2400001"), "zh-Hans-CN"))
+        assertFalse(originalFallbackMetadataSafe(merged.copy(genres = listOf("Rock"), isrc = "GBABC2400001"), "zh-Hans-CN"))
+        assertFalse(originalFallbackMetadataSafe(merged.copy(isrc = "JPABC2400001"), "zh-Hans-CN"))
+        assertFalse(originalFallbackMetadataSafe(merged.copy(genres = listOf("J-Pop", "K-Pop")), "zh-Hans-CN"))
+        assertFalse(originalFallbackMetadataSafe(merged, "ja-JP"))
+        assertFalse(originalFallbackMetadataSafe(merged.copy(genres = listOf("Pop"), isrc = null), "zh-Hans-CN"))
+    }
+
+    @Test
     fun uniqueCrossLanguageIsrcHitPersistsToMemoryAndSqlite() {
         val application = RuntimeEnvironment.getApplication()
         val store = AppleMetadataOverrideStore()
@@ -698,6 +785,28 @@ class TitleCorrectionResolutionTest {
         assertEquals(0, resolver.lockedIsrcFallbackRunning)
     }
 
+    @Test
+    fun isrcFallbackWithoutLocalIsrcUsesLockedSlotAndKeepsLookupFailureTransient() {
+        val application = RuntimeEnvironment.getApplication()
+        val store = AppleMetadataOverrideStore()
+        val account = AccountMetadata(
+            "Song", "Artist", "Album", genres = listOf("Mandopop"),
+            durationMillis = 200_000L, trackType = "songs",
+        )
+        store.record("42", SONG, account)
+        val resolver = createResolver(application, store, holderHookResolver(application, "us"))
+        resolver.applyContentUiLanguage(JAPAN.contentUiLanguageSelection)
+        val request = resolver.createRegionalRequest(
+            LocalizedLookup("42", emptyList(), SONG), JAPAN.contentUiLanguageSelection,
+            CatalogRequestLocalization("jp", "ja-JP"), RequestPriority.VISIBLE,
+        )!!
+        assertTrue(resolver.tryIsrcFallback(request))
+        awaitMain { resolver.lockedIsrcFallbackRunning == 0 }
+        assertEquals(CatalogResult.Failed, resolver.catalogMisses.get(request.requestKey, account))
+        assertFalse(resolver.accountRegionLookupBackedOff("42"))
+        assertNull(store.accountMetadata("42")?.isrc)
+    }
+
     private fun createResolver(
         application: Application = RuntimeEnvironment.getApplication(),
         store: AppleMetadataOverrideStore? = null,
@@ -712,6 +821,7 @@ class TitleCorrectionResolutionTest {
             mainHandler = Handler(Looper.getMainLooper()),
             cacheNamespace = "t" + resolverSequence.incrementAndGet(),
             accountMetadata = { id -> store?.accountMetadata(id) },
+            recordAccountMetadata = { id, account -> store?.record(id, SONG, account) },
             onPersistentCacheWarm = onPersistentCacheWarm,
         )
     }
@@ -997,6 +1107,31 @@ class TitleCorrectionResolutionTest {
         assertEquals("songs", contentRecords.last().third.trackType)
         aliases["700"] = Alias("修正歌曲", "修正歌手", "ja-JP", "修正专辑")
         assertEquals("修正歌曲", hooks.modelTitle(nativeSong, "原生歌曲"))
+
+        val knownAlbumSong = NativeSong(
+            title = "专辑歌曲", artist = "原生歌手", album = "原生专辑", catalogId = "702",
+            durationSeconds = 123L, queueId = 10L, collectionId = "500",
+        )
+        hooks.associateNativeSong(knownAlbumSong)
+        assertEquals(listOf("J-Pop"), contentRecords.last().third.genres)
+
+        val lateAlbumSong = NativeSong(
+            title = "后到专辑歌曲", artist = "原生歌手", album = "后到专辑", catalogId = "703",
+            durationSeconds = 123L, queueId = 11L, collectionId = "501",
+        )
+        hooks.associateNativeSong(lateAlbumSong)
+        assertEquals(emptyList<String>(), contentRecords.last().third.genres)
+        hooks.associateNativeAlbum(NativeAlbum(
+            title = "后到专辑", artistName = "原生歌手", id = "501", persistentId = "998", genreName = "Mandopop",
+        ))
+        assertEquals("703", contentRecords.last().first)
+        assertEquals(SONG, contentRecords.last().second)
+        assertEquals(listOf("Mandopop"), contentRecords.last().third.genres)
+
+        val inheritedStore = AppleMetadataOverrideStore()
+        inheritedStore.record("704", SONG, AccountMetadata("继承歌曲", "歌手", "专辑", albumCatalogId = "502", trackType = "songs"))
+        inheritedStore.record("502", ALBUM, AccountMetadata("专辑", "歌手", genres = listOf("K-Pop"), trackType = "albums"))
+        assertEquals(listOf("K-Pop"), inheritedStore.accountMetadata("704")?.genres)
 
         val beforeLocalSong = contentRecords.size
         val localSong = NativeSong(title = "本地歌曲", artist = "A", album = "B", catalogId = null, durationSeconds = 1, queueId = 1)

@@ -29,6 +29,7 @@ internal class AppleInternalCatalogResolver(
     internal val mainHandler: Handler,
     cacheNamespace: String = "original_hyper_v1",
     internal val accountMetadata: (String) -> AccountMetadata? = { null },
+    internal val recordAccountMetadata: (String, AccountMetadata) -> Unit = { _, _ -> },
     internal val onPersistentCacheWarm: (Int) -> Unit = {},
 ) {
     /**
