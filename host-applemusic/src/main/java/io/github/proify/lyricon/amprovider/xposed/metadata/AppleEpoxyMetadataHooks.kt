@@ -27,8 +27,9 @@ internal class AppleEpoxyMetadataHooks(
     private val controllers = WeakIdentityMap<Any, Controller>(::unindex)
     private var revision = 0L
     private var configuration = 0L
+    private var rebuildEpoch = 0L
 
-    fun beginBuild() { builds.push(synchronized(lock) { Build(revision, configuration) }) }
+    fun beginBuild() { builds.push(synchronized(lock) { Build(revision, configuration, rebuildEpoch) }) }
 
     fun record(id: String, alias: Alias?): Boolean {
         val reads = builds.current?.reads ?: return false
@@ -41,9 +42,9 @@ internal class AppleEpoxyMetadataHooks(
         val cachedController = isCachedController(controller)
         val (state, currentRevision, currentConfiguration, clearedRebuild) = synchronized(lock) {
             val state = controllers[controller] ?: if (build.reads.isEmpty()) return else state(controller)
-            val cleared = !cachedController || (state.clearedForRebuild && (build.reads.isNotEmpty() || state.ids.isEmpty()))
+            val cleared = !cachedController || (state.clearedAtEpoch > 0L && build.rebuildEpoch >= state.clearedAtEpoch)
             if (cleared) {
-                state.clearedForRebuild = false
+                state.clearedAtEpoch = 0L
                 unindex(state)
                 state.ids = build.reads.keys.toSet()
                 state.ids.forEach { byId.getOrPut(it, ::linkedSetOf).add(state) }
@@ -64,7 +65,7 @@ internal class AppleEpoxyMetadataHooks(
                 clearedRebuild -> stale
                 else -> state.pendingRefresh || stale
             }
-            state.pendingRefresh
+            state.pendingRefresh && (clearedRebuild || state.clearedAtEpoch == 0L)
         }
         if (shouldRefresh) enqueue(state)
         val missing = build.reads.filterValues { it == null }.keys
@@ -117,7 +118,7 @@ internal class AppleEpoxyMetadataHooks(
             val shouldRebuild = views.any { isVisible(controller, it) } && synchronized(lock) {
                 if (!state.pendingRefresh) false
                 else {
-                    if (isCachedController(controller)) state.clearedForRebuild = true
+                    if (isCachedController(controller)) state.clearedAtEpoch = ++rebuildEpoch
                     true
                 }
             }
@@ -137,7 +138,7 @@ internal class AppleEpoxyMetadataHooks(
         state.ids = emptySet()
     }
 
-    private class Build(val revision: Long, val configuration: Long) {
+    private class Build(val revision: Long, val configuration: Long, val rebuildEpoch: Long) {
         val reads = mutableMapOf<String, Alias?>()
     }
 
@@ -153,7 +154,7 @@ internal class AppleEpoxyMetadataHooks(
         val views = mutableListOf<WeakReference<Any>>()
         var ids: Set<String> = emptySet()
         var pendingRefresh = false
-        var clearedForRebuild = false
+        var clearedAtEpoch = 0L
     }
 
     companion object {
@@ -201,9 +202,17 @@ internal class AppleEpoxyMetadataHooks(
                 it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers)
         }
 
+        private fun cancelPendingBuildMethod(target: Any) = target.javaClass.methods.firstOrNull {
+            it.name == "cancelPendingModelBuild" && it.parameterCount == 0 &&
+                it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers)
+        }
+
         internal fun rebuildAction(fallback: (Any) -> Unit): (Any) -> Unit = { target ->
             val forced = forcedRebuildMethod(target)
-            if (forced == null) fallback(target) else forced.invoke(target)
+            if (forced == null) fallback(target) else {
+                cancelPendingBuildMethod(target)?.invoke(target)
+                forced.invoke(target)
+            }
         }
     }
 }
