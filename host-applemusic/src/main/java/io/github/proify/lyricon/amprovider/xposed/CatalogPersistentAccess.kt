@@ -8,6 +8,7 @@ internal fun AppleInternalCatalogResolver.warmPersistentOriginalCache() {
         persistentOriginalCache.warmRecentAsync { count ->
             if (count != null) {
                 ProviderLogger.info("Apple 原地区元数据缓存预热完成: entries=$count")
+            onPersistentCacheWarm(contentUiLanguageSelection)
             } else {
                 ProviderLogger.info("Apple 原地区元数据缓存预热延后")
             }

@@ -52,6 +52,25 @@ internal fun AppleInternalCatalogResolver.queryByIsrc(
     },
 )
 
+/** Reads the currently playing song in the account's own region without adding a rewrite token. */
+internal fun AppleInternalCatalogResolver.queryAccountRegionSong(
+    mediaId: String,
+    onResult: (CatalogResult<CatalogPage>) -> Unit,
+) {
+    val songId = catalogEntityId(mediaId, LocalizedEntityType.SONG.path)
+    if (songId == null) {
+        onResult(CatalogResult.Failed)
+        return
+    }
+    queryResponse(
+        target = null,
+        entityType = LocalizedEntityType.SONG,
+        params = mapOf("ids" to songId),
+        onResult = onResult,
+        transform = { response -> CatalogResult.Hit(parseCatalogPage(response, "")) },
+    )
+}
+
 internal fun catalogTransportStatus(status: Int?): CatalogResult<Nothing>? = when (status) {
     204, 404 -> CatalogResult.Missing
     in 200..299 -> null
@@ -60,14 +79,14 @@ internal fun catalogTransportStatus(status: Int?): CatalogResult<Nothing>? = whe
 
 /** Invoke and snapshot on main. Only the immutable snapshot crosses to the parser executor. */
 private fun <T> AppleInternalCatalogResolver.queryResponse(
-    target: CatalogRequestLocalization,
+    target: CatalogRequestLocalization?,
     entityType: LocalizedEntityType,
     params: Map<String, String>,
     onResult: (CatalogResult<T>) -> Unit,
     transform: (CatalogResponseSnapshot) -> CatalogResult<T>,
 ) {
     mainHandler.post {
-        val token = catalogRequestSequence.incrementAndGet().toString(36)
+        val token = if (target != null) catalogRequestSequence.incrementAndGet().toString(36) else null
         val completed = AtomicBoolean()
         val start = SystemClock.elapsedRealtime()
         val responseTask = catalogResponseDispatcher.newTask<Any, CatalogResponseSnapshot, CatalogResult<T>>(
@@ -75,38 +94,47 @@ private fun <T> AppleInternalCatalogResolver.queryResponse(
             transformOffMain = { snapshot -> transform(requireNotNull(snapshot)) },
             publishOnMain = onResult,
             failOnMain = { error ->
-                ProviderLogger.error("Apple catalog response unavailable: ${entityType.path}/${target.storefront}", error)
+                ProviderLogger.error(
+                    "Apple catalog response unavailable: ${entityType.path}/${target?.storefront ?: "account"}",
+                    error,
+                )
                 onResult(CatalogResult.Failed)
             },
         )
         val timeout = Runnable {
             if (!completed.compareAndSet(false, true)) return@Runnable
-            pendingCatalogRequests.remove(token)
+            token?.let(pendingCatalogRequests::remove)
             responseTask.cancel()
-            ProviderLogger.info("Apple catalog query timed out: token=$token, path=${entityType.path}, storefront=${target.storefront}")
+            ProviderLogger.info(
+                "Apple catalog query timed out: token=${token ?: "account"}, path=${entityType.path}, " +
+                    "storefront=${target?.storefront ?: "account"}"
+            )
             onResult(CatalogResult.Failed)
         }
         fun finish(response: Any?, error: Throwable? = null) {
             if (!completed.compareAndSet(false, true)) return
             mainHandler.removeCallbacks(timeout)
-            pendingCatalogRequests.remove(token)
-            val status = catalogTransportStatus(target.httpStatus)
+            token?.let(pendingCatalogRequests::remove)
+            val status = target?.let { catalogTransportStatus(it.httpStatus) }
             if (status == null && error == null && response != null) {
                 responseTask.submit(response)
                 return
             }
             val result = status ?: CatalogResult.Failed
             if (result == CatalogResult.Failed) {
-                val message = "Apple catalog query failed: token=$token, status=${target.httpStatus}, " +
-                    "storefront=${target.storefront}, elapsedMs=${SystemClock.elapsedRealtime() - start}"
+                val message = "Apple catalog query failed: token=${token ?: "account"}, status=${target?.httpStatus}, " +
+                    "storefront=${target?.storefront ?: "account"}, elapsedMs=${SystemClock.elapsedRealtime() - start}"
                 if (error != null) ProviderLogger.error(message, error) else ProviderLogger.info(message)
             }
             mainHandler.post { onResult(result) }
         }
-        val queryParams = (params + mapOf(
-            "platform" to "android", "l" to target.language, CATALOG_REQUEST_TOKEN_PARAM to token,
-        )).toMutableMap()
-        pendingCatalogRequests[token] = target
+        val queryParams = (params + mapOf("platform" to "android")).toMutableMap()
+        if (target != null) {
+            val requestToken = requireNotNull(token)
+            queryParams["l"] = target.language
+            queryParams[CATALOG_REQUEST_TOKEN_PARAM] = requestToken
+            pendingCatalogRequests[requestToken] = target
+        }
         mainHandler.postDelayed(timeout, QUERY_TIMEOUT_MS)
         runCatching {
             val access = catalogAccess ?: createCatalogAccess().also { catalogAccess = it }

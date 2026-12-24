@@ -27,10 +27,15 @@ internal class HleMetadataRuntime(
             moduleInfo?.splitSourceDirs.orEmpty(),
     )
     private val runtime = AppleMusicProviderRuntime(module, classLoader).also { it.attach(application, hookResolver) }
-    private val metadataStore = AppleMetadataOverrideStore()
+    private val metadataStore = AppleMetadataOverrideStore { _, account ->
+        val active = resolution
+        if (active?.mode == TitleCorrectionMode.ORIGINAL_HYPER) {
+            active.catalogResolver.rememberOriginalRegionalEvidence(account)
+        }
+    }
     @Volatile private var resolution: AppleInAppMetadataResolutionCoordinator? = null
     private val bridge = HleMetadataSurfaceBridge(runtime, profile, symbols, metadataStore, ::effectiveAlias,
-        correctionEnabled = { resolution != null }, request = ::request)
+        correctionEnabled = { resolution != null }, request = ::request, requestCurrent = ::requestCurrentSong)
     private val resolvers = mutableMapOf<TitleCorrectionMode, AppleInternalCatalogResolver>()
     private val aliasLock = Any()
     private var installed: TargetCapabilityInstall? = null
@@ -120,6 +125,12 @@ internal class HleMetadataRuntime(
         if (resolution == null || ids.isEmpty()) return
         if (Looper.myLooper() == runtime.mainHandler.looper) resolution?.ensureOverrides(ids, priority)
         else runtime.mainHandler.post { resolution?.ensureOverrides(ids, priority) }
+    }
+
+    private fun requestCurrentSong(id: String) {
+        if (resolution == null || id.isBlank()) return
+        if (Looper.myLooper() == runtime.mainHandler.looper) resolution?.ensureCurrentSong(id)
+        else runtime.mainHandler.post { resolution?.ensureCurrentSong(id) }
     }
 
     fun prefetchStandaloneQueue(tracks: Sequence<Pair<String, PlaybackTrack>>) {

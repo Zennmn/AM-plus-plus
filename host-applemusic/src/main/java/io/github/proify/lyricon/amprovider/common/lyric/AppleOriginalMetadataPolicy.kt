@@ -55,6 +55,11 @@ object AppleOriginalMetadataPolicy {
         return (languagesFor(normalized) + listOfNotNull(origin)).singleOrNull()
     }
 
+    fun isOriginalRegionalFallbackEligible(genres: Collection<String>, isrc: String?): Boolean =
+        normalizeIsrc(isrc) == null &&
+            originalLanguage(genres, null) == null &&
+            !hasConflictingRegionalEvidence(genres, null)
+
     fun originalAlbumLanguage(genres: Collection<String>, relatedSongLanguages: Set<String>): String? {
         val normalized = normalizedGenres(genres)
         if (normalized.any(otherRegionalGenres::contains)) return null

@@ -6,7 +6,9 @@ import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.L
 import java.util.concurrent.ConcurrentHashMap
 
 /** Host evidence survives mode changes. The published overlay belongs to the active mode. */
-internal class AppleMetadataOverrideStore {
+internal class AppleMetadataOverrideStore(
+    private val onAccountObserved: ((String, AccountMetadata) -> Unit)? = null,
+) {
     private data class Override(val alias: Alias, val published: Boolean)
 
     private val catalogTypes = ConcurrentHashMap<String, LocalizedEntityType>()
@@ -33,6 +35,7 @@ internal class AppleMetadataOverrideStore {
             )
         }
         if (type == LocalizedEntityType.SONG && merged != null) {
+            onAccountObserved?.invoke(id, merged)
             val albumId = merged.albumCatalogId ?: return
             val language = AppleOriginalMetadataPolicy.originalLanguage(merged.genres, merged.isrc) ?: return
             albumSongLanguages.merge(albumId, setOf(language)) { previous, incoming ->

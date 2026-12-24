@@ -22,6 +22,18 @@ internal class AppleOriginalMetadataCache(
         Context.MODE_PRIVATE,
     )
     private val artistRegionLock = Any()
+    private val evidenceLock = Any()
+    private val evidenceCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, String>?,
+        ): Boolean = size > MAX_ENTRIES
+    }
+    private val accountLookupNegativeLock = Any()
+    private val accountLookupNegative = object : LinkedHashMap<String, Unit>(64, 0.75f, false) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, Unit>?,
+        ): Boolean = size > MAX_ENTRIES
+    }
     /** Visible-page reads and writes stay responsive while the full startup warm runs. */
     private val interactiveExecutor: ExecutorService = Executors.newSingleThreadExecutor { task ->
         Thread(task, "HLE-AppleOriginalMetadataCache-Interactive").apply { isDaemon = true }
@@ -167,16 +179,32 @@ internal class AppleOriginalMetadataCache(
             } else {
                 null
             }
+            val evidence = if (enabled) {
+                runCatching { readEvidence() }
+                    .onFailure { ProviderLogger.error("Apple 原地区证据缓存预热失败", it) }
+                    .getOrNull()
+            } else {
+                null
+            }
+            val negatives = if (enabled) {
+                runCatching { readAccountLookupNegativeIds() }
+                    .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存预热失败", it) }
+                    .getOrNull()
+            } else {
+                null
+            }
             if (aliases != null) {
                 synchronized(memoryCache) { memoryCache.putAll(aliases) }
             }
+            if (evidence != null) mergeEvidenceIntoMemory(evidence)
+            if (negatives != null) mergeAccountLookupNegativeIntoMemory(negatives)
             val callbacks = synchronized(warmLock) {
-                warmed = aliases != null
+                warmed = aliases != null && evidence != null && negatives != null
                 warming = false
                 warmCallbacks.toList().also { warmCallbacks.clear() }
             }
             mainHandler.post {
-                val count = aliases?.size?.takeIf { enabled }
+                val count = aliases?.takeIf { evidence != null && negatives != null && enabled }?.size
                 callbacks.forEach { callback -> callback(count) }
             }
         }
@@ -207,6 +235,77 @@ internal class AppleOriginalMetadataCache(
                     arrayOf(normalizedKey),
                 )
             }.onFailure { ProviderLogger.error("Apple 原地区元数据旧缓存清理失败", it) }
+        }
+    }
+
+    fun cachedRegionalEvidence(key: String): String? {
+        val normalizedKey = key.trim()
+        if (!enabled || normalizedKey.isEmpty()) return null
+        return synchronized(evidenceLock) { evidenceCache[normalizedKey] }
+    }
+
+    fun rememberRegionalEvidence(entries: Map<String, String>) {
+        if (!enabled || entries.isEmpty()) return
+        val changed = LinkedHashMap<String, String>()
+        synchronized(evidenceLock) {
+            entries.forEach { (rawKey, rawValue) ->
+                val key = rawKey.trim()
+                val value = canonicalRegionalEvidence(rawValue) ?: return@forEach
+                if (key.isEmpty()) return@forEach
+                val merged = OriginalRegionalEvidence.merge(evidenceCache[key], value)
+                if (merged != evidenceCache[key]) {
+                    evidenceCache[key] = merged
+                    changed[key] = merged
+                }
+            }
+            trimEvidenceMemoryLocked()
+        }
+        if (changed.isEmpty()) return
+        interactiveExecutor.execute {
+            if (!enabled) return@execute
+            runCatching { writeEvidence(changed) }
+                .onFailure { ProviderLogger.error("Apple 原地区证据缓存写入失败", it) }
+        }
+    }
+
+    fun checkAccountLookupNegative(catalogId: String, onResult: (Boolean) -> Unit) {
+        val normalizedId = catalogId.trim()
+        if (!enabled || normalizedId.isEmpty()) {
+            onResult(false)
+            return
+        }
+        val cached = synchronized(accountLookupNegativeLock) {
+            accountLookupNegative.containsKey(normalizedId)
+        }
+        if (cached) {
+            onResult(true)
+            return
+        }
+        if (synchronized(warmLock) { warmed }) {
+            onResult(false)
+            return
+        }
+        interactiveExecutor.execute {
+            val negative = if (enabled) {
+                runCatching { readAccountLookupNegative(normalizedId) }
+                    .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存读取失败", it) }
+                    .getOrNull() == true
+            } else {
+                false
+            }
+            if (negative) mergeAccountLookupNegativeIntoMemory(listOf(normalizedId))
+            mainHandler.post { onResult(negative && enabled) }
+        }
+    }
+
+    fun rememberAccountLookupNegative(catalogId: String) {
+        val normalizedId = catalogId.trim()
+        if (!enabled || normalizedId.isEmpty()) return
+        mergeAccountLookupNegativeIntoMemory(listOf(normalizedId))
+        interactiveExecutor.execute {
+            if (!enabled) return@execute
+            runCatching { writeAccountLookupNegative(normalizedId) }
+                .onFailure { ProviderLogger.error("Apple 原地区账号区负缓存写入失败", it) }
         }
     }
 
@@ -385,6 +484,184 @@ internal class AppleOriginalMetadataCache(
         }
     }
 
+    private fun canonicalRegionalEvidence(value: String): String? {
+        val trimmed = value.trim()
+        if (trimmed == ORIGINAL_REGION_CONFLICT) return trimmed
+        return AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES.firstOrNull { it == trimmed }
+    }
+
+    private fun mergeEvidenceIntoMemory(loaded: Map<String, String>) {
+        synchronized(evidenceLock) {
+            loaded.forEach { (key, value) ->
+                evidenceCache[key] = OriginalRegionalEvidence.merge(evidenceCache[key], value)
+            }
+            trimEvidenceMemoryLocked()
+        }
+    }
+
+    private fun trimEvidenceMemoryLocked() {
+        while (evidenceCache.size > MAX_ENTRIES) {
+            val iterator = evidenceCache.entries.iterator()
+            iterator.next()
+            iterator.remove()
+        }
+    }
+
+    private fun mergeAccountLookupNegativeIntoMemory(ids: Collection<String>) {
+        synchronized(accountLookupNegativeLock) {
+            ids.forEach { rawId ->
+                val id = rawId.trim()
+                if (id.isNotEmpty()) {
+                    accountLookupNegative.remove(id)
+                    accountLookupNegative[id] = Unit
+                }
+            }
+            while (accountLookupNegative.size > MAX_ENTRIES) {
+                val iterator = accountLookupNegative.entries.iterator()
+                iterator.next()
+                iterator.remove()
+            }
+        }
+    }
+
+    private fun readEvidence(): Map<String, String> {
+        val entries = linkedMapOf<String, String>()
+        helper.readableDatabase.query(
+            EVIDENCE_TABLE_NAME,
+            arrayOf(COLUMN_EVIDENCE_KEY, COLUMN_EVIDENCE),
+            null,
+            null,
+            null,
+            null,
+            "$COLUMN_UPDATED_AT DESC",
+            MAX_ENTRIES.toString(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val key = cursor.stringColumn(COLUMN_EVIDENCE_KEY).trim()
+                val value = canonicalRegionalEvidence(cursor.stringColumn(COLUMN_EVIDENCE)) ?: continue
+                if (key.isNotEmpty()) entries[key] = value
+            }
+        }
+        return entries
+    }
+
+    private fun readEvidenceValue(db: SQLiteDatabase, key: String): String? =
+        db.query(
+            EVIDENCE_TABLE_NAME,
+            arrayOf(COLUMN_EVIDENCE),
+            "$COLUMN_EVIDENCE_KEY = ?",
+            arrayOf(key),
+            null,
+            null,
+            null,
+            "1",
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                canonicalRegionalEvidence(cursor.getString(0).orEmpty())
+            } else {
+                null
+            }
+        }
+
+    private fun writeEvidence(entries: Map<String, String>) {
+        val db = helper.writableDatabase
+        val resolved = LinkedHashMap<String, String>()
+        db.beginTransaction()
+        try {
+            entries.forEach { (key, incoming) ->
+                val existing = readEvidenceValue(db, key)
+                val merged = OriginalRegionalEvidence.merge(existing, incoming)
+                if (merged != existing) {
+                    db.insertWithOnConflict(
+                        EVIDENCE_TABLE_NAME,
+                        null,
+                        ContentValues().apply {
+                            put(COLUMN_EVIDENCE_KEY, key)
+                            put(COLUMN_EVIDENCE, merged)
+                            put(COLUMN_UPDATED_AT, System.currentTimeMillis())
+                        },
+                        SQLiteDatabase.CONFLICT_REPLACE,
+                    )
+                }
+                if (merged != incoming) resolved[key] = merged
+            }
+            trimTable(db, EVIDENCE_TABLE_NAME, COLUMN_EVIDENCE_KEY)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (resolved.isNotEmpty()) {
+            synchronized(evidenceLock) {
+                resolved.forEach { (key, value) ->
+                    evidenceCache[key] = OriginalRegionalEvidence.merge(evidenceCache[key], value)
+                }
+                trimEvidenceMemoryLocked()
+            }
+        }
+    }
+
+    private fun readAccountLookupNegative(catalogId: String): Boolean =
+        helper.readableDatabase.query(
+            ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
+            arrayOf(COLUMN_CATALOG_ID),
+            "$COLUMN_CATALOG_ID = ?",
+            arrayOf(catalogId),
+            null,
+            null,
+            null,
+            "1",
+        ).use { cursor -> cursor.moveToFirst() }
+
+    private fun readAccountLookupNegativeIds(): List<String> {
+        val ids = ArrayList<String>()
+        helper.readableDatabase.query(
+            ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
+            arrayOf(COLUMN_CATALOG_ID),
+            null,
+            null,
+            null,
+            null,
+            "$COLUMN_UPDATED_AT DESC",
+            MAX_ENTRIES.toString(),
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.stringColumn(COLUMN_CATALOG_ID).trim()
+                if (id.isNotEmpty()) ids += id
+            }
+        }
+        return ids
+    }
+
+    private fun writeAccountLookupNegative(catalogId: String) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.insertWithOnConflict(
+                ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME,
+                null,
+                ContentValues().apply {
+                    put(COLUMN_CATALOG_ID, catalogId)
+                    put(COLUMN_UPDATED_AT, System.currentTimeMillis())
+                },
+                SQLiteDatabase.CONFLICT_REPLACE,
+            )
+            trimTable(db, ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME, COLUMN_CATALOG_ID)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun trimTable(db: SQLiteDatabase, table: String, keyColumn: String) {
+        val overflow = countRows(db, table) - MAX_ENTRIES
+        if (overflow > 0) {
+            db.execSQL(
+                "DELETE FROM $table WHERE $keyColumn IN " +
+                    "(SELECT $keyColumn FROM $table ORDER BY $COLUMN_UPDATED_AT ASC LIMIT $overflow)"
+            )
+        }
+    }
+
     private fun Cursor.toAlias() = AppleInternalCatalogResolver.Alias(
         title = stringColumn(COLUMN_TITLE),
         artist = stringColumn(COLUMN_ARTIST),
@@ -400,6 +677,11 @@ internal class AppleOriginalMetadataCache(
         databaseName: String,
     ) : SQLiteOpenHelper(context, databaseName, null, DATABASE_VERSION) {
         override fun onCreate(db: SQLiteDatabase) {
+            createMetadataTable(db)
+            createAuxiliaryTables(db)
+        }
+
+        private fun createMetadataTable(db: SQLiteDatabase) {
             db.execSQL(
                 """
                 CREATE TABLE $TABLE_NAME (
@@ -415,6 +697,31 @@ internal class AppleOriginalMetadataCache(
             db.execSQL(
                 "CREATE INDEX IF NOT EXISTS idx_hle_apple_original_metadata_updated " +
                     "ON $TABLE_NAME($COLUMN_UPDATED_AT)"
+            )
+        }
+
+        override fun onOpen(db: SQLiteDatabase) {
+            super.onOpen(db)
+            createAuxiliaryTables(db)
+        }
+
+        private fun createAuxiliaryTables(db: SQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $EVIDENCE_TABLE_NAME (
+                    $COLUMN_EVIDENCE_KEY TEXT PRIMARY KEY,
+                    $COLUMN_EVIDENCE TEXT NOT NULL,
+                    $COLUMN_UPDATED_AT INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME (
+                    $COLUMN_CATALOG_ID TEXT PRIMARY KEY,
+                    $COLUMN_UPDATED_AT INTEGER NOT NULL
+                )
+                """.trimIndent()
             )
         }
 
@@ -438,6 +745,11 @@ internal class AppleOriginalMetadataCache(
         private const val COLUMN_ALBUM = "album"
         private const val COLUMN_LANGUAGE = "language"
         private const val COLUMN_UPDATED_AT = "updated_at"
+        private const val EVIDENCE_TABLE_NAME = "original_region_evidence"
+        private const val COLUMN_EVIDENCE_KEY = "evidence_key"
+        private const val COLUMN_EVIDENCE = "evidence"
+        private const val ACCOUNT_LOOKUP_NEGATIVE_TABLE_NAME = "original_account_lookup_negative"
+        private const val COLUMN_CATALOG_ID = "catalog_id"
         private const val DEFAULT_ARTIST_REGION_PREFERENCES =
             "hyperlyricsenhanced_apple_original_artist_regions_original_hyper_v1"
         private const val ARTIST_REGION_VALUE_SEPARATOR = "|"
@@ -459,6 +771,11 @@ internal class AppleOriginalMetadataCache(
 
         private fun countRows(db: SQLiteDatabase): Int =
             db.rawQuery("SELECT COUNT(*) FROM $TABLE_NAME", null).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getInt(0) else 0
+            }
+
+        private fun countRows(db: SQLiteDatabase, table: String): Int =
+            db.rawQuery("SELECT COUNT(*) FROM $table", null).use { cursor ->
                 if (cursor.moveToFirst()) cursor.getInt(0) else 0
             }
     }

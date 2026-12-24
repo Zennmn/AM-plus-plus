@@ -277,9 +277,33 @@ internal class AppleInternalCatalogResolver(
         account: AccountMetadata? = accountMetadata(mediaId),
         allowHostStorefrontLookup: Boolean = true,
     ): CatalogRequestLocalization? =
-        AppleMetadataResolutionEngine.entityTarget(mode, mediaId, entityType, account) {
+        AppleMetadataResolutionEngine.entityTarget(
+            mode = mode,
+            catalogId = mediaId,
+            type = entityType,
+            account = account,
+            originalRegionalLanguage = { originalRegionalLanguage(it) },
+        ) {
             accountLocale(allowHostStorefrontLookup)
         }
+
+    internal fun originalRegionalLanguage(account: AccountMetadata?): String? {
+        if (account == null) return null
+        if (!AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(account.genres, account.isrc)) return null
+        val keys = OriginalRegionalEvidence.keys(account)
+        val album = keys.album?.let(persistentOriginalCache::cachedRegionalEvidence)
+        if (album != null) return regionalEvidenceLanguage(album)
+        val artist = keys.artist?.let(persistentOriginalCache::cachedRegionalEvidence) ?: return null
+        return regionalEvidenceLanguage(artist)
+    }
+
+    internal fun rememberOriginalRegionalEvidence(account: AccountMetadata) {
+        val entries = OriginalRegionalEvidence.entries(account)
+        if (entries.isNotEmpty()) persistentOriginalCache.rememberRegionalEvidence(entries)
+    }
+
+    private fun regionalEvidenceLanguage(evidence: String): String? =
+        evidence.takeIf { it != ORIGINAL_REGION_CONFLICT && it in AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES }
 
     private fun accountLocale(allowHostStorefrontLookup: Boolean): Pair<String?, String?> {
         val observed = observedAccountLocalization
@@ -456,6 +480,21 @@ internal class AppleInternalCatalogResolver(
         keys.forEach { key -> originalArtistLanguageCache[key] = canonical }
         persistentOriginalCache.rememberArtistRegion(keys, canonical)
     }
+
+    internal fun accountRegionLookupBackedOff(catalogId: String): Boolean =
+        catalogMisses.get(accountRegionLookupBackoffKey(catalogId), null) != null
+
+    internal fun rememberAccountRegionLookupFailure(catalogId: String) {
+        catalogMisses.put(accountRegionLookupBackoffKey(catalogId), null, CatalogResult.Failed)
+    }
+
+    internal fun checkAccountRegionLookupNegative(
+        catalogId: String,
+        onResult: (Boolean) -> Unit,
+    ) = persistentOriginalCache.checkAccountLookupNegative(catalogId, onResult)
+
+    internal fun markAccountRegionLookupNegative(catalogId: String) =
+        persistentOriginalCache.rememberAccountLookupNegative(catalogId)
 
     fun resolveForContentUiLanguage(
         mediaId: String,
@@ -639,6 +678,9 @@ internal class AppleInternalCatalogResolver(
             entityType: LocalizedEntityType,
             mediaId: String,
         ): String = "$ORIGINAL_METADATA_CACHE_SCHEMA:$entityType:${mediaId.trim()}"
+
+        internal fun accountRegionLookupBackoffKey(catalogId: String): String =
+            "account-region:" + catalogId.trim()
 
         internal fun originalEntityCacheKey(
             entityType: LocalizedEntityType,

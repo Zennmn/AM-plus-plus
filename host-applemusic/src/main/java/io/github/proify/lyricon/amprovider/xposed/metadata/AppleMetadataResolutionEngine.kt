@@ -29,16 +29,22 @@ internal object AppleMetadataResolutionEngine {
         catalogId: String,
         type: LocalizedEntityType,
         account: AccountMetadata?,
+        originalRegionalLanguage: (AccountMetadata) -> String? = { null },
         accountLocale: () -> Pair<String?, String?>,
     ): CatalogRequestLocalization? {
         if (catalogEntityId(catalogId, type.path) == null) return null
         val language = mode.catalogLanguage ?: account?.let {
-            when (type) {
+            val regional = when (type) {
                 LocalizedEntityType.SONG -> AppleOriginalMetadataPolicy.originalLanguage(it.genres, it.isrc)
                 LocalizedEntityType.ARTIST -> AppleOriginalMetadataPolicy.originalLanguage(it.genres, isrc = null)
                 LocalizedEntityType.ALBUM -> AppleOriginalMetadataPolicy.originalAlbumLanguage(it.genres, it.relatedSongLanguages)
                 LocalizedEntityType.PLAYLIST -> null
             }
+            regional ?: if (
+                type == LocalizedEntityType.SONG &&
+                mode == TitleCorrectionMode.ORIGINAL_HYPER &&
+                AppleOriginalMetadataPolicy.isOriginalRegionalFallbackEligible(it.genres, it.isrc)
+            ) originalRegionalLanguage(it) else null
         } ?: return null
         val storefront = mode.catalogStorefront
             ?: AppleInternalCatalogResolver.storefrontForOriginalLanguage(language) ?: return null

@@ -15,6 +15,7 @@ internal class HleMetadataSurfaceBridge(
     private val effectiveAlias: (String) -> Alias?,
     private val correctionEnabled: () -> Boolean,
     private val request: (Collection<String>, RequestPriority) -> Unit,
+    private val requestCurrent: (String) -> Unit,
 ) {
     private val refreshQueue = AppleInAppMetadataRefreshQueue(postToMain = { callback -> runtime.mainHandler.post { callback() } })
     private val presentation by lazy { profile.document.getJSONObject("metadataPresentation") }
@@ -29,7 +30,7 @@ internal class HleMetadataSurfaceBridge(
     }
     private val playback: ApplePlaybackMetadataCoordinator = ApplePlaybackMetadataCoordinator(store) { key ->
         if (key != null) {
-            requestVisible(listOf(key.mediaId))
+            requestCurrent(key.mediaId)
             native.refresh(key.mediaId)
         }
     }
@@ -101,7 +102,7 @@ internal class HleMetadataSurfaceBridge(
         activeRecycler?.refreshAll()
         activeEpoxy?.refreshAll()
         activeCompose?.refreshAll()
-        mediaId?.let { requestVisible(listOf(it)) }
+        mediaId?.let { requestCurrent(it) }
     }
 
     private fun requestVisible(ids: Collection<String>) {
