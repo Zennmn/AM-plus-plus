@@ -4,12 +4,16 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.res.Resources
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.view.View
 import android.widget.FrameLayout
 import java.util.IdentityHashMap
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -154,15 +158,19 @@ class FragmentTabletMiniAlphaTest {
     }
 
     @Test fun droppingGlassWhileOwnedKeepsBlurSuppressedUntilRelease() = with(Fixture()) {
+        val background = ColorDrawable(Color.RED)
+        content.background = background
         binding.ownPlayer { true }
         binding.commitChrome(FragmentChromeState(true, true))
         binding.commitChrome(FragmentChromeState())
         assertEquals(0f, blur.alpha, 0f)
         assertTrue(binding.replacesBlur(blur))
+        assertNull(content.background)
         binding.ownPlayer(null)
         binding.commitChrome(FragmentChromeState())
         assertEquals(1f, blur.alpha, 0f)
         assertFalse(binding.replacesBlur(blur))
+        assertSame(background, content.background)
     }
 
     @Test fun collapsedEndpointRestoresShownContentAndAlphaAcrossRepeatedHandoffs() = with(Fixture()) {

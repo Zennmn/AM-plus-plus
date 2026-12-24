@@ -425,7 +425,7 @@ internal class FragmentSurfaceBinding(
             material.inaccessible = material.inaccessible || playerOwned
         }
         coordinator?.let { record(it).apply { takeover = playerOwned; inaccessible = playerOwned } }
-        mini?.let { record(it).transparent = state.miniReady }
+        mini?.let { record(it).transparent = state.miniReady || playerOwned }
         val miniRoot = nativeMini ?: miniTouch
         miniRoot?.let { record(it) }
         // The host's 42 ms task checks the switcher's own visibility.
