@@ -4,6 +4,7 @@ import com.apple.android.music.playback.controller.LocalMediaPlayerController
 import com.apple.android.music.playback.player.MediaPlayer
 import com.apple.android.music.playback.model.PlayerQueueItem
 import com.apple.android.music.playback.model.PlayerMediaItem
+import com.apple.android.music.playback.model.LibraryMediaItem
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,6 +23,7 @@ class AppleMusic700MetadataBootstrapTest {
             assertArrayEquals(arrayOf(MediaPlayer::class.java, Integer.TYPE, Integer.TYPE), callback.method.parameterTypes)
             assertFalse(callback.compatibilityFallback)
         }
+        assertEquals("getType", callbacks.state.target.runtimeMemberName(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_TYPE_METHOD))
         assertEquals(9, callbacks.state.target.runtimeMemberNames.size)
     }
 
@@ -39,22 +41,87 @@ class AppleMusic700MetadataBootstrapTest {
         val second = queue("88", "第二首", 200L)
         var current = first
         val player = object : MediaPlayer { override fun getCurrentItem() = current }
-        fun value(member: AppleMusicRuntimeMember, owner: Any): Any? = AppleReflection.call(owner, target.runtimeMemberName(member))
-        fun currentId(): String {
-            val item = value(AppleMusicRuntimeMember.PLAYBACK_PLAYER_CURRENT_ITEM_METHOD, player)!!
-            val metadata = value(AppleMusicRuntimeMember.PLAYBACK_QUEUE_ITEM_ITEM_METHOD, item)!!
-            return value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_SUBSCRIPTION_STORE_ID_METHOD, metadata) as String
-        }
-        assertEquals("77", currentId())
+        val updates = mutableListOf<PlaybackMetadataKey?>()
+        val store = AppleMetadataOverrideStore()
+        val playback = ApplePlaybackMetadataCoordinator(store) { updates += it }.apply { attach(target) }
+        playback.onPlayerCallback(player, replacePlayer = false)
+        assertEquals(PlaybackMetadataKey("77", 100L), updates.single())
+        assertEquals("第一首", store.accountMetadata("77")?.title)
+
         current = second
-        assertEquals("88", currentId())
-        assertEquals(200L, value(AppleMusicRuntimeMember.PLAYBACK_QUEUE_ITEM_ID_METHOD, current))
-        val item = current.getItem()
-        assertEquals("第二首", value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_TITLE_METHOD, item))
-        assertEquals("艺人", value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_ARTIST_NAME_METHOD, item))
-        assertEquals("Pop", value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_GENRE_NAME_METHOD, item))
-        assertEquals(180000L, value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_DURATION_METHOD, item))
-        assertEquals(88L, value(AppleMusicRuntimeMember.PLAYBACK_MEDIA_ITEM_PERSISTENT_ID_METHOD, item))
+        assertEquals(PlaybackMetadataKey("88", 200L), playback.currentKey())
+        playback.onPlayerCallback(player, replacePlayer = true)
+        assertEquals(PlaybackMetadataKey("88", 200L), updates.last())
+        assertEquals(AccountMetadata("第二首", "艺人", "专辑", genres = listOf("Pop"), durationMillis = 180000L, trackType = "songs"),
+            store.accountMetadata("88"))
+        val other = object : MediaPlayer { override fun getCurrentItem() = first }
+        playback.onPlayerCallback(other, replacePlayer = false)
+        assertEquals(2, updates.size)
+        playback.onPlayerCallback(player, replacePlayer = false, changedItem = first)
+        assertEquals(2, updates.size)
+    }
+
+    @Test fun libraryPlaybackKeysRequireSongTypeAndSubscriptionStoreId() {
+        val target = resolvePlaybackMetadataCallbacks(resolver()).state.target
+        var current = LibraryMediaItem("80", 990L, "Library Song", albumCatalogId = "100")
+        var queueId = 99L
+        val queue = object : PlayerQueueItem {
+            override fun getItem() = current
+            override fun getPlaybackQueueId() = queueId
+        }
+        val player = object : MediaPlayer { override fun getCurrentItem() = queue }
+        val store = AppleMetadataOverrideStore()
+        val playback = ApplePlaybackMetadataCoordinator(store) {}.apply { attach(target) }
+        playback.onPlayerCallback(player, replacePlayer = true)
+        assertEquals(PlaybackMetadataKey("80", 99L), playback.currentKey())
+        assertEquals(AccountMetadata("Library Song", "艺人", "专辑", durationMillis = 180_000L,
+            trackType = "songs", albumCatalogId = "100"),
+            store.accountMetadata("80"))
+
+        current = LibraryMediaItem(null, 990L, "Local Song")
+        playback.onPlayerCallback(player, replacePlayer = true)
+        assertNull(playback.currentKey())
+        assertFalse(store.hasVerifiedCatalogId("990"))
+        current = LibraryMediaItem("81", 991L, "Library Video", type = 2)
+        assertNull(playback.currentKey())
+        current = LibraryMediaItem("82", 992L, "Song Without Queue ID")
+        queueId = 0L
+        assertNull(playback.currentKey())
+    }
+
+    @Test fun allProductionProfilesDeclareExactlyTheirLiveHookInventory() {
+        val correction = setOf(
+            "MEDIA_API_REPOSITORY_HOLDER_CLASS", "MEDIA_API_LOCALIZATION", "CONTENT_HTTP_LOCALIZATION",
+            "LOCAL_MEDIA_PLAYER_METADATA_UPDATED", "LOCAL_MEDIA_PLAYER_INDEX_CHANGED", "LOCAL_MEDIA_PLAYER_CONTROLLER_STATE",
+            "IN_APP_QUEUE_ADAPTER_SUBMIT", "IN_APP_QUEUE_ADAPTER_BIND",
+        )
+        val artwork = setOf(
+            "LISTEN_NOW_CUSTOM_IMAGE_VIEW", "LISTEN_NOW_COLLECTION_ITEM_VIEW", "LISTEN_NOW_ARTWORK_RESOLVER",
+            "LISTEN_NOW_MEDIA_ENTITY", "LISTEN_NOW_DELEGATING_ITEM", "LISTEN_NOW_MODEL", "LISTEN_NOW_MODEL_BUILDER",
+        )
+        val declared = AppleMusicHookPoint.entries.map { it.name }.toSet()
+        assertEquals(correction, declared.filter {
+            it.startsWith("MEDIA_API_") || it.startsWith("CONTENT_HTTP_") || it.startsWith("IN_APP_QUEUE_") ||
+                it in setOf("LOCAL_MEDIA_PLAYER_METADATA_UPDATED", "LOCAL_MEDIA_PLAYER_INDEX_CHANGED", "LOCAL_MEDIA_PLAYER_CONTROLLER_STATE")
+        }.toSet())
+        assertEquals(artwork, declared.filter { it.startsWith("LISTEN_NOW_") }.toSet())
+        val profiles = dev.amenhancer.host.applemusic.AppleMusicHostProfiles.all
+        assertTrue(profiles.isNotEmpty())
+        for (profile in profiles) {
+            assertTrue(profile.versionCode >= 1614)
+            val points = profile.document.getJSONObject("hookTargets")
+            assertEquals(profile.id, declared, points.keys().asSequence().toSet())
+            for (key in correction + artwork) assertTrue("${profile.id} $key", points.getJSONArray(key).length() > 0)
+            val present = profile.document.getJSONObject("metadataPresentation")
+            assertEquals(setOf("createState", "readState", "writeState", "lockup", "lockupOverride",
+                "miniPlayerMetadata", "removeBrowserListener"),
+                present.getJSONObject("methods").keys().asSequence().toSet())
+            assertEquals(setOf("buildModelsDispatch"),
+                present.getJSONObject("epoxy").getJSONObject("methods").keys().asSequence().toSet())
+            assertEquals(setOf("bindingAdapterPosition", "notifyItemChanged"),
+                present.getJSONObject("recycler").getJSONObject("methods").keys().asSequence().toSet())
+            assertFalse(profile.document.has("artistComposeProfile"))
+        }
     }
 
     private fun queue(id: String, title: String, queueId: Long) = object : PlayerQueueItem {

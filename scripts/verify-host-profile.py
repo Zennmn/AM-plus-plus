@@ -183,11 +183,6 @@ def find_method(classes, owner, signature):
     return None
 
 
-def collection_roles(document):
-    return {target['runtimeMemberNames']['COLLECTION_RUNTIME_ROLE']: target
-            for target in document['hookTargets'].get('COLLECTION_SURFACE_CLASSES', ())}
-
-
 def class_descriptor(name):
     return 'L' + name.replace('.', '/') + ';'
 
@@ -200,27 +195,6 @@ def virtual_call(native, instruction):
     if opcode(instruction) in (0x6e, 0x74):  # invoke-virtual[/range]
         return native['method_refs'][instruction[1]]
     return '', ''
-
-
-def playlist_artist_fields(controller, row_owners):
-    artist_getter = ('Lcom/apple/android/music/mediaapi/models/internals/Attributes;',
-                     'getArtistName()Ljava/lang/String;')
-    for body in controller.get('code', {}).values():
-        for i, call in enumerate(body[:-2]):
-            if virtual_call(controller, call) != artist_getter or opcode(body[i + 1]) != 0x0c:
-                continue  # move-result-object
-            artist_register = body[i + 1][0] >> 8
-            # The result may be null-checked and guarded by Epoxy's mutation check before the store.
-            for instruction in body[i + 2:i + 5]:
-                is_null_check = opcode(instruction) == 0x38 and instruction[0] >> 8 == artist_register
-                is_mutation_check = virtual_call(controller, instruction)[1].endswith('()V')
-                if is_null_check or is_mutation_check:
-                    continue
-                if opcode(instruction) == 0x5b and ((instruction[0] >> 8) & 0xf) == artist_register:
-                    owner, field, field_type = controller['field_refs'][instruction[1]]
-                    if owner in row_owners and field_type == 'Ljava/lang/String;':
-                        yield field
-                break
 
 
 def opens_start_drawer(native, owner, method):
@@ -246,61 +220,14 @@ def opens_start_drawer(native, owner, method):
     return False
 
 
-def verify_playlist_and_drawer_contracts(document, classes, failures):
+def verify_drawer_contract(document, classes, failures):
     checks = 0
-    roles = collection_roles(document)
-    if 'playlist_row_model' in roles:
-        checks += 1
-        row = roles['playlist_row_model']
-        owner = class_descriptor(row['className'])
-        row_owners = set()
-        while owner in classes:
-            row_owners.add(owner)
-            owner = classes[owner]['super']
-        controller = class_descriptor(roles['playlist_controller']['className'])
-        fields = set(playlist_artist_fields(classes.get(controller, {}), row_owners))
-        mapped = row['runtimeMemberNames'].get('COLLECTION_PLAYLIST_SUBTITLE_FIELD')
-        if fields != {mapped}:
-            failures.append(f'COLLECTION_PLAYLIST_SUBTITLE_FIELD: {mapped!r} does not match '
-                            f'getArtistName stores {sorted(fields)}')
     if 'fragmentChrome' in document:
         checks += 1
         opening = document['fragmentChrome']['members']['methods']['drawerOpen']
         owner = class_descriptor(opening['owner'])
         if not opens_start_drawer(classes.get(owner, {}), owner, opening['name']):
             failures.append(f"fragmentChrome.drawerOpen: {opening['name']}() does not open the START drawer")
-    return checks
-
-
-def verify_library_refresh(document, classes, failures):
-    """Resolve the indirect members used by the two independent Library refresh hooks."""
-    targets = document['hookTargets']
-    checks = 0
-    for target in targets.get('COMPOSE_NEVER_EQUAL_POLICY', ()):
-        checks += 1
-        owner = class_descriptor(target['className'])
-        name = target['runtimeMemberNames'].get('LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD')
-        native = classes.get(owner, {})
-        candidates = [field for field, kind in native.get('fields', {}).items()
-                      if kind == owner and native['field_access'][field] & 8
-                      and (name is None or name == field)]
-        if len(candidates) != 1:
-            failures.append(f'NeverEqualPolicy: {owner} expected one static instance for {name!r}, got {candidates}')
-
-    roles = {t['runtimeMemberNames']['DATA_BINDING_RUNTIME_ROLE']: t
-             for t in targets.get('DATA_BINDING_RUNTIME_CLASSES', ())}
-    if roles:
-        binding = roles['binding']
-        owner = class_descriptor(binding['className'])
-        observable = class_descriptor(roles['observable']['className'])
-        for role, proto in (('REGISTRATION', f'(I{observable})V'), ('INVALIDATE', '()V'),
-                            ('EXECUTE', '()V'), ('SET_VARIABLE', '(ILjava/lang/Object;)Z')):
-            checks += 1
-            key = f'DATA_BINDING_{role}_METHOD'
-            signature = binding['runtimeMemberNames'].get(key, '') + proto
-            declaring = find_method(classes, owner, signature)
-            if not declaring or classes[declaring]['method_access'][signature] & 8:
-                failures.append(f'{key}: missing instance method {owner}->{signature}')
     return checks
 
 
@@ -386,19 +313,28 @@ def verify_fragment_contracts(document, classes, failures):
     settings = document.get('settings') or {}
     presentation = document.get('metadataPresentation')
     if presentation is not None:
-        required = {'methods': {'createState', 'readState', 'writeState', 'entityType', 'lockup', 'roomPrepare', 'pagedRow', 'pagedRebuild'},
-                    'fields': {'searchSongRow', 'searchGridRow'}}
         if not isinstance(presentation, dict) or presentation.get('contractVersion') != 1:
             failures.append('metadataPresentation: missing versioned contract')
         else:
-            for group, roles in required.items():
-                entries = presentation.get(group, {})
-                if not isinstance(entries, dict):
-                    failures.append(f'metadataPresentation.{group}: invalid inventory')
-                    continue
-                for role in sorted(roles - entries.keys()):
-                    failures.append(f'metadataPresentation.{group}.{role}: missing required role')
-            sections['metadataPresentation'] = presentation
+            for path, section, roles in (
+                ('metadataPresentation', presentation, {'createState', 'readState', 'writeState', 'lockup', 'lockupOverride',
+                                                        'miniPlayerMetadata', 'removeBrowserListener'}),
+                ('metadataPresentation.recycler', presentation.get('recycler'), {'bindingAdapterPosition', 'notifyItemChanged'}),
+                ('metadataPresentation.epoxy', presentation.get('epoxy'), {'buildModelsDispatch'}),
+            ):
+                methods = section.get('methods') if isinstance(section, dict) else None
+                if not isinstance(methods, dict) or methods.keys() != roles:
+                    failures.append(f'{path}.methods: expected exactly {sorted(roles)}')
+                else:
+                    sections[path] = section
+            methods = presentation.get('methods', {})
+            lockup = methods.get('lockup', {})
+            override = methods.get('lockupOverride', {})
+            if lockup.get('owner') and override.get('owner'):
+                parent = descriptor(lockup['owner'])
+                child = classes.get(descriptor(override['owner']), {})
+                if child.get('super') != parent:
+                    failures.append('metadataPresentation.methods.lockupOverride: owner must directly extend lockup owner')
     settings_members = settings.get('members')
     if settings_members is not None:
         if not isinstance(settings_members, dict) or settings_members.get('contractVersion') != 1:
@@ -517,7 +453,9 @@ def verify_fragment_contracts(document, classes, failures):
     method_only_sections = {'lyricPronunciation', 'settings.members'}
     # The shared inventory already checks which player sections actually require fields.
     method_only_sections.update(name for name in sections if name.startswith('standalonePlayer'))
-    method_only_sections.update({'lyricsComponentPresentation', 'retiredFragmentPane'})
+    method_only_sections.update({'lyricsComponentPresentation', 'retiredFragmentPane',
+                                 'metadataPresentation', 'metadataPresentation.recycler',
+                                 'metadataPresentation.epoxy'})
     for section, data in sections.items():
         if (not isinstance(data, dict) or not data.get('methods') or
                 (section not in method_only_sections and not data.get('fields'))):
@@ -553,87 +491,6 @@ def verify_fragment_contracts(document, classes, failures):
                         failures.append(f'{section}.{group}.{role}: invalid exact descriptor {contract}')
                 except (KeyError, TypeError, AttributeError) as error:
                     failures.append(f'{section}.{group}.{role}: incomplete descriptor ({error})')
-    return checks
-
-
-def verify_artist_compose_contract(document, classes, failures):
-    """Optional artist surface; a partial declaration cannot suppress required invocation checks."""
-    surface = document.get('hookTargets', {}).get('ARTIST_SURFACE_CLASSES', [])
-    declared = [target.get('runtimeMemberNames', {}).get('ARTIST_RUNTIME_ROLE') for target in surface]
-    roles = {'compose_profile_view_model', 'compose_profile_success_state'}
-    if 'artistComposeProfile' not in document and not roles.intersection(declared):
-        return 0
-    for role in sorted(roles):
-        if declared.count(role) != 1:
-            failures.append(f'artistComposeProfile: expected one surface role {role}')
-    data = document.get('artistComposeProfile')
-    if not isinstance(data, dict) or data.get('contractVersion') != 1:
-        failures.append('artistComposeProfile: missing versioned contract')
-        return 0
-    for key in ('artistType', 'topSongsView'):
-        if not isinstance(data.get(key), str) or not data[key].strip():
-            failures.append(f'artistComposeProfile.{key}: missing semantic key')
-    required = {
-        'methods': {'setUiState', 'headerData', 'shelves', 'entityType', 'entityTitle', 'entityViews', 'viewEntities'},
-        'fields': {'id', 'title', 'header', 'shelves', 'entity', 'revision'},
-        'constructors': {'success'},
-    }
-    primitive = {'void': 'V', 'long': 'J', 'int': 'I', 'boolean': 'Z'}
-    def descriptor(name):
-        return primitive.get(name, name.replace('.', '/') if name.startswith('[') else 'L' + name.replace('.', '/') + ';')
-    checks = 0
-    for group, expected in required.items():
-        entries = data.get(group, {})
-        if not isinstance(entries, dict):
-            failures.append(f'artistComposeProfile.{group}: invalid inventory')
-            continue
-        for role in sorted(expected - entries.keys()):
-            failures.append(f'artistComposeProfile.{group}.{role}: missing required role')
-        for role, contract in entries.items():
-            checks += 1
-            try:
-                native = classes.get(descriptor(contract['owner']), {})
-                if group == 'fields':
-                    valid = (native.get('fields', {}).get(contract['name']) == descriptor(contract['type'])
-                             and not native.get('field_access', {}).get(contract['name'], 8) & 8)
-                else:
-                    name = '<init>' if group == 'constructors' else contract['name']
-                    returns = 'V' if group == 'constructors' else descriptor(contract['returns'])
-                    signature = name + '(' + ''.join(map(descriptor, contract['parameters'])) + ')' + returns
-                    flags = native.get('method_access', {}).get(signature)
-                    valid = (flags is not None and not flags & (8 | 0x40 | 0x400 | 0x1000)
-                             and (group == 'constructors' or contract['static'] is False))
-                if not valid:
-                    failures.append(f'artistComposeProfile.{group}.{role}: invalid exact instance descriptor')
-            except (KeyError, TypeError, AttributeError) as error:
-                failures.append(f'artistComposeProfile.{group}.{role}: incomplete descriptor ({error})')
-    try:
-        m, f, c = data['methods'], data['fields'], data['constructors']['success']
-        surface_classes = {target['runtimeMemberNames']['ARTIST_RUNTIME_ROLE']: target['className'] for target in surface}
-        vm, state, entity = (surface_classes[role] for role in
-                             ('compose_profile_view_model', 'compose_profile_success_state', 'media_entity'))
-        assert all(m[role]['owner'] == vm for role in ('setUiState', 'headerData', 'shelves'))
-        assert all(f[role]['owner'] == state for role in required['fields'])
-        assert len({f[role]['name'] for role in required['fields']}) == 6
-        assert [f[role]['type'] for role in ('id', 'title', 'shelves', 'entity', 'revision')] == [
-            'java.lang.String', 'java.lang.String', 'java.util.List', entity, 'long']
-        assert c['owner'] == state and c['parameters'] == [f[role]['type'] for role in
-                                                        ('id', 'title', 'header', 'shelves', 'entity', 'revision')]
-        assert m['setUiState']['returns'] == 'void' and len(m['setUiState']['parameters']) == 1
-        ancestor = descriptor(state)
-        publisher_type = descriptor(m['setUiState']['parameters'][0])
-        while ancestor in classes and ancestor != publisher_type:
-            ancestor = classes[ancestor]['super']
-        assert ancestor == publisher_type
-        for role in ('headerData', 'shelves'):
-            assert m[role]['parameters'] == [entity]
-            assert m[role]['returns'] == f['header' if role == 'headerData' else 'shelves']['type']
-        for role, returns in (('entityType', 'java.lang.String'), ('entityTitle', 'java.lang.String'),
-                              ('entityViews', 'java.util.Map')):
-            assert m[role]['owner'] == entity and m[role]['parameters'] == [] and m[role]['returns'] == returns
-        assert m['viewEntities']['parameters'] == [] and m['viewEntities']['returns'] == '[L' + entity + ';'
-    except (KeyError, TypeError, AttributeError, AssertionError) as error:
-        failures.append(f'artistComposeProfile: state/entity/builder relationship mismatch ({error})')
     return checks
 
 
@@ -782,9 +639,6 @@ def main():
                 document = json.loads(candidate.read_text(encoding="utf-8"))
         code_owners = set()
         if document:
-            controller = collection_roles(document).get('playlist_controller')
-            if controller:
-                code_owners.add(class_descriptor(controller['className']))
             if 'fragmentChrome' in document:
                 opening = document['fragmentChrome']['members']['methods']['drawerOpen']
                 code_owners.add(class_descriptor(opening['owner']))
@@ -810,9 +664,7 @@ def main():
 
         if document:
             checks += verify_fragment_contracts(document, classes, failures)
-            checks += verify_library_refresh(document, classes, failures)
-            checks += verify_playlist_and_drawer_contracts(document, classes, failures)
-            checks += verify_artist_compose_contract(document, classes, failures)
+            checks += verify_drawer_contract(document, classes, failures)
             checks += verify_lyric_result_submission(document, classes, failures)
             def descriptor(name):
                 primitive = {'void':'V','int':'I','long':'J','float':'F','boolean':'Z',

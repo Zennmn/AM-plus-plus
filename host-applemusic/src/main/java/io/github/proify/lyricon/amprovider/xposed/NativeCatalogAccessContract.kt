@@ -1,6 +1,5 @@
 package io.github.proify.lyricon.amprovider.xposed
 
-import java.lang.reflect.Field
 import java.lang.reflect.Modifier
 
 /** Resolves the holder's uncached API without accepting a same-name static or bridge method. */
@@ -22,7 +21,7 @@ internal object NativeCatalogAccessContract {
         }
     }
 
-    fun storefrontField(mediaApi: Any, fieldName: String): Field {
+    fun accountStorefront(mediaApi: Any, fieldName: String): String? {
         val field = generateSequence(mediaApi.javaClass) { it.superclass }
             .flatMap { it.declaredFields.asSequence() }
             .filter { it.name == fieldName }
@@ -30,6 +29,6 @@ internal object NativeCatalogAccessContract {
         check(!Modifier.isStatic(field.modifiers) && field.type == String::class.java) {
             "Apple MediaApi storefront field has unexpected contract"
         }
-        return field.apply { isAccessible = true }
+        return field.apply { isAccessible = true }.get(mediaApi) as? String
     }
 }

@@ -54,15 +54,12 @@ to check an explicit development profile that has not been enabled or indexed ye
 A PASS means the static evidence behind a profile still holds for that package; it does not prove
 runtime behaviour, resource IDs, container types or blur sampling.
 
-Besides the pinned classes, methods and fields, the script asserts the two seams whose names R8
-reuses between builds: the direct catalog query (only one method may satisfy the
-`(String, Map, Continuation)` shape, and it must be the verified name for that version) and the
-obfuscated `androidx.lifecycle.LiveData` alias that `COMPOSE_OBSERVE_AS_STATE` accepts.
-
-Optional `metadataPresentation` v1 inventories cover the native snapshot factory/accessors,
-visible lockup, Room entity preparation, paginated row builder/cache rebuild, entity type getter and
-search-row entity fields. Keep the required roles aligned with the runtime installer;
-an incomplete declaration must report degradation instead of silently using a guessed member.
+The verifier checks the unique direct catalog request signature and its exact recorded name.
+The `metadataPresentation` inventory covers the Mini browser metadata callback and listener removal,
+the Compose lockup state factory, accessors and direct subclass override, the Epoxy `run()` dispatch,
+and the RecyclerView binding position and item-change notification. The indexed method inventory also
+checks the `SVEntitySRef -> model.Album` native conversion. Keep these declarations aligned with the
+runtime installers when adapting a new package.
 
 ## Independent plugin build and CI caching
 

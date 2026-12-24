@@ -19,18 +19,18 @@ import io.github.proify.lyricon.amprovider.xposed.AppleMusicRuntimeMember
 import io.github.proify.lyricon.amprovider.xposed.AppleReflection
 import io.github.proify.lyricon.amprovider.xposed.ProviderLogger
 import io.github.proify.lyricon.amprovider.xposed.isAppleLyricsRequestPath
+import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 import java.util.concurrent.ConcurrentHashMap
 
 internal class AppleContentLocalizationHooks(
     private val runtime: AppleMusicProviderRuntime,
-    private val catalogResolver: () -> AppleInternalCatalogResolver,
 ) {
     @Volatile
     private var lastLoggedContentLanguage: String? = null
     private val contentRequestTraceKeys = ConcurrentHashMap.newKeySet<String>()
     private val contentRequestDecisionTraceKeys = ConcurrentHashMap.newKeySet<String>()
     private val contentRequestHeaderTraceKeys = ConcurrentHashMap.newKeySet<String>()
-    private val mediaApiLocalizationTraceKeys = ConcurrentHashMap.newKeySet<String>()
+    private val catalogExchanges = WeakIdentityMap<Any, AppleInternalCatalogResolver.CatalogRequestLocalization>()
     private val contentHttpTimingTracker by lazy {
         AppleContentHttpTimingTracker(clock = SystemClock::elapsedRealtime)
     }
@@ -42,39 +42,24 @@ internal class AppleContentLocalizationHooks(
                 AppleMusicHookPoint.MEDIA_API_LOCALIZATION
             )
             val method = resolved.method
-            runtime.hookRegistrar.installHook(method, after = { _, result ->
-                @Suppress("UNCHECKED_CAST")
-                val params = result as? MutableMap<Any?, Any?> ?: return@installHook
-                val resolver = catalogResolver()
-                val requestToken = params[
-                    AppleInternalCatalogResolver.CATALOG_REQUEST_TOKEN_PARAM
-                ]?.toString()
-                val requestLocalization = resolver.catalogRequestLocalization(requestToken)
-                    ?: resolver.activeCatalogRequestLocalization()
-                // This hook is shared with every native MediaApi request.  Only a resolver-owned
-                // token proves that the request belongs to the module's metadata lookup; without
-                // it, leave the account's language and storefront untouched.
-                val language = requestLocalization?.language ?: return@installHook
-                params["l"] = language
-                if (lastLoggedContentLanguage != language) {
-                    lastLoggedContentLanguage = language
-                    ProviderLogger.info(
-                        "Apple Music HLE 元数据本地化参数已覆盖: language=$language"
-                    )
+            runtime.hookRegistrar.installResultOverrideHook(method) { chain, result ->
+                val params = result as? Map<*, *> ?: return@installResultOverrideHook result
+                val tokenParam = AppleInternalCatalogResolver.CATALOG_REQUEST_TOKEN_PARAM
+                val token = (params[tokenParam] as? String) ?: chain.args.asSequence()
+                    .filterIsInstance<Map<*, *>>()
+                    .firstNotNullOfOrNull { it[tokenParam] as? String }
+                    ?: return@installResultOverrideHook result
+                val target = AppleInternalCatalogResolver.catalogRequestLocalization(token)
+                    ?: return@installResultOverrideHook result
+                if (lastLoggedContentLanguage != target.language) {
+                    lastLoggedContentLanguage = target.language
+                    ProviderLogger.info("Apple Music HLE 元数据本地化参数已覆盖: language=${target.language}")
                 }
-                if (
-                    BuildConfig.DEBUG &&
-                    requestToken != null &&
-                    mediaApiLocalizationTraceKeys.add(requestToken)
-                ) {
-                    ProviderLogger.diagnostic(
-                        "AppleCatalogLocalizationParams: token=$requestToken, " +
-                            "resolved=true, " +
-                            "storefront=${requestLocalization?.storefront ?: "fallback"}, " +
-                            "language=${requestLocalization?.language ?: language}"
-                    )
+                LinkedHashMap(params).apply {
+                    put(tokenParam, token)
+                    put("l", target.language)
                 }
-            })
+            }
             ProviderLogger.info(
                 "Apple Music 内容本地化参数 Hook 已安装: " +
                     "${resolved.target.className}#${method.name}, " +
@@ -106,15 +91,23 @@ internal class AppleContentLocalizationHooks(
                     )?.toString().orEmpty()
                     val requestUri = Uri.parse(requestUrl)
                     startContentHttpTiming(httpChain, requestUri)
-                    val resolver = catalogResolver()
-                    val requestToken = requestUri.getQueryParameter(
+                        val requestToken = requestUri.getQueryParameter(
                         AppleInternalCatalogResolver.CATALOG_REQUEST_TOKEN_PARAM
                     )
-                    val requestLocalization = resolver.catalogRequestLocalization(requestToken)
-                        ?: resolver.activeCatalogRequestLocalization()
-                    // Native catalog, playback, lyrics, search and playlist requests do not carry
-                    // this token and must follow the Apple Music account region unchanged.
-                    if (requestLocalization == null) return@installHook
+                    if (requestToken == null) {
+                        if (requestUri.host.orEmpty().endsWith(".apple.com") &&
+                            requestUri.pathSegments.take(2) == listOf("v1", "catalog") &&
+                            !isAppleLyricsRequestPath(requestUri.pathSegments)
+                        ) {
+                            AppleInternalCatalogResolver.storefrontFromContentPath(requestUri.pathSegments)?.let { storefront ->
+                                val language = requestUri.getQueryParameter("l")
+                                    ?: requestHeader(request, "Accept-Language")?.substringBefore(',')?.substringBefore(';')
+                                AppleInternalCatalogResolver.observeAccountCatalogRequest(storefront, language)
+                            }
+                        }
+                        return@installHook
+                    }
+                    val requestLocalization = AppleInternalCatalogResolver.catalogRequestLocalization(requestToken) ?: return@installHook
                     val storefront = requestLocalization.storefront
                     val language = requestLocalization.language
                     logContentRequestLocalizationDecision(
@@ -135,12 +128,15 @@ internal class AppleContentLocalizationHooks(
                         member(AppleMusicRuntimeMember.CONTENT_HTTP_CHAIN_REQUEST_FIELD),
                         rewritten,
                     )
+                    catalogExchanges[httpChain] = requestLocalization
                 },
                 after = { chain, result ->
-                    finishContentHttpTiming(
-                        httpChain = chain.args.firstOrNull(),
-                        response = result,
-                    )
+                    val httpChain = chain.args.firstOrNull() ?: return@installHook
+                    val target = catalogExchanges[httpChain]
+                    catalogExchanges.remove(httpChain)
+                    val status = if (target != null || BuildConfig.DEBUG) contentHttpStatus(result) else null
+                    if (target != null) target.httpStatus = status
+                    finishContentHttpTiming(httpChain, status)
                 },
             )
             ProviderLogger.info("Apple 内容 HTTP 本地化 Hook 已安装")
@@ -168,7 +164,7 @@ internal class AppleContentLocalizationHooks(
                 storefront = AppleInternalCatalogResolver.storefrontFromContentPath(
                     uri.pathSegments
                 ),
-                pendingModuleRequests = catalogResolver().pendingCatalogRequestCount(),
+                pendingModuleRequests = AppleInternalCatalogResolver.pendingCatalogRequestCount(),
             ),
         )
         if (start.sourceInFlight == 1) {
@@ -183,16 +179,14 @@ internal class AppleContentLocalizationHooks(
         }
     }
 
-    private fun finishContentHttpTiming(httpChain: Any?, response: Any?) {
-        if (!BuildConfig.DEBUG || httpChain == null) return
-        val statusCode = response?.let {
-            runCatching {
-                AppleReflection.intField(
-                    it,
-                    member(AppleMusicRuntimeMember.CONTENT_HTTP_RESPONSE_STATUS_FIELD),
-                )
-            }.getOrNull()
-        }
+    private fun contentHttpStatus(response: Any?): Int? = response?.let {
+        runCatching {
+            AppleReflection.intField(it, member(AppleMusicRuntimeMember.CONTENT_HTTP_RESPONSE_STATUS_FIELD))
+        }.getOrNull()
+    }
+
+    private fun finishContentHttpTiming(httpChain: Any, statusCode: Int?) {
+        if (!BuildConfig.DEBUG) return
         val completion = contentHttpTimingTracker.finish(httpChain, statusCode) ?: return
         if (completion.isSlow) {
             ProviderLogger.diagnostic(
@@ -250,15 +244,14 @@ internal class AppleContentLocalizationHooks(
         )?.toString().orEmpty()
         val uri = Uri.parse(url)
         val host = uri.host.orEmpty()
-        if (!host.contains("apple", ignoreCase = true)) return null
+        if (!host.endsWith(".apple.com", ignoreCase = true)) return null
 
         val segments = uri.pathSegments.toMutableList()
         val pathStorefront = AppleInternalCatalogResolver.storefrontFromContentPath(segments)
-        val isPersonalizedContent = segments.take(3) == listOf("v1", "me", "recommendations")
         val isLyricsRequest = isAppleLyricsRequestPath(segments)
-        if (pathStorefront == null && !isPersonalizedContent) return null
+        if (pathStorefront == null || segments.getOrNull(1) != "catalog") return null
         if (isLyricsRequest) return null
-        if (pathStorefront != null) segments[2] = storefront
+        segments[2] = storefront
 
         val builder = uri.buildUpon()
         builder.encodedPath(
@@ -304,7 +297,6 @@ internal class AppleContentLocalizationHooks(
                 pathStorefront = pathStorefront,
                 targetStorefront = storefront,
                 targetLanguage = language,
-                personalized = isPersonalizedContent,
             )
         }
 
@@ -360,53 +352,15 @@ internal class AppleContentLocalizationHooks(
         ) as? String)?.trim()?.takeIf(String::isNotEmpty)
     }.getOrNull()
 
-    private fun rewriteContentRequestStorefrontOnly(
-        request: Any,
-        storefront: String,
-    ): Any? {
-        val url = AppleReflection.field(
-            request,
-            member(AppleMusicRuntimeMember.CONTENT_HTTP_REQUEST_URL_FIELD),
-        )?.toString().orEmpty()
-        val uri = Uri.parse(url)
-        if (!uri.host.orEmpty().contains("apple", ignoreCase = true)) return null
-        val segments = uri.pathSegments.toMutableList()
-        val pathStorefront = AppleInternalCatalogResolver.storefrontFromContentPath(segments)
-            ?: return null
-        if (pathStorefront == storefront) return null
-        segments[2] = storefront
-        val rewrittenUrl = uri.buildUpon()
-            .encodedPath(
-                segments.joinToString(separator = "/", prefix = "/") { Uri.encode(it) }
-            )
-            .build()
-            .toString()
-        val requestBuilder = AppleReflection.call(
-            request,
-            member(AppleMusicRuntimeMember.CONTENT_HTTP_REQUEST_NEW_BUILDER_METHOD),
-        ) ?: return null
-        AppleReflection.call(
-            requestBuilder,
-            member(AppleMusicRuntimeMember.CONTENT_HTTP_REQUEST_BUILDER_URL_METHOD),
-            rewrittenUrl,
-        )
-        return AppleReflection.call(
-            requestBuilder,
-            member(AppleMusicRuntimeMember.CONTENT_HTTP_REQUEST_BUILDER_BUILD_METHOD),
-        )
-    }
-
     private fun logContentRequestRewrite(
         uri: Uri,
         pathStorefront: String?,
         targetStorefront: String,
         targetLanguage: String,
-        personalized: Boolean,
     ) {
         if (!BuildConfig.DEBUG) return
         val segments = uri.pathSegments
         val category = when {
-            personalized -> "recommendations"
             "library" in segments -> "library"
             "recent" in segments || "history" in segments -> "recent"
             "radio" in segments || "stations" in segments -> "radio"
@@ -450,7 +404,7 @@ internal class AppleContentLocalizationHooks(
         if (!BuildConfig.DEBUG) return
         val segments = uri.pathSegments
         if (segments.getOrNull(3) != "songs") return
-        val pendingCount = catalogResolver().pendingCatalogRequestCount()
+        val pendingCount = AppleInternalCatalogResolver.pendingCatalogRequestCount()
         if (requestToken == null && pendingCount == 0) return
         val sourceStorefront = AppleInternalCatalogResolver.storefrontFromContentPath(segments)
         val sourceLanguage = uri.getQueryParameter("l") ?: "unset"

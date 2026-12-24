@@ -70,10 +70,14 @@ internal class EmbeddedRuntimeSettingsController(
     } else null
 
     internal var onAutoMixChanged: (Boolean) -> Unit = {}
+    internal var onTitleCorrectionChanged: (dev.amenhancer.module.config.TitleCorrectionMode?) -> Unit = {}
 
     override fun saveOrdinarySettings(settings: ModuleSettings): Boolean {
         val before = currentSettings()
         if (!session.saveWithAutoMix(before, settings, onAutoMixChanged)) return false
+        val previousMode = before.titleCorrectionMode.takeIf { before.titleCorrectionEnabled }
+        val nextMode = settings.titleCorrectionMode.takeIf { settings.titleCorrectionEnabled }
+        if (previousMode != nextMode) onTitleCorrectionChanged(nextMode)
         if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
             before.customLyricsEnabled != settings.customLyricsEnabled
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()

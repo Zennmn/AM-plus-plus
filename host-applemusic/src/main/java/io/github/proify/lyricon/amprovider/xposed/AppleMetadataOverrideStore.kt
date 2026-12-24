@@ -1,396 +1,74 @@
-/*
- * Copyright 2026 juren233
- * Licensed under the Apache License, Version 2.0
- * http://www.apache.org/licenses/LICENSE-2.0
- */
-
 package io.github.proify.lyricon.amprovider.xposed
 
-import android.os.SystemClock
-import java.util.Collections
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
 import java.util.concurrent.ConcurrentHashMap
 
-/** Owns Apple Music metadata overrides, identity facts, and request lifecycle state. */
+/** Host evidence survives mode changes. The published overlay belongs to the active mode. */
 internal class AppleMetadataOverrideStore {
-    private val configuredMetadataOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val originalMetadataOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val confirmedOriginalMetadataIds = ConcurrentHashMap.newKeySet<String>()
-    private val configuredArtistOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val originalArtistOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val sharedConfiguredArtistOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val sharedOriginalArtistOverrides =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.Alias>()
-    private val originalArtistResolvedIds = ConcurrentHashMap.newKeySet<String>()
+    private data class Override(val alias: Alias, val published: Boolean)
 
-    private val accountMetadataValues = ConcurrentHashMap<String, AccountMetadata>()
-    private val metadataLookupIds = ConcurrentHashMap<String, Set<String>>()
-    private val metadataEntityTypes =
-        ConcurrentHashMap<String, AppleInternalCatalogResolver.LocalizedEntityType>()
-    private val sourceGenres = Collections.synchronizedMap(
-        object : LinkedHashMap<String, String>(128, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 4_096
-        })
-    private val metadataArtistKeys = ConcurrentHashMap<String, Set<String>>()
-    private val metadataAssociatedArtistIds = ConcurrentHashMap<String, List<String>>()
-    private val associatedMediaIdsByArtistKey =
-        ConcurrentHashMap<String, MutableSet<String>>()
-    private val nonCatalogContentItemIds = ConcurrentHashMap.newKeySet<String>()
+    private val catalogTypes = ConcurrentHashMap<String, LocalizedEntityType>()
+    private val accountValues = ConcurrentHashMap<String, AccountMetadata>()
+    private val configured = ConcurrentHashMap<String, Override>()
+    private val original = ConcurrentHashMap<String, Override>()
+    private val albumSongLanguages = ConcurrentHashMap<String, Set<String>>()
 
-    private val configuredResolveRequests = ConcurrentHashMap.newKeySet<String>()
-    private val configuredResolveMisses = ConcurrentHashMap<String, Long>()
-    private val originalResolveRequests = ConcurrentHashMap.newKeySet<String>()
-    private val associatedArtistResolveRequests = ConcurrentHashMap.newKeySet<String>()
-    private val originalResolvedIds = ConcurrentHashMap.newKeySet<String>()
-    private val originalPendingIds = ConcurrentHashMap.newKeySet<String>()
-    private val originalCacheMissUptimeMillis = ConcurrentHashMap<String, Long>()
-    private val originalSongMissCounts = ConcurrentHashMap<String, Int>()
-    private val originalLanguageByArtistKey = ConcurrentHashMap<String, String>()
-
-    @Volatile
-    private var currentPlaybackOverride: AppleInternalCatalogResolver.Alias? = null
-
-    fun onConfigurationChanged() {
-        configuredMetadataOverrides.clear()
-        originalMetadataOverrides.clear()
-        confirmedOriginalMetadataIds.clear()
-        configuredArtistOverrides.clear()
-        originalArtistOverrides.clear()
-        sharedConfiguredArtistOverrides.clear()
-        sharedOriginalArtistOverrides.clear()
-        originalArtistResolvedIds.clear()
-        configuredResolveRequests.clear()
-        configuredResolveMisses.clear()
-        originalResolveRequests.clear()
-        associatedArtistResolveRequests.clear()
-        originalResolvedIds.clear()
-        originalPendingIds.clear()
-        originalCacheMissUptimeMillis.clear()
-        originalSongMissCounts.clear()
-        originalLanguageByArtistKey.clear()
-        currentPlaybackOverride = null
-    }
-
-    fun configuredMetadata(mediaId: String): AppleInternalCatalogResolver.Alias? =
-        configuredMetadataOverrides[mediaId]
-
-    fun hasConfiguredMetadata(mediaId: String): Boolean =
-        configuredMetadataOverrides.containsKey(mediaId)
-
-    fun rememberConfiguredMetadata(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ) {
-        configuredMetadataOverrides[mediaId] = alias
-    }
-
-    fun rememberConfiguredMetadataIfAbsent(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ): AppleInternalCatalogResolver.Alias {
-        val existing = configuredMetadataOverrides.putIfAbsent(mediaId, alias)
-        return existing ?: alias
-    }
-
-    fun originalMetadata(mediaId: String): AppleInternalCatalogResolver.Alias? =
-        originalMetadataOverrides[mediaId]
-
-    fun hasOriginalMetadata(mediaId: String): Boolean =
-        originalMetadataOverrides.containsKey(mediaId)
-
-    fun rememberOriginalMetadata(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-        confirmed: Boolean,
-    ) {
-        clearOriginalCacheMiss(mediaId)
-        markOriginalResolved(mediaId)
-        if (confirmed) {
-            confirmedOriginalMetadataIds.add(mediaId)
-            originalMetadataOverrides[mediaId] = alias
-        } else {
-            originalMetadataOverrides.putIfAbsent(mediaId, alias)
-        }
-    }
-
-    fun isOriginalMetadataConfirmed(mediaId: String): Boolean =
-        mediaId in confirmedOriginalMetadataIds
-
-    fun configuredArtist(mediaId: String): AppleInternalCatalogResolver.Alias? =
-        configuredArtistOverrides[mediaId]
-
-    fun rememberConfiguredArtist(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ) {
-        configuredArtistOverrides[mediaId] = alias
-    }
-
-    fun rememberConfiguredArtistIfAbsent(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ): AppleInternalCatalogResolver.Alias =
-        configuredArtistOverrides.putIfAbsent(mediaId, alias) ?: alias
-
-    fun removeConfiguredArtist(mediaId: String) {
-        configuredArtistOverrides.remove(mediaId)
-    }
-
-    fun originalArtist(mediaId: String): AppleInternalCatalogResolver.Alias? =
-        originalArtistOverrides[mediaId]
-
-    fun rememberOriginalArtist(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ) {
-        originalArtistOverrides[mediaId] = alias
-    }
-
-    fun rememberOriginalArtistIfAbsent(
-        mediaId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ): AppleInternalCatalogResolver.Alias =
-        originalArtistOverrides.putIfAbsent(mediaId, alias) ?: alias
-
-    fun removeOriginalArtist(mediaId: String) {
-        originalArtistOverrides.remove(mediaId)
-    }
-
-    fun sharedConfiguredArtist(
-        selection: Int,
-        artistId: String,
-    ): AppleInternalCatalogResolver.Alias? =
-        sharedConfiguredArtistOverrides[configuredArtistKey(selection, artistId)]
-
-    fun rememberSharedConfiguredArtist(
-        selection: Int,
-        artistId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ): AppleInternalCatalogResolver.Alias? =
-        sharedConfiguredArtistOverrides.put(configuredArtistKey(selection, artistId), alias)
-
-    fun sharedOriginalArtist(artistId: String): AppleInternalCatalogResolver.Alias? =
-        sharedOriginalArtistOverrides[artistId]
-
-    fun rememberSharedOriginalArtist(
-        artistId: String,
-        alias: AppleInternalCatalogResolver.Alias,
-    ): AppleInternalCatalogResolver.Alias? = sharedOriginalArtistOverrides.put(artistId, alias)
-
-    fun isOriginalArtistResolved(mediaId: String): Boolean =
-        mediaId in originalArtistResolvedIds
-
-    fun markOriginalArtistResolved(mediaId: String) {
-        originalArtistResolvedIds.add(mediaId)
-    }
-
-    fun markOriginalArtistUnresolved(mediaId: String) {
-        originalArtistResolvedIds.remove(mediaId)
-    }
-
-    fun accountMetadata(mediaId: String): AccountMetadata? = accountMetadataValues[mediaId]
-
-    fun accountMetadataSnapshot(): Map<String, AccountMetadata> = HashMap(accountMetadataValues)
-
-    fun mergeAccountMetadata(mediaId: String, incoming: AccountMetadata): AccountMetadata =
-        accountMetadataValues.merge(mediaId, incoming) { previous, next ->
+    fun record(id: String, type: LocalizedEntityType, account: AccountMetadata) {
+        catalogTypes.putIfAbsent(id, type)
+        val merged = accountValues.merge(id, account) { previous, incoming ->
+            // Catalog Attributes carry stronger evidence than a queue or playback text snapshot.
+            val (first, second) = if (incoming.isrc != null) incoming to previous else previous to incoming
             AccountMetadata(
-                title = previous.title ?: next.title,
-                artist = previous.artist ?: next.artist,
+                title = first.title ?: second.title,
+                artist = first.artist ?: second.artist,
+                album = first.album ?: second.album,
+                genres = (first.genres + second.genres).distinct(),
+                isrc = first.isrc ?: second.isrc,
+                durationMillis = first.durationMillis ?: second.durationMillis,
+                trackType = first.trackType ?: second.trackType,
+                explicit = first.explicit ?: second.explicit,
+                albumCatalogId = first.albumCatalogId ?: second.albumCatalogId,
             )
-        } ?: incoming
-
-    fun lookupIds(mediaId: String): Set<String> = metadataLookupIds[mediaId].orEmpty()
-
-    fun mergeLookupIds(mediaId: String, lookupIds: Collection<String>) {
-        val previous = metadataLookupIds[mediaId].orEmpty()
-        metadataLookupIds.merge(mediaId, lookupIds.toSet()) { previous, incoming ->
-            previous + incoming
         }
-        if (previous.isNotEmpty() && lookupIds.any { it !in previous }) {
-            resetOriginalResolutionState(mediaId)
+        if (type == LocalizedEntityType.SONG && merged != null) {
+            val albumId = merged.albumCatalogId ?: return
+            val language = AppleOriginalMetadataPolicy.originalLanguage(merged.genres, merged.isrc) ?: return
+            albumSongLanguages.merge(albumId, setOf(language)) { previous, incoming ->
+                if (previous.containsAll(incoming)) previous else previous + incoming
+            }
         }
     }
 
-    fun entityType(mediaId: String): AppleInternalCatalogResolver.LocalizedEntityType? =
-        metadataEntityTypes[mediaId]
+    fun accountMetadata(mediaId: String): AccountMetadata? {
+        val account = accountValues[mediaId] ?: return null
+        val languages = if (catalogTypes[mediaId] == LocalizedEntityType.ALBUM) albumSongLanguages[mediaId] else null
+        return if (languages == null) account else account.copy(relatedSongLanguages = languages)
+    }
+    fun verifiedAccountMetadata(): Sequence<Map.Entry<String, AccountMetadata>> = accountValues.entries.asSequence()
+    fun hasVerifiedCatalogId(mediaId: String): Boolean = catalogTypes.containsKey(mediaId)
+    fun entityType(mediaId: String): LocalizedEntityType? = catalogTypes[mediaId]
+    private fun aliases(original: Boolean) = if (original) this.original else configured
+    fun songAlias(mediaId: String, original: Boolean): Alias? = aliases(original)[mediaId]?.alias
+    fun hasPublishedAlias(mediaId: String, original: Boolean): Boolean = aliases(original)[mediaId]?.published == true
 
-    fun sourceGenre(mediaId: String): String? = sourceGenres[mediaId]
+    // A synchronous display read may seed the overlay while a cold consumer is waiting for publication.
+    fun cacheAlias(mediaId: String, alias: Alias, original: Boolean): Alias =
+        aliases(original).putIfAbsent(mediaId, Override(alias, published = false))?.alias ?: alias
 
-    fun rememberSourceGenres(mediaId: String, genres: Collection<String>) {
-        val normalized = genres.map(String::trim).filter(String::isNotEmpty).distinct().sorted()
-        if (normalized.isEmpty()) return
-        val genre = normalized.joinToString(", ")
-        val previous = sourceGenres.put(mediaId, genre)
-        if (previous != genre) resetOriginalResolutionState(mediaId)
+    fun commitSongAlias(mediaId: String, alias: Alias, original: Boolean): Boolean =
+        AppleMetadataResolutionEngine.isCompleteSongAlias(alias) && commitAlias(mediaId, alias, original)
+
+    fun commitAlias(mediaId: String, alias: Alias, original: Boolean): Boolean {
+        val type = entityType(mediaId) ?: return false
+        if (!AppleMetadataResolutionEngine.isCompleteEntityAlias(type, alias)) return false
+        val published = Override(alias, published = true)
+        return aliases(original).put(mediaId, published) != published
     }
 
-    fun rememberEntityType(
-        mediaId: String,
-        entityType: AppleInternalCatalogResolver.LocalizedEntityType,
-    ) {
-        metadataEntityTypes[mediaId] = entityType
+    fun clearAliases() {
+        configured.clear()
+        original.clear()
     }
-
-    fun artistKeys(mediaId: String): Set<String> = metadataArtistKeys[mediaId].orEmpty()
-
-    fun mergeArtistKeys(mediaId: String, artistKeys: Collection<String>) {
-        metadataArtistKeys.merge(mediaId, artistKeys.toSet()) { previous, incoming ->
-            previous + incoming
-        }
-    }
-
-    fun associatedArtistIds(mediaId: String): List<String> =
-        metadataAssociatedArtistIds[mediaId].orEmpty()
-
-    fun mergeAssociatedArtistIds(mediaId: String, artistIds: Collection<String>): Boolean {
-        val normalizedIds = AppleMetadataResolutionEngine
-            .normalizedAssociatedArtistIds(artistIds)
-            .toList()
-        if (normalizedIds.isEmpty()) return false
-        var changed = false
-        metadataAssociatedArtistIds.compute(mediaId) { _, previous ->
-            val merged = (previous.orEmpty() + normalizedIds).distinct()
-            changed = merged != previous
-            merged
-        }
-        if (changed) resetOriginalResolutionState(mediaId)
-        return changed
-    }
-
-    fun trackAssociatedMediaId(artistKey: String, mediaId: String) {
-        associatedMediaIdsByArtistKey.computeIfAbsent(artistKey) {
-            ConcurrentHashMap.newKeySet()
-        }.add(mediaId)
-    }
-
-    fun associatedMediaIds(artistKey: String): Set<String> =
-        associatedMediaIdsByArtistKey[artistKey]?.toSet().orEmpty()
-
-    fun markNonCatalogContent(mediaId: String) {
-        nonCatalogContentItemIds.add(mediaId)
-    }
-
-    fun markCatalogContent(mediaId: String) {
-        nonCatalogContentItemIds.remove(mediaId)
-    }
-
-    fun isNonCatalogContent(mediaId: String): Boolean = mediaId in nonCatalogContentItemIds
-
-    fun beginConfiguredRequest(requestKey: String): Boolean =
-        configuredResolveRequests.add(requestKey)
-
-    fun finishConfiguredRequest(requestKey: String) {
-        configuredResolveRequests.remove(requestKey)
-    }
-
-    fun isConfiguredMiss(
-        requestKey: String,
-        nowUptimeMillis: Long = SystemClock.uptimeMillis(),
-    ): Boolean {
-        val lastMiss = configuredResolveMisses[requestKey] ?: return false
-        if (ConfiguredMetadataRetryPolicy.shouldSkip(lastMiss, nowUptimeMillis)) {
-            return true
-        }
-        configuredResolveMisses.remove(requestKey, lastMiss)
-        return false
-    }
-
-    fun markConfiguredMiss(
-        requestKey: String,
-        nowUptimeMillis: Long = SystemClock.uptimeMillis(),
-    ) {
-        configuredResolveMisses[requestKey] = nowUptimeMillis
-    }
-
-    fun beginOriginalRequest(requestKey: String): Boolean = originalResolveRequests.add(requestKey)
-
-    fun finishOriginalRequest(requestKey: String) {
-        originalResolveRequests.remove(requestKey)
-    }
-
-    fun beginAssociatedArtistRequest(requestKey: String): Boolean =
-        associatedArtistResolveRequests.add(requestKey)
-
-    fun finishAssociatedArtistRequest(requestKey: String) {
-        associatedArtistResolveRequests.remove(requestKey)
-    }
-
-    fun isOriginalResolved(mediaId: String): Boolean = mediaId in originalResolvedIds
-
-    fun markOriginalResolved(mediaId: String) {
-        originalResolvedIds.add(mediaId)
-    }
-
-    fun markOriginalPending(mediaId: String): Boolean = originalPendingIds.add(mediaId)
-
-    fun clearOriginalPending(mediaId: String) {
-        originalPendingIds.remove(mediaId)
-    }
-
-    fun isOriginalPending(mediaId: String): Boolean = mediaId in originalPendingIds
-
-    fun pendingOriginalIds(): Set<String> = originalPendingIds.toSet()
-
-    fun recordOriginalCacheMiss(mediaId: String, uptimeMillis: Long) {
-        originalCacheMissUptimeMillis[mediaId] = uptimeMillis
-    }
-
-    fun originalCacheMissUptimeMillis(mediaId: String): Long? =
-        originalCacheMissUptimeMillis[mediaId]
-
-    fun clearOriginalCacheMiss(mediaId: String) {
-        originalCacheMissUptimeMillis.remove(mediaId)
-        originalSongMissCounts.remove(mediaId)
-    }
-
-    /** Unknown/failed songs back off on visible binds; identity evidence resets the delay. */
-    fun recordOriginalSongMiss(mediaId: String, uptimeMillis: Long) {
-        originalSongMissCounts.merge(mediaId, 1) { previous, _ -> (previous + 1).coerceAtMost(3) }
-        recordOriginalCacheMiss(mediaId, uptimeMillis)
-        markOriginalPending(mediaId)
-    }
-
-    fun shouldRetryOriginalSong(mediaId: String, nowUptimeMillis: Long): Boolean? {
-        val attempts = originalSongMissCounts[mediaId] ?: return null
-        val lastMiss = originalCacheMissUptimeMillis[mediaId] ?: return true
-        val retryAfter = if (attempts >= 3) 300_000L else 30_000L * attempts
-        return nowUptimeMillis - lastMiss >= retryAfter
-    }
-
-    /**
-     * A visible surface can learn better lookup IDs after an earlier cache miss
-     * (for example when a profile row is built before its MediaEntity is fully
-     * hydrated). Clear only the negative original-region state so the next
-     * visible request is allowed to probe again; confirmed aliases are kept.
-     */
-    fun resetOriginalResolutionState(mediaId: String) {
-        if (hasOriginalMetadata(mediaId)) return
-        originalResolvedIds.remove(mediaId)
-        originalPendingIds.remove(mediaId)
-        originalCacheMissUptimeMillis.remove(mediaId)
-        originalSongMissCounts.remove(mediaId)
-    }
-
-    fun originalLanguage(artistKey: String): String? = originalLanguageByArtistKey[artistKey]
-
-    fun rememberOriginalLanguage(artistKey: String, language: String) {
-        originalLanguageByArtistKey[artistKey] = language
-    }
-
-    fun removeOriginalLanguage(artistKey: String, language: String): Boolean =
-        originalLanguageByArtistKey.remove(artistKey, language)
-
-    fun currentPlaybackOverride(): AppleInternalCatalogResolver.Alias? = currentPlaybackOverride
-
-    fun updateCurrentPlaybackOverride(alias: AppleInternalCatalogResolver.Alias?) {
-        currentPlaybackOverride = alias
-    }
-
-    private fun configuredArtistKey(selection: Int, artistId: String): String =
-        "$selection:$artistId"
 }

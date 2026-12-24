@@ -19,10 +19,6 @@ data class TargetAdaptation(
     val currentSongIdentity: CurrentSongIdentityTarget = CurrentSongIdentityTarget {
         TargetCapabilityInstall.Degraded("Current song identity target was not configured")
     },
-    /** Retained only for compatibility; the former global target is never installed. */
-    val catalogLanguage: CatalogLanguageTarget = CatalogLanguageTarget {
-        TargetCapabilityInstall.Degraded("Catalog language target is intentionally disabled")
-    },
     val hleMetadata: HleMetadataTarget = HleMetadataTarget {
         TargetCapabilityInstall.Degraded("HLE metadata target was not configured")
     },
@@ -51,6 +47,7 @@ fun interface CurrentSongIdentityTarget {
 
 fun interface HleMetadataTarget {
     fun install(): TargetCapabilityInstall
+    fun setMode(mode: dev.amenhancer.module.config.TitleCorrectionMode?) = Unit
 }
 
 fun interface CellularDataEntryTarget {

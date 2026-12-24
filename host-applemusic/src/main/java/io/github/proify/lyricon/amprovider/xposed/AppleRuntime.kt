@@ -87,6 +87,12 @@ internal object AppleReflection {
         it.get(instance)
     }
 
+    fun fieldIfPresent(instance: Any, name: String): Any? =
+        fieldsByClass.computeIfAbsent(instance.javaClass, ::indexFields)[name]?.let {
+            it.isAccessible = true
+            it.get(instance)
+        }
+
     fun setField(instance: Any, name: String, value: Any?) {
         findField(instance.javaClass, name).let {
             it.isAccessible = true

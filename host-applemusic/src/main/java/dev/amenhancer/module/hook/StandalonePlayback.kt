@@ -20,6 +20,7 @@ import dev.amenhancer.module.hook.tabletmedia.PlatformAudioOutputSwitcher
 import dev.amenhancer.module.hook.tabletmedia.TabletPlaybackModes
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
+import io.github.proify.lyricon.amprovider.xposed.catalogNumericId
 import java.io.File
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
@@ -51,7 +52,7 @@ internal fun isExplicitContent(method: Method?, media: Any): Boolean = method?.l
 } ?: false
 
 internal fun PlaybackTrack.catalogMetadataId(persistentId: Long, currentLibrarySong: TargetCurrentSong?): String? =
-    mediaId ?: currentLibrarySong?.takeIf { persistentId != 0L && it.persistentId == persistentId }
+    catalogId ?: currentLibrarySong?.takeIf { persistentId != 0L && it.persistentId == persistentId }
         ?.details?.appleMusicId?.toString()
 
 internal fun PlaybackTrack.withAlias(alias: Alias?): PlaybackTrack {
@@ -60,12 +61,14 @@ internal fun PlaybackTrack.withAlias(alias: Alias?): PlaybackTrack {
     return if (title == this.title && artist == this.artist) this else copy(title = title, artist = artist)
 }
 
+internal fun Alias?.albumOr(accountAlbum: String): String = this?.album?.takeIf(String::isNotBlank) ?: accountAlbum
+
 internal fun PlaybackQueue.withAliases(current: PlaybackTrack, aliases: Map<String, Alias?>): PlaybackQueue = copy(
     current = current,
-    tracks = tracks.map { it.withAlias(aliases[it.mediaId]) },
-    history = history.map { it.withAlias(aliases[it.mediaId]) },
-    previous = previous?.let { it.withAlias(aliases[it.mediaId]) },
-    next = next?.let { it.withAlias(aliases[it.mediaId]) },
+    tracks = tracks.map { it.withAlias(aliases[it.catalogId]) },
+    history = history.map { it.withAlias(aliases[it.catalogId]) },
+    previous = previous?.let { it.withAlias(aliases[it.catalogId]) },
+    next = next?.let { it.withAlias(aliases[it.catalogId]) },
 )
 
 internal fun List<PlaybackTrack>.upcomingAfter(currentId: Long): List<PlaybackTrack> {
@@ -551,12 +554,13 @@ internal class StandalonePlayback(
         val current = call("getCurrentItem", controller) ?: return null
         val item = checkNotNull(call("getItem", current))
         fun track(entry: Any, media: Any = checkNotNull(call("getItem", entry))): PlaybackTrack {
-            val id = (call("getSubscriptionStoreId", media) as? String)?.takeIf { it.isNotBlank() && it != "0" }
-                ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
+            val subscriptionId = catalogNumericId(call("getSubscriptionStoreId", media))
+            val catalogId = subscriptionId?.takeIf { call("getMediaType", media) == 1 }
+            val id = subscriptionId ?: (call("getReportingAdamId", media) as Long).takeIf { it > 0 }?.toString()
             return PlaybackTrack(queueId(entry), id,
                 (call("getTitle", media) as? String).orEmpty(), (call("getArtistName", media) as? String).orEmpty(),
                 call("isInQueueSection", entry) as Boolean, call("isFromContinuousPlayback", media) as Boolean,
-                artworkUrl(media, QueueArtworkPixels), explicit = isExplicitContent(explicitContent, media))
+                artworkUrl(media, QueueArtworkPixels), explicit = isExplicitContent(explicitContent, media), catalogId = catalogId)
         }
         val now = track(current, item)
         val index = call("getPlaybackQueueIndex", controller) as Int
@@ -1383,7 +1387,7 @@ internal class StandalonePlayback(
             val runtime = metadataRuntime() ?: return emptyMap()
             val tracks = (sequenceOf(now.track, now.queue.previous, now.queue.next).filterNotNull() +
                 now.queue.tracks.asSequence() + now.queue.history.asReversed().asSequence()).distinctBy { it.queueId }
-            fun mediaId(track: PlaybackTrack) = if (track.queueId == now.track.queueId) currentId else track.mediaId
+            fun mediaId(track: PlaybackTrack) = if (track.queueId == now.track.queueId) currentId else track.catalogId
             val ids = tracks.mapNotNull(::mediaId).toSet()
             val request = prefetchCatalog || ids != catalogIds
             catalogIds = ids
@@ -1424,16 +1428,17 @@ internal class StandalonePlayback(
             }
             val catalogId = now.track.catalogMetadataId(now.persistent, cached)
             val aliases = catalogAliases(now, catalogId)
+            val currentAlias = aliases[catalogId]
             val current = now.track.copy(
                 title = item?.let { call("title", it) as? String } ?: cached?.details?.title ?: now.track.title,
                 artist = item?.let { call("artist", it) as? String } ?: cached?.details?.artist ?: now.track.artist,
-            ).withAlias(aliases[catalogId])
+            ).withAlias(currentAlias)
             val canNavigateTitle = titleNavigation != null && nativePlayer != null && runCatching {
                 titleNavigation.canOpen(now.track.queueId, field("actions", nativePlayer), field("song", nativePlayer),
                     field("container", nativePlayer))
             }.onFailure { ModernXposedRuntime.log("Standalone title navigation target unavailable", it) }.getOrDefault(false)
             val snapshot = PlaybackSnapshot(now.queue.withAliases(current, aliases), current.title, current.artist,
-                item?.let { call("album", it) as? String } ?: now.album, now.track.mediaId,
+                currentAlias.albumOr(item?.let { call("album", it) as? String } ?: now.album), now.track.mediaId,
                 playing, buffering && !playToggle.pausing,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
                 favorite.confirmed, actions,

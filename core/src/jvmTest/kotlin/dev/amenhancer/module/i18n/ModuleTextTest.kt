@@ -86,7 +86,7 @@ class ModuleTextTest {
 
     @Test fun `locale selection leaves catalog language and storage values intact`() {
         assertEquals("mainland_china", TitleCorrectionMode.MAINLAND_CHINA.storageValue)
-        assertEquals("zh-CN", TitleCorrectionMode.MAINLAND_CHINA.catalogLanguage)
+        assertEquals("zh-Hans-CN", TitleCorrectionMode.MAINLAND_CHINA.catalogLanguage)
         assertEquals("Unchanged (follow Apple Music)", CatalogLanguagePolicy.displayName(null, Locale.ENGLISH))
         assertEquals("不改写（跟随 Apple Music）", CatalogLanguagePolicy.displayName(null, Locale.CHINESE))
         assertEquals("Japanese (ja-JP)", CatalogLanguagePolicy.displayName("ja-JP", Locale.ENGLISH))

@@ -1,113 +1,26 @@
 package io.github.proify.lyricon.amprovider.xposed
 
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
+import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
+import dev.amenhancer.module.config.TitleCorrectionMode.ORIGINAL_HYPER
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType.SONG
+import org.junit.Assert.*
 import org.junit.Test
 
 class OriginalArtistLanguageEvidenceTest {
-    @Test
-    fun japaneseArtistNameProvidesJapaneseScriptEvidence() {
-        assertTrue(
-            AppleInternalCatalogResolver.hasCjkArtistScript("當山 みれい", "ja-JP"),
-        )
-        assertFalse(
-            AppleInternalCatalogResolver.hasCjkArtistScript("MIREI", "ja-JP"),
-        )
+    @Test fun artistAndTitleScriptsDoNotContributeRegionEvidence() {
+        val account = AccountMetadata("かな曲", "華語藝人", "曲集", trackType = "songs")
+        fun target(song: AccountMetadata) = AppleMetadataResolutionEngine.entityTarget(ORIGINAL_HYPER, "42", SONG, song) { "us" to "en-US" }
+        assertNull(target(account))
+        assertNull(target(account.copy(genres = listOf("Pop"))))
+        assertEquals("cn", target(account.copy(isrc = "TWABC2400001"))?.storefront)
+        assertEquals("jp", target(account.copy(isrc = "JPABC2400001"))?.storefront)
+        assertNull(target(account.copy(genres = listOf("J-Pop"), isrc = "TWABC2400001")))
     }
 
-    @Test
-    fun koreanAndChineseScriptEvidenceStaysLanguageSpecific() {
-        assertTrue(
-            AppleInternalCatalogResolver.hasCjkArtistScript("방탄소년단", "ko-KR"),
-        )
-        assertTrue(
-            AppleInternalCatalogResolver.hasCjkArtistScript("周杰伦", "zh-Hans-CN"),
-        )
-        assertFalse(
-            AppleInternalCatalogResolver.hasCjkArtistScript("宇多田ヒカル", "zh-Hans-CN"),
-        )
+    @Test fun conflictingRegionalEvidenceIsDistinctFromMissingEvidence() {
+        assertFalse(AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(emptyList(), null))
+        assertTrue(AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(listOf("J-Pop", "K-Pop"), null))
+        assertTrue(AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(listOf("Britpop"), null))
+        assertTrue(AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(listOf("J-Pop"), "TWABC2400001"))
     }
-
-    @Test
-    fun artistRegionIsUsedOnlyAfterGenreAndIsrcSignalsAreAbsent() {
-        assertEquals(
-            listOf("ja-JP"),
-            AppleInternalCatalogResolver.languageTagsForOriginalMetadata(
-                genre = null,
-                catalogGenres = emptyList(),
-                isrc = null,
-                artistLanguages = listOf("ja-JP"),
-            ),
-        )
-        assertEquals(
-            listOf("ko-KR"),
-            AppleInternalCatalogResolver.languageTagsForOriginalMetadata(
-                genre = null,
-                catalogGenres = emptyList(),
-                isrc = "KRABC0000000",
-                artistLanguages = listOf("ja-JP"),
-            ),
-        )
-    }
-
-    @Test
-    fun sameEnglishTitleDoesNotApplyJapaneseArtistOnlyAlias() {
-        val alias = AppleInternalCatalogResolver.Alias(
-            title = "Let Me Know",
-            artist = "當山 みれい",
-            language = "ja-JP",
-        )
-
-        assertFalse(
-            AppleInternalCatalogResolver.isConfidentOriginalSongAlias(
-                alias = alias,
-                localizedTitle = "Let Me Know",
-                localizedArtist = "MIREI",
-            ),
-        )
-    }
-
-    @Test
-    fun sameEnglishTitleDoesNotAcceptRomanizedArtistOnlyAlias() {
-        val alias = AppleInternalCatalogResolver.Alias(
-            title = "Let Me Know",
-            artist = "Mirei",
-            language = "ja-JP",
-        )
-
-        assertFalse(
-            AppleInternalCatalogResolver.isConfidentOriginalSongAlias(
-                alias = alias,
-                localizedTitle = "Let Me Know",
-                localizedArtist = "MIREI",
-            ),
-        )
-    }
-
-    @Test
-    fun oneRepublicJapaneseStorefrontArtistAliasIsNotAnOriginalSongAlias() {
-        val alias = AppleInternalCatalogResolver.Alias(
-            title = "I Ain't Worried",
-            artist = "ワンリパブリック",
-            language = "ja-JP",
-        )
-
-        assertFalse(
-            AppleInternalCatalogResolver.isConfidentOriginalSongAlias(
-                alias = alias,
-                localizedTitle = "I Ain't Worried",
-                localizedArtist = "OneRepublic",
-            ),
-        )
-    }
-
-    @Test
-    fun japaneseIsrcProvidesTheActualArtistOnlyTrustLanguage() {
-        assertEquals(
-            listOf("ja-JP"),
-            AppleInternalCatalogResolver.languageTagsForIsrc("JPU901901790"),
-        )
-    }
-
 }

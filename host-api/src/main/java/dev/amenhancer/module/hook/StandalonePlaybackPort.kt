@@ -95,6 +95,7 @@ data class PlaybackTrack(
     val queueId: Long, val mediaId: String?, val title: String, val artist: String,
     val queued: Boolean, val continuous: Boolean, val artworkUri: String? = null,
     val explicit: Boolean = false,
+    val catalogId: String? = null,
 )
 
 /** tracks contains upcoming items in host order. Neighbors are the host's playable skip targets. */

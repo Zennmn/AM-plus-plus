@@ -14,24 +14,22 @@ class HleArtistLanguageStructuralTest {
 
     @Test
     fun resolverNeverTreatsStorefrontLocalizedArtistNamesAsOriginalRegionEvidence() {
-        val resolver = source(
-            "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/AppleInternalCatalogResolver.kt",
+        val engine = source(
+            "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/metadata/AppleMetadataResolutionEngine.kt",
         )
-        assertFalse(resolver.contains("probeOriginalArtistLanguage"))
-        assertFalse(resolver.contains("artistLanguages = listOfNotNull(cachedArtistLanguage)"))
-        assertFalse(resolver.contains("originKnownFromArtist"))
-        assertFalse(resolver.contains("trustedArtistOnlyLanguages"))
-        assertTrue(resolver.contains("originKnown = isrc != null"))
-        assertTrue(resolver.contains("isConfidentOriginalSongAlias"))
+        val target = engine.substringAfter("fun entityTarget(").substringBefore("fun isCompleteSongAlias(")
+        assertTrue(target.contains("AppleOriginalMetadataPolicy.originalLanguage(it.genres, it.isrc)"))
+        assertTrue(target.contains("AppleOriginalMetadataPolicy.originalLanguage(it.genres, isrc = null)"))
+        assertFalse(target.contains("it.artist"))
     }
 
     @Test
-    fun confirmedArtistRegionRequeuesAssociatedSongs() {
+    fun originalModeUsesSharedRegionalRequests() {
         val coordinator = source(
             "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/metadata/AppleInAppMetadataResolutionCoordinator.kt",
         )
-        assertTrue(coordinator.contains("resetOriginalResolutionState"))
-        assertTrue(coordinator.contains("associatedMediaIds"))
-        assertTrue(coordinator.contains("RequestPriority.VISIBLE"))
+        assertTrue(coordinator.contains("catalogResolver.resolveManyForContentUiLanguage(lookups, selection, priority)"))
+        assertTrue(coordinator.contains("catalogResolver.matchesEntityTarget(mode, id, type, alias.language)"))
+        assertFalse(coordinator.contains("rememberOriginalLanguageForArtist"))
     }
 }

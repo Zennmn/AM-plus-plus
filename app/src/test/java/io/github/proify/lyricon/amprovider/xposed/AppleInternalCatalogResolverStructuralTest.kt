@@ -20,9 +20,9 @@ class AppleInternalCatalogResolverStructuralTest {
         assertTrue(resolver.contains("access.directQueryMethod.invoke("))
         assertTrue(resolver.contains("catalogResponseDispatcher.newTask"))
         assertTrue(resolver.contains("snapshotCatalogResponse("))
-        assertTrue(resolver.contains("transformOffMain = transformOffMain"))
+        assertTrue(resolver.contains("transformOffMain = { snapshot -> transform(requireNotNull(snapshot)) }"))
         assertTrue(resolver.contains("CatalogResponseSnapshot"))
-        assertTrue(resolver.contains("catalogBackgroundExecutor.execute"))
+        assertTrue(resolver.contains("backgroundExecutor = catalogBackgroundExecutor"))
         assertTrue(
             resolver.contains(
                 "isMainThread = { Looper.myLooper() == Looper.getMainLooper() }",

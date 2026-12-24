@@ -1,38 +1,28 @@
 package dev.amenhancer.module.hook
 
 import java.io.File
-import org.junit.Assert.assertTrue
+import org.junit.Assert.*
 import org.junit.Test
 
 class HlePageWideMetadataPrefetchStructuralTest {
-    private fun source(relative: String): String = sequenceOf(
-        File(relative),
-        File("../$relative"),
-    ).firstOrNull(File::isFile)?.readRefactorComponent()
-        ?: error("Missing $relative")
-
-    @Test
-    fun collectionModelsScheduleAllLoadedPageEntitiesBeforeRecyclerRowsBind() {
-        val collection = source(
-            "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/metadata/AppleCollectionSurfaceHooks.kt",
-        )
-
-        assertTrue(collection.contains("schedulePageMetadataResolution"))
-        assertTrue(collection.contains("trackMediaIds"))
-        assertTrue(collection.contains("pageType = \"album\""))
-        assertTrue(collection.contains("pageType = \"playlist\""))
-        assertTrue(collection.contains("RequestPriority.ACTIVE_PAGE"))
+    @Test fun generalListsScheduleOnlyMissingIdsObservedInTheirOwnBind() {
+        val source = metadata("AppleRecyclerMetadataHooks.kt")
+        assertTrue(source.contains("if (result != true) return@installScopedHook"))
+        assertTrue(source.contains("ids.filter { effectiveAlias(it) == null }"))
+        assertTrue(source.contains("if (isCurrent(binding)) request(missing)"))
+        assertTrue(source.contains("exit = { bindIds.pop() }"))
+        assertFalse(source.contains("requestForcedModelBuild"))
     }
 
-    @Test
-    fun artistTopSongsUseOnePageWideOriginalMetadataRequest() {
-        val artist = source(
-            "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/metadata/AppleArtistSurfaceHooks.kt",
-        )
+    @Test fun queuePrefetchIsBoundedAndIgnoresEntriesWithoutVerifiedMetadata() {
+        val source = metadata("AppleQueueMetadataHooks.kt")
+        assertTrue(source.contains("items.asSequence().take(PREFETCH_LIMIT)"))
+        assertTrue(source.contains("media3.key(metadata) ?: return@mapNotNull null"))
+        assertTrue(source.contains("if (ids.isNotEmpty()) request(ids, RequestPriority.BACKGROUND)"))
+    }
 
-        assertTrue(artist.contains("requestPageOriginalMetadata"))
-        assertTrue(artist.contains("topSongRetryIds.add(it) || host.shouldRequestOverride(it)"))
-        assertTrue(artist.contains("mediaIds = requestIds"))
-        assertTrue(artist.contains("RequestPriority.ACTIVE_PAGE"))
+    private fun metadata(name: String): String {
+        val relative = "host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/xposed/metadata/$name"
+        return listOf(File(relative), File("../$relative")).first(File::isFile).readText()
     }
 }

@@ -5,7 +5,6 @@ import io.github.proify.lyricon.amprovider.xposed.AppleMetadataRefreshIntent
 import io.github.proify.lyricon.amprovider.xposed.AppleMetadataRefreshKind
 import io.github.proify.lyricon.amprovider.xposed.AppleInAppMetadataRefreshQueue
 import io.github.proify.lyricon.amprovider.xposed.AppleMetadataRefreshFrameStats
-import io.github.proify.lyricon.amprovider.xposed.InAppOriginalResolutionMode
 import io.github.proify.lyricon.amprovider.xposed.MetadataFrameScheduler
 import io.github.proify.lyricon.amprovider.xposed.enqueueAction
 import java.util.ArrayDeque
@@ -39,7 +38,7 @@ class AppleInAppMetadataRefreshQueueTest {
     }
 
     @Test
-    fun `same resolution frame merges ids and keeps strongest priority and mode`() {
+    fun `same resolution frame merges ids and keeps strongest priority`() {
         val harness = Harness()
         var mergedIntent: AppleMetadataRefreshIntent? = null
         harness.queue.enqueue(
@@ -55,7 +54,6 @@ class AppleInAppMetadataRefreshQueueTest {
                 kind = AppleMetadataRefreshKind.VISIBLE_RESOLUTION,
                 mediaIds = setOf("two"),
                 priority = AppleInternalCatalogResolver.RequestPriority.VISIBLE,
-                originalResolutionMode = InAppOriginalResolutionMode.ORIGINAL_FIRST,
                 action = { mergedIntent = it },
             ),
         )
@@ -76,10 +74,6 @@ class AppleInAppMetadataRefreshQueueTest {
             AppleInternalCatalogResolver.RequestPriority.VISIBLE,
             mergedIntent?.priority,
         )
-        assertEquals(
-            InAppOriginalResolutionMode.ORIGINAL_FIRST,
-            mergedIntent?.originalResolutionMode,
-        )
     }
 
     @Test
@@ -90,7 +84,7 @@ class AppleInAppMetadataRefreshQueueTest {
         val executions = AtomicInteger()
         fun enqueue(target: Any) {
             harness.queue.enqueueAction(
-                kind = AppleMetadataRefreshKind.DATA_BINDING_REBIND,
+                kind = AppleMetadataRefreshKind.GENERIC_RECYCLER_NOTIFY,
                 mediaId = "song",
                 target = target,
                 action = { executions.incrementAndGet() },
@@ -136,7 +130,7 @@ class AppleInAppMetadataRefreshQueueTest {
     fun `failed intent is isolated and counted`() {
         val harness = Harness()
         harness.queue.enqueueAction(
-            kind = AppleMetadataRefreshKind.RECENT_SEARCH_BINDING,
+            kind = AppleMetadataRefreshKind.GENERIC_RECYCLER_NOTIFY,
             mediaId = "song",
         ) { error("expected test failure") }
 
@@ -194,10 +188,9 @@ class AppleInAppMetadataRefreshQueueTest {
         }
         harness.queue.enqueue(
             AppleMetadataRefreshIntent(
-                kind = AppleMetadataRefreshKind.DATA_BINDING_REBIND,
+                kind = AppleMetadataRefreshKind.GENERIC_RECYCLER_NOTIFY,
                 mediaId = "deferred",
                 target = target,
-                generation = 1L,
                 mediaIds = setOf("old"),
                 action = { intent -> executions += "old:${intent.mediaIds}" },
             ),
@@ -209,10 +202,9 @@ class AppleInAppMetadataRefreshQueueTest {
 
         harness.queue.enqueue(
             AppleMetadataRefreshIntent(
-                kind = AppleMetadataRefreshKind.DATA_BINDING_REBIND,
+                kind = AppleMetadataRefreshKind.GENERIC_RECYCLER_NOTIFY,
                 mediaId = " deferred ",
                 target = target,
-                generation = 2L,
                 mediaIds = setOf("new"),
                 action = { intent -> executions += "new:${intent.mediaIds}" },
             ),

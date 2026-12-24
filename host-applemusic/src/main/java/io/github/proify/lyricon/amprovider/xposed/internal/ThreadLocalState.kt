@@ -13,17 +13,19 @@ internal class ThreadLocalReentryGuard {
         get() = (depth.get() ?: 0) > 0
 
     fun <T> run(block: () -> T): T {
-        val previousDepth = depth.get() ?: 0
-        depth.set(previousDepth + 1)
+        enter()
         return try {
             block()
         } finally {
-            if (previousDepth == 0) {
-                depth.remove()
-            } else {
-                depth.set(previousDepth)
-            }
+            exit()
         }
+    }
+
+    fun enter() { depth.set((depth.get() ?: 0) + 1) }
+
+    fun exit() {
+        val remaining = checkNotNull(depth.get()) - 1
+        if (remaining == 0) depth.remove() else depth.set(remaining)
     }
 }
 

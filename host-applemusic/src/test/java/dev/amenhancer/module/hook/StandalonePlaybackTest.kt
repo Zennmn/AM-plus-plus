@@ -383,18 +383,23 @@ class StandalonePlaybackTest {
 
     @Test fun catalogAliasesOverlayEachFieldAcrossTheCurrentQueueAndHistory() {
         val lead = PlaybackTrack(7, null, "Current fallback", "Current artist", false, false, explicit = true)
-        val queued = PlaybackTrack(8, "22", "Upcoming", "Upcoming artist", true, false)
-        val history = PlaybackTrack(6, "33", "History", "History artist", false, false, explicit = true)
+        val queued = PlaybackTrack(8, "22", "Upcoming", "Upcoming artist", true, false, catalogId = "22")
+        val history = PlaybackTrack(6, "33", "History", "History artist", false, false, explicit = true, catalogId = "33")
         val queue = PlaybackQueue(1, 3, 7, listOf(queued), true, false, listOf(history),
             current = lead, previous = history, next = queued)
         val librarySong = TargetCurrentSong(Any(), CurrentSongDetails(11L), -17L)
         assertNull(lead.catalogMetadataId(-18, librarySong))
         assertNull(lead.catalogMetadataId(0, librarySong))
         assertEquals("22", queued.catalogMetadataId(-17, librarySong))
+        assertNull(queued.copy(catalogId = null).catalogMetadataId(0, null))
 
-        val aliases = mapOf("11" to Alias("Corrected current", "", "en"),
+        val aliases = mapOf("11" to Alias("Corrected current", "", "en", "Corrected album"),
             "22" to Alias(" ", "Corrected artist", "en"), "33" to Alias("Corrected history", "", "en"))
-        val current = lead.withAlias(aliases[lead.catalogMetadataId(-17, librarySong)])
+        val currentAlias = aliases[lead.catalogMetadataId(-17, librarySong)]
+        val current = lead.withAlias(currentAlias)
+        assertEquals("Corrected album", currentAlias.albumOr("Original album"))
+        assertEquals("Original album", aliases["22"].albumOr("Original album"))
+        assertEquals("Original album", null.albumOr("Original album"))
         val projected = queue.withAliases(current, aliases)
 
         assertEquals(lead.copy(title = "Corrected current"), projected.current)

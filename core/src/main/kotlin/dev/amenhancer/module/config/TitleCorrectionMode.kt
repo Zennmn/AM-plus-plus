@@ -34,7 +34,7 @@ enum class TitleCorrectionMode(
         displayText = ModuleText.TITLE_REGION_CHINA,
         contentUiLanguageSelection = RootConstants.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_CN,
         catalogStorefront = "cn",
-        catalogLanguage = "zh-CN",
+        catalogLanguage = "zh-Hans-CN",
         cacheNamespace = "cn_v1",
     ),
     JAPAN(
@@ -59,7 +59,7 @@ enum class TitleCorrectionMode(
         fun fromLegacyTargetLanguage(raw: String?): TitleCorrectionMode = when (
             CatalogLanguagePolicy.normalize(raw)
         ) {
-            "zh-CN" -> MAINLAND_CHINA
+            "zh-CN", "zh-Hans-CN" -> MAINLAND_CHINA
             "ja-JP" -> JAPAN
             else -> ORIGINAL_HYPER
         }

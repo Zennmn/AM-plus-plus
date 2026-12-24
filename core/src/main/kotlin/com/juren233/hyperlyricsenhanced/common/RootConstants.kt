@@ -14,8 +14,4 @@ object RootConstants {
     const val APPLE_MUSIC_CONTENT_UI_LANGUAGE_JA_JP = 6
     const val DEFAULT_HOOK_APPLE_MUSIC_CONTENT_UI_LANGUAGE =
         APPLE_MUSIC_CONTENT_UI_LANGUAGE_NONE
-
-    const val KEY_HOOK_APPLE_MUSIC_NOTIFICATION_OPEN_FULL_PLAYER =
-        "key_hook_apple_music_notification_open_full_player"
-    const val DEFAULT_HOOK_APPLE_MUSIC_NOTIFICATION_OPEN_FULL_PLAYER = false
 }

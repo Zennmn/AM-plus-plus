@@ -123,6 +123,9 @@ class HostResourceContractsTest(unittest.TestCase):
             with patch('sys.stdout', io.StringIO()):
                 DATA.main()
             classes = self.dex_members(profile, mix, fetch[fetch['builds']['1700']])
+            lockup = profile['metadataPresentation']['methods']['lockup']
+            override = profile['metadataPresentation']['methods']['lockupOverride']
+            classes[VERIFIER.class_descriptor(override['owner'])]['super'] = VERIFIER.class_descriptor(lockup['owner'])
             failures = []
             self.assertGreater(VERIFIER.verify_fragment_contracts(profile, classes, failures), 0)
             self.assertEqual(7, VERIFIER.verify_lyric_result_submission(profile, classes, failures))
@@ -171,7 +174,10 @@ class HostResourceContractsTest(unittest.TestCase):
                      'lyricsComponentPresentation.methods.setTranslationPreference', 'lyricsMenu.resources.endIcon',
                      'lyricResultSubmission.methods.resultPost', 'lyricsComponentLocalClock.methods.positionUs',
                      'lyricPronunciation.methods.requestLyrics', 'retiredFragmentPane.constructors.transaction',
+                     'metadataPresentation.methods.lockupOverride',
+                     'metadataPresentation.epoxy.methods.buildModelsDispatch',
                      'indexed.methodContracts.tablet-playback-get-repeat', 'fragmentChrome.members.methods.slide',
+                     'indexed.methodContracts.native-library-album-converter-method',
                      'startupPagePrewarm.members.methods.viewCreated', 'hookTargets.EXO_MEDIA_PLAYER'):
             with self.subTest(path=path):
                 section = profile
@@ -249,22 +255,8 @@ def instructions(*words):
 class HostPresentationContractsTest(unittest.TestCase):
     def setUp(self):
         self.profile = json.loads((VERIFIER.PROFILE_DIRECTORY / '7.1.0-beta-1629.json').read_text(encoding='utf-8'))
-        controller = 'Lcom/apple/android/music/collection/mediaapi/controller/PlaylistPageController;'
-        attributes = 'Lcom/apple/android/music/mediaapi/models/internals/Attributes;'
         drawer = 'Landroidx/drawerlayout/widget/DrawerLayout;'
         self.classes = {
-            'Lfn3;': {'super': 'Len3;'},
-            'Len3;': {'super': None},
-            controller: {
-                'method_refs': [(attributes, 'getArtistName()Ljava/lang/String;'), ('Lje7;', 't()V')],
-                'field_refs': [('Len3;', 'P', 'Ljava/lang/String;'), ('Len3;', 'Q', 'Ljava/lang/String;')],
-                'code': {'addTrackModel()V': instructions(
-                    0x106e, 0, 0, 0x000c,  # invoke getArtistName and move-result-object v0
-                    0x0038, 7, 0x106e, 1, 1,  # if-eqz v0 and invoke Epoxy's mutation check
-                    0x105b, 0,  # iput-object v0, v1, Len3.P
-                    0x105b, 1, 0x000e,  # later write to the duration field Q
-                )},
-            },
             drawer: {
                 'method_refs': [(drawer, 'e(I)Landroid/view/View;'), (drawer, 'n(Landroid/view/View;)V'),
                                 (drawer, 'c(Landroid/view/View;Z)V')],
@@ -280,16 +272,11 @@ class HostPresentationContractsTest(unittest.TestCase):
 
     def failures(self):
         failures = []
-        self.assertEqual(2, VERIFIER.verify_playlist_and_drawer_contracts(self.profile, self.classes, failures))
+        self.assertEqual(1, VERIFIER.verify_drawer_contract(self.profile, self.classes, failures))
         return failures
 
-    def test_profile_matches_native_artist_store_and_start_drawer_opening(self):
+    def test_profile_matches_native_start_drawer_opening(self):
         self.assertEqual([], self.failures())
-
-    def test_string_field_used_for_duration_fails_artist_contract(self):
-        roles = VERIFIER.collection_roles(self.profile)
-        roles['playlist_row_model']['runtimeMemberNames']['COLLECTION_PLAYLIST_SUBTITLE_FIELD'] = 'Q'
-        self.assertEqual(["COLLECTION_PLAYLIST_SUBTITLE_FIELD: 'Q' does not match getArtistName stores ['P']"], self.failures())
 
     def test_close_with_same_descriptor_and_start_lookup_fails_drawer_contract(self):
         chrome = self.profile['fragmentChrome']

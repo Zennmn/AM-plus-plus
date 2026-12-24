@@ -6,7 +6,6 @@
 
 package io.github.proify.lyricon.amprovider.xposed
 
-import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 
@@ -35,8 +34,7 @@ internal data class HookContractContext(
 /**
  * Apple Music Hook 语义契约检查器。
  *
- * 即使类名或方法签名匹配，目标也必须通过语义契约校验，
- * 避免因混淆类名碰撞误装到行为不符的旧类（如 6.5.2 误装到 6.5.0 的 e0 或 6.5.1 的 z0.v0）。
+ * 即使类名或方法签名匹配，目标也必须通过语义契约校验，以区分混淆后签名相同但行为不同的目标。
  */
 internal fun interface AppleMusicHookContract {
     fun validate(context: HookContractContext): ContractResult
@@ -56,27 +54,6 @@ internal class AllOfContract(
             if (result is ContractResult.Rejected) return result
         }
         return ContractResult.Passed
-    }
-}
-
-/**
- * 组合契约：满足任意一个即可。
- */
-internal class AnyOfContract(
-    private val contracts: List<AppleMusicHookContract>,
-) : AppleMusicHookContract {
-    constructor(vararg contracts: AppleMusicHookContract) : this(contracts.toList())
-
-    override fun validate(context: HookContractContext): ContractResult {
-        if (contracts.isEmpty()) return ContractResult.Passed
-        val reasons = mutableListOf<String>()
-        contracts.forEach { contract ->
-            when (val result = contract.validate(context)) {
-                ContractResult.Passed -> return ContractResult.Passed
-                is ContractResult.Rejected -> reasons += result.reason
-            }
-        }
-        return ContractResult.Rejected(reasons.joinToString("; "))
     }
 }
 
@@ -116,28 +93,6 @@ internal class RequireFieldOfType(
 }
 
 /** R8 can merge several instances into one class. Unpinned profiles require a unique field. */
-internal fun AppleMusicHookTarget.neverEqualPolicyField(clazz: Class<*>): Field? {
-    val name = runtimeMemberNameOrNull(AppleMusicRuntimeMember.LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD)
-    return clazz.declaredFields.singleOrNull { field ->
-        (name == null || field.name == name) &&
-            Modifier.isStatic(field.modifiers) && clazz.isAssignableFrom(field.type)
-    }
-}
-
-internal class RequireStaticSelfTypedSingleton : AppleMusicHookContract {
-    override fun validate(context: HookContractContext): ContractResult {
-        val clazz = context.clazz ?: context.method?.declaringClass
-            ?: return ContractResult.Rejected("Class unavailable for singleton check")
-        return if (context.target.neverEqualPolicyField(clazz) != null) {
-            ContractResult.Passed
-        } else {
-            ContractResult.Rejected(
-                "Missing or ambiguous NeverEqualPolicy field on ${clazz.name}"
-            )
-        }
-    }
-}
-
 /**
  * 契约：方法不得为 synthetic 或 bridge。
  */
@@ -225,53 +180,6 @@ internal object AppleMusicHookContracts {
                     "com.apple.android.music.player.fragment.PlayerLyricsViewFragment",
             ),
         ),
-        AppleMusicHookPoint.IN_APP_ACTION_SHEET_BINDING to AllOfContract(
-            RequireNonBridgeMethod(),
-            RequireFieldOfType(
-                fieldTypeClassName = "com.apple.android.music.model.CollectionItemView",
-            ),
-        ),
-        AppleMusicHookPoint.COMPOSE_NEVER_EQUAL_POLICY to RequireStaticSelfTypedSingleton(),
-        AppleMusicHookPoint.COMPOSE_OBSERVE_AS_STATE to AllOfContract(
-            RequireNonBridgeMethod(),
-            AnyOfContract(
-                RequireParameterType(0, "androidx.lifecycle.LiveData", "androidx.lifecycle.G", "androidx.lifecycle.H"),
-                AppleMusicHookContract { context ->
-                    // The host keeps MutableLiveData's name even when R8 flattens its superclass.
-                    val mutableName = "androidx.lifecycle.MutableLiveData"
-                    val mutable = runCatching { context.classLookup?.invoke(mutableName) }.getOrNull()
-                        ?: runCatching { context.classLoader?.loadClass(mutableName) }.getOrNull()
-                    val parameter = context.method?.parameterTypes?.firstOrNull()
-                    if (parameter != null && parameter == mutable?.superclass) ContractResult.Passed
-                    else ContractResult.Rejected("Expected the host MutableLiveData superclass as the observed type")
-                },
-            ),
-        ),
-        AppleMusicHookPoint.LIBRARY_EPOXY_BUILD to AllOfContract(
-            RequireNonBridgeMethod(),
-            AppleMusicHookContract { context ->
-                val method = context.method
-                    ?: return@AppleMusicHookContract ContractResult.Rejected("Method unavailable")
-                if (method.name != "buildModels") {
-                    return@AppleMusicHookContract ContractResult.Rejected(
-                        "Expected methodName buildModels, got ${method.name}"
-                    )
-                }
-                if (method.parameterCount != 5) {
-                    return@AppleMusicHookContract ContractResult.Rejected(
-                        "Expected parameterCount 5, got ${method.parameterCount}"
-                    )
-                }
-                // 排除 Typed5EpoxyController 的 Object[] 抽象桥接重载
-                val firstParam = method.parameterTypes[0]
-                if (firstParam == Any::class.java || firstParam.isArray) {
-                    return@AppleMusicHookContract ContractResult.Rejected(
-                        "First parameter ${firstParam.name} is generic/array bridge"
-                    )
-                }
-                ContractResult.Passed
-            },
-        ),
         AppleMusicHookPoint.LISTEN_NOW_MODEL_BUILDER to AllOfContract(
             RequireNonBridgeMethod(),
             AppleMusicHookContract { context ->
@@ -292,24 +200,6 @@ internal object AppleMusicHookContracts {
             RequireNonBridgeMethod(),
             RequireParameterType(0, "com.apple.android.music.model.CollectionItemView"),
             RequireReturnType("void"),
-        ),
-        AppleMusicHookPoint.IN_APP_GLOBAL_METADATA_DISPATCHER to AllOfContract(
-            RequireNonBridgeMethod(),
-            AppleMusicHookContract { context ->
-                val method = context.method
-                    ?: return@AppleMusicHookContract ContractResult.Rejected("Method unavailable")
-                if (method.name != "onMediaMetadataChanged") {
-                    return@AppleMusicHookContract ContractResult.Rejected(
-                        "Expected onMediaMetadataChanged, got ${method.name}"
-                    )
-                }
-                if (method.parameterCount != 1) {
-                    return@AppleMusicHookContract ContractResult.Rejected(
-                        "Expected 1 parameter, got ${method.parameterCount}"
-                    )
-                }
-                ContractResult.Passed
-            },
         ),
     )
 

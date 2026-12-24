@@ -39,29 +39,6 @@ class AppleMusicHookResolutionCacheTest {
     }
 
     @Test
-    fun `partial artist group does not freeze missing roles`() {
-        val artistPoint = AppleMusicHookPoint.ARTIST_SURFACE_CLASSES
-        val targets = AppleMusicHookProfiles.exactTargets(version, artistPoint)
-        val fixtureClasses = listOf(
-            String::class.java, Int::class.javaObjectType, Long::class.javaObjectType,
-            Boolean::class.javaObjectType, Double::class.javaObjectType, Float::class.javaObjectType,
-            Byte::class.javaObjectType, Short::class.javaObjectType, Char::class.javaObjectType,
-            Any::class.java, List::class.java, Map::class.java,
-        )
-        assertTrue(targets.size > 1 && targets.size <= fixtureClasses.size)
-        val classes = targets.mapIndexed { index, target -> target.className to fixtureClasses[index] }.toMap()
-        var available = setOf(targets.first().className)
-        val resolver = AppleMusicHookResolver(version, classLookup = { name ->
-            classes[name]?.takeIf { name in available } ?: throw ClassNotFoundException(name)
-        })
-        assertEquals(1, resolver.resolveClasses(artistPoint).size)
-        available = classes.keys
-        val complete = resolver.resolveClasses(artistPoint)
-        assertEquals(targets.size, complete.size)
-        assertSame(complete, resolver.resolveClasses(artistPoint))
-    }
-
-    @Test
     fun `different host resolver does not reuse another class loader result`() {
         val first = AppleMusicHookResolver(version, classLookup = { String::class.java })
         val second = AppleMusicHookResolver(version, classLookup = { Int::class.javaObjectType })

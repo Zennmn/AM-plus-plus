@@ -111,15 +111,20 @@ internal class AppleHookRegistrar(
 
     fun installArgumentRewriteHook(
         executable: Executable,
+        priority: Int = io.github.libxposed.api.XposedInterface.PRIORITY_DEFAULT,
         rewrite: (Chain) -> Array<Any?>?,
-    ) = installHooker(executable, ArgumentRewriteHook(rewrite))
+    ) = installHooker(executable, ArgumentRewriteHook(rewrite), priority)
 
-    private fun installHooker(executable: Executable, hooker: Hooker) {
+    private fun installHooker(
+        executable: Executable,
+        hooker: Hooker,
+        priority: Int = io.github.libxposed.api.XposedInterface.PRIORITY_DEFAULT,
+    ) {
         runCatching { module.deoptimize(executable) }
         val moduleId = activeModuleId.get() ?: "unscoped"
         val group = installation.get()
         val delegate = if (BuildConfig.DEBUG) callbackTracer.wrap(moduleId, executable, hooker) else hooker
-        module.hook(executable).intercept { chain ->
+        module.hook(executable).setPriority(priority).intercept { chain ->
             if (group != null && !group.isActive) chain.proceed() else delegate.intercept(chain)
         }
         group?.recordHook()

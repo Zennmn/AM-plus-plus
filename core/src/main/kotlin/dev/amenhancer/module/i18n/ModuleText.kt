@@ -303,7 +303,6 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LYRICS_TYPOGRAPHY_OFFSET_DECREASE("Decrease %1\$s", "减小%1\$s"),
     LYRICS_TYPOGRAPHY_OFFSET_INCREASE("Increase %1\$s", "增大%1\$s"),
     TITLE_CORRECTION("Song title correction", "歌曲名显示修正"),
-    VALUE_RESTART_REQUIRED("%1\$s · Restart Apple Music to apply", "%1\$s · 重开 Apple Music 后生效"),
     TITLE_CORRECTION_SUMMARY("Off follows your Apple Music account · On uses the selected region", "关闭时跟随 Apple Music 账号 · 开启后选择修正地区"),
     TITLE_CORRECTION_MODE("Song title correction mode", "歌曲名修正模式"),
     CUSTOM_LYRICS_SUMMARY("Add and manage lyrics by Apple Music ID", "添加和管理 Apple Music ID 歌词映射"),

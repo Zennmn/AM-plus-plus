@@ -11,8 +11,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class AppleMusicBaselineRecorderTest {
-    private val point = AppleMusicHookPoint.ARTIST_SURFACE_CLASSES
-    private val target = AppleMusicHookTarget("host.ArtistModel")
+    private val point = AppleMusicHookPoint.LISTEN_NOW_DELEGATING_ITEM
+    private val target = AppleMusicHookTarget("host.DelegatingItem")
 
     @Test
     fun `repeated binding neither rebuilds descriptors nor submits preferences`() {
@@ -66,7 +66,7 @@ class AppleMusicBaselineRecorderTest {
     fun `changed runtime class and member mapping are recorded separately`() {
         val store = Store()
         val recorder = AppleMusicBaselineRecorder { store.preferences }
-        val members = mutableMapOf(AppleMusicRuntimeMember.ARTIST_HEADER_TITLE_FIELD to "a")
+        val members = mutableMapOf(AppleMusicRuntimeMember.ARTWORK_GET_IMAGE_URL_METHOD to "a")
         val mutableTarget = target.copy(runtimeMemberNames = members)
         var builds = 0
         fun record(clazz: Class<*>) = recorder.record(point, mutableTarget, clazz, target.className) {
@@ -74,7 +74,7 @@ class AppleMusicBaselineRecorderTest {
         }
         record(String::class.java)
         record(Int::class.javaObjectType)
-        members[AppleMusicRuntimeMember.ARTIST_HEADER_TITLE_FIELD] = "b"
+        members[AppleMusicRuntimeMember.ARTWORK_GET_IMAGE_URL_METHOD] = "b"
         record(Int::class.javaObjectType)
         record(Int::class.javaObjectType)
         assertEquals(3, builds)

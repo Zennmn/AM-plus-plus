@@ -8,7 +8,7 @@ class TitleCorrectionModeTest {
     @Test
     fun `profiles map to their fixed storefront and language`() {
         assertEquals("cn", TitleCorrectionMode.MAINLAND_CHINA.catalogStorefront)
-        assertEquals("zh-CN", TitleCorrectionMode.MAINLAND_CHINA.catalogLanguage)
+        assertEquals("zh-Hans-CN", TitleCorrectionMode.MAINLAND_CHINA.catalogLanguage)
         assertEquals("jp", TitleCorrectionMode.JAPAN.catalogStorefront)
         assertEquals("ja-JP", TitleCorrectionMode.JAPAN.catalogLanguage)
         assertNull(TitleCorrectionMode.ORIGINAL_HYPER.catalogLanguage)

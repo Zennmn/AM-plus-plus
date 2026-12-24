@@ -3,21 +3,17 @@ package io.github.proify.lyricon.amprovider.xposed
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import com.juren233.hyperlyricsenhanced.BuildConfig
 import com.juren233.hyperlyricsenhanced.common.RootConstants
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
-import java.lang.reflect.Field
+import dev.amenhancer.module.config.TitleCorrectionMode
 import java.lang.reflect.Method
-import java.lang.reflect.Modifier
-import java.lang.reflect.Proxy
 import java.util.Collections
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 
 private fun sanitizeCacheNamespace(raw: String): String = raw
     .trim()
@@ -32,6 +28,8 @@ internal class AppleInternalCatalogResolver(
     internal val hookResolver: AppleMusicHookResolver,
     internal val mainHandler: Handler,
     cacheNamespace: String = "original_hyper_v1",
+    internal val accountMetadata: (String) -> AccountMetadata? = { null },
+    internal val onPersistentCacheWarm: (Int) -> Unit = {},
 ) {
     /**
      * Catalog response parsing is pure CPU work once the host response has been snapshotted.
@@ -66,22 +64,7 @@ internal class AppleInternalCatalogResolver(
     internal val resolvedCatalogHolder by lazy {
         hookResolver.resolveClass(AppleMusicHookPoint.MEDIA_API_REPOSITORY_HOLDER_CLASS)
     }
-    internal val cache = object : LinkedHashMap<String, Alias>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Alias>?): Boolean =
-            size > CACHE_SIZE
-    }
-    internal val inFlight = mutableMapOf<String, MutableList<(OriginalResolution) -> Unit>>()
-    internal val originalCandidateCallbacks =
-        mutableMapOf<String, MutableList<(Alias) -> Unit>>()
-    internal val catalogIdentityCache = Collections.synchronizedMap(
-        object : LinkedHashMap<String, CatalogIdentity>(256, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CatalogIdentity>?): Boolean = size > 4_096
-        })
-    internal val catalogIdentityInFlight =
-        mutableMapOf<String, MutableList<(CatalogIdentity) -> Unit>>()
-    internal val catalogIdentityPending = linkedMapOf<String, () -> Unit>()
-    internal val catalogIdentityRunning = mutableMapOf<String, RequestPriority>()
-    internal var catalogIdentityDrainScheduled = false
+    internal val catalogMisses = CatalogMissCache(android.os.SystemClock::elapsedRealtime)
     /**
      * Artist-region evidence is shared only after a confirmed song resolution.
      * Storefront-localized artist display names are not original-region evidence.
@@ -110,10 +93,6 @@ internal class AppleInternalCatalogResolver(
     internal var localizedBatchScheduled = false
     internal var localizedBatchesRunning = 0
     internal var localizedBackgroundBatchesRunning = 0
-    /**
-     * Fixed-region ID misses use a two-step identity/ISRC chain.  Keep that chain behind its own
-     * small queue so a 50-item localized batch cannot turn into 50 simultaneous host requests.
-     */
     internal val lockedIsrcFallbackPending = mutableListOf<LockedIsrcFallbackTask>()
     internal var lockedIsrcFallbackRunning = 0
     internal val requestPriorityByMediaId =
@@ -122,18 +101,11 @@ internal class AppleInternalCatalogResolver(
                 eldest: MutableMap.MutableEntry<String, RequestPriority>?,
             ): Boolean = size > REQUEST_PRIORITY_CACHE_SIZE
         }
-    @Volatile
-    internal var requestScopeActive = false
-    internal var requestScopeRevision = -1L
     internal val warmedSelections = mutableSetOf<Int>()
     internal val warmingSelections = mutableSetOf<Int>()
     @Volatile
     internal var persistentLocalizedCacheEnabled = true
     internal var catalogAccess: CatalogAccess? = null
-    internal val activeCatalogRequest = ThreadLocal<CatalogRequestLocalization?>()
-    internal val pendingCatalogRequests = ConcurrentHashMap<String, CatalogRequestLocalization>()
-    internal val catalogRequestSequence = AtomicLong()
-    internal val catalogDiagnosticSequence = AtomicLong()
     @Volatile
     internal var contentUiLanguageSelection =
         RootConstants.DEFAULT_HOOK_APPLE_MUSIC_CONTENT_UI_LANGUAGE
@@ -181,24 +153,101 @@ internal class AppleInternalCatalogResolver(
         }
     }
 
-    fun cachedLocalizedMetadata(
-        selection: Int,
+    /** Reads the current mode's warmed entries without consulting the host or SQLite. */
+    internal fun cachedLocalizedMetadata(
+        mode: TitleCorrectionMode,
         entityType: LocalizedEntityType,
         mediaId: String,
     ): Alias? {
-        val normalizedId = mediaId.trim()
-        if (normalizedId.isEmpty() || !normalizedId.all(Char::isDigit)) return null
-        val languageTags = languageTagsForContentUiLanguage(selection)
-        val keys = languageTags.map { language ->
-            localizedMetadataCacheKey(selection, entityType, normalizedId, language)
-        } + if (languageTags.size == 1) {
-            listOf(localizedMetadataCacheKey(selection, entityType, normalizedId))
-        } else {
-            emptyList()
+        val id = catalogEntityId(mediaId, entityType.path) ?: return null
+        val song = entityType == LocalizedEntityType.SONG
+        val account = accountMetadata(id)
+        val language = entityTarget(mode, id, entityType, account, allowHostStorefrontLookup = false)?.language
+        if (language == null) {
+            return cachedOriginalLocalizedMetadata(mode, id, account)
         }
-        return synchronized(localizedCache) {
-            keys.firstNotNullOfOrNull(localizedCache::get)
+        val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, entityType, id, language)
+        val alias = synchronized(localizedCache) { localizedCache[key] } ?: return null
+        if (alias.language != language || !AppleMetadataResolutionEngine.isCompleteEntityAlias(entityType, alias)) return null
+        if (!song) return alias
+        return alias.takeUnless { AppleMetadataResolutionEngine.isEquivalentSongAlias(it, account) }
+    }
+
+    internal fun canUseOriginalLocalizedCache(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        entityType: LocalizedEntityType,
+    ): Boolean {
+        if (mode != TitleCorrectionMode.ORIGINAL_HYPER || entityType != LocalizedEntityType.SONG) return false
+        val id = catalogEntityId(mediaId, entityType.path) ?: return false
+        val account = accountMetadata(id) ?: return false
+        return AppleOriginalMetadataPolicy.originalLanguage(account.genres, account.isrc) == null &&
+            !AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(account.genres, account.isrc)
+    }
+
+    internal fun isOriginalSongAliasUsable(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        alias: Alias,
+        allowHostStorefrontLookup: Boolean = true,
+    ): Boolean {
+        if (mode != TitleCorrectionMode.ORIGINAL_HYPER) return false
+        val id = catalogEntityId(mediaId, LocalizedEntityType.SONG.path) ?: return false
+        val account = accountMetadata(id)
+        val target = entityTarget(mode, id, LocalizedEntityType.SONG, account, allowHostStorefrontLookup = allowHostStorefrontLookup)
+        if (target != null) {
+            return alias.language == target.language && AppleMetadataResolutionEngine.isCompleteSongAlias(alias) &&
+                !AppleMetadataResolutionEngine.isEquivalentSongAlias(alias, account)
         }
+        return AppleMetadataResolutionEngine.originalCacheAliasUsable(alias, account, accountLocale(allowHostStorefrontLookup))
+    }
+
+    internal fun resolveCachedOriginalLocalizedMetadata(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        onResolved: (Alias?) -> Unit,
+    ) {
+        val id = catalogEntityId(mediaId, LocalizedEntityType.SONG.path)
+        if (id == null || !canUseOriginalLocalizedCache(mode, id, LocalizedEntityType.SONG)) {
+            onResolved(null)
+            return
+        }
+        val keys = AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES.map { language ->
+            localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.SONG, id, language)
+        }
+        persistentLocalizedCache.getMany(keys) { entries ->
+            val account = accountMetadata(id)
+            val alias = originalLocalizedAlias(id, mode, account, allowHostStorefrontLookup = true) { key -> entries[key] }
+            onResolved(alias)
+        }
+    }
+
+    private fun cachedOriginalLocalizedMetadata(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        account: AccountMetadata?,
+    ): Alias? {
+        if (!canUseOriginalLocalizedCache(mode, mediaId, LocalizedEntityType.SONG)) return null
+        return originalLocalizedAlias(mediaId, mode, account, allowHostStorefrontLookup = false) { key ->
+            synchronized(localizedCache) { localizedCache[key] }
+        }
+    }
+
+    private fun originalLocalizedAlias(
+        mediaId: String,
+        mode: TitleCorrectionMode,
+        account: AccountMetadata?,
+        allowHostStorefrontLookup: Boolean,
+        read: (String) -> Alias?,
+    ): Alias? {
+        val accountLocale = accountLocale(allowHostStorefrontLookup)
+        val candidates = AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES.mapNotNull { language ->
+            val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.SONG, mediaId, language)
+            read(key)?.takeIf {
+                it.language == language && AppleMetadataResolutionEngine.originalCacheAliasUsable(it, account, accountLocale)
+            }
+        }
+        return candidates.singleOrNull()
     }
 
     fun rememberLocalizedArtist(
@@ -221,120 +270,48 @@ internal class AppleInternalCatalogResolver(
         persistentLocalizedCache.putMany(changedEntries)
     }
 
-    fun languageTagForCurrentRequest(selection: Int): String? =
-        activeCatalogRequest.get()?.language ?: languageTagForContentUiLanguage(selection)
-
-    fun catalogRequestLocalization(token: String?): CatalogRequestLocalization? =
-        token?.let(pendingCatalogRequests::get)
-
-    /**
-     * Returns the localization attached to the resolver's current direct-query scope.
-     *
-     * MediaApi callbacks are shared by Apple Music's ordinary traffic and by the resolver.  The
-     * request token is the durable discriminator, but a few app versions invoke the localization
-     * callback before copying the token into the parameter map.  This scope is only set around a
-     * resolver-owned direct query, so it is a safe, short-lived fallback and cannot localize an
-     * ordinary account request.
-     */
-    fun activeCatalogRequestLocalization(): CatalogRequestLocalization? =
-        activeCatalogRequest.get()
-
-    fun pendingCatalogRequestCount(): Int = pendingCatalogRequests.size
-
-    fun cachedCatalogGenres(mediaId: String): List<String> =
-        catalogIdentityCache[mediaId]?.genres.orEmpty()
-
-    fun resolve(metadata: MediaMetadataCache.Metadata, onResolved: (Alias?) -> Unit) {
-        resolveOriginalMetadata(metadata, RequestPriority.ACTIVE_PAGE) { resolution ->
-            onResolved(resolution.alias)
+    private fun entityTarget(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        entityType: LocalizedEntityType,
+        account: AccountMetadata? = accountMetadata(mediaId),
+        allowHostStorefrontLookup: Boolean = true,
+    ): CatalogRequestLocalization? =
+        AppleMetadataResolutionEngine.entityTarget(mode, mediaId, entityType, account) {
+            accountLocale(allowHostStorefrontLookup)
         }
+
+    private fun accountLocale(allowHostStorefrontLookup: Boolean): Pair<String?, String?> {
+        val observed = observedAccountLocalization
+        val storefront = observed?.first ?: if (allowHostStorefrontLookup && Looper.myLooper() == Looper.getMainLooper()) {
+            readAccountStorefront()
+        } else null
+        return storefront to (observed?.second ?: Locale.getDefault().toLanguageTag())
     }
 
-    fun resolveOriginalMetadata(
-        metadata: MediaMetadataCache.Metadata,
-        priority: RequestPriority = RequestPriority.ACTIVE_PAGE,
-        onResolved: (OriginalResolution) -> Unit,
-    ) = resolveOriginalMetadata(
-        metadata = metadata,
-        onCandidate = null,
-        priority = priority,
-        onResolved = onResolved,
-    )
-
-    fun resolveOriginalMetadata(
-        metadata: MediaMetadataCache.Metadata,
-        onCandidate: ((Alias) -> Unit)?,
-        priority: RequestPriority = RequestPriority.ACTIVE_PAGE,
-        onResolved: (OriginalResolution) -> Unit,
-    ) {
-        rememberRequestPriority(metadata.id, priority)
-        if (!shouldResolve(metadata)) {
-            onResolved(
-                OriginalResolution(
-                    alias = null,
-                    language = null,
-                    originKnown = false,
-                    artistIds = emptyList(),
-                )
-            )
-            return
-        }
-        synchronized(cache) {
-            cache[metadata.id]?.let { alias ->
-                canonicalCachedOriginalAlias(alias)?.takeIf { cachedAlias ->
-                    isReusableOriginalSongAlias(
-                        alias = cachedAlias,
-                        localizedTitle = metadata.title.orEmpty(),
-                        localizedArtist = metadata.artist.orEmpty(),
-                    )
-                }?.let { cachedAlias ->
-                    if (cachedAlias != alias) cache[metadata.id] = cachedAlias
-                    onResolved(
-                        OriginalResolution(
-                            alias = cachedAlias,
-                            language = cachedAlias.language.takeIf(String::isNotBlank),
-                            originKnown = true,
-                            artistIds = emptyList(),
-                            album = cachedAlias.album,
-                        )
-                    )
-                    return
-                }
-                cache.remove(metadata.id)
-            }
-        }
-        onCandidate?.let { callback ->
-            registerOriginalCandidateCallback(metadata.id, callback)
-        }
-        synchronized(inFlight) {
-            val callbacks = inFlight[metadata.id]
-            if (callbacks != null) {
-                callbacks.add(onResolved)
-                return
-            }
-            inFlight[metadata.id] = mutableListOf(onResolved)
-        }
-
-        persistentOriginalCache.get(originalSongCacheKey(metadata.id)) { persistentAlias ->
-            val reusableAlias = persistentAlias?.takeIf { alias ->
-                isReusableOriginalSongAlias(
-                    alias = alias,
-                    localizedTitle = metadata.title.orEmpty(),
-                    localizedArtist = metadata.artist.orEmpty(),
-                )
-            }
-            if (reusableAlias != null) {
-                synchronized(cache) { cache[metadata.id] = reusableAlias }
-                finishCachedOriginalResolve(metadata.id, reusableAlias)
-            } else {
-                if (persistentAlias != null) {
-                    persistentOriginalCache.remove(originalSongCacheKey(metadata.id))
-                }
-                persistentOriginalCache.remove(legacyAmbiguousSongCacheKey(metadata.id))
-                resolveOriginalMetadataFromCatalog(metadata, priority = priority)
-            }
-        }
+    private fun regionalRequest(
+        lookup: LocalizedLookup,
+        selection: Int,
+        priority: RequestPriority,
+    ): LocalizedRequest? {
+        val mode = TitleCorrectionMode.entries.firstOrNull { it.contentUiLanguageSelection == selection }
+        val target = if (mode != null) {
+            entityTarget(mode, lookup.mediaId, lookup.entityType)
+        } else {
+            val storefront = storefrontForContentUiLanguage(selection) ?: return null
+            val language = languageTagForContentUiLanguage(selection) ?: return null
+            CatalogRequestLocalization(storefront, language)
+        } ?: return null
+        return createRegionalRequest(lookup, selection, target, priority)
     }
+
+    fun matchesEntityTarget(
+        mode: TitleCorrectionMode,
+        mediaId: String,
+        entityType: LocalizedEntityType,
+        language: String,
+        allowHostStorefrontLookup: Boolean = true,
+    ): Boolean = entityTarget(mode, mediaId, entityType, allowHostStorefrontLookup = allowHostStorefrontLookup)?.language == language
 
     fun resolveOriginalEntityForLanguage(
         mediaId: String,
@@ -344,6 +321,10 @@ internal class AppleInternalCatalogResolver(
         priority: RequestPriority = RequestPriority.ACTIVE_PAGE,
         onResolved: (Alias?) -> Unit,
     ) {
+        if (entityType == LocalizedEntityType.SONG) {
+            onResolved(null)
+            return
+        }
         rememberRequestPriority(mediaId, priority)
         val targetLanguage = supportedOriginalLanguageOrNull(language)
         if (targetLanguage == null) {
@@ -354,12 +335,17 @@ internal class AppleInternalCatalogResolver(
             onResolved(null)
             return
         }
-        val storefront = storefrontForLanguage(targetLanguage)
+        val storefront = requireNotNull(storefrontForOriginalLanguage(targetLanguage))
         val ids = (listOf(mediaId) + lookupIds)
             .map(String::trim)
             .filter { it.isNotEmpty() && it.all(Char::isDigit) }
             .distinct()
         if (ids.isEmpty()) {
+            onResolved(null)
+            return
+        }
+        val requestKey = "$entityType:$targetLanguage:$mediaId:${ids.joinToString(",")}"
+        if (catalogMisses.get(requestKey, null) != null) {
             onResolved(null)
             return
         }
@@ -371,22 +357,19 @@ internal class AppleInternalCatalogResolver(
                 lookupIds = ids,
                 languages = listOf(targetLanguage),
             ),
-            accept = { alias -> isAcceptableOriginalAlias(alias, targetLanguage) },
+            accept = { alias -> alias.language == targetLanguage && alias.title.isNotBlank() },
             onResult = { hit ->
                 if (hit != null) {
                     if (hit.key != directCacheKey) {
-                        // Promote old language/alternate-ID entries into the current direct key.
+                        // Promote verified alternate keys to the current direct key.
                         persistentOriginalCache.put(directCacheKey, hit.alias)
                     }
                     onResolved(hit.alias)
                     return@getFirst
                 }
-                if (entityType == LocalizedEntityType.SONG) {
-                    persistentOriginalCache.remove(legacyAmbiguousSongCacheKey(mediaId))
-                }
                 enqueueOriginalEntityRequest(
                     OriginalEntityRequest(
-                        requestKey = "$entityType:$targetLanguage:$mediaId:${ids.joinToString(",")}",
+                        requestKey = requestKey,
                         mediaId = mediaId,
                         lookupIds = ids,
                         entityType = entityType,
@@ -401,10 +384,6 @@ internal class AppleInternalCatalogResolver(
         )
     }
 
-    fun invalidateOriginalEntity(mediaId: String, entityType: LocalizedEntityType) {
-        persistentOriginalCache.remove(originalDirectEntityCacheKey(entityType, mediaId))
-    }
-
     fun resolveCachedOriginalEntity(
         mediaId: String,
         entityType: LocalizedEntityType,
@@ -412,7 +391,7 @@ internal class AppleInternalCatalogResolver(
         lookupIds: Collection<String> = emptyList(),
     ) {
         val normalizedId = mediaId.trim()
-        if (normalizedId.isEmpty() || !normalizedId.all(Char::isDigit)) {
+        if (entityType == LocalizedEntityType.SONG || catalogNumericId(normalizedId) == null) {
             onResolved(null)
             return
         }
@@ -424,16 +403,11 @@ internal class AppleInternalCatalogResolver(
                 lookupIds = lookupIds,
             ),
             onResult = { hit ->
-                val validAlias = hit?.alias?.takeIf {
-                    isAcceptableOriginalAlias(it, canonicalOriginalLanguage(it.language))
-                }
+                val validAlias = hit?.alias
                 if (validAlias != null && hit.key != directKey) {
                     // Promote compatibility/alternate-ID hits so subsequent home builders use the
                     // same fast direct path as the library page.
                     persistentOriginalCache.put(directKey, validAlias)
-                }
-                if (entityType == LocalizedEntityType.SONG) {
-                    persistentOriginalCache.remove(legacyAmbiguousSongCacheKey(normalizedId))
                 }
                 onResolved(validAlias)
             },
@@ -450,7 +424,7 @@ internal class AppleInternalCatalogResolver(
         lookupIds: Collection<String> = emptyList(),
     ): Alias? {
         val normalizedId = mediaId.trim()
-        if (normalizedId.isEmpty() || !normalizedId.all(Char::isDigit)) return null
+        if (entityType == LocalizedEntityType.SONG || catalogNumericId(normalizedId) == null) return null
         val keys = originalEntityCacheLookupKeys(
             entityType = entityType,
             mediaId = normalizedId,
@@ -458,17 +432,10 @@ internal class AppleInternalCatalogResolver(
         )
         val directKey = originalDirectEntityCacheKey(entityType, normalizedId)
         val hit = keys.firstNotNullOfOrNull { key ->
-            persistentOriginalCache.cached(key)?.let { alias ->
-                alias.takeIf {
-                    isAcceptableOriginalAlias(it, canonicalOriginalLanguage(it.language))
-                }?.let { valid -> AppleOriginalMetadataCache.CacheHit(key, valid) }
-            }
+            persistentOriginalCache.cached(key)?.let { alias -> AppleOriginalMetadataCache.CacheHit(key, alias) }
         }
         if (hit != null && hit.key != directKey) {
             persistentOriginalCache.put(directKey, hit.alias)
-        }
-        if (entityType == LocalizedEntityType.SONG) {
-            persistentOriginalCache.remove(legacyAmbiguousSongCacheKey(normalizedId))
         }
         return hit?.alias
     }
@@ -527,72 +494,13 @@ internal class AppleInternalCatalogResolver(
         priority: RequestPriority = RequestPriority.ACTIVE_PAGE,
         onResolved: (mediaId: String, alias: Alias?) -> Unit,
     ) {
-        val storefront = storefrontForContentUiLanguage(selection)
-        val languages = languageTagsForContentUiLanguage(selection)
-        if (storefront == null || languages.isEmpty()) {
-            lookups.forEach { onResolved(it.mediaId, null) }
-            return
-        }
-
-        val invalidLookups = lookups.filterNot { lookup ->
-            lookup.mediaId.trim().let { it.isNotEmpty() && it.all(Char::isDigit) }
-        }
-        invalidLookups.forEach { onResolved(it.mediaId, null) }
-        val validLookups = lookups.filterNot { lookup -> lookup in invalidLookups }
-        if (validLookups.isEmpty()) return
-        if (languages.size == 1) {
-            resolveManyForContentUiLanguageSingleLanguage(
-                lookups = validLookups,
-                selection = selection,
-                priority = priority,
-                storefront = storefront,
-                language = languages.first(),
-                onResolved = onResolved,
-            )
-            return
-        }
-
-        val resolvedKeys = mutableSetOf<String>()
-        fun lookupKey(mediaId: String, entityType: LocalizedEntityType): String =
-            "${entityType.name}:${mediaId.trim()}"
-
-        fun resolveLanguage(index: Int, pending: List<LocalizedLookup>) {
-            if (pending.isEmpty()) return
-            if (index >= languages.size) {
-                pending.forEach { lookup ->
-                    if (resolvedKeys.add(lookupKey(lookup.mediaId, lookup.entityType))) {
-                        onResolved(lookup.mediaId, null)
-                    }
-                }
-                return
+        val requests = lookups.distinctBy { it.mediaId to it.entityType }.mapNotNull { lookup ->
+            regionalRequest(lookup, selection, priority) ?: run {
+                onResolved(lookup.mediaId, null)
+                null
             }
-            val language = languages[index]
-            resolveManyForContentUiLanguageSingleLanguage(
-                lookups = pending,
-                selection = selection,
-                priority = priority,
-                storefront = storefront,
-                language = language,
-                onResolved = { mediaId, alias ->
-                    if (alias != null) {
-                        pending
-                            .filter { it.mediaId.trim() == mediaId.trim() }
-                            .forEach { lookup ->
-                                if (resolvedKeys.add(lookupKey(mediaId, lookup.entityType))) {
-                                    onResolved(mediaId, alias)
-                                }
-                            }
-                    }
-                },
-                onComplete = {
-                    val unresolved = pending.filter { lookup ->
-                        lookupKey(lookup.mediaId, lookup.entityType) !in resolvedKeys
-                    }
-                    resolveLanguage(index + 1, unresolved)
-                },
-            )
         }
-        resolveLanguage(0, validLookups)
+        resolveRegionalRequests(requests, onResolved)
     }
 
     fun promotePendingRequests(
@@ -604,15 +512,6 @@ internal class AppleInternalCatalogResolver(
             .filter(String::isNotEmpty)
             .toSet()
         if (normalizedIds.isEmpty()) return
-        if (requestScopeActive) {
-            val scopedPriorities = normalizedIds.associateWith(::currentScopedPriority)
-            updatePendingRequestPriorities(
-                scopedPriorities = scopedPriorities,
-                onlyMediaIds = normalizedIds,
-            )
-            scheduleCatalogIdentityDrain()
-            return
-        }
         if (priority == RequestPriority.BACKGROUND) return
         normalizedIds.forEach { mediaId -> rememberRequestPriority(mediaId, priority) }
         var localizedPromoted = 0
@@ -643,94 +542,31 @@ internal class AppleInternalCatalogResolver(
         }
         scheduleLocalizedBatchIfCapacity()
         scheduleOriginalEntityBatchIfCapacity()
-        scheduleCatalogIdentityDrain()
-    }
-
-    fun updateRequestScope(
-        revision: Long,
-        visibleMediaIds: Collection<String>,
-        activePageMediaIds: Collection<String>,
-    ) {
-        val visible = normalizeRequestScopeIds(visibleMediaIds)
-        val activePage = normalizeRequestScopeIds(activePageMediaIds) - visible
-        synchronized(requestPriorityByMediaId) {
-            if (requestScopeActive && requestScopeRevision == revision) return
-            requestScopeActive = true
-            requestScopeRevision = revision
-            requestPriorityByMediaId.clear()
-            activePage.forEach { mediaId ->
-                requestPriorityByMediaId[mediaId] = RequestPriority.ACTIVE_PAGE
-            }
-            visible.forEach { mediaId ->
-                requestPriorityByMediaId[mediaId] = RequestPriority.VISIBLE
-            }
-        }
-        val scopedPriorities = (visible + activePage).associateWith { mediaId ->
-            priorityForRequestScope(mediaId, visible, activePage)
-        }
-        val changed = updatePendingRequestPriorities(scopedPriorities)
-        if (BuildConfig.DEBUG && changed > 0) {
-            ProviderLogger.info(
-                "Apple 元数据请求作用域同步: revision=$revision, " +
-                    "visible=${visible.size}, page=${activePage.size}, changed=$changed"
-            )
-        }
-        scheduleLocalizedBatchIfCapacity()
-        scheduleOriginalEntityBatchIfCapacity()
-        scheduleCatalogIdentityDrain()
     }
 
     internal data class CatalogAccess(
         val mediaApi: Any,
-        val storefrontField: Field,
         val directQueryMethod: Method,
         val continuationType: Class<*>,
         val emptyCoroutineContext: Any,
     )
 
-    /** Immutable values copied from Apple Music's reflective response on the main thread. */
+    /** Immutable values copied from the host response on the main thread. */
     internal data class CatalogResponseSnapshot(
         val entities: List<CatalogEntitySnapshot>,
+        val complete: Boolean,
     )
 
     internal data class CatalogEntitySnapshot(
         val id: String?,
-        val title: String,
-        val attributeArtist: String,
-        val albumName: String,
-        val isrc: String?,
-        val genres: List<String>,
-        val relationshipArtists: List<CatalogArtistSnapshot>,
+        val metadata: AccountMetadata,
     )
 
-    internal data class CatalogArtistSnapshot(
-        val id: String?,
-        val name: String?,
-    )
+    internal data class CatalogPage(val entities: List<CatalogSong>, val complete: Boolean) {
+        val entitiesById = entities.groupBy(CatalogSong::id)
+    }
 
-    internal data class CatalogIdentity(
-        val isrc: String?,
-        val fallbackAliases: List<Alias>,
-        val genres: List<String>,
-        val artistIds: List<String>,
-    )
-
-    internal data class PreparedOriginalResolution(
-        val canonicalLanguages: List<String>,
-        val sourceLanguage: String?,
-        val originalAlias: Alias?,
-        val resolvedAlbum: String?,
-        val originKnown: Boolean,
-        val artistIds: List<String>,
-    )
-
-    internal data class CatalogSong(
-        val id: String?,
-        val alias: Alias,
-        val isrc: String?,
-        val genres: List<String>,
-        val artistIds: List<String>,
-    )
+    internal data class CatalogSong(val id: String?, val alias: Alias, val metadata: AccountMetadata)
 
     internal data class LocalizedRequest(
         val cacheKey: String,
@@ -738,7 +574,6 @@ internal class AppleInternalCatalogResolver(
         val mediaId: String,
         val lookupIds: List<String>,
         val entityType: LocalizedEntityType,
-        val selection: Int,
         val storefront: String,
         val language: String,
         val priority: RequestPriority,
@@ -746,7 +581,7 @@ internal class AppleInternalCatalogResolver(
 
     internal data class LockedIsrcFallbackTask(
         val request: LocalizedRequest,
-        val onResolved: (resolvedLookupId: String?, alias: Alias?) -> Unit,
+        val start: (() -> Unit) -> Unit,
     )
 
     internal data class OriginalEntityRequest(
@@ -761,24 +596,15 @@ internal class AppleInternalCatalogResolver(
         val callbacks: List<(Alias?) -> Unit>,
     )
 
-    data class CatalogRequestLocalization(
-        val storefront: String,
-        val language: String,
-    )
+    data class CatalogRequestLocalization(val storefront: String, val language: String) {
+        @Volatile internal var httpStatus: Int? = null
+    }
 
     data class Alias(
         val title: String,
         val artist: String,
         val language: String,
         val album: String = "",
-    )
-
-    data class OriginalResolution(
-        val alias: Alias?,
-        val language: String?,
-        val originKnown: Boolean,
-        val artistIds: List<String>,
-        val album: String? = null,
     )
 
     data class LocalizedLookup(
@@ -797,11 +623,10 @@ internal class AppleInternalCatalogResolver(
         SONG("songs"),
         ALBUM("albums"),
         ARTIST("artists"),
+        PLAYLIST("playlists"),
     }
 
     companion object {
-        internal const val CURRENT_LANGUAGE = "current"
-        internal const val CACHE_SIZE = 64
         internal const val LOCALIZED_CACHE_SIZE = 4_096
         internal const val LOCALIZED_ARTIST_ALIAS_CACHE_SIZE = 2_048
         internal const val REQUEST_PRIORITY_CACHE_SIZE = 2_048
@@ -810,21 +635,10 @@ internal class AppleInternalCatalogResolver(
         internal fun isCoroutineSuspended(value: Any?): Boolean =
             value is Enum<*> && value.name == "COROUTINE_SUSPENDED"
 
-        internal fun originalSongCacheKey(mediaId: String): String =
-            "$ORIGINAL_METADATA_CACHE_SCHEMA:VERIFIED_SONG:${mediaId.trim()}"
-
         internal fun originalDirectEntityCacheKey(
             entityType: LocalizedEntityType,
             mediaId: String,
-        ): String = when (entityType) {
-            LocalizedEntityType.SONG ->
-                "$ORIGINAL_METADATA_CACHE_SCHEMA:ENTITY_SONG:${mediaId.trim()}"
-            else ->
-                "$ORIGINAL_METADATA_CACHE_SCHEMA:$entityType:${mediaId.trim()}"
-        }
-
-        internal fun legacyAmbiguousSongCacheKey(mediaId: String): String =
-            "SONG:${mediaId.trim()}"
+        ): String = "$ORIGINAL_METADATA_CACHE_SCHEMA:$entityType:${mediaId.trim()}"
 
         internal fun originalEntityCacheKey(
             entityType: LocalizedEntityType,
@@ -875,11 +689,8 @@ internal class AppleInternalCatalogResolver(
                 ?.takeIf(String::isNotEmpty)
                 ?.replace('_', '-')
                 ?.lowercase()
-            return if (normalizedLanguage == null) {
-                "$selection:$entityType:${mediaId.trim()}"
-            } else {
-                "$selection:$entityType:$normalizedLanguage:${mediaId.trim()}"
-            }
+            val prefix = if (entityType == LocalizedEntityType.SONG) "$selection:SONG:V3" else "$selection:$entityType"
+            return listOfNotNull(prefix, normalizedLanguage, mediaId.trim()).joinToString(":")
         }
 
         internal fun isLocalizedArtistAliasCacheKey(key: String): Boolean =
@@ -894,10 +705,19 @@ internal class AppleInternalCatalogResolver(
         internal const val MAX_ORIGINAL_ENTITY_BATCHES_RUNNING = 3
         internal const val MAX_BACKGROUND_ORIGINAL_ENTITY_BATCHES_RUNNING = 2
         internal const val ORIGINAL_ENTITY_BATCH_DELAY_MS = 32L
-        internal const val QUERY_SLOW_RESPONSE_MS = 6_000L
         internal const val QUERY_TIMEOUT_MS = 30_000L
         internal const val ARTIST_ALIAS_CACHE_SCHEMA = "V2"
         internal const val CATALOG_REQUEST_TOKEN_PARAM = "hle_catalog_request"
+        // Request tokens and observed account traffic belong to the host process across mode changes.
+        internal val catalogRequestSequence = AtomicLong()
+        internal val pendingCatalogRequests = ConcurrentHashMap<String, CatalogRequestLocalization>()
+        @Volatile private var observedAccountLocalization: Pair<String, String?>? = null
+
+        internal fun catalogRequestLocalization(token: String): CatalogRequestLocalization? = pendingCatalogRequests[token]
+        internal fun pendingCatalogRequestCount(): Int = pendingCatalogRequests.size
+        internal fun observeAccountCatalogRequest(storefront: String, language: String?) {
+            observedAccountLocalization = storefront to language
+        }
         internal val ORIGINAL_LANGUAGE_PROBE_ORDER = listOf(
             "ja-JP",
             "ko-KR",
@@ -950,94 +770,6 @@ internal class AppleInternalCatalogResolver(
             second: RequestPriority,
         ): RequestPriority = if (first.ordinal >= second.ordinal) first else second
 
-        internal fun priorityForRequestScope(
-            mediaId: String,
-            visibleMediaIds: Set<String>,
-            activePageMediaIds: Set<String>,
-        ): RequestPriority = when (mediaId.trim()) {
-            in visibleMediaIds -> RequestPriority.VISIBLE
-            in activePageMediaIds -> RequestPriority.ACTIVE_PAGE
-            else -> RequestPriority.BACKGROUND
-        }
-
-        internal fun normalizeRequestScopeIds(mediaIds: Collection<String>): Set<String> =
-            mediaIds.asSequence()
-                .map(String::trim)
-                .filter { it.isNotEmpty() && it.all(Char::isDigit) }
-                .toSet()
-
-        internal fun languageTagsForGenre(genre: String?): List<String> {
-            return knownLanguageTagsForGenre(genre).ifEmpty {
-                listOf("ja-JP", "ko-KR", "zh-Hans-CN")
-            }
-        }
-
-        internal fun knownLanguageTagsForGenre(genre: String?): List<String> {
-            val normalized = genre.orEmpty().trim().lowercase()
-            return when {
-                "j-pop" in normalized || "japanese" in normalized ||
-                    "日本流行" in normalized || "日语流行" in normalized ||
-                    "日語流行" in normalized -> listOf("ja-JP")
-                "k-pop" in normalized || "korean" in normalized ||
-                    "韩国流行" in normalized || "韓國流行" in normalized ||
-                    "韩语流行" in normalized || "韓語流行" in normalized -> listOf("ko-KR")
-                "mandopop" in normalized || "chinese" in normalized ||
-                    "国语流行" in normalized || "國語流行" in normalized ||
-                    "华语流行" in normalized || "華語流行" in normalized ||
-                    "中文流行" in normalized ->
-                    listOf("zh-Hans-CN")
-                "cantopop" in normalized || "hong kong" in normalized ||
-                    "粤语流行" in normalized || "粵語流行" in normalized ->
-                    listOf("zh-Hans-CN")
-                "thai" in normalized -> listOf("th-TH")
-                "russian" in normalized -> listOf("ru-RU")
-                "ukrain" in normalized -> listOf("uk-UA")
-                "arab" in normalized -> listOf("ar-SA")
-                "israel" in normalized || "hebrew" in normalized -> listOf("he-IL")
-                "indian" in normalized || "bollywood" in normalized -> listOf("hi-IN")
-                "greek" in normalized -> listOf("el-GR")
-                "bulgar" in normalized -> listOf("bg-BG")
-                else -> emptyList()
-            }
-        }
-
-        internal fun languageTagsForIsrc(isrc: String?): List<String> {
-            val country = isrc.orEmpty().trim().take(2).uppercase()
-            return when (country) {
-                "JP" -> listOf("ja-JP")
-                "KR" -> listOf("ko-KR")
-                "CN", "HK", "MO", "TW" -> listOf("zh-Hans-CN")
-                else -> emptyList()
-            }
-        }
-
-        internal fun languageTagsForOriginalMetadata(
-            genre: String?,
-            isrc: String?,
-        ): List<String> = languageTagsForOriginalMetadata(
-            genre = genre,
-            catalogGenres = emptyList(),
-            isrc = isrc,
-        )
-
-        internal fun languageTagsForOriginalMetadata(
-            genre: String?,
-            catalogGenres: Collection<String>,
-            isrc: String?,
-            artistLanguages: Collection<String> = emptyList(),
-        ): List<String> {
-            val genreLanguages = sequenceOf(genre)
-                .plus(catalogGenres.asSequence())
-                .filterNotNull()
-                .map(::knownLanguageTagsForGenre)
-                .firstOrNull(List<String>::isNotEmpty)
-                .orEmpty()
-            if (genreLanguages.isNotEmpty()) return genreLanguages
-            val isrcLanguages = languageTagsForIsrc(isrc)
-            if (isrcLanguages.isNotEmpty()) return isrcLanguages
-            return artistLanguages.mapNotNull(::supportedOriginalLanguageOrNull).distinct()
-        }
-
         internal fun canonicalOriginalLanguage(language: String): String {
             val normalized = language.trim()
             return when (normalized.lowercase()) {
@@ -1081,92 +813,9 @@ internal class AppleInternalCatalogResolver(
         internal fun canonicalCachedOriginalAlias(alias: Alias): Alias? {
             if (isLegacyTraditionalChineseLanguage(alias.language)) return null
             val canonicalLanguage = supportedOriginalLanguageOrNull(alias.language) ?: return null
-            if (!isAcceptableOriginalAlias(alias, canonicalLanguage)) return null
+            if (alias.title.isBlank() && alias.artist.isBlank()) return null
             return if (canonicalLanguage == alias.language) alias
             else alias.copy(language = canonicalLanguage)
-        }
-
-        internal fun regionalOriginalAliases(
-            aliases: Collection<Alias>,
-            languages: Collection<String>,
-        ): List<Alias> {
-            val canonicalLanguages = languages.mapNotNull(::supportedOriginalLanguageOrNull).toSet()
-            if (canonicalLanguages.isEmpty()) return emptyList()
-            return aliases.filter { alias ->
-                val aliasLanguage = supportedOriginalLanguageOrNull(alias.language)
-                aliasLanguage in canonicalLanguages &&
-                    isAcceptableOriginalAlias(alias, requireNotNull(aliasLanguage))
-            }
-        }
-
-        internal fun isAcceptableOriginalAlias(alias: Alias, sourceLanguage: String): Boolean {
-            if (alias.title.isBlank() && alias.artist.isBlank()) return false
-            if (canonicalOriginalLanguage(sourceLanguage) != "zh-Hans-CN") return true
-            return containsHanCharacters(alias.title) || containsHanCharacters(alias.artist)
-        }
-
-        internal fun selectExactOriginalEntityAlias(
-            mediaId: String,
-            lookupIds: Collection<String>,
-            resolved: Map<String, Alias>,
-            sourceLanguage: String,
-        ): Alias? {
-            resolved[mediaId.trim()]?.takeIf { alias ->
-                alias.title.isNotBlank() || alias.artist.isNotBlank()
-            }?.let { return it }
-            return lookupIds.asSequence()
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-                .filterNot { it == mediaId.trim() }
-                .distinct()
-                .firstNotNullOfOrNull { id ->
-                resolved[id]?.takeIf { isAcceptableOriginalAlias(it, sourceLanguage) }
-            }
-        }
-
-        internal fun selectExactIdentityAlias(
-            aliases: Collection<Alias>,
-            sourceLanguage: String,
-        ): Alias? {
-            val canonicalLanguage = canonicalOriginalLanguage(sourceLanguage)
-            return aliases.firstOrNull { alias ->
-                canonicalOriginalLanguage(alias.language) == canonicalLanguage &&
-                    (alias.title.isNotBlank() || alias.artist.isNotBlank())
-            }
-        }
-
-        internal fun containsHanCharacters(value: String): Boolean {
-            var index = 0
-            while (index < value.length) {
-                val codePoint = value.codePointAt(index)
-                if (Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN) {
-                    return true
-                }
-                index += Character.charCount(codePoint)
-            }
-            return false
-        }
-
-        /** Script evidence used only for the artist-region probe. */
-        internal fun hasCjkArtistScript(value: String, language: String): Boolean {
-            val canonical = canonicalOriginalLanguage(language)
-            return when (canonical) {
-                "ja-JP" -> containsJapaneseKana(value)
-                "ko-KR" -> containsHangul(value)
-                "zh-Hans-CN" ->
-                    containsHanCharacters(value) &&
-                        !containsJapaneseKana(value) &&
-                        !containsHangul(value)
-                else -> false
-            }
-        }
-
-        internal fun containsJapaneseKana(value: String): Boolean = value.any { character ->
-            character.code in 0x3040..0x30ff
-        }
-
-        internal fun containsHangul(value: String): Boolean = value.any { character ->
-            character.code in 0xac00..0xd7af
         }
 
         internal fun storefrontForContentUiLanguage(selection: Int): String? = when (selection) {
@@ -1181,7 +830,7 @@ internal class AppleInternalCatalogResolver(
         }
 
         internal fun languageTagsForContentUiLanguage(selection: Int): List<String> = when (selection) {
-            RootConstants.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_CN -> listOf("zh-CN")
+            RootConstants.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_CN -> listOf("zh-Hans-CN")
             RootConstants.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANS_US ->
                 listOf("zh-Hans", "zh-CN")
             RootConstants.APPLE_MUSIC_CONTENT_UI_LANGUAGE_ZH_HANT_HK -> listOf("zh-HK")
@@ -1249,105 +898,8 @@ internal class AppleInternalCatalogResolver(
             else -> null
         }
 
-        internal fun isAccountScopedPlaybackPath(pathSegments: List<String>): Boolean =
-            pathSegments.any { segment ->
-                segment.equals("radio", ignoreCase = true) ||
-                    segment.equals("station", ignoreCase = true) ||
-                    segment.equals("stations", ignoreCase = true)
-            }
-
-        internal fun selectLocalizedArtistName(
-            attributeArtist: String,
-            relationshipArtists: List<String>,
-            language: String,
-        ): String {
-            val names = relationshipArtists
-                .map(String::trim)
-                .filter(String::isNotEmpty)
-                .distinct()
-            if (names.isEmpty()) return attributeArtist
-            val separator = if (language.startsWith("zh-")) "、" else ", "
-            return names.joinToString(separator)
-        }
-
-        internal fun selectOriginalAlias(
-            variants: List<Alias>,
-            localizedTitle: String,
-            localizedArtist: String
-        ): Alias? {
-            val localizedKey = "${normalize(localizedTitle)}|${normalize(localizedArtist)}"
-            val candidates = variants
-                .filter { alias ->
-                    val aliasKey = "${normalize(alias.title)}|${normalize(alias.artist)}"
-                    aliasKey != localizedKey &&
-                        nonLatinLetterCount(alias.title) + nonLatinLetterCount(alias.artist) > 0
-                }
-                .distinctBy { alias -> "${normalize(alias.title)}|${normalize(alias.artist)}" }
-            val score = compareBy<Alias> { alias -> nonLatinLetterCount(alias.title) }
-                .thenBy { alias -> nonLatinLetterCount(alias.artist) }
-            val originalTitle = candidates
-                .filter { alias -> isOriginalTitle(alias, localizedTitle) }
-                .maxWithOrNull(score)
-            if (originalTitle != null) return originalTitle
-            if (nonLatinLetterCount(localizedTitle) == 0) return null
-            if (isCollaborationArtistName(localizedArtist)) return null
-            return candidates.maxWithOrNull(score)
-        }
-
-        internal fun isConfidentOriginalSongAlias(
-            alias: Alias,
-            localizedTitle: String,
-            localizedArtist: String,
-        ): Boolean = isOriginalTitle(alias, localizedTitle) ||
-            nonLatinLetterCount(localizedTitle) > 0
-
-        internal fun isReusableOriginalSongAlias(
-            alias: Alias,
-            localizedTitle: String,
-            localizedArtist: String,
-        ): Boolean = isAcceptableOriginalAlias(
-            alias = alias,
-            sourceLanguage = canonicalOriginalLanguage(alias.language),
-        ) && isConfidentOriginalSongAlias(
-            alias = alias,
-            localizedTitle = localizedTitle,
-            localizedArtist = localizedArtist,
-        )
-
         internal fun isCollaborationArtistName(artist: String): Boolean =
             collaborationArtistCache.isCollaboration(artist)
-
-        internal fun isOriginalTitle(alias: Alias, localizedTitle: String): Boolean =
-            normalize(alias.title) != normalize(localizedTitle) &&
-                nonLatinLetterCount(alias.title) > 0
-
-        internal fun shouldResolve(metadata: MediaMetadataCache.Metadata): Boolean =
-            AppleOriginalMetadataPolicy.shouldProbeCjkOriginalMetadata(
-                mediaId = metadata.id,
-                title = metadata.title,
-                artist = metadata.artist,
-                genre = metadata.genre,
-            )
-
-        internal fun nonLatinLetterCount(value: String): Int {
-            var count = 0
-            var index = 0
-            while (index < value.length) {
-                val codePoint = value.codePointAt(index)
-                if (Character.isLetter(codePoint) &&
-                    Character.UnicodeScript.of(codePoint) != Character.UnicodeScript.LATIN
-                ) {
-                    count++
-                }
-                index += Character.charCount(codePoint)
-            }
-            return count
-        }
-
-        internal fun normalize(value: String): String = value
-            .trim()
-            .lowercase()
-            .replace(Regex("[\\s\\p{Punct}]+"), "")
 
         internal val COLLABORATION_ARTIST_PATTERNS = listOf(
             Regex(
@@ -1363,41 +915,5 @@ internal class AppleInternalCatalogResolver(
             COLLABORATION_ARTIST_PATTERNS.any { pattern -> pattern.containsMatchIn(credit) }
         }
 
-        internal fun shouldCacheCatalogIdentity(
-            isrc: String?,
-            genres: Collection<String>,
-        ): Boolean = !isrc.isNullOrBlank() ||
-            languageTagsForOriginalMetadata(
-                genre = null,
-                catalogGenres = genres,
-                isrc = null,
-            ).isNotEmpty()
-
-        internal fun shouldRetryEmptyCatalogIdentity(
-            mediaId: String?,
-            title: String?,
-            artist: String?,
-            genre: String?,
-            isrc: String?,
-            catalogGenres: Collection<String>,
-        ): Boolean = !shouldCacheCatalogIdentity(isrc, catalogGenres) &&
-            AppleOriginalMetadataPolicy.shouldResolveCjkOriginalMetadata(
-                mediaId = mediaId,
-                title = title,
-                artist = artist,
-                genre = genre,
-            )
     }
 }
-
-/**
- * 原名专辑与标题/歌手别名置信度解耦：即使整首歌曲别名因标题相同或
- * 合作署名被拒绝，也保留已解析的原地区专辑名，供桥接元数据与在线检索使用。
- */
-internal fun originalAlbumFromResolution(
-    alias: AppleInternalCatalogResolver.Alias?,
-    acceptableResults: List<AppleInternalCatalogResolver.Alias>,
-): String? = alias?.album?.takeIf(String::isNotBlank)
-    ?: acceptableResults.firstNotNullOfOrNull { result ->
-        result.album.takeIf(String::isNotBlank)
-    }

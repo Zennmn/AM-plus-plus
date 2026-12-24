@@ -65,15 +65,13 @@ class AppleOptionalReflectionTest {
         assertEquals("recovered", AppleReflection.callIfPresent(entity, "retry"))
     }
 
-    @Test fun optionalArtistGettersKeepNormalizationAndDeduplication() {
-        val attributes = object {
-            fun first() = " 123 "
-            fun duplicate() = "123"
-            fun zero() = "0"
-            fun invalid() = "not-an-id"
-        }
-        assertEquals(listOf("123"), mediaApiAttributeArtistIds(
-            attributes, listOf("missing", "first", "duplicate", "zero", "invalid"),
-        ))
+    @Test fun optionalQueueEntryFieldsCanBeMissingAndReadCurrentValues() {
+        val first = Entity()
+        assertNull(AppleReflection.fieldIfPresent(first, "missing"))
+        assertThrows(NoSuchFieldException::class.java) { AppleReflection.field(first, "missing") }
+        assertEquals("first", AppleReflection.fieldIfPresent(first, "value"))
+        first.value = "updated"
+        assertEquals("updated", AppleReflection.fieldIfPresent(first, "value"))
+        assertEquals("first", AppleReflection.fieldIfPresent(Entity(), "value"))
     }
 }

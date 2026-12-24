@@ -7,6 +7,13 @@
 package io.github.proify.lyricon.amprovider.xposed
 
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
+import dev.amenhancer.module.config.TitleCorrectionMode
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogRequestLocalization
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
+import java.text.Normalizer
+import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Pure metadata resolution policy for Apple Music.
@@ -15,269 +22,126 @@ import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
  * views, Hook callbacks, resolver instances, caches, or mutable request state.
  */
 internal object AppleMetadataResolutionEngine {
-    internal const val ORIGINAL_METADATA_CACHE_MISS_RETRY_MS = 750L
+    internal val ORIGINAL_CACHE_LANGUAGES = listOf("ja-JP", "ko-KR", "zh-Hans-CN")
 
-    fun catalogMetadataResolutionPlan(
-        overrideAccountLanguage: Boolean,
-        restoreCjkOriginalMetadata: Boolean,
-    ): CatalogMetadataResolutionPlan = CatalogMetadataResolutionPlan(
-        resolveConfiguredRegion = overrideAccountLanguage,
-        resolveOriginalRegion = restoreCjkOriginalMetadata,
-    )
-
-    fun inAppOriginalResolutionPlan(
-        mediaIds: Collection<String>,
-        awaitingLocalizedIds: Set<String>,
-        mode: InAppOriginalResolutionMode,
-    ): InAppOriginalResolutionPlan {
-        val normalizedIds = mediaIds.distinct()
-        return when (mode) {
-            InAppOriginalResolutionMode.ORIGINAL_FIRST -> InAppOriginalResolutionPlan(
-                beforeLocalized = normalizedIds,
-                afterLocalized = emptyList(),
-                resolveLocalizedImmediately = false,
-            )
-
-            InAppOriginalResolutionMode.AFTER_LOCALIZED -> InAppOriginalResolutionPlan(
-                beforeLocalized = emptyList(),
-                afterLocalized = normalizedIds.filterNot(awaitingLocalizedIds::contains),
-                resolveLocalizedImmediately = true,
-            )
-        }
-    }
-
-    fun collectionPageOriginalResolutionMode(
-        @Suppress("UNUSED_PARAMETER") pageType: String,
-    ): InAppOriginalResolutionMode = InAppOriginalResolutionMode.ORIGINAL_FIRST
-
-    fun selectEffectiveMetadataAlias(
-        restoreOriginalEnabled: Boolean,
-        originalMetadataResolved: Boolean,
-        originalMetadata: AppleInternalCatalogResolver.Alias?,
-        originalArtistResolved: Boolean,
-        originalArtist: AppleInternalCatalogResolver.Alias?,
-        localizedMetadata: AppleInternalCatalogResolver.Alias?,
-        localizedArtist: AppleInternalCatalogResolver.Alias?,
-    ): AppleInternalCatalogResolver.Alias? {
-        if (restoreOriginalEnabled) {
-            if (originalMetadata != null) {
-                return mergeMetadataArtist(
-                    originalMetadata,
-                    originalArtist.takeIf { originalArtistResolved },
-                )
+    fun entityTarget(
+        mode: TitleCorrectionMode,
+        catalogId: String,
+        type: LocalizedEntityType,
+        account: AccountMetadata?,
+        accountLocale: () -> Pair<String?, String?>,
+    ): CatalogRequestLocalization? {
+        if (catalogEntityId(catalogId, type.path) == null) return null
+        val language = mode.catalogLanguage ?: account?.let {
+            when (type) {
+                LocalizedEntityType.SONG -> AppleOriginalMetadataPolicy.originalLanguage(it.genres, it.isrc)
+                LocalizedEntityType.ARTIST -> AppleOriginalMetadataPolicy.originalLanguage(it.genres, isrc = null)
+                LocalizedEntityType.ALBUM -> AppleOriginalMetadataPolicy.originalAlbumLanguage(it.genres, it.relatedSongLanguages)
+                LocalizedEntityType.PLAYLIST -> null
             }
-            if (!originalMetadataResolved) {
-                return mergeMetadataArtist(
-                    localizedMetadata,
-                    originalArtist.takeIf { originalArtistResolved } ?: localizedArtist,
-                )
-            }
-            val localizedMetadataAllowed = AppleOriginalMetadataPolicy.shouldExposeLocalizedMetadata(
-                restoreOriginalEnabled = true,
-                originalResolved = originalMetadataResolved,
-                hasOriginalMetadata = false,
-            )
-            if (!localizedMetadataAllowed) return null
-            return mergeMetadataArtist(
-                localizedMetadata,
-                originalArtist.takeIf { originalArtistResolved } ?: localizedArtist,
-            )
-        }
-        return mergeMetadataArtist(localizedMetadata, localizedArtist)
-    }
-
-    fun selectIndependentArtistAlias(
-        restoreOriginalEnabled: Boolean,
-        canUseAssociatedArtist: Boolean,
-        originalArtist: AppleInternalCatalogResolver.Alias?,
-        localizedArtist: AppleInternalCatalogResolver.Alias?,
-    ): AppleInternalCatalogResolver.Alias? {
-        if (!canUseAssociatedArtist) return null
-        val selected = if (restoreOriginalEnabled) {
-            originalArtist ?: localizedArtist
-        } else {
-            localizedArtist
         } ?: return null
-        val artist = selected.artist.trim().takeIf(String::isNotEmpty) ?: return null
-        return selected.copy(
-            title = "",
-            artist = artist,
-            album = "",
-        )
+        val storefront = mode.catalogStorefront
+            ?: AppleInternalCatalogResolver.storefrontForOriginalLanguage(language) ?: return null
+        if (accountLocaleMatches(language, storefront, accountLocale())) return null
+        return CatalogRequestLocalization(storefront, language)
     }
 
-    fun shouldRequestEffectiveMetadataResolution(
-        restoreOriginalEnabled: Boolean,
-        originalMetadataResolved: Boolean,
-        hasOriginalMetadata: Boolean,
-        hasAssociatedArtists: Boolean,
-        originalArtistResolved: Boolean,
-        hasLocalizedMetadata: Boolean,
-    ): Boolean {
-        if (!restoreOriginalEnabled) return !hasLocalizedMetadata
-        val metadataPending = if (originalMetadataResolved) {
-            !hasOriginalMetadata && !hasLocalizedMetadata
-        } else {
-            !hasOriginalMetadata
-        }
-        val artistPending = hasAssociatedArtists && !originalArtistResolved
-        return metadataPending || artistPending
-    }
-
-    fun shouldRetryOriginalMetadataCacheProbe(
-        originalResolved: Boolean,
-        lastMissUptimeMillis: Long?,
-        nowUptimeMillis: Long,
-        retryAfterMillis: Long = ORIGINAL_METADATA_CACHE_MISS_RETRY_MS,
-    ): Boolean {
-        if (!originalResolved) return true
-        val lastMiss = lastMissUptimeMillis ?: return false
-        return nowUptimeMillis >= lastMiss + retryAfterMillis
-    }
-
-    fun shouldExposeOriginalMetadataOverride(
-        mediaId: String,
-        currentPlaybackMediaId: String?,
-        confirmed: Boolean,
-    ): Boolean = mediaId != currentPlaybackMediaId || confirmed
-
-    fun associatedArtistAlias(
-        artistIds: List<String>,
-        aliases: Map<String, AppleInternalCatalogResolver.Alias>,
+    internal fun accountLocaleMatches(
         language: String,
-    ): AppleInternalCatalogResolver.Alias? {
-        if (artistIds.isEmpty()) return null
-        val names = artistIds.map { artistId ->
-            val alias = aliases[artistId] ?: return null
-            alias.artist.ifBlank { alias.title }.trim().takeIf(String::isNotEmpty) ?: return null
-        }.distinct()
-        val separator = if (language.startsWith("zh-", ignoreCase = true)) "、" else ", "
-        return AppleInternalCatalogResolver.Alias(
-            title = "",
-            artist = names.joinToString(separator),
-            language = language,
-            album = "",
-        )
-    }
-
-    fun artistIdsFromAssociationKeys(keys: Collection<String>): List<String> =
-        keys.mapNotNull(::artistIdFromAssociationKey).distinct()
-
-    fun sharedAssociatedArtistId(
-        artistIds: Collection<String>,
-        artistCredit: String? = null,
-    ): String? {
-        val artistId = normalizedAssociatedArtistIds(artistIds).singleOrNull() ?: return null
-        val normalizedCredit = artistCredit?.trim().orEmpty()
-        return artistId.takeIf {
-            normalizedCredit.isNotEmpty() &&
-                !AppleInternalCatalogResolver.isCollaborationArtistName(normalizedCredit)
-        }
-    }
-
-    fun shouldUseAssociatedArtistEntities(
-        artistIds: Collection<String>,
-        artistCredit: String? = null,
-    ): Boolean = sharedAssociatedArtistId(artistIds, artistCredit) != null
-
-    fun shouldShareAssociatedArtistAlias(
-        artistId: String,
-        targetArtistIds: Collection<String>,
-        targetArtistCredit: String?,
-    ): Boolean = sharedAssociatedArtistId(
-        artistIds = targetArtistIds,
-        artistCredit = targetArtistCredit,
-    ) == artistId
-
-    fun associatedArtistCredit(
-        entityType: AppleInternalCatalogResolver.LocalizedEntityType?,
-        accountTitle: String?,
-        accountArtist: String?,
-    ): String? = if (
-        entityType == AppleInternalCatalogResolver.LocalizedEntityType.ARTIST
-    ) {
-        accountTitle?.takeIf(String::isNotBlank) ?: accountArtist
-    } else {
-        accountArtist
-    }
-
-    fun shouldAcceptAssociatedArtistResolution(
-        requestedArtistIds: Collection<String>,
-        currentArtistIds: Collection<String>,
-        artistCredit: String?,
+        storefront: String,
+        accountLocale: Pair<String?, String?>,
     ): Boolean {
-        val requested = normalizedAssociatedArtistIds(requestedArtistIds)
-        val current = normalizedAssociatedArtistIds(currentArtistIds)
-        return requested == current && shouldUseAssociatedArtistEntities(current, artistCredit)
+        val (accountStorefront, accountLanguage) = accountLocale
+        val regionMatches = accountStorefront?.equals(storefront, ignoreCase = true) == true
+        val locale = accountLanguage?.let { Locale.forLanguageTag(it.replace('_', '-')) }
+            ?.takeIf { it.language.isNotEmpty() }
+        val languageMatches = locale?.let {
+            if (language == "zh-Hans-CN") {
+                it.language == "zh" && when (it.script) {
+                    "Hans" -> true
+                    "Hant" -> false
+                    else -> (it.country.ifEmpty { accountStorefront.orEmpty() }).lowercase() in setOf("cn", "sg")
+                }
+            } else {
+                it.language == language.substringBefore('-')
+            }
+        } == true
+        return regionMatches && languageMatches
     }
 
-    fun localizedEntityTypeForQueueItem(
-        historyEntry: Boolean,
-        classNames: Collection<String>,
-    ): AppleInternalCatalogResolver.LocalizedEntityType? =
-        if (historyEntry) {
-            AppleInternalCatalogResolver.LocalizedEntityType.SONG
-        } else {
-            localizedEntityTypeForContentItemClassNames(classNames)
-        }
+    internal fun originalCacheAliasUsable(
+        alias: Alias,
+        account: AccountMetadata?,
+        accountLocale: Pair<String?, String?>,
+    ): Boolean {
+        if (account == null || !isCompleteSongAlias(alias) || isEquivalentSongAlias(alias, account)) return false
+        if (AppleOriginalMetadataPolicy.originalLanguage(account.genres, account.isrc) != null ||
+            AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(account.genres, account.isrc)
+        ) return false
+        val language = AppleInternalCatalogResolver.supportedOriginalLanguageOrNull(alias.language)
+            ?: return false
+        if (language !in ORIGINAL_CACHE_LANGUAGES) return false
+        val storefront = AppleInternalCatalogResolver.storefrontForOriginalLanguage(language) ?: return false
+        return !accountLocaleMatches(language, storefront, accountLocale)
+    }
 
-    fun localizedEntityTypeForContentItemClassNames(
-        classNames: Collection<String>,
-    ): AppleInternalCatalogResolver.LocalizedEntityType? {
-        val excludedTokens = listOf(
-            "Radio",
-            "Station",
-            "Playlist",
-            "Editorial",
-            "Recommendation",
-            "Curator",
-        )
-        if (classNames.any { className ->
-                excludedTokens.any { token -> className.contains(token, ignoreCase = true) }
-            }
+    fun isCompleteSongAlias(alias: Alias): Boolean =
+        alias.title.isNotBlank() && alias.artist.isNotBlank() && alias.album.isNotBlank()
+
+    fun isCompleteEntityAlias(type: LocalizedEntityType, alias: Alias): Boolean = when (type) {
+        LocalizedEntityType.SONG -> isCompleteSongAlias(alias)
+        LocalizedEntityType.ALBUM -> alias.title.isNotBlank() && alias.artist.isNotBlank()
+        else -> alias.title.isNotBlank()
+    }
+
+    fun isEquivalentSongAlias(alias: Alias, account: AccountMetadata?): Boolean =
+        account != null && sameText(alias.title, account.title) &&
+            sameText(alias.artist, account.artist) && sameText(alias.album, account.album)
+
+    fun fallbackIsrc(account: AccountMetadata?): String? {
+        if (account?.trackType != "songs" || (account.durationMillis ?: 0L) <= 0L ||
+            account.artist.isNullOrBlank() || account.album.isNullOrBlank()
         ) return null
-        return when {
-            classNames.any { it.contains("MusicVideo", ignoreCase = true) } ->
-                AppleInternalCatalogResolver.LocalizedEntityType.SONG
-            classNames.any { it.contains("Song", ignoreCase = true) } ->
-                AppleInternalCatalogResolver.LocalizedEntityType.SONG
-            classNames.any { it.contains("Album", ignoreCase = true) } ->
-                AppleInternalCatalogResolver.LocalizedEntityType.ALBUM
-            classNames.any { it.contains("Artist", ignoreCase = true) } ->
-                AppleInternalCatalogResolver.LocalizedEntityType.ARTIST
-            else -> null
-        }
+        return AppleOriginalMetadataPolicy.normalizeIsrc(account.isrc)
     }
 
-    fun stableArtistCacheKeys(keys: Collection<String>): Set<String> {
-        val ids = keys.filterTo(linkedSetOf()) { it.startsWith("id:") }
-        if (ids.isNotEmpty()) return ids
-        return keys.filterTo(linkedSetOf()) { it.startsWith("name:") }
-    }
-
-    fun localizedArtistCacheKeys(keys: Collection<String>): Set<String> =
-        keys.filterTo(linkedSetOf()) { key ->
-            key.startsWith("id:") && key.removePrefix("id:").let { id ->
-                id.isNotEmpty() && id.all(Char::isDigit)
+    fun matchIsrcFallback(
+        account: AccountMetadata,
+        candidates: List<AppleInternalCatalogResolver.CatalogSong>,
+        complete: Boolean,
+    ): CatalogResult<Alias> {
+        val isrc = fallbackIsrc(account) ?: return CatalogResult.Missing
+        if (!complete) return CatalogResult.Ambiguous
+        val duration = requireNotNull(account.durationMillis)
+        val matches = candidates.mapNotNull { candidate ->
+            val other = candidate.metadata
+            val otherDuration = other.durationMillis ?: return@mapNotNull null
+            candidate.alias.takeIf {
+                AppleOriginalMetadataPolicy.normalizeIsrc(other.isrc) == isrc &&
+                    other.trackType == "songs" &&
+                    (account.explicit == null || other.explicit == account.explicit) &&
+                    otherDuration > 0L && abs(otherDuration - duration) <= 2_000L &&
+                    catalogNumericId(candidate.id) != null && isCompleteSongAlias(it)
             }
         }
+        if (matches.isEmpty()) return CatalogResult.Missing
+        if (matches.size == 1) return CatalogResult.Hit(matches.single())
 
-    private fun artistIdFromAssociationKey(key: String): String? = key
-        .removePrefix("id:")
-        .takeIf { it != key && it.isNotEmpty() && it.all(Char::isDigit) }
+        val releases = matches.filter {
+            sameText(it.artist, account.artist, ignoreCase = true) &&
+                sameText(it.album, account.album, ignoreCase = true)
+        }.ifEmpty { matches }
+        val first = releases.first()
+        return if (releases.all {
+            sameText(it.title, first.title) && sameText(it.artist, first.artist) && sameText(it.album, first.album)
+        }) CatalogResult.Hit(first) else CatalogResult.Ambiguous
+    }
 
-    fun normalizedAssociatedArtistIds(artistIds: Collection<String>): Set<String> =
-        artistIds.asSequence()
-            .map(String::trim)
-            .filter { it.isNotEmpty() && it != "0" && it.all(Char::isDigit) }
-            .toCollection(linkedSetOf())
-
-    private fun mergeMetadataArtist(
-        metadata: AppleInternalCatalogResolver.Alias?,
-        artist: AppleInternalCatalogResolver.Alias?,
-    ): AppleInternalCatalogResolver.Alias? {
-        metadata ?: return null
-        val artistName = artist?.artist?.takeIf(String::isNotBlank) ?: return metadata
-        return metadata.copy(artist = artistName)
+    private fun sameText(left: String?, right: String?, ignoreCase: Boolean = false): Boolean {
+        if (left.isNullOrBlank() || right.isNullOrBlank()) return false
+        return Normalizer.normalize(left.trim(), Normalizer.Form.NFC).equals(
+            Normalizer.normalize(right.trim(), Normalizer.Form.NFC),
+            ignoreCase = ignoreCase,
+        )
     }
 }

@@ -9,7 +9,7 @@ package io.github.proify.lyricon.amprovider.xposed.internal
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
 
-internal class WeakIdentityMap<K : Any, V> {
+internal class WeakIdentityMap<K : Any, V>(private val onCollected: ((V) -> Unit)? = null) {
     private val queue = ReferenceQueue<K>()
     private val values = HashMap<IdentityWeakReference<K>, V>()
 
@@ -48,7 +48,7 @@ internal class WeakIdentityMap<K : Any, V> {
         while (true) {
             @Suppress("UNCHECKED_CAST")
             val reference = queue.poll() as? IdentityWeakReference<K> ?: return
-            values.remove(reference)
+            values.remove(reference)?.let { onCollected?.invoke(it) }
         }
     }
 }

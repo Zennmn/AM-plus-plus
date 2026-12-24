@@ -15,14 +15,10 @@ import android.view.Choreographer
  */
 internal enum class AppleMetadataRefreshKind {
     VISIBLE_RESOLUTION,
-    DATA_BINDING_REBIND,
     GENERIC_RECYCLER_NOTIFY,
-    LIBRARY_CONTROLLER_REBIND,
-    LIBRARY_COMPOSE_REBIND,
-    LISTEN_NOW_REBIND,
-    COLLECTION_PAGE_RESOLUTION,
-    ARTIST_BINDING,
-    RECENT_SEARCH_BINDING,
+    EPOXY_MODEL_BUILD,
+    COMPOSE_ROW_STATE,
+    PAGE_RESOLUTION,
 }
 
 /** A small seam that lets JVM tests drive frame delivery without Android's Choreographer. */
@@ -33,8 +29,7 @@ internal fun interface MetadataFrameScheduler {
 /**
  * Typed request passed through the frame queue. The pending map is detached before callbacks run;
  * work that does not fit the current frame is requeued for a later callback. The queue validates
- * the captured page generation immediately before invoking each action; callers may still apply
- * their own binding/visibility checks for finer-grained safety.
+ * the scheduled frame token. Actions validate the bound row before refreshing.
  */
 internal data class AppleMetadataRefreshIntent(
     val kind: AppleMetadataRefreshKind,
@@ -42,12 +37,8 @@ internal data class AppleMetadataRefreshIntent(
     val mediaIds: Set<String> = emptySet(),
     val priority: AppleInternalCatalogResolver.RequestPriority =
         AppleInternalCatalogResolver.RequestPriority.BACKGROUND,
-    val originalResolutionMode: InAppOriginalResolutionMode =
-        InAppOriginalResolutionMode.AFTER_LOCALIZED,
     val target: Any? = null,
     val slot: Int = -1,
-    val generation: Long = 0L,
-    val alias: AppleInternalCatalogResolver.Alias? = null,
     val action: (AppleMetadataRefreshIntent) -> Unit,
 )
 
@@ -70,12 +61,8 @@ internal fun AppleInAppMetadataRefreshQueue.enqueueAction(
     mediaIds: Collection<String> = emptyList(),
     priority: AppleInternalCatalogResolver.RequestPriority =
         AppleInternalCatalogResolver.RequestPriority.BACKGROUND,
-    originalResolutionMode: InAppOriginalResolutionMode =
-        InAppOriginalResolutionMode.AFTER_LOCALIZED,
     target: Any? = null,
     slot: Int = -1,
-    generation: Long = 0L,
-    alias: AppleInternalCatalogResolver.Alias? = null,
     action: () -> Unit,
 ) {
     enqueue(
@@ -84,11 +71,8 @@ internal fun AppleInAppMetadataRefreshQueue.enqueueAction(
             mediaId = mediaId,
             mediaIds = mediaIds.toSet(),
             priority = priority,
-            originalResolutionMode = originalResolutionMode,
             target = target,
             slot = slot,
-            generation = generation,
-            alias = alias,
             action = { action() },
         ),
     )
@@ -223,12 +207,6 @@ internal class AppleInAppMetadataRefreshQueue(
     ): AppleMetadataRefreshIntent = previous.copy(
         mediaIds = previous.mediaIds + incoming.mediaIds,
         priority = higherPriority(previous.priority, incoming.priority),
-        originalResolutionMode = higherResolutionMode(
-            previous.originalResolutionMode,
-            incoming.originalResolutionMode,
-        ),
-        generation = maxOf(previous.generation, incoming.generation),
-        alias = incoming.alias ?: previous.alias,
         action = incoming.action,
     )
 
@@ -278,7 +256,7 @@ internal class AppleInAppMetadataRefreshQueue(
             pending.values
                 .asSequence()
                 .filter { it !== oldestDeferred }
-                .sortedBy { it.intent.kind.order }
+                .sortedBy { it.intent.kind.ordinal }
                 .forEach { add(it.intent) }
         }
     }
@@ -420,19 +398,6 @@ internal class AppleInAppMetadataRefreshQueue(
     private companion object {
         private const val DEFAULT_FRAME_BUDGET_NANOS = 4_000_000L
 
-        private val AppleMetadataRefreshKind.order: Int
-            get() = when (this) {
-                AppleMetadataRefreshKind.VISIBLE_RESOLUTION -> 0
-                AppleMetadataRefreshKind.COLLECTION_PAGE_RESOLUTION -> 1
-                AppleMetadataRefreshKind.ARTIST_BINDING -> 2
-                AppleMetadataRefreshKind.RECENT_SEARCH_BINDING -> 3
-                AppleMetadataRefreshKind.LISTEN_NOW_REBIND -> 4
-                AppleMetadataRefreshKind.LIBRARY_CONTROLLER_REBIND -> 5
-                AppleMetadataRefreshKind.LIBRARY_COMPOSE_REBIND -> 6
-                AppleMetadataRefreshKind.DATA_BINDING_REBIND -> 7
-                AppleMetadataRefreshKind.GENERIC_RECYCLER_NOTIFY -> 8
-            }
-
         fun higherPriority(
             first: AppleInternalCatalogResolver.RequestPriority,
             second: AppleInternalCatalogResolver.RequestPriority,
@@ -440,9 +405,5 @@ internal class AppleInAppMetadataRefreshQueue(
             first.ordinal >= second.ordinal
         ) first else second
 
-        fun higherResolutionMode(
-            first: InAppOriginalResolutionMode,
-            second: InAppOriginalResolutionMode,
-        ): InAppOriginalResolutionMode = if (first.ordinal >= second.ordinal) first else second
     }
 }

@@ -28,5 +28,8 @@ internal fun assembleAppleMusicTarget(
             )
         },
         saveAutoMix = settingsController.saveAutoMix,
-    ).also { settingsController.onAutoMixChanged = it.autoMix::setEnabled }
+    ).also { target ->
+        settingsController.onAutoMixChanged = target.autoMix::setEnabled
+        settingsController.onTitleCorrectionChanged = target.hleMetadata::setMode
+    }
 }

@@ -7,7 +7,7 @@ import android.widget.ImageView
 import android.widget.TextView
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
-import java.util.concurrent.atomic.AtomicReference
+import dev.amenhancer.module.config.TitleCorrectionMode
 
 /** Apple Music composition; the application supplies configuration and automatic-lyric services. */
 object AppleMusicHostFactory {
@@ -71,7 +71,13 @@ object AppleMusicHostFactory {
             autoLyricsRuntime = autoLyricsRuntime,
         )
         val autoMix = AppleMusicAutoMixTarget(profile, classLoader, settings.autoMixEnabled)
-        val metadataRuntime = AtomicReference<HleMetadataRuntime?>()
+        val metadataRuntime = ModernXposedRuntime.activeModule()?.let { module ->
+            runCatching { HleMetadataRuntime(module, application, classLoader, profile, resolver) }
+                .onFailure { ModernXposedRuntime.log("HLE metadata runtime unavailable", it) }.getOrNull()?.also { runtime ->
+                    runCatching { runtime.installArtwork() }
+                        .onFailure { ModernXposedRuntime.log("Apple Music artwork continuity installation failed", it) }
+                }
+        }
         val standaloneLyrics = run {
             runCatching { RetiredFragmentPane.install(classLoader, profile) }.onFailure {
                 ModernXposedRuntime.log("Could not install retired player pane cleanup", it)
@@ -79,7 +85,7 @@ object AppleMusicHostFactory {
             runCatching {
                 val playback = StandalonePlayback(
                     classLoader, profile, currentSong, customLyrics, typefaceSession, autoMix, saveAutoMix, lyricsMenuTarget,
-                    metadataRuntime::get,
+                    { metadataRuntime },
                 )
                 try {
                     playback.install()
@@ -124,28 +130,20 @@ object AppleMusicHostFactory {
                 resolver,
                 currentSong,
             ),
-            catalogLanguage = AppleMusicCatalogLanguageTarget(
-                symbols = resolver,
-                rawTargetLanguage = settings.titleCorrectionMode.catalogLanguage.orEmpty(),
-            ),
-            hleMetadata = HleMetadataTarget {
-                val activeModule = ModernXposedRuntime.activeModule()
-                    ?: return@HleMetadataTarget TargetCapabilityInstall.Degraded(
-                        "Modern Xposed module was not attached",
-                    )
-                runCatching {
-                    val runtime = HleMetadataRuntime(
-                        module = activeModule,
-                        application = application,
-                        classLoader = classLoader,
-                        mode = settings.titleCorrectionMode,
-                    )
-                    runtime.install().also { metadataRuntime.set(runtime) }
-                }.getOrElse { error ->
-                    ModernXposedRuntime.log("HLE metadata runtime install failed", error)
-                    TargetCapabilityInstall.Degraded(
-                        "HLE metadata runtime failed: ${error.message ?: error.javaClass.simpleName}",
-                    )
+            hleMetadata = object : HleMetadataTarget {
+                override fun install(): TargetCapabilityInstall = installMode(config.settings().titleCorrectionMode)
+
+                override fun setMode(mode: TitleCorrectionMode?) {
+                    if (mode == null) metadataRuntime?.setMode(null)
+                    else installMode(mode)
+                }
+
+                private fun installMode(mode: TitleCorrectionMode): TargetCapabilityInstall {
+                    val runtime = metadataRuntime ?: return TargetCapabilityInstall.Degraded("Modern Xposed module was not attached")
+                    return runCatching { runtime.install(mode) }.getOrElse { error ->
+                        ModernXposedRuntime.log("HLE metadata runtime install failed", error)
+                        TargetCapabilityInstall.Degraded("HLE metadata runtime failed: " + (error.message ?: error.javaClass.simpleName))
+                    }
                 }
             },
         )

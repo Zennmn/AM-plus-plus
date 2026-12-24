@@ -947,7 +947,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                 items = modes.map { localizedText(it.displayText) },
                 selectedIndex = modes.indexOf(settings.titleCorrectionMode),
                 title = localizedText(ModuleText.TITLE_CORRECTION_MODE),
-                summary = localizedText(ModuleText.VALUE_RESTART_REQUIRED, localizedText(settings.titleCorrectionMode.displayText)),
+                summary = localizedText(settings.titleCorrectionMode.displayText),
                 insideMargin = EmbeddedPreferencePadding,
                 showValue = false,
                 onSelectedIndexChange = { index -> onEdit { it.copy(titleCorrectionMode = modes[index]) } },

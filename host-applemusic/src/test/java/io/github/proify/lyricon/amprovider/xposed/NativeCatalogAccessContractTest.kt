@@ -51,29 +51,19 @@ class NativeCatalogAccessContractTest {
         }
     }
 
-    @Test fun `storefront writes and restores the profiled instance slot only`() {
+    @Test fun `account storefront reads only the profiled instance slot`() {
         val api = Api()
-        val field = NativeCatalogAccessContract.storefrontField(api, "t")
-        val account = field.get(api)
-        try {
-            field.set(api, "jp")
-            assertEquals("jp", api.t)
-            assertEquals(0, api.s)
-            assertEquals("us", Api.staticStorefront)
-        } finally {
-            field.set(api, account)
-        }
+        assertEquals("us", NativeCatalogAccessContract.accountStorefront(api, "t"))
         assertEquals("us", api.t)
         listOf("s", "staticStorefront", "missing").forEach { name ->
             assertThrows(IllegalStateException::class.java) {
-                NativeCatalogAccessContract.storefrontField(api, name)
+                NativeCatalogAccessContract.accountStorefront(api, name)
             }
         }
     }
 
-    @Test fun `inherited storefront stays supported`() {
-        val api = InheritedApi()
-        NativeCatalogAccessContract.storefrontField(api, "storefront").set(api, "cn")
-        assertEquals("cn", api.storefront)
+    @Test fun `inherited storefront stays readable`() {
+        val api = InheritedApi().apply { storefront = "cn" }
+        assertEquals("cn", NativeCatalogAccessContract.accountStorefront(api, "storefront"))
     }
 }

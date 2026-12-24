@@ -84,7 +84,7 @@
 | `lyricsComponentLocalClock` | 本机路由、精确位置供应者及微秒读数 |
 | `lyricsComponentPresentation` / `lyricsMenu` | 两个注解偏好写入方法、歌词菜单末端图标 |
 | `autoMix` | 共享 [auto-mix-v1.json](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 的音频与过渡采样契约，按构建号登记 `analysisFetch.builds` |
-| `startupPagePrewarm` / `artistComposeProfile` | 独立预热、Compose 艺人表面的成员、构造器与语义参数 |
+| `startupPagePrewarm` / `metadataPresentation` | 独立预热的成员与通用元数据行接缝 |
 | `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy` |
 
 JSON 保存宿主事实，参数变换、线程、回退和生命周期策略由 Kotlin 实现。共享 profile 只按精确 `versionName`+`versionCode` 选择；`profile.packageName` 描述原包及内部类、方法、资源命名空间，实际运行时包名由 `TargetBuild` 单独记录。profile schema、各独立契约的版本字段和应用配置 schema 分别维护，以当前解析器及 [ModuleConstants](../core/src/main/kotlin/dev/amenhancer/module/ModuleConstants.kt) 为准；普通混淆适配不附带修改配置格式。
@@ -153,7 +153,7 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 
 1. **确认资格。** 精确命中后，`productionEnabled=true`、`family=fragment-content`、`versionCode >= 1614`、`capabilities.standalonePlayer=true` 和 `standalonePlayer` 对象须同时成立。版本号只限定维护范围。未登记或未启用的构建保留宿主行为。
 2. **验证播放入口。** 从播放服务创建与销毁、队列和浏览器事件追到 `standalonePlayer` 的全部成员。核对播放控制、随机与循环、当前项和队列 ID、封面加载、面板状态请求、触摸与预测返回。逐组验证 `lyrics`、`actionSheet`、`titleNavigation`、`explicitContent`、`audioQualitySettings`、`vocalAttenuation`、`editorialVideo`、`musicVideo` 及 Dolby 标记。对照 [离线角色表](../scripts/verify-profile-data.py) 检查字段、构造器、资源和调用类型。
-3. **核实共用依赖。** 保留 `indexed` 的当前曲目、TTML、元数据与 `tablet-playback-*` 等共用成员。按下文核对歌词、时钟、菜单、字体、`fragmentChrome`、自动混音、设置、蜂窝及启动预热。HLE 对 `AppleMusicHookPoint` 每个枚举名调用 `getJSONArray`，`hookTargets` 中没有候选的键也需登记空数组。核对目录查询、`metadataPresentation` 和 `artistComposeProfile` 的实际调用方。
+3. **核实共用依赖。** 保留 `indexed` 的当前曲目、TTML、元数据与 `tablet-playback-*` 等共用成员。按下文核对歌词、时钟、菜单、字体、`fragmentChrome`、自动混音、设置、蜂窝及启动预热。HLE 对 `AppleMusicHookPoint` 每个枚举名调用 `getJSONArray`，`hookTargets` 中没有候选的键也需登记空数组。核对目录查询、通用列表和 Compose lockup 的实际调用方。
 4. **检查初始化。** 播放桥安装后再安装独立歌词数据链，两者就绪才发布播放端口。失败时关闭已创建的播放桥和注册作用域，报告降级，保留原生播放器。单个可选动作不可用时只降级该动作。
 5. **检查运行中的交接。** 接管前未满足条件的打开请求交给宿主。已接管后若挂载或渲染失败，先关闭独立会话，释放输入、图层和窗口状态。若已截获打开请求且仍需展开，调用 `restoreNativeOpen` 恢复原生展开并重放待处理的歌词入口。玻璃契约失败时使用仅播放器的内容契约，原生导航和 Mini 继续工作。
 
@@ -176,7 +176,7 @@ Java 反编译用于理解流程，原始 owner 与擦除签名以 DEX/smali 为
 | [玻璃导航](#chrome-glass)、[收缩](#glass-collapse-rendering) | `fragmentChrome`、独立能力位、滚动与 sheet 端口 | [玻璃](feature-preservation.md#6-玻璃导航mini与sheet)、[收缩](feature-preservation.md#glass-collapse-rendering) |
 | [启动预热](#startup-page-prewarm) | 独立能力、`startupPagePrewarm` 与形态导航资源 | [预热](feature-preservation.md#startup-page-prewarm) |
 | [平板布局、视频与恢复](#tablet-layout) | 独立会话、双栏、状态栏与 MV 全屏交接 | [平板](feature-preservation.md#tablet-layout) |
-| [名称修正](#metadata)、[Compose 艺人页](#artist-compose-profile) | HLE 表面、目录查询与 `artistComposeProfile` | [名称修正](feature-preservation.md#metadata) |
+| [名称修正](#metadata) | 目录查询、播放发布和通用列表接缝 | [名称修正](feature-preservation.md#metadata) |
 | [设置、蜂窝、DPI 与数据](#settings-data-plugins) | 设置桥、配置与存储 | [设置与数据](feature-preservation.md#settings-data-plugins) |
 | [AutoMix 与音频过渡](#auto-mix) | `autoMix`、`auto-mix-v1.json`、音频分析、播放链与独立过渡样本 | [检查清单](host-adaptation-checklist.md#auto-mix-checks) |
 
@@ -546,7 +546,7 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 竖屏切页时，大标题与小标题按各自的端点宽度测量，动作按钮随标题移动。队列落稳后由列表内的当前曲行接管点击。封面展开后的空闲预挂载仅准备视图，保持歌词时钟和输入暂停。历史队列与目录元数据预取仍由宿主会话按实际选择及曲目变化触发。
 
-名称修正在主线程发布快照时用 HLE `effectiveAlias` 逐字段覆盖非空歌名与艺人，范围包含当前曲兜底、邻曲、队列与历史。查询键沿用现有媒体 ID，当前曲缺少该 ID 时可使用队列与资料库持久 ID 均一致的已知目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，命中所持曲目的键时复用播放刷新合并，退出时注销。队列打开或所持 ID 集合变化时，按当前曲、邻曲、待播、最近历史的顺序调用 `ensureOverrides`，沿用队列预取的本地化与原地区预算及在途去重。
+独立播放器在主线程用 `StandalonePlayback` 发布快照时读取已确认别名。当前曲的歌名、艺人、专辑来自同一别名，缺项沿用原值。邻曲、队列及历史按已验证的目录 ID 覆盖显示。资料库持久 ID 只用于核对当前原生队列项及已验证的目录映射，目录查询使用目录 ID。活动会话监听 `PlaybackManager.onCatalogMetadataResolved`，仅在持有对应目录 ID 时更新，模式切换或关闭时从原生快照重发。退出时注销监听，已投递回调仍须检查会话。预取按当前曲、邻曲、待播和最近历史排序，复用目录解析的预算与在途去重。
 
 待播队列在源头与当前项分离，按当前队列 ID 之后切片并去重，避免把当前播放项重新混入待播列表。标题栏与窄横屏封面共享滑动切歌状态：本机控制器通过 `com.apple.android.music.playback.controller.LocalMediaPlayerController.player` 读取 `getPreviousItemIndex()`、`getNextItemIndex()`、`getRepeatMode()` 与 `getQueueItemAtIndex(int)`（返回类型需与 `getCurrentItem()` 一致），在未打开队列页且不调用 `getAllQueueItems()` 的前提下解析上一首与下一首。手动滑动在 `RepeatMode.Off` 与 `RepeatMode.One` 首尾停止、在 `RepeatMode.All` 下可环回且单曲队列不翻向自身；发送 `skipToQueueItemWithId` 前须在控制器线程复核当前项与目标项。命名接口缺失或远程控制器场景下记录诊断日志并回弹，不影响原有切歌按钮。
 
@@ -576,45 +576,36 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 ### 5.9 名称修正与元数据表面
 
-**生效与接缝。** HLE 按 `hookTargets`、runtimeMemberNames、catalogQueryRenames 及精确类型接入；旧族兼容顺序与新族严格候选按第3节分别保留。目录接口、请求结构和返回路径、Compose/LiveData类型别名都需实际包证据。
+[证据清单](host-adaptation-checklist.md#metadata-checks) · [人工场景](feature-preservation.md#metadata)
 
-接入至少覆盖播放器、队列、历史、操作表、最近搜索、资料库、专辑、歌单、艺术家、主页与封面连续性。每表面展开Epoxy holder、model/binding、LiveData、辅助getter及封面加载，分别安装/报告。原地区/cn/jp、原名/ISRC/ID证据、目录查询、缓存/离线及显示优先级沿现有业务，一个表面成功不代表整项通过；已知子面降级保存在profile。
+**适用范围。** 从 Apple Music 7.0.0 正式版（1614）起，以实际构建的包和精确档案为准。名称修正只需要以下八个 `hookTargets` 键。`hookTargets` 仍可包含供独立能力使用的键，清单与 `AppleMusicHookPoint` 枚举保持一致。
 
-资料库列表重绑定按 `DATA_BINDING_RUNTIME_CLASSES` 的实际反射参数核对注册、失效、执行和变量设置方法。`DATA_BINDING_INVALIDATE_METHOD` 应指向 `ViewDataBinding` 的无参实例方法。若基类声明为抽象方法，沿生成的绑定子类确认实现会写入脏标志并请求重新绑定，排除同名的静态布局映射方法。
+| 职责 | 必需键 | 核对内容 |
+|---|---|---|
+| 目录访问 | `MEDIA_API_REPOSITORY_HOLDER_CLASS` | 以只读原生入口取 MediaApi、账号上下文和目录响应，解析 Attributes 原始快照 |
+| 请求隔离 | `MEDIA_API_LOCALIZATION`、`CONTENT_HTTP_LOCALIZATION` | 参数转换保留模块 token，HTTP 按 token 指定地区和语言，去掉出站标记并记录状态码 |
+| 当前曲证据 | `LOCAL_MEDIA_PLAYER_METADATA_UPDATED`、`LOCAL_MEDIA_PLAYER_INDEX_CHANGED`、`LOCAL_MEDIA_PLAYER_CONTROLLER_STATE` | 一次解析三种回调及当前项、队列实例 ID、媒体类型和订阅目录 ID 的读入口 |
+| 原生队列 | `IN_APP_QUEUE_ADAPTER_SUBMIT`、`IN_APP_QUEUE_ADAPTER_BIND` | 提交时限量预取，绑定时记录已显示位置和队列实例 ID，刷新前复核两者 |
 
-资料库 Compose 局部刷新从最近项目 getter 追到消费同一 LiveData 实例的观察方法。LiveData 的混淆类型可由宿主 `MutableLiveData` 的直接父类确认。同页的 StateFlow 观察调用分别追踪，按最近项目的实际参数和稳定快照写入路径登记。
+**播放契约。** 从 `PlayerQueueItem#getItem()` 的返回接口核对 `PlayerMediaItem#getType()` 的歌曲值、`getSubscriptionStoreId()` 和文字、曲风及时长 getter。检查资料库、商店项和继承的电台实现。沿 Media3 extras 的生成点核对 `MEDIA_ITEM_TYPE`、`ITEM_QUEUE_ID` 以及 `METADATA_KEY_MEDIA_ID` 与 `PERSISTENT_ID` 的区别。只用可信订阅目录 ID 与队列实例 ID 发布和预取歌曲。
 
-分别确认快照对象保存当前策略的实例字段和 `NeverEqualPolicy` 的静态实例。后者若有多个同类型候选，沿静态初始化、构造参数和分派分支确认实例，在 `COMPOSE_NEVER_EQUAL_POLICY.runtimeMemberNames` 声明 `LIBRARY_COMPOSE_NEVER_EQUAL_POLICY_FIELD`。未声明时只接受唯一候选。预检查与安装使用相同的选择规则。
+恢复播放时，播放器控制器的 `currentKey()` 可能晚于首个 Media3 发布就绪。展开页与 Mini 仅在 metadata extras 同时通过歌曲类型、数字目录 ID、排除 `PERSISTENT_ID` 和非零 `queueId` 校验后，才可在当前 key 为空时建立候选身份；若当前 key 已存在则必须精确匹配。收到真实当前 key 后立即以它为准。刷新时按最新队列 ID 和目录 ID 复核活跃发布，防止预加载项串台，并在切歌、关闭或模式切换时从各自保存的原文恢复。
 
-页面歌曲应保留原生实体提供的 genre，并按歌曲 ID 送入同一原名解析器；不能要求播放后才能取得地区证据。空别名、未知地区或请求失败只代表本次没有可用结果，后续可见绑定采用有上限的退避间隔，不在每次重绑时清除退避。新的 lookup ID、关联艺人 ID、genre 或已确认地区语言可重置负状态；合作艺人、候选身份与原名置信度校验继续保留，地区显示名不充当原名证据。
+**播放发布。** 原生播放页沿 `AppleMusicSymbols.PlayerMetadataPublishMethod` 捕获原始 Media3 元数据。从 `mini_player_title` 与 `mini_player_artist` 的绑定反查 Mini 使用的 `PlaybackItem` 与浏览器监听器。浏览器直接派发的构建在 `metadataPresentation.methods` 登记 `miniPlayerMetadata` 和 `removeBrowserListener` 的精确签名。`standalonePlayer.titleNavigation.open` 从当前歌曲创建 `ArtistCollectionItem` 与 `AlbumCollectionItem`；核对这两种行在列表绑定中的标题 getter，并将其分别映射到当前歌曲 `Alias.artist` 和 `Alias.album`。异步查询、热缓存打开与模式关闭均保留原始模型值供回退，不扫描视图文本。两条播放发布路径共享 Media3 的复制构造，保留 extras，按媒体 ID 和 `queueId` 校验当前曲。切模式或关闭时用各自的原始对象重发，浏览器移除的监听器停止接收重发。身份发布与歌词继续使用原始身份证据。系统入口保持 `MediaSession.setMetadata/setQueue`，显式 ID 优先，只有缺少有效显式 ID 时才用唯一账号文字匹配。独立播放器沿 §5.8 验收。
 
-目录身份阶段与后续批量查询分别限制并发，复用同 ID 在途请求，按当前可见/活动页优先级选取；成功、空结果、同步异常和超时完成均释放容量。身份和艺人语言派生缓存有容量边界，不通过清空已确认原名来减小缓存。绑定登记使用弱身份索引，反射缓存只保存按实际运行类解析的成员；候选集合每次更新复用，文本树扫描先判断适用角色。可见项分批入现有帧队列，每项执行前重查绑定 ID、代次与当前可见性，不能把无界整批塞进一个动作而绕过帧预算。详细逐项日志在调用点门控，保留安装、失败和降级信息。
+从 `MetadataToPlaybackItemMethod` 的声明类核对反向转换。由 `MediaPlayerController` 与 `PlayerQueueItem` 构造 Media3 的方法须在原始读取作用域内，避免已修正的资料库行把别名带入播放快照。
 
-歌单最终绑定按模型运行类复用字段解析，按行根弱引用复用视图结构。登记 `COLLECTION_PLAYLIST_SUBTITLE_FIELD` 时，从 `Attributes.getArtistName()` 追到歌曲模型字段，再核对最终绑定写入副标题视图。每次绑定用当前实体与实际文本匹配标题和副标题，副标题原文取自命中的视图，换行身份后清除旧绑定。普通文本相等时跳过写入，沿用已适配的显式标记格式化入口。
+**只读覆盖。** 通过 `MediaEntityToSongConverterMethod`、`NativeLibrarySongConverterMethod` 与 `NativeLibraryAlbumConverterMethod` 关联源和转换结果。目录 `MediaEntity` 转成 `model.Album` 的入口也要保留可信目录 ID。核对 `MediaEntity`、`Attributes`、`Song`、`Album`、`CollectionItemView` 与 `BaseContentItem` 的实际读路径。原生专辑使用已验证的目录 `id`，并排除等于本地 `persistentId` 的值；标题、艺人、`getSubTitle()` 和 `getGenreName()` 均从原模型读取。原生 `Song` 从 `BasePlaybackItem#getPlaybackDuration()` 读秒数并换算为毫秒。宿主缺少的可选证据留空。纯本地对象不进入目录请求。原始快照及转换运行在绕过覆盖的作用域内。宿主模型、点击身份、原生行数据和持久记录保持原值。
 
-<a id="artist-compose-profile"></a>
+**查询与行级刷新。** RecyclerView 捕获通用绑定实际读取的可信 ID，按可见 holder、adapter 和绑定位置点刷。核对 `metadataPresentation.recycler` 的 `bindingAdapterPosition` 与 `notifyItemChanged` 描述符。Compose 在共用 `metadataPresentation.methods.lockup` 和 `lockupOverride` 的行组合，以及主线程上非 Epoxy、非 RecyclerView 绑定的展示读取中，通过 `createState/readState/writeState` 读取共享行状态。锁扣外读取覆盖懒加载条目在锁扣方法返回后执行的 `getTitle()`、上层列表过滤和模型组合读取；Compose 运行时的 Snapshot 读观察者据此订阅当前 `RecomposeScope`，异步结果写入同一行状态后触发原地重组，切模式或关闭写入当前别名或原始值。宿主 `MediaEntity`、`Attributes` 与行对象保持原值。Epoxy 在 `buildModelsDispatch` 的控制器构建作用域记录目录 ID 和本次构建的别名状态。异步结果按帧与控制器合并。只有控制器附着于可见 RecyclerView 时才触发重建：控制器公开无参 void 的 `requestForcedModelBuild()` 时调用它清除分页模型缓存后再构建，其他控制器经 Epoxy 基类调用 `requestDelayedModelBuild(0)`。若结果早于可见挂接到达，控制器保留一个待刷新标记，并在后续挂接时重新检查可见性后入队。新模型读取当前别名后清除标记，避免循环构建。Epoxy 调度与 Compose 行状态保持轻量，封面连续性使用独立职责。列表首次展示读取仍按页面优先级进入目录批处理。
 
-#### Compose 艺人页
+**目录证据。** `library-*` 只以 `Attributes.playParams.catalogId` 关联，归一成对应目录类型。无 `catalogId` 的非资料库资源才核对目录 `href` 与资源 `id`，原生歌曲使用 `subscriptionStoreId`，原生专辑使用目录 `id` 并排除本地 `persistentId`。核对歌曲和专辑响应的 `Attributes.name` 或 `shortName`、`artistName`，分别写入 `Alias.title` 与 `Alias.artist`，使专辑卡片标题和艺人副标题同步覆盖。CN 和 JP 按目标地区及语言批查。Original 的歌曲从强曲风与东亚 ISRC 选唯一地区，艺人和专辑先核对自身 `genreNames` / `genreName`；专辑曲风缺失时，只可使用已验证同专辑歌曲且收敛到单一地区的证据。弱证据或冲突跳过请求。无唯一地区或账号地区和语言均已匹配时保留原文。大陆、香港、澳门和台湾统一使用 `cn / zh-Hans-CN`。直查与热缓存使用相同的模式、实体类型、目录 ID 与目标语言。
 
-GenericProfileViewModel 发布不可变Success状态，复用 `AppleArtistSurfaceHost`、entity/alias、歌曲地区证据、元数据应用与刷新队列，不建另一艺人查询通道，不从名称或logo推断语言。
+**Room、请求与缓存隔离。** 宿主 Room 及账号 storefront 保持原样，模块只消费原始快照。仅由对应 token 的目录请求改写路径和本地化头。普通宿主请求透传。按模式隔离模块 SQLite，按地区、语言和目录 ID 合并在途工作，切换后旧会话结果不得发布。直查精确 ID 并一次确认歌名、艺人和专辑。只有目标区明确缺项且已有可信 ISRC 时才查询同地区候选，分页必须完整，资源类型、规范化 ISRC、已知分级和 2 秒以内时长差需匹配。多候选核对艺人与专辑，仍有歧义时保留账号值。明确负结果留在有界内存缓存，网络失败短退避，可见请求可重试。文本比较保留文字脚本与汉字差异。
 
-`ARTIST_SURFACE_CLASSES` 的 compose_profile_view_model / compose_profile_success_state 与 `artistComposeProfile` 任一声明即尝试独立 hle.artist-compose-profile 组；声明不全或成员缺失降级，完全未声明不安装。缓存只在全部声明解析成功后完成。
+Original 在缺少地区证据时仍跳过网络查询。若已验证目录 ID 在当前 Original SQLite 或预热内存缓存中唯一命中一条完整别名，且别名目标语言、账号地区/语言和现有账号文字均通过策略核对，才可本地提交。账号有明确目标语言时只读该语言键；证据冲突、目标语言不匹配或账号已有等价文字时保留原文。SQLite 预热完成后，仅当前活跃模式通知播放发布桥重新核对当前出口，补齐首个发布早于预热的竞态。
 
-`ArtistComposeProfileContract` 在注册前解析setUiState、header/shelves builder、entityType/entityTitle/entityViews、viewEntities、Success字段与构造器，并校验实例/static、返回/字段及赋值关系。Success可赋给setUiState参数，不猜直接父类；v1保留id、title、header、shelves、entity、long revision顺序，六字段须不同且与builder/构造参数一致。views按声明值类型调用其数组getter，不猜getData回退；artistType与topSongsView语义参数同样来自当前包。角色完整性以REQUIRED和适用离线清单为准，每构建getter证据独立记录，不借其他包结果。
-
-shelf 内部结构变化时，检查原生 builder 的输出如何进入 Success 及实际列表。只要原生 builder 仍完整构造条目且 Success 接收同一语义的列表，继续调用原生 builder 并将结果交给宿主。
-
-`ArtistComposeProfileSessions` 弱持有owner/Success/艺人歌曲及pending。新Success、loading/error、非艺人或缺ID/属性关闭旧会话和排队任务；帧队列执行前确认会话和安装组仍活动，关闭只清本组，已出队旧任务也须失活。alias到达/恢复原名按当前entity重建title/header/shelves，保留原生ID/revision；top-songs关联在enrich前，地区判断仍来自歌曲。
-
-原生实体或 shelf 的 `equals` 可能忽略标题，原地修改属性后重建相同列表仍会被 Compose 跳过。先核对真实文字读取链与快照实现；适用构建在 `metadataPresentation` v1 声明 `createState/readState/writeState/entityType/lockup/roomPrepare/pagedRow/pagedRebuild` 完整方法及 `searchSongRow/searchGridRow` 实体字段，沿既有成员解析器一次解析全部必需角色，独立安装 `hle.metadata-presentation`。未声明的旧档案沿用原路径，声明不全或解析失败报告本组降级。
-
-显示状态通过已登记属性的 getter 在实际行组合内读取宿主 SnapshotState，alias 到达后更新该状态，让读取它的行失效；不改原生实体 ID、Success revision、点击和收藏字段。状态按属性弱身份持有，同别名由原生结构判等合并，恢复/关闭时发出恢复通知并清理状态与任务。该路径可用时，歌曲只通知对应显示依赖，艺人标题仍走既有 Success 重建；不要再为每首歌曲重建整页。
-
-“查看全部”应从真实导航动作分别追到 Compose/StateFlow 和分页 Epoxy/PagedList 的实体准备、行构建与最终绑定，不复用资料库 LiveData 的假设。Compose 在原生 lockup 读取前登记当前行实体，分页行保存 model 与实体的弱身份关系，最终绑定再登记精确 binding/ID；有原生 model 缓存时使用声明的分页重建方法清缓存后构建，仍由既有控制器队列合并请求。搜索结果与最近搜索独立确认，歌曲行通过当前构建声明的实体字段识别，不凭标题相似匹配；沿现有查询、帧队列和恢复链提交结果。
-
-**变更触发。** 状态布局、构造器、相等性、发布线程或生命周期变化时重分析Contract/Runtime/Session，名称/别名变化优先改精确档案。覆盖从index遍历，不硬编码版本文件列表。停用的全局目录语言及未启用播放模式UI不会因加档案自动启用。
-
-[证据清单](host-adaptation-checklist.md#artist-compose-profile-checks) · [名称修正场景](feature-preservation.md#metadata) · [Compose场景](feature-preservation.md#artist-compose-profile)
+**验收分界。** 实时发布覆盖原生播放页、迷你播放器、原生队列点刷、系统 MediaSession、独立播放器及播放页前往艺人/专辑面板。列表实时覆盖通用 RecyclerView、Epoxy 和 Compose lockup。主页专辑、资料库最近添加/专辑及其他提前保存文字的页面按原生重建验收，检查冷缓存晚到时的刷新、模式切换后的原文恢复、点按、收藏与菜单。封面连续性按 `listen-now-artwork` 与 `in-app-artwork-continuity` 独立核对，两组保持自己的封面身份与缓存。档案保留 `LISTEN_NOW_CUSTOM_IMAGE_VIEW`、`LISTEN_NOW_COLLECTION_ITEM_VIEW`、`LISTEN_NOW_ARTWORK_RESOLVER`、`LISTEN_NOW_MEDIA_ENTITY`、`LISTEN_NOW_DELEGATING_ITEM` 以及封面使用的 `LISTEN_NOW_MODEL_BUILDER`、`LISTEN_NOW_MODEL`。名称修正关闭时也应通过封面与歌曲身份用例。
 
 <a id="settings-data-plugins"></a>
 

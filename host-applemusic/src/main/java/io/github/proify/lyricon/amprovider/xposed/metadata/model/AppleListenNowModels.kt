@@ -6,36 +6,8 @@
 
 package io.github.proify.lyricon.amprovider.xposed
 
-import java.lang.ref.WeakReference
 import java.lang.reflect.Field
 import java.lang.reflect.Method
-
-internal class InAppListenNowModelBuildState(
-    val entity: WeakReference<Any>,
-    val liveData: WeakReference<Any>,
-    val builderKey: InAppListenNowArtworkContinuityKey?,
-    initialCatalogId: String?,
-    val builtAlias: AppliedMetadataAlias?,
-) {
-    @Volatile
-    var catalogId: String? = initialCatalogId
-        private set
-
-    @Volatile
-    var boundBinding: InAppListenNowBoundBinding? = null
-
-    @Synchronized
-    fun assignCatalogId(candidate: String): Boolean {
-        if (catalogId != null) return false
-        catalogId = candidate
-        return true
-    }
-}
-
-internal data class InAppListenNowBoundBinding(
-    val binding: WeakReference<Any>,
-    val bindGeneration: Long,
-)
 
 internal data class InAppArtworkContinuityAccessors(
     val getId: Method,

@@ -76,9 +76,9 @@ PLAYER_ROLES = {
         'tag hidden parent observePlayContext containerView libraryViewCreated notifyEvent'),
     'startupPagePrewarm.members.fields': 'modelKind primary reordering',
     'startupPagePrewarm.members.constructors': 'container transaction',
-    'metadataPresentation.methods': (
-        'createState readState writeState entityType lockup roomPrepare pagedRow pagedRebuild'),
-    'metadataPresentation.fields': 'searchSongRow searchGridRow',
+    'metadataPresentation.methods': 'createState readState writeState lockup lockupOverride miniPlayerMetadata removeBrowserListener',
+    'metadataPresentation.recycler.methods': 'bindingAdapterPosition notifyItemChanged',
+    'metadataPresentation.epoxy.methods': 'buildModelsDispatch',
     'settings.members.methods': 'preferenceItems compose',
     'retiredFragmentPane.methods': 'createView childManager findFragment fragmentId tagAccessor remove',
     'retiredFragmentPane.constructors': 'transaction',
@@ -98,13 +98,9 @@ PLAYER_ROLES = {
     'indexed.methodContracts': (
         'lyrics-install-method metadata-to-playback-item-method '
         'player-metadata-publish-method '
-        'settings-data-category-build media-api-language-param-method '
-        'media-entity-to-song-converter-method native-library-song-converter-method '
-        'native-library-album-converter-method player-action-sheet-method metadata-fragment-resume-method '
-        'metadata-fragment-pause-method media-entity-get-title-method media-entity-get-attributes-method '
-        'media-entity-get-short-name-method song-get-short-name-method attributes-get-short-name-method '
-        'attributes-get-name-method attributes-get-artist-name-method attributes-set-artist-name-method '
-        'attributes-get-album-name-method attributes-set-album-name-method tablet-playback-media-browser '
+        'settings-data-category-build '
+        'media-entity-to-song-converter-method native-library-song-converter-method native-library-album-converter-method '
+        'tablet-playback-media-browser '
         'tablet-playback-get-shuffle tablet-playback-set-shuffle tablet-playback-get-repeat '
         'tablet-playback-set-repeat tablet-playback-command-available tablet-playback-application-looper '
         'tablet-playback-backend-connected'),
@@ -151,7 +147,8 @@ def verify_player(profile):
         if group not in ('methods', 'fields', 'constructors'):
             assert all(data[key] for key in names.split()), f'{path}: empty role'
             continue
-        if parent in ('retiredFragmentPane', 'lyricsComponentPresentation', 'lyricResultSubmission'):
+        if parent in ('retiredFragmentPane', 'lyricsComponentPresentation', 'lyricResultSubmission',
+                      'metadataPresentation', 'metadataPresentation.recycler', 'metadataPresentation.epoxy'):
             assert set(data) == set(names.split()), f'{path}: unexpected role'
         for role, member in data.items():
             label = f'{path}.{role}'
@@ -168,6 +165,21 @@ def verify_player(profile):
     for name, version in (('lyricsComponentPresentation', 2), ('lyricsComponentLocalClock', 1),
                           ('lyricResultSubmission', 1), ('lyricsMenu', 2), ('metadataPresentation', 1)):
         assert profile[name].get('contractVersion') == version, f'{name}: invalid contract version'
+    presentation_methods = profile['metadataPresentation']['methods']
+    lockup = presentation_methods['lockup']
+    override = presentation_methods['lockupOverride']
+    assert (override['name'], override['parameters'], override['returns'], override['static']) == (
+        lockup['name'], lockup['parameters'], lockup['returns'], False
+    ), 'metadataPresentation.methods.lockupOverride: must match the lockup instance signature'
+    dispatch = profile['metadataPresentation']['epoxy']['methods']['buildModelsDispatch']
+    assert (dispatch['name'], dispatch['parameters'], dispatch['returns'], dispatch['static']) == (
+        'run', [], 'void', False
+    ), 'metadataPresentation.epoxy.methods.buildModelsDispatch: expected instance run()'
+    album_converter = profile['indexed']['methodContracts']['native-library-album-converter-method']
+    assert (album_converter['parameters'], album_converter['returns'], album_converter['static']) == (
+        ['com.apple.android.medialibrary.javanative.medialibrary.svmodel.SVEntityNative$SVEntitySRef'],
+        'com.apple.android.music.model.Album', True
+    ), 'indexed.methodContracts.native-library-album-converter-method: invalid album conversion contract'
     assert profile['startupPagePrewarm'].get('schemaVersion') == 1, 'startupPagePrewarm.schemaVersion'
     assert isinstance(profile['standalonePlayer'].get('dolbyAudio'), bool), 'standalonePlayer.dolbyAudio'
     lyrics = sections['standalonePlayer.lyrics']
@@ -192,6 +204,7 @@ def verify_player(profile):
     enum = source.read_text(encoding='utf-8').split('enum class AppleMusicHookPoint {', 1)[1].split('}', 1)[0]
     points = re.findall(r'(?m)^\s*([A-Z][A-Z_0-9]*),?\s*$', enum)
     assert points, 'missing AppleMusicHookPoint inventory'
+    assert set(profile['hookTargets']) == set(points), 'unexpected hookTargets keys'
     for point in points:
         assert isinstance(profile['hookTargets'].get(point), list), f'hookTargets.{point}: missing array'
     return sections
@@ -240,37 +253,6 @@ def main():
                 verify_player(profile)
             except AssertionError as error:
                 raise AssertionError(f'{filename}: {error}') from error
-        artist_targets = profile['hookTargets'].get('ARTIST_SURFACE_CLASSES', [])
-        artist_roles = [target['runtimeMemberNames'].get('ARTIST_RUNTIME_ROLE') for target in artist_targets]
-        compose_roles = {'compose_profile_view_model', 'compose_profile_success_state'}
-        if 'artistComposeProfile' in profile or compose_roles.intersection(artist_roles):
-            assert all(artist_roles.count(role) == 1 for role in compose_roles), f'incomplete Compose artist roles: {filename}'
-            contract = profile.get('artistComposeProfile', {})
-            assert contract.get('contractVersion') == 1, f'missing Compose artist contract: {filename}'
-            required = {
-                'methods': {'setUiState', 'headerData', 'shelves', 'entityType', 'entityTitle', 'entityViews', 'viewEntities'},
-                'fields': {'id', 'title', 'header', 'shelves', 'entity', 'revision'},
-                'constructors': {'success'},
-            }
-            for group, roles in required.items():
-                assert roles <= contract.get(group, {}).keys(), f'missing Compose artist {group}: {filename}'
-            assert contract.get('artistType') and contract.get('topSongsView'), f'missing Compose artist semantic keys: {filename}'
-        if not profile['productionEnabled']:
-            assert not any(profile['capabilities'].values())
-        if profile['productionEnabled']:
-            for point in ('LOCAL_MEDIA_PLAYER_METADATA_UPDATED', 'LOCAL_MEDIA_PLAYER_INDEX_CHANGED',
-                          'LOCAL_MEDIA_PLAYER_CONTROLLER_STATE'):
-                targets = profile['hookTargets'].get(point, [])
-                assert targets, f'missing required metadata bootstrap: {filename}/{point}'
-                for target in targets:
-                    assert target['methodName'] and target['parameterTypeNames'] is not None
-                    assert target['returnTypeName'] == 'void' and target['isStatic'] is False
-                    assert not target['allowFirstMatch']
-            state = profile['hookTargets']['LOCAL_MEDIA_PLAYER_CONTROLLER_STATE'][0]['runtimeMemberNames']
-            required = ('PLAYER_CURRENT_ITEM', 'QUEUE_ITEM_ITEM', 'QUEUE_ITEM_ID', 'MEDIA_ITEM_GENRE_NAME',
-                        'MEDIA_ITEM_DURATION', 'MEDIA_ITEM_TITLE', 'MEDIA_ITEM_SUBSCRIPTION_STORE_ID',
-                        'MEDIA_ITEM_PERSISTENT_ID', 'MEDIA_ITEM_ARTIST_NAME')
-            assert all(state.get(f'PLAYBACK_{member}_METHOD') for member in required), f'missing playback getters: {filename}'
         for point,targets in profile['hookTargets'].items():
             for target in targets:
                 target_count += 1

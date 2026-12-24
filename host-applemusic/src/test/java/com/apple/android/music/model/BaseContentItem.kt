@@ -12,5 +12,5 @@ open class BaseContentItem(
 ) {
     fun getId(): String = id
     fun getTitle(): String = title
-    fun getArtistName(): String = artistName
+    open fun getArtistName(): String = artistName
 }
