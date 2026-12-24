@@ -120,6 +120,9 @@ class AppleMusic700MetadataBootstrapTest {
                 present.getJSONObject("epoxy").getJSONObject("methods").keys().asSequence().toSet())
             assertEquals(setOf("bindingAdapterPosition", "notifyItemChanged"),
                 present.getJSONObject("recycler").getJSONObject("methods").keys().asSequence().toSet())
+            assertEquals(setOf("refreshState", "publishHeader", "publishFooter", "getData", "distinct",
+                "trackTransform", "onCleared"),
+                present.getJSONObject("collection").getJSONObject("methods").keys().asSequence().toSet())
             assertFalse(profile.document.has("artistComposeProfile"))
         }
     }

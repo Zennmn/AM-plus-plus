@@ -322,6 +322,8 @@ def verify_fragment_contracts(document, classes, failures):
                                                         'removeGlobalPlayerListener'}),
                 ('metadataPresentation.recycler', presentation.get('recycler'), {'bindingAdapterPosition', 'notifyItemChanged'}),
                 ('metadataPresentation.epoxy', presentation.get('epoxy'), {'buildModelsDispatch'}),
+                ('metadataPresentation.collection', presentation.get('collection'),
+                 {'refreshState', 'publishHeader', 'publishFooter', 'getData', 'distinct', 'trackTransform', 'onCleared'}),
             ):
                 methods = section.get('methods') if isinstance(section, dict) else None
                 if not isinstance(methods, dict) or methods.keys() != roles:
@@ -456,7 +458,7 @@ def verify_fragment_contracts(document, classes, failures):
     method_only_sections.update(name for name in sections if name.startswith('standalonePlayer'))
     method_only_sections.update({'lyricsComponentPresentation', 'retiredFragmentPane',
                                  'metadataPresentation', 'metadataPresentation.recycler',
-                                 'metadataPresentation.epoxy'})
+                                 'metadataPresentation.epoxy', 'metadataPresentation.collection'})
     for section, data in sections.items():
         if (not isinstance(data, dict) or not data.get('methods') or
                 (section not in method_only_sections and not data.get('fields'))):

@@ -42,6 +42,7 @@ internal class HleMetadataSurfaceBridge(
     private val framework = AppleFrameworkMetadataHooks(runtime, store, effectiveAlias)
     private var activeRecycler: AppleRecyclerMetadataHooks? = null
     @Volatile private var activeEpoxy: AppleEpoxyMetadataHooks? = null
+    @Volatile private var activeCollection: AppleCollectionMetadataHooks? = null
     private var activeCompose: AppleComposeLockupMetadataHooks? = null
     private var queue: AppleQueueMetadataHooks? = null
 
@@ -64,6 +65,10 @@ internal class HleMetadataSurfaceBridge(
             activeEpoxy = AppleEpoxyMetadataHooks.install(runtime, presentation.getJSONObject("epoxy"),
                 refreshQueue, effectiveAlias, ::requestDisplay)
         }
+        installation.install("collection") {
+            activeCollection = AppleCollectionMetadataHooks.install(runtime, presentation.getJSONObject("collection"),
+                refreshQueue, effectiveAlias, ::requestDisplay)
+        }
         installation.install("metadata-presentation") { compose.installHooks(); activeCompose = compose }
         installation.install("queue") {
             val hooks = AppleQueueMetadataHooks(runtime, recycler, native, ::recordSong, effectiveAlias) { ids, priority ->
@@ -75,6 +80,7 @@ internal class HleMetadataSurfaceBridge(
     }
 
     internal fun onDisplayRead(id: String, alias: Alias?) {
+        if (activeCollection?.record(id, alias) == true) return
         val inEpoxy = activeEpoxy?.record(id, alias) == true
         val inBind = activeRecycler?.record(id) == true
         val inCompose = activeCompose?.observe(id, alias, allowOutsideLockup = !inEpoxy && !inBind) == true
@@ -93,6 +99,7 @@ internal class HleMetadataSurfaceBridge(
         PlaybackManager.onCatalogMetadataResolved(mediaId)
         activeRecycler?.refresh(mediaId)
         activeEpoxy?.refresh(mediaId)
+        activeCollection?.refresh(mediaId)
         activeCompose?.refresh(mediaId)
     }
 
@@ -105,6 +112,7 @@ internal class HleMetadataSurfaceBridge(
         queue?.refreshAll()
         activeRecycler?.refreshAll()
         activeEpoxy?.refreshAll()
+        activeCollection?.refreshAll()
         activeCompose?.refreshAll()
         mediaId?.let { requestCurrent(it) }
     }

@@ -81,6 +81,8 @@ PLAYER_ROLES = {
         'mainPlayerMetadata removeGlobalPlayerListener'),
     'metadataPresentation.recycler.methods': 'bindingAdapterPosition notifyItemChanged',
     'metadataPresentation.epoxy.methods': 'buildModelsDispatch',
+    'metadataPresentation.collection.methods': (
+        'refreshState publishHeader publishFooter getData distinct trackTransform onCleared'),
     'settings.members.methods': 'preferenceItems compose',
     'retiredFragmentPane.methods': 'createView childManager findFragment fragmentId tagAccessor remove',
     'retiredFragmentPane.constructors': 'transaction',
@@ -150,7 +152,8 @@ def verify_player(profile):
             assert all(data[key] for key in names.split()), f'{path}: empty role'
             continue
         if parent in ('retiredFragmentPane', 'lyricsComponentPresentation', 'lyricResultSubmission',
-                      'metadataPresentation', 'metadataPresentation.recycler', 'metadataPresentation.epoxy'):
+                      'metadataPresentation', 'metadataPresentation.recycler', 'metadataPresentation.epoxy',
+                      'metadataPresentation.collection'):
             assert set(data) == set(names.split()), f'{path}: unexpected role'
         for role, member in data.items():
             label = f'{path}.{role}'
@@ -177,6 +180,15 @@ def verify_player(profile):
     assert (dispatch['name'], dispatch['parameters'], dispatch['returns'], dispatch['static']) == (
         'run', [], 'void', False
     ), 'metadataPresentation.epoxy.methods.buildModelsDispatch: expected instance run()'
+    collection = profile['metadataPresentation']['collection']['methods']
+    assert (collection['trackTransform']['name'], collection['trackTransform']['parameters'],
+            collection['trackTransform']['returns'], collection['trackTransform']['static']) == (
+        'emit', ['java.lang.Object', 'kotlin.coroutines.Continuation'], 'java.lang.Object', False
+    ), 'metadataPresentation.collection.methods.trackTransform: invalid track transform collector'
+    assert (collection['distinct']['parameters'], collection['distinct']['returns'],
+            collection['distinct']['static']) == (['kotlin.Pair', 'kotlin.Pair'], 'boolean', True), (
+        'metadataPresentation.collection.methods.distinct: expected static pair predicate'
+    )
     album_converter = profile['indexed']['methodContracts']['native-library-album-converter-method']
     assert (album_converter['parameters'], album_converter['returns'], album_converter['static']) == (
         ['com.apple.android.medialibrary.javanative.medialibrary.svmodel.SVEntityNative$SVEntitySRef'],

@@ -35,7 +35,8 @@ class HleMetadataIntegrationStructuralTest {
         val resolved = bridge.substringAfter("fun onResolved(").substringBefore("fun onConfigurationChanged(")
         listOf("native.refresh(mediaId)", "queue?.refresh(mediaId)", "framework.refresh(mediaId)",
             "PlaybackManager.onCatalogMetadataResolved(mediaId)", "activeRecycler?.refresh(mediaId)",
-            "activeEpoxy?.refresh(mediaId)", "activeCompose?.refresh(mediaId)").forEach { assertTrue(it, resolved.contains(it)) }
+            "activeEpoxy?.refresh(mediaId)", "activeCollection?.refresh(mediaId)",
+            "activeCompose?.refresh(mediaId)").forEach { assertTrue(it, resolved.contains(it)) }
         assertTrue(commit.indexOf("commitSongAlias(") in 1 until commit.indexOf("onResolved(id)"))
         assertTrue(commit.contains("isActive() && alias != null"))
         assertFalse(commit.contains("onCandidate"))
@@ -82,6 +83,17 @@ class HleMetadataIntegrationStructuralTest {
         val compose = metadata("AppleComposeLockupMetadataHooks.kt")
         assertTrue(compose.contains("\"lockupOverride\""))
         assertTrue(compose.contains("write.invoke(state, effectiveAlias(mediaId))"))
+        assertTrue(bridge.contains("activeCollection?.record(id, alias) == true"))
+        assertTrue(bridge.indexOf("activeCollection?.record(id, alias) == true") in
+            1 until bridge.indexOf("activeCompose?.observe(id, alias, allowOutsideLockup"))
+        assertTrue(bridge.contains("installation.install(\"collection\")"))
+        val collection = metadata("AppleCollectionMetadataHooks.kt")
+        assertTrue(collection.contains("AppleMetadataRefreshKind.COLLECTION_MODEL_REFRESH"))
+        assertTrue(collection.contains("publishHeader(viewModel)"))
+        assertTrue(collection.contains("publishFooter(viewModel)"))
+        assertTrue(collection.contains("refreshTracks(viewModel)"))
+        assertFalse(collection.contains("reloadData"))
+        assertFalse(collection.contains("refreshData"))
     }
 
     @Test fun requestRegionIsExplicitAndFormerSessionsCannotPublish() {

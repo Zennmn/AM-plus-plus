@@ -2290,6 +2290,65 @@
           "static": false
         }
       }
+    },
+    "collection": {
+      "methods": {
+        "refreshState": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel",
+          "name": "refreshState",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "publishHeader": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel",
+          "name": "publishHeader",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "publishFooter": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel",
+          "name": "publishFooter",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        },
+        "getData": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel",
+          "name": "getData",
+          "parameters": [],
+          "returns": "com.apple.android.music.mediaapi.models.MediaEntity",
+          "static": false
+        },
+        "distinct": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel",
+          "name": "trackDisplayItems_delegate$lambda$14$lambda$11",
+          "parameters": [
+            "kotlin.Pair",
+            "kotlin.Pair"
+          ],
+          "returns": "boolean",
+          "static": true
+        },
+        "trackTransform": {
+          "owner": "com.apple.android.music.collection2.viewmodel.BaseCollectionViewModel$n$a",
+          "name": "emit",
+          "parameters": [
+            "java.lang.Object",
+            "kotlin.coroutines.Continuation"
+          ],
+          "returns": "java.lang.Object",
+          "static": false
+        },
+        "onCleared": {
+          "owner": "com.apple.android.music.common.BaseViewModel",
+          "name": "onCleared",
+          "parameters": [],
+          "returns": "void",
+          "static": false
+        }
+      }
     }
   },
   "standalonePlayer": {
