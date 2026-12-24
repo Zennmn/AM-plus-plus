@@ -2119,6 +2119,24 @@
         "returns": "void",
         "static": false
       },
+      "mainPlayerMetadata": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment$m",
+        "name": "onMediaMetadataChanged",
+        "parameters": [
+          "p9d"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "removeGlobalPlayerListener": {
+        "owner": "re8",
+        "name": "G",
+        "parameters": [
+          "xsf$c"
+        ],
+        "returns": "void",
+        "static": true
+      },
       "createState": {
         "owner": "tw3",
         "name": "c",

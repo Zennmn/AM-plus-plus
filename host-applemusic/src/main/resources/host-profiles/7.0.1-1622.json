@@ -2122,6 +2122,24 @@
         "returns": "void",
         "static": false
       },
+      "mainPlayerMetadata": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment$k",
+        "name": "onMediaMetadataChanged",
+        "parameters": [
+          "z3.y"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "removeGlobalPlayerListener": {
+        "owner": "com.apple.android.music.player.e",
+        "name": "G",
+        "parameters": [
+          "z3.F$c"
+        ],
+        "returns": "void",
+        "static": true
+      },
       "createState": {
         "owner": "Bh.b",
         "name": "j",

@@ -76,7 +76,9 @@ PLAYER_ROLES = {
         'tag hidden parent observePlayContext containerView libraryViewCreated notifyEvent'),
     'startupPagePrewarm.members.fields': 'modelKind primary reordering',
     'startupPagePrewarm.members.constructors': 'container transaction',
-    'metadataPresentation.methods': 'createState readState writeState lockup lockupOverride miniPlayerMetadata removeBrowserListener',
+    'metadataPresentation.methods': (
+        'createState readState writeState lockup lockupOverride miniPlayerMetadata removeBrowserListener '
+        'mainPlayerMetadata removeGlobalPlayerListener'),
     'metadataPresentation.recycler.methods': 'bindingAdapterPosition notifyItemChanged',
     'metadataPresentation.epoxy.methods': 'buildModelsDispatch',
     'settings.members.methods': 'preferenceItems compose',

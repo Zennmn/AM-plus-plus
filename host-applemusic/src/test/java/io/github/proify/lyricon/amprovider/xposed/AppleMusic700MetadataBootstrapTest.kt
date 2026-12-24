@@ -114,7 +114,7 @@ class AppleMusic700MetadataBootstrapTest {
             for (key in correction + artwork) assertTrue("${profile.id} $key", points.getJSONArray(key).length() > 0)
             val present = profile.document.getJSONObject("metadataPresentation")
             assertEquals(setOf("createState", "readState", "writeState", "lockup", "lockupOverride",
-                "miniPlayerMetadata", "removeBrowserListener"),
+                "miniPlayerMetadata", "removeBrowserListener", "mainPlayerMetadata", "removeGlobalPlayerListener"),
                 present.getJSONObject("methods").keys().asSequence().toSet())
             assertEquals(setOf("buildModelsDispatch"),
                 present.getJSONObject("epoxy").getJSONObject("methods").keys().asSequence().toSet())

@@ -318,7 +318,8 @@ def verify_fragment_contracts(document, classes, failures):
         else:
             for path, section, roles in (
                 ('metadataPresentation', presentation, {'createState', 'readState', 'writeState', 'lockup', 'lockupOverride',
-                                                        'miniPlayerMetadata', 'removeBrowserListener'}),
+                                                        'miniPlayerMetadata', 'removeBrowserListener', 'mainPlayerMetadata',
+                                                        'removeGlobalPlayerListener'}),
                 ('metadataPresentation.recycler', presentation.get('recycler'), {'bindingAdapterPosition', 'notifyItemChanged'}),
                 ('metadataPresentation.epoxy', presentation.get('epoxy'), {'buildModelsDispatch'}),
             ):

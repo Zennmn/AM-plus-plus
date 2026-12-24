@@ -7,6 +7,7 @@ import dev.amenhancer.module.hook.FragmentProfileMembers
 import dev.amenhancer.module.hook.TargetSymbolResolver
 import dev.amenhancer.module.hook.valueOrNull
 import io.github.proify.lyricon.amprovider.xposed.AppleMusicRuntimeMember.*
+import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 import java.lang.ref.WeakReference
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
@@ -55,7 +56,8 @@ internal class AppleMedia3MetadataCoordinator(
         }
     }
 
-    private val publications = ConcurrentHashMap<Method, Publication>()
+    private val publications = ConcurrentHashMap<Method, List<Publication>>()
+    private val rewrittenSources = WeakIdentityMap<Any, Any>()
     private val publicationSequence = AtomicLong()
 
     fun installOriginalReads() {
@@ -81,13 +83,25 @@ internal class AppleMedia3MetadataCoordinator(
 
     fun installMiniPlayerHooks(presentation: JSONObject) {
         val members = FragmentProfileMembers(runtime.classLoader, presentation, "metadataPresentation",
-            FragmentMemberRequirements(methods = setOf("miniPlayerMetadata", "removeBrowserListener")))
+            FragmentMemberRequirements(methods = setOf(
+                "miniPlayerMetadata", "removeBrowserListener", "mainPlayerMetadata", "removeGlobalPlayerListener",
+            )))
         val callback = members.method("miniPlayerMetadata")
         val remove = members.method("removeBrowserListener")
         check(remove.returnType == Void.TYPE && !Modifier.isStatic(remove.modifiers) &&
             remove.parameterTypes.single().isAssignableFrom(callback.declaringClass))
         runtime.hookRegistrar.installHook(remove, after = { chain, _ -> forgetPublication(callback, chain.args[0]) })
+        val mainCallback = members.method("mainPlayerMetadata")
+        val removeGlobal = members.method("removeGlobalPlayerListener")
+        check(mainCallback.returnType == Void.TYPE && !Modifier.isStatic(mainCallback.modifiers) &&
+            mainCallback.parameterTypes.single() == metadataType)
+        check(removeGlobal.returnType == Void.TYPE && Modifier.isStatic(removeGlobal.modifiers) &&
+            removeGlobal.parameterTypes.single().isAssignableFrom(mainCallback.declaringClass))
+        runtime.hookRegistrar.installHook(removeGlobal, after = { chain, _ ->
+            forgetPublication(mainCallback, chain.args[0])
+        })
         installPublication(callback)
+        installPublication(mainCallback)
     }
 
     private fun installPublication(method: Method) {
@@ -103,42 +117,64 @@ internal class AppleMedia3MetadataCoordinator(
     }
 
     internal fun rewritePublication(method: Method, receiver: Any, raw: Any?): Any? {
-        val key = raw?.let(::key)
+        val source = raw?.let { rewrittenSources[it] ?: it }
+        val key = source?.let(::key)
         if (key == null) {
             forgetPublication(method, receiver)
-            return null
+            return source?.takeIf { it !== raw }
         }
+        val sourceRaw = checkNotNull(source)
         val current = playback.currentKey()
-        if (current != null && key != current) return null
-        val previous = publications[method]
-        val publication = if (previous?.raw === raw && previous.receiver.get() === receiver) previous
-            else Publication(key, receiver, checkNotNull(raw), publicationSequence.incrementAndGet()).also { publications[method] = it }
+        if (current != null && key != current) return sourceRaw.takeIf { it !== raw }
+        val previous = publications[method].orEmpty().firstOrNull { it.receiver.get() === receiver }
+        val publication = if (previous != null && previous.raw === sourceRaw && previous.receiver.get() === receiver) previous
+            else Publication(key, receiver, sourceRaw, publicationSequence.incrementAndGet()).also { next ->
+                publications.compute(method) { _, existing ->
+                    existing.orEmpty()
+                        .filter { it.receiver.get().let { live -> live != null && live !== receiver } }
+                        .plus(next)
+                }
+            }
         if (current == null) record(key.mediaId, rawText(publication.raw))
         val alias = effectiveAlias(key.mediaId)
         publication.publishedAlias = alias
         if (alias == null) request(key.mediaId)
-        return alias?.let { copy(publication.raw, it) }
+        return alias?.let { copy(publication.raw, it) } ?: sourceRaw.takeIf { it !== raw }
     }
 
     internal fun forgetPublication(method: Method, receiver: Any?) {
-        publications[method]?.let { if (it.receiver.get() === receiver) publications.remove(method, it) }
+        publications.computeIfPresent(method) { _, existing ->
+            existing.filter { it.receiver.get().let { live -> live != null && live !== receiver } }
+                .takeIf { it.isNotEmpty() }
+        }
     }
 
     fun refresh(mediaId: String? = null) {
-        val pending = publications.entries.filter { mediaId == null || it.value.key.mediaId == mediaId }
+        publications.keys.forEach(::prunePublications)
+        val pending = publications.flatMap { (method, stored) ->
+            stored.mapNotNull { publication ->
+                (method to publication).takeIf { mediaId == null || publication.key.mediaId == mediaId }
+            }
+        }
         if (pending.isEmpty()) return
         runtime.mainHandler.post {
             val current = playback.currentKey()
-            val activeKey = current ?: pending.maxByOrNull { it.value.sequence }?.value?.key ?: return@post
+            val activeKey = current ?: pending.maxByOrNull { it.second.sequence }?.second?.key ?: return@post
             pending.forEach { (method, publication) ->
                 val key = publication.key
-                if (publications[method] !== publication || publication.key != activeKey) return@forEach
+                if (publications[method]?.contains(publication) != true || publication.key != activeKey) return@forEach
                 val receiver = publication.receiver.get() ?: return@forEach
                 val alias = effectiveAlias(key.mediaId)
                 if (publication.publishedAlias == alias) return@forEach
                 runCatching { method.invoke(receiver, publication.raw) }
                     .onFailure { ProviderLogger.error("Apple Music 播放元数据发布失败: $method", it) }
             }
+        }
+    }
+
+    private fun prunePublications(method: Method) {
+        publications.computeIfPresent(method) { _, stored ->
+            stored.filter { it.receiver.get() != null }.takeIf { it.isNotEmpty() }
         }
     }
 
@@ -160,7 +196,7 @@ internal class AppleMedia3MetadataCoordinator(
         title.set(builder, alias.title)
         artist.set(builder, alias.artist)
         album.set(builder, alias.album)
-        return constructor.newInstance(builder)
+        return constructor.newInstance(builder).also { rewrittenSources[it] = raw }
     }
 
     private class Publication(val key: PlaybackMetadataKey, receiver: Any, val raw: Any, val sequence: Long) {

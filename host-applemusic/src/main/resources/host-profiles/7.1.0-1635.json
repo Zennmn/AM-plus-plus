@@ -3620,6 +3620,24 @@
         "returns": "void",
         "static": false
       },
+      "mainPlayerMetadata": {
+        "owner": "com.apple.android.music.player.fragment.PlayerMainFragment$m",
+        "name": "onMediaMetadataChanged",
+        "parameters": [
+          "sad"
+        ],
+        "returns": "void",
+        "static": false
+      },
+      "removeGlobalPlayerListener": {
+        "owner": "uf8",
+        "name": "G",
+        "parameters": [
+          "ktf$c"
+        ],
+        "returns": "void",
+        "static": true
+      },
       "createState": {
         "owner": "zc5",
         "name": "c",

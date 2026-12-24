@@ -1505,6 +1505,93 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun mainPlayerRebindRefreshesEveryLiveListenerAndForgetsRemovedInstances() {
+        val application = RuntimeEnvironment.getApplication()
+        val store = AppleMetadataOverrideStore()
+        val playback = ApplePlaybackMetadataCoordinator(store) { }
+        playback.attach(playbackTarget())
+        val runtime = createRuntime(application, AppleMusicHookResolver(appleMusicVersion(), application.classLoader))
+        val mainMethod = ResolutionPublishReceiver::class.java
+            .getDeclaredMethod("publishMain", ResolutionFakeMedia3Metadata::class.java).apply { isAccessible = true }
+        val aliases = mutableMapOf<String, Alias>()
+        val coordinator = AppleMedia3MetadataCoordinator(
+            runtime, publishSymbols(mainMethod), playback, aliases::get, {},
+        ) { _, _ -> }
+        val raw = media3Metadata("42", queueId = 7L, title = "Yukikoi", artist = "MIREI", album = "Album")
+        val first = ResolutionPublishReceiver()
+        val second = ResolutionPublishReceiver()
+
+        assertNull(coordinator.rewritePublication(mainMethod, first, raw))
+        assertNull(coordinator.rewritePublication(mainMethod, second, raw))
+        aliases["42"] = Alias("ユキコイ", "當山 みれい", "ja-JP", "アルバム")
+        coordinator.refresh()
+        idleMain()
+        assertSame(raw, first.mainPublished.single())
+        assertSame(raw, second.mainPublished.single())
+
+        coordinator.forgetPublication(mainMethod, first)
+        aliases["42"] = Alias("ユキコイ2", "當山 みれい", "ja-JP", "アルバム2")
+        coordinator.refresh()
+        idleMain()
+        assertEquals(1, first.mainPublished.size)
+        assertEquals(2, second.mainPublished.size)
+
+        val rebound = coordinator.rewritePublication(mainMethod, first, raw) as ResolutionFakeMedia3Metadata?
+        assertEquals("ユキコイ2", rebound?.a?.toString())
+        assertEquals("當山 みれい", rebound?.b?.toString())
+        assertEquals("Yukikoi", raw.a.toString())
+
+        aliases.remove("42")
+        assertNull(coordinator.rewritePublication(mainMethod, first, raw))
+        aliases["42"] = Alias("別名", "別艺人", "ja-JP", "別アルバム")
+        coordinator.refresh()
+        idleMain()
+        assertEquals(2, first.mainPublished.size)
+        assertEquals(3, second.mainPublished.size)
+
+        coordinator.forgetPublication(mainMethod, second)
+        aliases["42"] = Alias("別名2", "別艺人2", "ja-JP", "別アルバム2")
+        coordinator.refresh()
+        idleMain()
+        assertEquals(3, first.mainPublished.size)
+        assertEquals(3, second.mainPublished.size)
+    }
+
+    @Test
+    fun publisherRewriteForwardedToMainListenerKeepsOriginalForRestore() {
+        val application = RuntimeEnvironment.getApplication()
+        val playback = ApplePlaybackMetadataCoordinator(AppleMetadataOverrideStore()) { }
+        playback.attach(playbackTarget())
+        val runtime = createRuntime(application, AppleMusicHookResolver(appleMusicVersion(), application.classLoader))
+        val publishMethod = ResolutionPublishReceiver::class.java
+            .getDeclaredMethod("publish", ResolutionFakeMedia3Metadata::class.java).apply { isAccessible = true }
+        val mainMethod = ResolutionPublishReceiver::class.java
+            .getDeclaredMethod("publishMain", ResolutionFakeMedia3Metadata::class.java).apply { isAccessible = true }
+        val aliases = mutableMapOf<String, Alias>()
+        val recorded = mutableListOf<AccountMetadata>()
+        val coordinator = AppleMedia3MetadataCoordinator(
+            runtime, publishSymbols(publishMethod), playback, aliases::get, {},
+        ) { _, account -> recorded += account }
+        val publisher = ResolutionPublishReceiver()
+        val listener = ResolutionPublishReceiver()
+        val raw = media3Metadata("42", queueId = 7L, title = "Yukikoi", artist = "MIREI", album = "Album")
+        aliases["42"] = Alias("ユキコイ", "當山 みれい", "ja-JP", "アルバム")
+
+        val publisherCopy = coordinator.rewritePublication(publishMethod, publisher, raw) as ResolutionFakeMedia3Metadata
+        val listenerCopy = coordinator.rewritePublication(mainMethod, listener, publisherCopy) as ResolutionFakeMedia3Metadata
+        assertEquals("ユキコイ", listenerCopy.a.toString())
+        assertEquals("當山 みれい", listenerCopy.b.toString())
+        assertEquals("Yukikoi", raw.a.toString())
+        assertEquals(listOf("Yukikoi", "Yukikoi"), recorded.mapNotNull { it.title })
+
+        aliases.remove("42")
+        coordinator.refresh()
+        idleMain()
+        assertSame(raw, listener.mainPublished.single())
+        assertSame(raw, coordinator.rewritePublication(mainMethod, listener, publisherCopy))
+    }
+
+    @Test
     fun originalCacheAliasPolicyRequiresCompleteUniqueNonEquivalentAndNonConflictingEvidence() {
         val weak = AccountMetadata("Raw", "Artist", "Album", trackType = "songs")
         val locale = "us" to "en-US"
@@ -2013,6 +2100,7 @@ private class ResolutionFakeMedia3Metadata {
 private class ResolutionPublishReceiver {
     val published = mutableListOf<ResolutionFakeMedia3Metadata>()
     val miniPublished = mutableListOf<ResolutionFakeMedia3Metadata>()
+    val mainPublished = mutableListOf<ResolutionFakeMedia3Metadata>()
 
     fun publish(metadata: ResolutionFakeMedia3Metadata) {
         published += metadata
@@ -2020,6 +2108,10 @@ private class ResolutionPublishReceiver {
 
     fun publishMini(metadata: ResolutionFakeMedia3Metadata) {
         miniPublished += metadata
+    }
+
+    fun publishMain(metadata: ResolutionFakeMedia3Metadata) {
+        mainPublished += metadata
     }
 }
 
