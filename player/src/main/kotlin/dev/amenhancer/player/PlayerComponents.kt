@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -144,8 +145,9 @@ internal fun Metadata(
         else -> FontWeight.SemiBold
     }
     val height = if (mini) font + 2 else if (font == 16) 20 else maxOf(21, font + 3)
+    val platformStyle = PlatformTextStyle(includeFontPadding = false)
     Column(modifier, verticalArrangement = Arrangement.Center) {
-        val titleStyle = TextStyle(foreground, textSize, weight, lineHeight = lineHeight ?: height.sp)
+        val titleStyle = TextStyle(foreground, textSize, weight, lineHeight = lineHeight ?: height.sp, platformStyle = platformStyle)
         if (explicitLabel == null) {
             MarqueeLine(title, titleStyle, mini, marquee, edge = marqueeEdge)
         } else {
@@ -157,7 +159,8 @@ internal fun Metadata(
         }
         MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini) .74f else .4f),
             (textSize.value + secondary - font).sp, FontWeight.Normal,
-            lineHeight = lineHeight ?: (if (mini) secondary + 2 else if (font == 16) 19 else height).sp), mini, marquee,
+            lineHeight = lineHeight ?: (if (mini) secondary + 2 else if (font == 16) 19 else height).sp,
+            platformStyle = platformStyle), mini, marquee,
             edge = marqueeEdge)
     }
 }

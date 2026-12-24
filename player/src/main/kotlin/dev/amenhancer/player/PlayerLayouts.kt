@@ -501,7 +501,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
                 .offset(y = g.thumbCenterY.toDp() - handleTarget / 2).size(104.dp, handleTarget),
                 g.thumbWidth.toDp(), g.thumbHeight.toDp())
             Cover(Modifier.offset(y = g.coverTop.toDp()).size(cover))
-            TitleRow(Modifier.offset(y = g.metadataTop.toDp()).fillMaxWidth().height(title)
+            TitleRow(Modifier.offset(y = g.metadataTop.toDp()).fillMaxWidth().heightIn(min = title)
                 .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) },
                 g.metadataFontPx.toDp().toSp().value.roundToInt(), minOf(g.menuSize.toDp(), title),
                 actionGap = (8f * TabletArtworkLayoutPolicy.REFERENCE_PIXEL_SCALE).toDp(),
