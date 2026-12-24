@@ -4,6 +4,8 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
@@ -32,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_POSITION
+import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.delay
@@ -279,14 +282,41 @@ internal fun PlayerUi.Progress(
                     LaunchedEffect(fade, active) {
                         if (active && fade.value < 1f) fade.animateTo(1f, tween(160))
                     }
-                    val tint = Color.White.copy(alpha = .45f)
-                    Row(Modifier.fillMaxWidth(.60f).wrapContentWidth().graphicsLayer { alpha = fade.value }
-                        .playerClick(mix == null && caps.canShowQualityDetails, actions::showQualityDetails)
-                        .background(Color(0x14FFFFFF), RoundedRectangle(5.dp))
-                        .padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Glyph.Wave, Modifier.size(10.dp), tint)
-                        Spacer(Modifier.width(4.dp))
-                        BasicText(variant.label(locale), style = style.copy(color = tint, fontWeight = FontWeight.Normal), maxLines = 1)
+                    val label = variant.label(locale)
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val openDetails = Modifier.clickable(
+                        interactionSource = interaction, indication = null,
+                        enabled = mix == null && caps.canShowQualityDetails,
+                        role = Role.Button, onClick = actions::showQualityDetails,
+                    )
+                    val container = Modifier.fillMaxWidth(.60f).wrapContentWidth()
+                        .graphicsLayer { alpha = fade.value }.heightIn(min = 24.dp)
+                    val tint = Color(if (pressed) 0x33FFFFFF else 0x73FFFFFF)
+                    when (variant) {
+                        Variant.Lossless, Variant.HiResLossless -> Box(
+                            container.then(openDetails), contentAlignment = Alignment.Center,
+                        ) {
+                            Row(Modifier.background(
+                                Color(if (pressed) 0x0DFFFFFF else 0x14FFFFFF),
+                                RoundedRectangle(5.dp),
+                            ).padding(horizontal = 7.dp, vertical = 3.5.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                val glyph = variant.progressAudioQualityVector()
+                                AudioQualityVectorIcon(glyph, Modifier.size(glyph.width, glyph.height), tint)
+                                Spacer(Modifier.width(5.dp))
+                                BasicText(label, style = style.copy(
+                                    color = tint, fontWeight = FontWeight.Medium,
+                                ), maxLines = 1)
+                            }
+                        }
+                        Variant.DolbyAtmos, Variant.DolbyAudio -> Box(
+                            container.then(openDetails).semantics { contentDescription = label },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            val glyph = variant.progressAudioQualityVector()
+                            AudioQualityVectorIcon(glyph, Modifier.size(glyph.width, glyph.height), tint)
+                        }
                     }
                 }
             }

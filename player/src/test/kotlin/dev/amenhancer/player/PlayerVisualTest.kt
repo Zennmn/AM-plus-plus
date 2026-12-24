@@ -2,6 +2,7 @@ package dev.amenhancer.player
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.vector.PathNode
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntSize
@@ -16,6 +17,7 @@ import dev.amenhancer.player.background.meshOverscan
 import dev.amenhancer.player.background.meshUnderlayOpacity
 import dev.amenhancer.player.background.meshVertices
 import dev.amenhancer.player.background.meshWorkingSize
+import dev.amenhancer.player.contract.PlayerAudioQualityState.Variant
 import dev.amenhancer.player.sheet.PlayerSheetCaptures
 import dev.amenhancer.player.sheet.PlayerSheetMotionFrame
 import dev.amenhancer.player.sheet.playerArtworkRect
@@ -154,9 +156,39 @@ class PlayerVisualTest {
             assertTrue(glyph.name, points.maxOf { it.y } > points.minOf { it.y })
             assertTrue(glyph.name, points.all { glyph.ink.inflate(.01f).contains(it) })
         }
-        assertEquals(6, Glyph.Wave.data.count { it == 'M' })
         assertEquals(3, Glyph.LyricsFill.data.count { it == 'M' })
         assertNotEquals(Glyph.Star.data, Glyph.StarFill.data)
+    }
+
+    @Test fun audioQualityVectorsKeepNativeGeometryAndPresentationMapping() {
+        val expected = mapOf(
+            AudioQualityVector.NowPlayingLossless to Triple(14f, 9f, 9),
+            AudioQualityVector.NowPlayingDolbyAtmos to Triple(83f, 15f, 17),
+            AudioQualityVector.NowPlayingDolbyAudio to Triple(78f, 15f, 19),
+            AudioQualityVector.DisclosureLossless to Triple(85f, 52f, 9),
+            AudioQualityVector.DisclosureDolby to Triple(85f, 52f, 2),
+        )
+        assertEquals(AudioQualityVector.entries.toSet(), expected.keys)
+        for ((vector, size) in expected) {
+            val (width, height, subpaths) = size
+            assertEquals(width, vector.width.value, .001f)
+            assertEquals(height, vector.height.value, .001f)
+            assertEquals(width, vector.viewportWidth, .001f)
+            assertEquals(height, vector.viewportHeight, .001f)
+            assertEquals(PathFillType.EvenOdd, vector.fillType)
+            val nodes = PathParser().parsePathString(vector.data).toNodes()
+            assertTrue(vector.name, nodes.first() is PathNode.MoveTo && nodes.last() == PathNode.Close)
+            assertEquals(vector.name, subpaths, nodes.count { it is PathNode.MoveTo })
+        }
+
+        assertEquals(AudioQualityVector.NowPlayingLossless, Variant.Lossless.progressAudioQualityVector())
+        assertEquals(AudioQualityVector.NowPlayingLossless, Variant.HiResLossless.progressAudioQualityVector())
+        assertEquals(AudioQualityVector.NowPlayingDolbyAtmos, Variant.DolbyAtmos.progressAudioQualityVector())
+        assertEquals(AudioQualityVector.NowPlayingDolbyAudio, Variant.DolbyAudio.progressAudioQualityVector())
+        assertEquals(AudioQualityVector.DisclosureLossless, Variant.Lossless.disclosureAudioQualityVector())
+        assertEquals(AudioQualityVector.DisclosureLossless, Variant.HiResLossless.disclosureAudioQualityVector())
+        assertEquals(AudioQualityVector.DisclosureDolby, Variant.DolbyAtmos.disclosureAudioQualityVector())
+        assertEquals(AudioQualityVector.DisclosureDolby, Variant.DolbyAudio.disclosureAudioQualityVector())
     }
 
     @Test fun captureIsInvalidatedWhenArtworkOwnershipChanges() {

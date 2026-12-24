@@ -147,11 +147,12 @@ internal fun AudioQualityDetailsDialog(
             }.pointerInput(Unit) { detectTapGestures {} }
             .verticalScroll(rememberScrollState(), enabled = !closing)
             .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-            Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 22.dp, bottom = 16.dp),
+            Column(Modifier.fillMaxWidth().padding(start = 6.dp, end = 6.dp, top = 36.dp, bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (variant == Variant.Lossless || variant == Variant.HiResLossless) {
-                    Icon(Glyph.Wave, Modifier.size(48.dp))
-                }
+                val glyph = variant.disclosureAudioQualityVector()
+                AudioQualityVectorIcon(
+                    glyph, Modifier.padding(bottom = 18.dp).size(glyph.width, glyph.height), Color.White,
+                )
                 BasicText(heading, style = TextStyle(Color.White, 19.sp, FontWeight.SemiBold, textAlign = TextAlign.Center))
                 val body = quality.description(locale)
                 val style = TextStyle(Color.White.copy(alpha = .88f), 15.sp, textAlign = TextAlign.Center)
