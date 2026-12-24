@@ -149,9 +149,14 @@ internal class AppleMetadataOverrideStore(
                 } else null
             }.distinct()
         } else emptyList()
-        val derivedArtist = matchingSongArtists.singleOrNull() ?: accountArtist
+        val existing = aliases(original)[albumId]?.alias?.takeIf { it.language == targetLanguage }
+        val existingArtist = existing?.artist?.trim().orEmpty()
+        val derivedArtist = matchingSongArtists.singleOrNull()
+            ?: existingArtist.takeIf(String::isNotEmpty)
+            ?: accountArtist
         val accountTitle = albumAccount?.title?.trim().orEmpty()
         if (albumTitle == accountTitle && derivedArtist == accountArtist) return null
+        if (existing != null && albumTitle == existing.title.trim() && derivedArtist == existingArtist) return null
         return Alias(title = albumTitle, artist = derivedArtist, language = targetLanguage, album = albumTitle)
     }
 

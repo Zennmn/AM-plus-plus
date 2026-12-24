@@ -166,7 +166,7 @@ internal class AppleInAppMetadataResolutionCoordinator(
     private fun commitSong(id: String, alias: AppleInternalCatalogResolver.Alias) {
         if (!metadataStore.commitSongAlias(id, alias, original)) return
         onResolved(id)
-        metadataStore.albumIdForSong(id)?.takeIf(missingAlbums::contains)?.let(::tryCommitDerivedAlbum)
+        metadataStore.albumIdForSong(id)?.let(::tryCommitDerivedAlbumIfEligible)
     }
 
     private fun requestAccountRegionLookups(ids: Collection<String>, priority: RequestPriority) {
@@ -288,8 +288,11 @@ internal class AppleInAppMetadataResolutionCoordinator(
                 if (catalogResolver.matchesEntityTarget(mode, id, type, alias.language)) {
                     if (type == LocalizedEntityType.SONG) {
                         commitSong(id, alias)
-                    } else if (metadataStore.commitAlias(id, alias, original)) {
-                        onResolved(id)
+                    } else {
+                        if (metadataStore.commitAlias(id, alias, original)) onResolved(id)
+                        if (type == LocalizedEntityType.ALBUM && hasUntranslatedAlbumTitle(id, alias)) {
+                            tryCommitDerivedAlbum(id, alias.language)
+                        }
                     }
                 }
             } else if (isActive() && type == LocalizedEntityType.ALBUM) {
@@ -302,8 +305,26 @@ internal class AppleInAppMetadataResolutionCoordinator(
         }
     }
 
+    private fun hasUntranslatedAlbumTitle(albumId: String, alias: AppleInternalCatalogResolver.Alias?): Boolean {
+        val accountTitle = metadataStore.accountMetadata(albumId)?.title?.trim().orEmpty()
+        return alias != null && accountTitle.isNotEmpty() && alias.title.trim() == accountTitle
+    }
+
+    private fun tryCommitDerivedAlbumIfEligible(albumId: String) {
+        if (albumId in missingAlbums) {
+            tryCommitDerivedAlbum(albumId)
+            return
+        }
+        val current = metadataStore.songAlias(albumId, original)
+        if (hasUntranslatedAlbumTitle(albumId, current)) {
+            tryCommitDerivedAlbum(albumId, current?.language)
+        }
+    }
+
     private fun tryCommitDerivedAlbum(albumId: String, knownLanguage: String? = null) {
-        if (!isActive() || metadataStore.hasPublishedAlias(albumId, original)) return
+        if (!isActive()) return
+        val current = metadataStore.songAlias(albumId, original)
+        if (metadataStore.hasPublishedAlias(albumId, original) && !hasUntranslatedAlbumTitle(albumId, current)) return
         val language = knownLanguage
             ?: catalogResolver.isAlbumTargetMissing(mode, albumId, metadataStore.accountMetadata(albumId))
             ?: return

@@ -2046,6 +2046,22 @@ class TitleCorrectionResolutionTest {
             resolver.finishRegionalRequest(usFlowers, filtered, fromNetwork = true)
             assertNull(store.songAlias("6833845001", original = true))
             assertEquals("zh-Hans-CN", resolver.isAlbumTargetMissing(ORIGINAL_HYPER, "6833845001", store.accountMetadata("6833845001")))
+
+            // Partial US hit (artist localized, album title still English) upgrades once a linked song resolves.
+            store.record("6834242694", ALBUM, AccountMetadata("After School Hours (Original Game Soundtrack)", "Wuthering Waves, baitian & Minase", genres = listOf("Soundtrack", "Chinese"), trackType = "albums"))
+            store.record("6834243028", SONG, AccountMetadata("Amber Afternoon", "Wuthering Waves & baitian", "After School Hours (Original Game Soundtrack)", genres = listOf("Soundtrack", "Chinese"), trackType = "songs", albumCatalogId = "6834242694"))
+            coordinator.ensureOverrides(listOf("6834242694", "6834243028"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.values.any { it.mediaId == "6834242694" } && resolver.localizedPending.values.any { it.mediaId == "6834243028" } }
+            val albumReq = resolver.localizedPending.values.single { it.mediaId == "6834242694" }
+            val songReq = resolver.localizedPending.values.single { it.mediaId == "6834243028" }
+            val partialArtistHit = Alias("After School Hours (Original Game Soundtrack)", "鸣潮先约电台, baitian & Minase", "zh-Hans-CN", "After School Hours (Original Game Soundtrack)")
+            resolver.finishRegionalRequest(albumReq, CatalogResult.Hit(partialArtistHit), fromNetwork = true)
+            assertEquals(partialArtistHit, store.songAlias("6834242694", original = true))
+            resolver.finishRegionalRequest(songReq, CatalogResult.Hit(Alias("琥珀色午后", "鸣潮先约电台 & baitian", "zh-Hans-CN", "放课后时光(游戏《鸣潮》原声音乐)")), fromNetwork = true)
+            assertEquals(
+                Alias("放课后时光(游戏《鸣潮》原声音乐)", "鸣潮先约电台, baitian & Minase", "zh-Hans-CN", "放课后时光(游戏《鸣潮》原声音乐)"),
+                store.songAlias("6834242694", original = true),
+            )
         }
     }
 
