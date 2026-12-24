@@ -1918,6 +1918,94 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun missingAlbumDerivesFromSongsAndPersists() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("1487768987", ALBUM, AccountMetadata("Full Stop - Single", "G.E.M.", genres = listOf("Mandopop"), trackType = "albums"))
+            store.record("1487768988", SONG, AccountMetadata("Full Stop", "G.E.M.", "Full Stop - Single", genres = listOf("Mandopop"), trackType = "songs"))
+            store.linkAlbumSongs("1487768987", listOf("1487768988"))
+
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val songAlias = Alias("句号", "邓紫棋", "zh-Hans-CN", "句号 - Single")
+            val songKey = localizedMetadataCacheKey(ORIGINAL_HYPER.contentUiLanguageSelection, SONG, "1487768988", "zh-Hans-CN")
+            resolver.localizedCache[songKey] = songAlias
+
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(
+                resolver, store, ORIGINAL_HYPER, { true }, { resolved += it },
+            )
+            coordinator.ensureOverrides(listOf("1487768987"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.values.any { it.mediaId == "1487768987" } }
+            val albumRequest = resolver.localizedPending.values.single { it.mediaId == "1487768987" }
+            resolver.finishRegionalRequest(albumRequest, CatalogResult.Missing, fromNetwork = true)
+
+            val expected = Alias("句号 - Single", "邓紫棋", "zh-Hans-CN", "句号 - Single")
+            assertEquals(expected, store.songAlias("1487768987", original = true))
+            assertTrue(resolved.contains("1487768987"))
+            assertNull(resolver.catalogMisses.get(albumRequest.requestKey, store.accountMetadata("1487768987")))
+            assertEquals(expected, resolver.localizedCache[albumRequest.cacheKey])
+            drainCacheExecutor(resolver.persistentLocalizedCache)
+            assertEquals(
+                expected,
+                resolver.persistentLocalizedCache.warmRecentBlocking("0:")?.get(albumRequest.cacheKey),
+            )
+
+            // Featuring song keeps the album's own account artist while still adopting the album title.
+            store.record("600", ALBUM, AccountMetadata("Weathering", "RADWIMPS", genres = listOf("J-Pop"), trackType = "albums"))
+            store.record("601", SONG, AccountMetadata("Grand Escape", "RADWIMPS & Toko Miura", "Weathering", genres = listOf("J-Pop"), trackType = "songs", albumCatalogId = "600"))
+            store.commitSongAlias("601", Alias("グランドエスケープ", "RADWIMPS & 三浦透子", "ja-JP", "天気の子"), original = true)
+            assertEquals(
+                Alias("天気の子", "RADWIMPS", "ja-JP", "天気の子"),
+                store.derivedAlbumAlias("600", "ja-JP", original = true),
+            )
+        }
+    }
+
+    @Test
+    fun missingAlbumDerivesOnLateSongAndRejectsBadCases() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("700", ALBUM, AccountMetadata("Full Stop - Single", "G.E.M.", genres = listOf("Mandopop"), trackType = "albums"))
+            store.record("701", SONG, AccountMetadata("Full Stop", "G.E.M.", "Full Stop - Single", genres = listOf("Mandopop"), trackType = "songs", albumCatalogId = "700"))
+            store.record("710", ALBUM, AccountMetadata("Transient Album", "G.E.M.", genres = listOf("Mandopop"), trackType = "albums"))
+            store.record("711", SONG, AccountMetadata("Transient Song", "G.E.M.", "Transient Album", genres = listOf("Mandopop"), trackType = "songs", albumCatalogId = "710"))
+            store.commitSongAlias("711", Alias("歌", "邓紫棋", "zh-Hans-CN", "暂态专辑"), original = true)
+
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(
+                resolver, store, ORIGINAL_HYPER, { true }, { resolved += it },
+            )
+            coordinator.ensureOverrides(listOf("700", "701", "710"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.size == 3 }
+            val req700 = resolver.localizedPending.values.single { it.mediaId == "700" }
+            val req701 = resolver.localizedPending.values.single { it.mediaId == "701" }
+            val req710 = resolver.localizedPending.values.single { it.mediaId == "710" }
+
+            // Album 700 returns 404 before song 701 resolves; transient Failed on 710 must not derive.
+            resolver.finishRegionalRequest(req700, CatalogResult.Missing, fromNetwork = true)
+            resolver.finishRegionalRequest(req710, CatalogResult.Failed, fromNetwork = true)
+            assertNull(store.songAlias("700", original = true))
+            assertNull(store.songAlias("710", original = true))
+
+            // Once song 701 resolves, album 700 derives and notifies immediately.
+            resolver.finishRegionalRequest(req701, CatalogResult.Hit(Alias("句号", "邓紫棋", "zh-Hans-CN", "句号 - Single")), fromNetwork = true)
+            assertEquals(Alias("句号 - Single", "邓紫棋", "zh-Hans-CN", "句号 - Single"), store.songAlias("700", original = true))
+            assertEquals(listOf("701", "700"), resolved)
+
+            // Conflicting album names across songs of the same album are rejected.
+            store.record("720", ALBUM, AccountMetadata("Split", "Artist", genres = listOf("Mandopop"), trackType = "albums"))
+            store.record("721", SONG, AccountMetadata("S1", "Artist", "Split", genres = listOf("Mandopop"), trackType = "songs", albumCatalogId = "720"))
+            store.record("722", SONG, AccountMetadata("S2", "Artist", "Split", genres = listOf("Mandopop"), trackType = "songs", albumCatalogId = "720"))
+            store.commitSongAlias("721", Alias("一", "艺人", "zh-Hans-CN", "版本A"), original = true)
+            store.commitSongAlias("722", Alias("二", "艺人", "zh-Hans-CN", "版本B"), original = true)
+            assertNull(store.derivedAlbumAlias("720", "zh-Hans-CN", original = true))
+        }
+    }
+
+    @Test
     fun originalAliasUsabilityChecksModeTargetAndAccountLocale() {
         val application = RuntimeEnvironment.getApplication()
         val weak = AccountMetadata("Raw", "Artist", "Album", trackType = "songs")

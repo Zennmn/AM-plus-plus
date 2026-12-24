@@ -178,6 +178,30 @@ internal class AppleInternalCatalogResolver(
         return alias.takeUnless { AppleMetadataResolutionEngine.isEquivalentSongAlias(it, account) }
     }
 
+    internal fun isAlbumTargetMissing(
+        mode: TitleCorrectionMode,
+        albumId: String,
+        account: AccountMetadata?,
+    ): String? {
+        val id = catalogEntityId(albumId, LocalizedEntityType.ALBUM.path) ?: return null
+        val target = entityTarget(mode, id, LocalizedEntityType.ALBUM, account) ?: return null
+        val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.ALBUM, id, target.language)
+        return target.language.takeIf { catalogMisses.get(key, account) == CatalogResult.Missing }
+    }
+
+    internal fun cacheDerivedAlbumAlias(
+        mode: TitleCorrectionMode,
+        albumId: String,
+        alias: Alias,
+    ) {
+        val id = catalogEntityId(albumId, LocalizedEntityType.ALBUM.path) ?: return
+        if (!AppleMetadataResolutionEngine.isCompleteEntityAlias(LocalizedEntityType.ALBUM, alias)) return
+        val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.ALBUM, id, alias.language)
+        catalogMisses.remove(key)
+        synchronized(localizedCache) { localizedCache[key] = alias }
+        persistentLocalizedCache.put(key, alias)
+    }
+
     internal fun canUseOriginalLocalizedCache(
         mode: TitleCorrectionMode,
         mediaId: String,

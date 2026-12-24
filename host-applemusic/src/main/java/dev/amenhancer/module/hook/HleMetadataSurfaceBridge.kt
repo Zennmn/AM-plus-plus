@@ -20,7 +20,7 @@ internal class HleMetadataSurfaceBridge(
     private val refreshQueue = AppleInAppMetadataRefreshQueue(postToMain = { callback -> runtime.mainHandler.post { callback() } })
     private val presentation by lazy { profile.document.getJSONObject("metadataPresentation") }
     private val titleNavigation by lazy { profile.document.getJSONObject("standalonePlayer").getJSONObject("titleNavigation") }
-    private val mediaApi by lazy { AppleMediaApiMetadataCoordinator(runtime, store::record) }
+    private val mediaApi by lazy { AppleMediaApiMetadataCoordinator(runtime, store::linkAlbumSongs, store::record) }
     private val recycler by lazy {
         AppleRecyclerMetadataHooks(runtime, presentation.getJSONObject("recycler"), effectiveAlias, ::requestVisible, refreshQueue)
     }

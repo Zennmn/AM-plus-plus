@@ -17,6 +17,8 @@ internal class AppleMetadataOverrideStore(
     private val configured = ConcurrentHashMap<String, Override>()
     private val original = ConcurrentHashMap<String, Override>()
     private val albumSongLanguages = ConcurrentHashMap<String, Set<String>>()
+    private val songAlbumIds = ConcurrentHashMap<String, String>()
+    private val albumSongIds = ConcurrentHashMap<String, Set<String>>()
 
     fun record(id: String, type: LocalizedEntityType, account: AccountMetadata) {
         catalogTypes.putIfAbsent(id, type)
@@ -95,14 +97,62 @@ internal class AppleMetadataOverrideStore(
         return libraryGenre(id)?.trim()?.takeIf(String::isNotEmpty)
     }
 
+    fun linkAlbumSongs(albumId: String, songIds: Collection<String>) {
+        val valid = songIds.filter { it.isNotBlank() && it != albumId }.distinct()
+        if (albumId.isBlank() || valid.isEmpty()) return
+        valid.forEach { songId -> songAlbumIds.putIfAbsent(songId, albumId) }
+        albumSongIds.merge(albumId, valid.toSet()) { previous, incoming ->
+            if (previous.containsAll(incoming)) previous else previous + incoming
+        }
+    }
+
+    fun albumIdForSong(songId: String): String? =
+        accountValues[songId]?.albumCatalogId ?: songAlbumIds[songId]
+
+    fun songIdsForAlbum(albumId: String): Set<String> = albumSongIds[albumId].orEmpty()
+
     private fun observe(id: String, type: LocalizedEntityType, merged: AccountMetadata) {
         if (type != LocalizedEntityType.SONG) return
         onAccountObserved?.invoke(id, merged)
         val albumId = merged.albumCatalogId ?: return
+        linkAlbumSongs(albumId, listOf(id))
         val language = AppleOriginalMetadataPolicy.originalLanguage(merged.genres, merged.isrc) ?: return
         albumSongLanguages.merge(albumId, setOf(language)) { previous, incoming ->
             if (previous.containsAll(incoming)) previous else previous + incoming
         }
+    }
+
+    fun derivedAlbumAlias(
+        albumId: String,
+        targetLanguage: String,
+        original: Boolean,
+        fallbackSongAlias: (String) -> Alias? = { null },
+    ): Alias? {
+        if (catalogTypes[albumId] != LocalizedEntityType.ALBUM) return null
+        val songIds = albumSongIds[albumId].orEmpty()
+        if (songIds.isEmpty()) return null
+        val resolvedSongs = songIds.mapNotNull { songId ->
+            val alias = (aliases(original)[songId]?.alias ?: fallbackSongAlias(songId))
+                ?.takeIf { it.language == targetLanguage && it.album.isNotBlank() }
+                ?: return@mapNotNull null
+            songId to alias
+        }
+        if (resolvedSongs.isEmpty()) return null
+        val albumTitle = resolvedSongs.map { it.second.album.trim() }.distinct().singleOrNull() ?: return null
+        val albumAccount = accountValues[albumId]
+        val accountArtist = albumAccount?.artist?.trim().orEmpty()
+        val matchingSongArtists = if (accountArtist.isNotEmpty()) {
+            resolvedSongs.mapNotNull { (songId, alias) ->
+                val songAccountArtist = accountValues[songId]?.artist?.trim()
+                if (songAccountArtist.equals(accountArtist, ignoreCase = true)) {
+                    alias.artist.trim().takeIf(String::isNotEmpty)
+                } else null
+            }.distinct()
+        } else emptyList()
+        val derivedArtist = matchingSongArtists.singleOrNull() ?: accountArtist
+        val accountTitle = albumAccount?.title?.trim().orEmpty()
+        if (albumTitle == accountTitle && derivedArtist == accountArtist) return null
+        return Alias(title = albumTitle, artist = derivedArtist, language = targetLanguage, album = albumTitle)
     }
 
     fun verifiedAccountMetadata(): Sequence<Map.Entry<String, AccountMetadata>> = accountValues.entries.asSequence()

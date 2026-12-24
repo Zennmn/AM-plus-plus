@@ -49,6 +49,11 @@ internal class CatalogMissCache(private val now: () -> Long) {
         val ttl = if (failed) 5_000L else 24 * 60 * 60 * 1_000L
         entries[Key(request, if (failed) null else account)] = Entry(result, now() + ttl)
     }
+
+    @Synchronized
+    fun remove(request: String) {
+        entries.keys.removeAll { it.request == request }
+    }
 }
 
 internal fun directCatalogAlias(

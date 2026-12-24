@@ -7,6 +7,7 @@ import io.github.proify.lyricon.amprovider.xposed.internal.WeakIdentityMap
 /** Associates original MediaEntity and Attributes identities with verified catalog IDs. */
 internal class AppleMediaApiMetadataCoordinator(
     runtime: AppleMusicProviderRuntime,
+    private val onAlbumTracks: (String, Collection<String>) -> Unit = { _, _ -> },
     private val record: (String, LocalizedEntityType, AccountMetadata) -> Unit,
 ) {
     private val catalogTarget by lazy {
@@ -43,6 +44,10 @@ internal class AppleMediaApiMetadataCoordinator(
                 val account = snapshot.accountMetadata(type.path)
                 val albumId = if (type == LocalizedEntityType.SONG) linkedAlbumId(entity) else null
                 record(id, type, if (albumId == null) account else account.copy(albumCatalogId = albumId))
+                if (type == LocalizedEntityType.ALBUM) {
+                    val trackIds = linkedTrackIds(entity)
+                    if (trackIds.isNotEmpty()) onAlbumTracks(id, trackIds)
+                }
                 attributes[value] = id
             }
             entities[entity] = id.orEmpty()
@@ -57,5 +62,15 @@ internal class AppleMediaApiMetadataCoordinator(
         if (AppleReflection.call(album, "getType") != "albums") return null
         // A catalog relationship may be an ID/type resource identifier without Attributes or href.
         return catalogNumericId(AppleReflection.call(album, "getId"))
+    }
+
+    private fun linkedTrackIds(album: Any): List<String> {
+        val relationships = AppleReflection.callIfPresent(album, "getRelationships") as? Map<*, *> ?: return emptyList()
+        val tracks = relationships["tracks"] ?: return emptyList()
+        val entities = AppleReflection.call(tracks, "getEntities") as? Array<*> ?: return emptyList()
+        return entities.mapNotNull { track ->
+            if (track == null || AppleReflection.call(track, "getType") != "songs") return@mapNotNull null
+            catalogNumericId(AppleReflection.call(track, "getId"))
+        }.distinct()
     }
 }
