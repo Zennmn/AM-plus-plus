@@ -310,7 +310,8 @@ internal fun AppleInternalCatalogResolver.processLocalizedBatch() {
             batch.forEach { request ->
                 val result = directCatalogAlias(response, request.lookupIds, request.entityType)
                 if (result == CatalogResult.Missing && tryIsrcFallback(request)) return@forEach
-                finishRegionalRequest(request, result, fromNetwork = true)
+                if (result == CatalogResult.Missing && tryGlobalAlbumFallback(request)) return@forEach
+                finishRegionalRequest(request, filterGlobalAlbumFallbackResult(request, result), fromNetwork = true)
             }
             synchronized(localizedPending) {
                 localizedBatchesRunning -= 1

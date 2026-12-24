@@ -2006,6 +2006,50 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun missingAlbumFallsBackToUsAndSkipsUnchanged() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("6833405330", ALBUM, AccountMetadata("Play On - Single", "G.E.M.", genres = listOf("Mandopop"), trackType = "albums"))
+            store.record("6833845001", ALBUM, AccountMetadata("Flowers in a Dream", "Wuthering Waves", genres = listOf("Chinese"), trackType = "albums"))
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(
+                resolver, store, ORIGINAL_HYPER, { true }, { resolved += it },
+            )
+            coordinator.ensureOverrides(listOf("6833405330", "6833845001"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.size == 2 }
+
+            // Simulate primary CN 404 handing off both albums into the batched US fallback queue.
+            val cnReqs = resolver.localizedPending.values.toList()
+            cnReqs.forEach { req ->
+                resolver.localizedPending.remove(req.requestKey)
+                assertTrue(resolver.tryGlobalAlbumFallback(req))
+            }
+            assertEquals(2, resolver.localizedPending.size)
+            assertTrue(resolver.localizedPending.values.all { it.storefront == "us" && it.language == "zh-Hans-CN" })
+
+            val usPlayOn = resolver.localizedPending.values.single { it.mediaId == "6833405330" }
+            val usFlowers = resolver.localizedPending.values.single { it.mediaId == "6833845001" }
+            assertFalse(resolver.tryGlobalAlbumFallback(usPlayOn))
+
+            // Localized US hit commits and persists under the original cache key.
+            val playOnHit = CatalogResult.Hit(Alias("任天堂 - Single", "邓紫棋", "zh-Hans-CN", "任天堂 - Single"))
+            resolver.finishRegionalRequest(usPlayOn, resolver.filterGlobalAlbumFallbackResult(usPlayOn, playOnHit), fromNetwork = true)
+            assertEquals(Alias("任天堂 - Single", "邓紫棋", "zh-Hans-CN", "任天堂 - Single"), store.songAlias("6833405330", original = true))
+            assertEquals(listOf("6833405330"), resolved)
+
+            // Unchanged English US hit is treated as Missing so song-derivation can still rescue it.
+            val unchangedHit = CatalogResult.Hit(Alias("Flowers in a Dream", "Wuthering Waves", "zh-Hans-CN", "Flowers in a Dream"))
+            val filtered = resolver.filterGlobalAlbumFallbackResult(usFlowers, unchangedHit)
+            assertEquals(CatalogResult.Missing, filtered)
+            resolver.finishRegionalRequest(usFlowers, filtered, fromNetwork = true)
+            assertNull(store.songAlias("6833845001", original = true))
+            assertEquals("zh-Hans-CN", resolver.isAlbumTargetMissing(ORIGINAL_HYPER, "6833845001", store.accountMetadata("6833845001")))
+        }
+    }
+
+    @Test
     fun originalAliasUsabilityChecksModeTargetAndAccountLocale() {
         val application = RuntimeEnvironment.getApplication()
         val weak = AccountMetadata("Raw", "Artist", "Album", trackType = "songs")

@@ -170,6 +170,29 @@ internal fun AppleInternalCatalogResolver.finishRegionalRequest(
     callbacks.forEach { callback -> callback(alias) }
 }
 
+internal fun AppleInternalCatalogResolver.tryGlobalAlbumFallback(request: LocalizedRequest): Boolean {
+    if (request.entityType != LocalizedEntityType.ALBUM) return false
+    if (request.storefront.equals(GLOBAL_ALBUM_FALLBACK_STOREFRONT, ignoreCase = true)) return false
+    enqueueLocalizedRequest(request.copy(storefront = GLOBAL_ALBUM_FALLBACK_STOREFRONT))
+    return true
+}
+
+internal fun AppleInternalCatalogResolver.filterGlobalAlbumFallbackResult(
+    request: LocalizedRequest,
+    result: CatalogResult<Alias>,
+): CatalogResult<Alias> {
+    if (request.entityType != LocalizedEntityType.ALBUM ||
+        !request.storefront.equals(GLOBAL_ALBUM_FALLBACK_STOREFRONT, ignoreCase = true) ||
+        result !is CatalogResult.Hit
+    ) return result
+    val account = accountMetadata(request.mediaId) ?: return result
+    val sameTitle = account.title?.trim().orEmpty() == result.value.title.trim()
+    val sameArtist = account.artist?.trim().orEmpty() == result.value.artist.trim()
+    return if (sameTitle && sameArtist) CatalogResult.Missing else result
+}
+
+private const val GLOBAL_ALBUM_FALLBACK_STOREFRONT = "us"
+
 internal fun AppleInternalCatalogResolver.tryIsrcFallback(request: LocalizedRequest): Boolean {
     if (request.entityType != LocalizedEntityType.SONG) return false
     val account = accountMetadata(request.mediaId) ?: return false
