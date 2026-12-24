@@ -161,6 +161,44 @@ class AppleEpoxyMetadataHooksTest {
         assertEquals("Original title", controller.displayed)
     }
 
+    @Test fun cachedControllerNonForcedBuildPreservesTrackedIdsAndPendingRefresh() {
+        val queue = queue()
+        val recycler = Any()
+        var effective: Alias? = null
+        var forcedRebuilds = 0
+        lateinit var hooks: AppleEpoxyMetadataHooks
+        val controller = CachedEpoxyControllerFixture { effective?.title ?: "Original title" }
+        hooks = AppleEpoxyMetadataHooks(
+            queue,
+            { effective },
+            {},
+            { _, view -> view === recycler },
+            { owner ->
+                forcedRebuilds++
+                build(hooks, owner, mapOf("10" to effective))
+            },
+        )
+        hooks.attach(controller, recycler)
+
+        // Initial build populates modelCache and tracks ID 10.
+        build(hooks, controller, mapOf("10" to null))
+        // A routine non-forced build hits modelCache and performs zero item reads.
+        build(hooks, controller, emptyMap())
+
+        effective = alias
+        hooks.refresh("10")
+        // Another routine cached build before the queued forced rebuild runs must not clear pendingRefresh.
+        build(hooks, controller, emptyMap())
+
+        queue.drainNowForTests()
+        assertEquals(1, forcedRebuilds)
+
+        // Subsequent attach does not schedule a duplicate rebuild once the forced build completed.
+        hooks.attach(controller, recycler)
+        queue.drainNowForTests()
+        assertEquals(1, forcedRebuilds)
+    }
+
     private fun build(hooks: AppleEpoxyMetadataHooks, controller: Any, reads: Map<String, Alias?>) {
         hooks.beginBuild()
         reads.forEach { (id, value) -> assertTrue(hooks.record(id, value)) }

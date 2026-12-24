@@ -213,7 +213,7 @@ internal class AppleLocalizedMetadataCache(
         const val COLUMN_LANGUAGE = "language"
         const val COLUMN_UPDATED_AT = "updated_at"
         const val MAX_ENTRIES_PER_BUCKET = 20_000
-        const val MAX_WARM_METADATA_ENTRIES_PER_BUCKET = 1_024
+        const val MAX_WARM_METADATA_ENTRIES_PER_BUCKET = 8_192
         const val MAX_WARM_ARTIST_ALIAS_ENTRIES = 2_048
         const val MAX_BATCH_SIZE = 100
         val COLUMNS = arrayOf(

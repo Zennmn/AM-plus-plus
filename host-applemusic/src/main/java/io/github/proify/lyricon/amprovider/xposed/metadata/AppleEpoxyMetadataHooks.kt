@@ -19,6 +19,7 @@ internal class AppleEpoxyMetadataHooks(
     private val request: (Collection<String>) -> Unit,
     private val isVisible: (Any, Any) -> Boolean,
     private val rebuild: (Any) -> Unit,
+    private val isCachedController: (Any) -> Boolean = { forcedRebuildMethod(it) != null },
 ) {
     private val lock = Any()
     private val builds = ThreadLocalStack<Build>()
@@ -37,17 +38,32 @@ internal class AppleEpoxyMetadataHooks(
 
     fun completeBuild(controller: Any) {
         val build = checkNotNull(builds.current)
-        val (state, currentRevision, currentConfiguration) = synchronized(lock) {
+        val cachedController = isCachedController(controller)
+        val (state, currentRevision, currentConfiguration, clearedRebuild) = synchronized(lock) {
             val state = controllers[controller] ?: if (build.reads.isEmpty()) return else state(controller)
-            unindex(state)
-            state.ids = build.reads.keys.toSet()
-            state.ids.forEach { byId.getOrPut(it, ::linkedSetOf).add(state) }
-            Triple(state, revision, configuration)
+            val cleared = !cachedController || (state.clearedForRebuild && (build.reads.isNotEmpty() || state.ids.isEmpty()))
+            if (cleared) {
+                state.clearedForRebuild = false
+                unindex(state)
+                state.ids = build.reads.keys.toSet()
+                state.ids.forEach { byId.getOrPut(it, ::linkedSetOf).add(state) }
+            } else if (build.reads.isNotEmpty()) {
+                val added = build.reads.keys - state.ids
+                if (added.isNotEmpty()) {
+                    state.ids = state.ids + added
+                    added.forEach { byId.getOrPut(it, ::linkedSetOf).add(state) }
+                }
+            }
+            BuildCompletion(state, revision, configuration, cleared)
         }
         val stale = currentConfiguration != build.configuration || currentRevision != build.revision &&
             build.reads.any { (id, alias) -> effectiveAlias(id) != alias }
         val shouldRefresh = synchronized(lock) {
-            state.pendingRefresh = if (revision == currentRevision && configuration == currentConfiguration) stale else true
+            state.pendingRefresh = when {
+                revision != currentRevision || configuration != currentConfiguration -> true
+                clearedRebuild -> stale
+                else -> state.pendingRefresh || stale
+            }
             state.pendingRefresh
         }
         if (shouldRefresh) enqueue(state)
@@ -98,7 +114,14 @@ internal class AppleEpoxyMetadataHooks(
         refreshQueue.enqueueAction(AppleMetadataRefreshKind.EPOXY_MODEL_BUILD, target = state) {
             val controller = state.owner.get() ?: return@enqueueAction
             val views = synchronized(lock) { state.views.mapNotNull(WeakReference<Any>::get) }
-            if (views.any { isVisible(controller, it) } && synchronized(lock) { state.pendingRefresh }) rebuild(controller)
+            val shouldRebuild = views.any { isVisible(controller, it) } && synchronized(lock) {
+                if (!state.pendingRefresh) false
+                else {
+                    if (isCachedController(controller)) state.clearedForRebuild = true
+                    true
+                }
+            }
+            if (shouldRebuild) rebuild(controller)
         }
     }
 
@@ -118,11 +141,19 @@ internal class AppleEpoxyMetadataHooks(
         val reads = mutableMapOf<String, Alias?>()
     }
 
+    private data class BuildCompletion(
+        val state: Controller,
+        val revision: Long,
+        val configuration: Long,
+        val clearedRebuild: Boolean,
+    )
+
     private class Controller(controller: Any) {
         val owner = WeakReference(controller)
         val views = mutableListOf<WeakReference<Any>>()
         var ids: Set<String> = emptySet()
         var pendingRefresh = false
+        var clearedForRebuild = false
     }
 
     companion object {
@@ -165,11 +196,13 @@ internal class AppleEpoxyMetadataHooks(
             return hooks
         }
 
+        internal fun forcedRebuildMethod(target: Any) = target.javaClass.methods.firstOrNull {
+            it.name == "requestForcedModelBuild" && it.parameterCount == 0 &&
+                it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers)
+        }
+
         internal fun rebuildAction(fallback: (Any) -> Unit): (Any) -> Unit = { target ->
-            val forced = target.javaClass.methods.firstOrNull {
-                it.name == "requestForcedModelBuild" && it.parameterCount == 0 &&
-                    it.returnType == Void.TYPE && !Modifier.isStatic(it.modifiers)
-            }
+            val forced = forcedRebuildMethod(target)
             if (forced == null) fallback(target) else forced.invoke(target)
         }
     }
