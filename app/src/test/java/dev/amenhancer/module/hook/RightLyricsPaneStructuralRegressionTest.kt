@@ -18,7 +18,7 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(glass.contains("key(useEnvelope)"))
         assertTrue(glass.contains("lobeUnion = lobes"))
         assertTrue(glass.contains("GlassLobeUnion(lobe, source, frame.smoothing"))
-        assertTrue(glass.contains("motion.retarget(expanded)"))
+        assertTrue(glass.contains("motion.animateTo(expanded)"))
         assertTrue(glass.contains("onSampleMaterial = contrast?.sampleMaterial"))
         assertTrue(glass.contains("motion.isRunning || press.isInteracting"))
         assertTrue(glass.contains("val circleSize = with(density) { bounds.circle.width.toDp() }"))
@@ -27,7 +27,8 @@ class RightLyricsPaneStructuralRegressionTest {
         assertTrue(glass.contains("lerp(Color(0xFF202020), foreground, motion.frame.contentProgress)"))
         assertTrue(glass.contains("alpha = frame.sourceOpacity * (1f - frame.contentProgress)"))
         assertTrue(glass.contains("renderEffect = layerBlur(frame.sourceBlur)"))
-        assertTrue(glass.contains("renderEffect = layerBlur(frame.contentBlur)"))
+        assertTrue(glass.contains(".morphMenuContent(materialOrigin) { motion.frame }"))
+        assertTrue(glass.contains("renderEffect = layerBlur(pose.contentBlur)"))
         assertFalse(glass.contains("drawCircle("))
     }
 

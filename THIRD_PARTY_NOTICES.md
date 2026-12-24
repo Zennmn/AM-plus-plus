@@ -131,6 +131,9 @@ CASDF union to the shared Backdrop renderer.
 The standalone player's More Actions overlay adapts `IosSheetMotion`,
 `IosSheetLayout`, `GlasmioSheetState` and the sheet scroll handoff from Glasmio
 commit `7117f623`, under the same license.
+The standalone player's title navigation panel adapts row layout and placement from
+Glasmio's `IosCascadingMenu` and `IosMenus` and uses the shared AM++ liquid menu
+morph and Regular glass renderer.
 AM++ specializes these paths to SDR and binds GPU layer ownership to the node
 lifecycle.
 

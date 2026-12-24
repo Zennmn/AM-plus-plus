@@ -289,30 +289,6 @@ internal fun resolveAudioQualitySettings(
     }.onFailure { ModernXposedRuntime.log("Standalone audio quality settings contract unavailable", it) }.getOrNull()
 }
 
-internal class StandaloneTitleNavigation(loader: ClassLoader, names: JSONObject, private val itemQueueId: Method) {
-    private val members = FragmentProfileMembers(loader, names, "standalonePlayer.titleNavigation",
-        FragmentMemberRequirements(methods = setOf("open"), fields = setOf("pendingAction")))
-    private val open = members.method("open")
-    private val pendingAction = members.field("pendingAction")
-    private val itemType = open.parameterTypes[0]
-    private val containerType = open.parameterTypes[1]
-
-    fun canOpen(queueId: Long, actions: Any?, item: Any?, container: Any?) =
-        open.declaringClass.isInstance(actions) && itemType.isInstance(item) &&
-            containerType.isInstance(container) && itemQueueId.invoke(item) == queueId
-
-    fun open(queueId: Long, actions: Any, item: Any?, container: Any?, artistId: String?, activity: Activity, anchor: View) {
-        if (canOpen(queueId, actions, item, container)) open.invoke(actions, item, container, artistId, activity, anchor)
-    }
-
-    /** Transfer the native action before its collapsed callback can consume the field. */
-    fun takePending(actions: Any): Runnable? {
-        val pending = pendingAction.get(actions) as Runnable? ?: return null
-        pendingAction.set(actions, null)
-        return pending
-    }
-}
-
 /** Installed before the service starts. No Activity or Fragment is retained between view sessions. */
 internal class StandalonePlayback(
     private val loader: ClassLoader,
@@ -687,7 +663,7 @@ internal class StandalonePlayback(
         private var motionBehavior: Any? = null
         private var motionPlayer: Any? = null
         private var motionTarget: ((Boolean) -> Unit)? = null
-        private var requestingTitleNavigation: Any? = null
+        private var requestingTitleNavigation: (() -> Runnable?)? = null
         private var pendingTitleNavigation: Runnable? = null
         private fun topFor(state: Int): Int {
             val current = motionBehavior ?: behavior ?: return 0
@@ -832,9 +808,9 @@ internal class StandalonePlayback(
             return runCatching {
                 motionSync.request(state) { expanded ->
                     if (expanded) pendingTitleNavigation = null
-                    else requestingTitleNavigation?.let { actions ->
-                        runCatching { checkNotNull(titleNavigation).takePending(actions) }
-                            .onSuccess { pendingTitleNavigation = it }
+                    else requestingTitleNavigation?.let { take ->
+                        runCatching(take)
+                            .onSuccess { if (it != null) pendingTitleNavigation = it }
                             .onFailure { ModernXposedRuntime.log("Standalone title navigation handoff failed", it) }
                     }
                     target(expanded)
@@ -1124,6 +1100,7 @@ internal class StandalonePlayback(
         }
 
         private fun unavailable() {
+            pendingTitleNavigation = null
             favorite.reset()
             localPosition?.reset()
             if (refreshes.pending) {
@@ -1175,6 +1152,7 @@ internal class StandalonePlayback(
             val changed = state?.track?.queueId != next.track.queueId || state?.track?.mediaId != next.track.mediaId ||
                 state?.persistent != next.persistent
             if (changed) {
+                pendingTitleNavigation = null
                 localPosition?.reset()
                 favorite.reset()
             }
@@ -1539,24 +1517,54 @@ internal class StandalonePlayback(
             }
         }
 
-        override fun openTitleNavigation(queueId: Long, anchor: View) {
-            val navigation = titleNavigation ?: return
-            if (!active || metadataLag || state?.track?.queueId != queueId || !anchor.isAttachedToWindow ||
-                requestingTitleNavigation != null || pendingTitleNavigation != null) return
-            runCatching {
-                val nativePlayer = motionPlayer?.takeIf { it === player && expanded } ?: return
-                val browser = connectedBrowser() ?: return
-                val metadata = metadataForQueue(browser, queueId) ?: return
-                val actions = field("actions", nativePlayer) ?: return
-                requestingTitleNavigation = actions
-                try {
-                    navigation.open(queueId, actions, field("song", nativePlayer), field("container", nativePlayer),
-                        metadata.getString(ARTIST_ID), activity, anchor)
-                } finally {
-                    requestingTitleNavigation = null
-                }
-            }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed", it) }
-        }
+        override fun openTitleNavigation(queueId: Long): List<PlaybackTitleAction> = runCatching<List<PlaybackTitleAction>> {
+            val navigation = titleNavigation ?: return emptyList()
+            if (!active || metadataLag || requestingTitleNavigation != null || pendingTitleNavigation != null)
+                return emptyList()
+            val now = state?.takeIf { it.track.queueId == queueId } ?: return emptyList()
+            val nativePlayer = motionPlayer?.takeIf { it === player && expanded } ?: return emptyList()
+            val window = coordinator.windowToken?.takeIf { coordinator.isAttachedToWindow } ?: return emptyList()
+            val service = serviceGeneration ?: return emptyList()
+            val browser = connectedBrowser() ?: return emptyList()
+            val metadata = metadataForQueue(browser, queueId) ?: return emptyList()
+            val actions = field("actions", nativePlayer) ?: return emptyList()
+            val item = field("song", nativePlayer) ?: return emptyList()
+            val container = field("container", nativePlayer) ?: return emptyList()
+            if (!navigation.canOpen(queueId, actions, item, container)) return emptyList()
+
+            fun stillCurrent(): Boolean {
+                val current = state ?: return false
+                if (!active || metadataLag || serviceGeneration != service || nativePlayer !== player ||
+                    !coordinator.isAttachedToWindow || coordinator.windowToken != window ||
+                    current.track.queueId != queueId || current.track.mediaId != now.track.mediaId ||
+                    current.persistent != now.persistent) return false
+                val liveBrowser = connectedBrowser() ?: return false
+                return metadataForQueue(liveBrowser, queueId) != null && field("actions", nativePlayer) === actions &&
+                    navigation.canOpen(queueId, actions, field("song", nativePlayer), field("container", nativePlayer))
+            }
+
+            val artistId = metadata.getString(ARTIST_ID)
+            val rows = navigation.menu(actions, item, container, artistId, coordinator) { route ->
+                runCatching {
+                    if (motionPlayer === nativePlayer && expanded && !motionSync.writeback &&
+                        pendingTitleNavigation == null && stillCurrent()) {
+                        pendingTitleNavigation = titleNavigationAfterCollapse(::stillCurrent, route)
+                        if (!requestMotionTarget(4)) pendingTitleNavigation = null
+                    }
+                }.onFailure { ModernXposedRuntime.log("Standalone title navigation selection failed", it) }
+            }
+            if (rows != null) return rows
+
+            requestingTitleNavigation = {
+                navigation.takePending(actions)?.let { titleNavigationAfterCollapse(::stillCurrent, it) }
+            }
+            try {
+                navigation.open(queueId, actions, item, container, artistId, activity, coordinator)
+            } finally {
+                requestingTitleNavigation = null
+            }
+            emptyList()
+        }.onFailure { ModernXposedRuntime.log("Standalone title navigation failed", it) }.getOrDefault(emptyList())
 
         override fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit) {
             closeMoreActions()

@@ -137,6 +137,7 @@ internal class PlayerUi(
     val mixArtwork: AutoMixArtworkPresentation?,
     val lyricsMenu: PlayerLyricsMenuState?,
     val trackSwipe: PlayerTrackSwipeState,
+    val onTitleNavigation: (Long, PlayerTitleMenuAnchor) -> Unit,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -246,8 +247,17 @@ fun StandalonePlayerRoot(
             withContext(Dispatchers.Default) { warmUpPlayerShaders(current, current.density) }
         }
     }
-    val focused = foreground && LocalWindowInfo.current.isWindowFocused
+    val window = LocalWindowInfo.current
+    val focused = foreground && window.isWindowFocused
     LaunchedEffect(focused, menuState) { if (!focused) menuState.expanded = false }
+    val titleOpen = state.page.overlay == PlayerOverlay.TitleNavigation
+    var titleAnchor by remember(sheet, window.containerSize, layout, detail, track, host.size, bars, cutout,
+        density, expanded, visible, focused, state.capabilities.canNavigateTitle) {
+        mutableStateOf<PlayerTitleMenuAnchor?>(null)
+    }
+    LaunchedEffect(titleOpen, titleAnchor) {
+        if (titleOpen && titleAnchor == null) actions.closeOverlay()
+    }
     val queueId = track.first
     val vocal = state.vocalAttenuation?.takeIf {
         queueId != null && expanded && visible && focused && detail == PlayerDetail.Lyrics && state.page.overlay == null
@@ -319,19 +329,27 @@ fun StandalonePlayerRoot(
     val ui = PlayerUi(uiState, actions, clock, lyricSeek, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, { progressPressed = it },
-        editorialSource, mixArtwork, menuState, trackSwipe)
+        editorialSource, mixArtwork, menuState, trackSwipe, onTitleNavigation = { queueId, anchor ->
+            if (expanded && focused && state.page.overlay == null) {
+                titleAnchor = anchor
+                actions.openTitleNavigation(queueId)
+            }
+        })
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
+    var dismissTitle by remember(titleOpen) { mutableStateOf(false) }
     val dismissOverlay by rememberUpdatedState {
         when {
             qualityOpen -> if (qualityDismissal == null) qualityDismissal = false
             moreOpen && state.moreActions != null -> dismissMore = true
+            titleOpen -> dismissTitle = true
             else -> actions.closeOverlay()
         }
     }
     val back = remember(sheet, actions, menuState) {
         PlayerBackHandler({ page }, sheet,
-            lyricsMenuOpen = { menuState.expanded && page.overlay != PlayerOverlay.QualityDetails },
+            lyricsMenuOpen = { menuState.expanded && page.overlay != PlayerOverlay.QualityDetails &&
+                page.overlay != PlayerOverlay.TitleNavigation },
             closeLyricsMenu = { menuState.expanded = false }, closeOverlay = { dismissOverlay() })
     }
     DisposableEffect(back, onBackHandlerChanged) {
@@ -376,8 +394,8 @@ fun StandalonePlayerRoot(
         modifier = modifier,
         onExpandRequest = actions::requestExpand,
         verticalDragEnabled = {
-            !sheet.transitioning && !childTouchActive && !trackSwipe.dragging && sing?.pressed != true && !qualityOpen && !moreOpen &&
-                !(menuActive && menuState.blocking)
+            !sheet.transitioning && !childTouchActive && !trackSwipe.dragging && sing?.pressed != true &&
+                !qualityOpen && !moreOpen && !titleOpen && !(menuActive && menuState.blocking)
         },
         mini = {
             if (layout != PlayerLayout.Portrait || host.width / density.density >= 600f) ui.LandscapeMiniPlayer()
@@ -422,19 +440,22 @@ fun StandalonePlayerRoot(
                     bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
                 )
             }
-            when (layout) {
-                PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
-                    checkNotNull(portraitProgress), top, left, right)
-                PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
-                PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
+            Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
+                when (layout) {
+                    PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
+                        checkNotNull(portraitProgress), top, left, right)
+                    PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
+                    PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
+                }
             }
         },
         overlayGlassEnabled = when {
             qualityOpen -> chrome.glassEnabled || toolsGlass
             moreOpen -> (chrome.glassEnabled && state.moreActions != null) || toolsGlass
+            titleOpen -> chrome.glassEnabled || toolsGlass
             else -> toolsGlass
         },
-        overlay = if (!moreOpen && !toolsVisible) null else { backdrop ->
+        overlay = if (!moreOpen && !toolsVisible && !titleOpen) null else { backdrop ->
             if (toolsVisible) {
                 DisposableEffect(menuState) {
                     onDispose {
@@ -485,6 +506,18 @@ fun StandalonePlayerRoot(
                             if (position == null) actions.closeOverlay() else actions.selectMoreAction(position)
                         })
                 }
+            }
+            if (titleOpen) titleAnchor?.let { anchor ->
+                PlayerTitleNavigationMenu(
+                    state.titleActions, state.artist, state.album, anchor,
+                    IntRect(maxOf(bars.left, cutout.left), maxOf(bars.top, cutout.top),
+                        maxOf(bars.right, cutout.right), maxOf(bars.bottom, cutout.bottom)),
+                    chrome, backdrop.takeIf { chrome.glassEnabled }, locale, dismissTitle,
+                    onDismissRequest = { dismissTitle = true },
+                    onClosed = { position ->
+                        if (position == null) actions.closeOverlay() else actions.selectTitleAction(position)
+                    },
+                )
             }
         },
         viewportOverlay = if (!qualityOpen) null else { backdrop ->

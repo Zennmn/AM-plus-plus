@@ -551,7 +551,7 @@ internal class StandalonePlayerSession(
     private fun releaseNativePlayer() {
         try {
             handBackEditorialArtwork()
-            closeMoreOverlay()
+            closePlaybackMenu()
             syncedSheetTop = null
             motionEndpoints = IntOffset.Zero
             state = state.copy(autoMix = null)
@@ -643,7 +643,7 @@ internal class StandalonePlayerSession(
     private fun onTargetChanged(open: Boolean) {
         if (open) refreshEditorialArtwork() else {
             replayOpenOnFailure = false
-            closeMoreOverlay()
+            closePlaybackMenu()
         }
         // A track or window change can invalidate the opening pixels while the sheet is expanded.
         if (!open && sheet.geometry.miniRecording == null) {
@@ -987,7 +987,7 @@ internal class StandalonePlayerSession(
             state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
         if (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId || wasVideo != next.isVideo) {
-            closeMoreOverlay()
+            closePlaybackMenu()
         }
         last = next
         if (!wasVideo && next.isVideo && playback.supportsMusicVideo) handBackEditorialArtwork()
@@ -1034,7 +1034,7 @@ internal class StandalonePlayerSession(
             audioQuality = PlayerAudioQualityState(variant, next.bitDepth, next.sampleRate, next.codec, next.hiResAvailable),
             isVideo = next.isVideo,
             videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
-            explicit = next.explicit, vocalAttenuation = next.vocalAttenuation)
+            explicit = next.explicit, vocalAttenuation = next.vocalAttenuation, titleActions = state.titleActions)
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned,
@@ -1084,10 +1084,20 @@ internal class StandalonePlayerSession(
     }
     override fun cycleRepeat() = playback.perform(PlaybackAction.REPEAT)
     override fun toggleFavorite() = playback.perform(PlaybackAction.FAVORITE)
-    override fun openTitleNavigation(queueId: Long, anchor: View) {
+    override fun openTitleNavigation(queueId: Long) {
         if (!active || closed || failing || !ownership.owned || sheet.status != PlayerSheetStatus.EXPANDED ||
             state.page.overlay != null || queueId != state.currentQueueId || !state.capabilities.canNavigateTitle) return
-        playback.openTitleNavigation(queueId, anchor)
+        val rows = playback.openTitleNavigation(queueId)
+        if (rows.isNotEmpty()) {
+            state = state.copy(page = state.page.copy(overlay = PlayerOverlay.TitleNavigation), titleActions = rows)
+        }
+    }
+
+    override fun selectTitleAction(position: Int) {
+        if (state.page.overlay != PlayerOverlay.TitleNavigation) return
+        val action = state.titleActions[position]
+        closeOverlay()
+        if (active && !closed && !failing && ownership.owned && sheet.status == PlayerSheetStatus.EXPANDED) action.select()
     }
 
     override fun showMore() {
@@ -1134,7 +1144,7 @@ internal class StandalonePlayerSession(
     }
     override fun closeOverlay() {
         val overlay = state.page.overlay
-        state = state.copy(page = state.page.copy(overlay = null), moreActions = null)
+        state = state.copy(page = state.page.copy(overlay = null), moreActions = null, titleActions = emptyList())
         if (overlay == PlayerOverlay.More) playback.closeMoreActions()
         if (overlay == PlayerOverlay.QualityDetails && ownership.owned && (state.currentQueueId == null ||
                 sheet.status == PlayerSheetStatus.COLLAPSED || sheet.status == PlayerSheetStatus.HIDDEN)) {
@@ -1143,8 +1153,8 @@ internal class StandalonePlayerSession(
         }
     }
 
-    private fun closeMoreOverlay() {
-        if (state.page.overlay == PlayerOverlay.More) closeOverlay()
+    private fun closePlaybackMenu() {
+        if (state.page.overlay == PlayerOverlay.More || state.page.overlay == PlayerOverlay.TitleNavigation) closeOverlay()
     }
     override fun performLyricsMenuAction(queueId: Long, songId: Long?, action: TabletTranslationAction) =
         playback.performLyricsMenuAction(queueId, songId, action)
@@ -1202,7 +1212,7 @@ internal class StandalonePlayerSession(
             refreshEditorialArtwork()
         } else {
             statusBar.close()
-            closeMoreOverlay()
+            closePlaybackMenu()
             editorialPlayer.release()
             playback.releaseMusicVideoCard()
         }
@@ -1213,7 +1223,7 @@ internal class StandalonePlayerSession(
         this.active = active
         if (!active) {
             statusBar.close()
-            closeMoreOverlay()
+            closePlaybackMenu()
             editorialPlayer.pause()
             if (draggingMini) sheet.endDrag(0f, cancelled = true)
             releaseTouch()

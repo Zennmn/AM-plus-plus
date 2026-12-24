@@ -37,7 +37,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -172,15 +171,7 @@ fun LiquidTranslationMenu(
     }
     LaunchedEffect(motion, menu, radius, expanded, bottomStart) {
         motion.updateTarget(menu, radius)
-        motion.retarget(expanded)
-        if (motion.isRunning) {
-            var previous = withFrameNanos { it }
-            while (motion.isRunning) {
-                val now = withFrameNanos { it }
-                motion.advanceBy((now - previous) / 1_000_000_000f)
-                previous = now
-            }
-        }
+        motion.animateTo(expanded)
     }
     // Keep the open pose in the envelope until retargeting has begun on the first closing frame.
     val useEnvelope by remember(motion, expanded) {
@@ -310,18 +301,7 @@ fun LiquidTranslationMenu(
                     }, contentAlignment = AbsoluteAlignment.TopLeft) {
                         Column(
                             Modifier.size(with(density) { menuSize.width.toDp() }, with(density) { menuSize.height.toDp() })
-                                .graphicsLayer {
-                                    val frame = motion.frame
-                                    val lobe = frame.bounds
-                                    transformOrigin = TransformOrigin.Center
-                                    translationX = lobe.center.x - materialOrigin.x - size.width / 2f
-                                    translationY = lobe.center.y - materialOrigin.y - size.height / 2f
-                                    scaleX = lobe.width / size.width * frame.contentZoom
-                                    scaleY = lobe.height / size.height * frame.contentZoom
-                                    alpha = frame.contentProgress
-                                    renderEffect = layerBlur(frame.contentBlur)
-                                    clip = frame.contentBlur > .01f
-                                }
+                                .morphMenuContent(materialOrigin) { motion.frame }
                                 .verticalScroll(rememberScrollState(), enabled = actionable)
                                 .padding(vertical = bounds.anchor.menuPaddingDp.dp),
                         ) {
@@ -410,8 +390,22 @@ internal fun translationButtonTint(active: Boolean, contentProgress: Float): Col
 private fun layerBlur(radius: Float): BlurEffect? =
     if (radius > .01f) BlurEffect(radiusX = radius, radiusY = radius, edgeTreatment = TileMode.Clamp) else null
 
+/** Fit the menu foreground to the live lobe and apply the shared portal zoom and blur. */
+fun Modifier.morphMenuContent(materialOrigin: Offset, frame: () -> LiquidMenuMorphFrame): Modifier = graphicsLayer {
+    val pose = frame()
+    val lobe = pose.bounds
+    transformOrigin = TransformOrigin.Center
+    translationX = lobe.center.x - materialOrigin.x - size.width / 2f
+    translationY = lobe.center.y - materialOrigin.y - size.height / 2f
+    scaleX = lobe.width / size.width * pose.contentZoom
+    scaleY = lobe.height / size.height * pose.contentZoom
+    alpha = pose.contentProgress
+    renderEffect = layerBlur(pose.contentBlur)
+    clip = pose.contentBlur > .01f
+}
+
 /** Keep magnified foreground inside its moving lobe; the backdrop uses the shared field. */
-private fun Modifier.clipMorphContent(lobe: () -> RoundRect): Modifier = drawWithCache {
+fun Modifier.clipMorphContent(lobe: () -> RoundRect): Modifier = drawWithCache {
     val path = Path()
     onDrawWithContent {
         path.rewind()

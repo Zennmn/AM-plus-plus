@@ -1679,6 +1679,37 @@
       }
     },
     "titleNavigation": {
+      "direct": {
+        "methods": {
+          "route": {
+            "owner": "d22",
+            "name": "Y",
+            "parameters": [
+              "com.apple.android.music.model.CollectionItemView",
+              "android.view.View",
+              "int",
+              "jr8"
+            ],
+            "returns": "void",
+            "static": false,
+            "invocationOnly": true
+          }
+        },
+        "constructors": {
+          "artist": {
+            "owner": "com.apple.android.music.model.ArtistCollectionItem",
+            "parameters": []
+          },
+          "album": {
+            "owner": "com.apple.android.music.model.AlbumCollectionItem",
+            "parameters": []
+          },
+          "playlist": {
+            "owner": "com.apple.android.music.model.PlaylistCollectionItem",
+            "parameters": []
+          }
+        }
+      },
       "methods": {
         "open": {
           "owner": "hyf",

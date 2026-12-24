@@ -2810,6 +2810,37 @@
       }
     },
     "titleNavigation": {
+      "direct": {
+        "methods": {
+          "route": {
+            "owner": "com.apple.android.music.common.r",
+            "name": "a0",
+            "parameters": [
+              "com.apple.android.music.model.CollectionItemView",
+              "android.view.View",
+              "int",
+              "com.apple.android.music.common.actionsheet.J"
+            ],
+            "returns": "void",
+            "static": false,
+            "invocationOnly": true
+          }
+        },
+        "constructors": {
+          "artist": {
+            "owner": "com.apple.android.music.model.ArtistCollectionItem",
+            "parameters": []
+          },
+          "album": {
+            "owner": "com.apple.android.music.model.AlbumCollectionItem",
+            "parameters": []
+          },
+          "playlist": {
+            "owner": "com.apple.android.music.model.PlaylistCollectionItem",
+            "parameters": []
+          }
+        }
+      },
       "methods": {
         "open": {
           "owner": "com.apple.android.music.player.e1",

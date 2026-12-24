@@ -49,6 +49,8 @@ PLAYER_ROLES = {
     'standalonePlayer.editorialVideo.constructors': 'network',
     'standalonePlayer.titleNavigation.methods': 'open',
     'standalonePlayer.titleNavigation.fields': 'pendingAction',
+    'standalonePlayer.titleNavigation.direct.methods': 'route',
+    'standalonePlayer.titleNavigation.direct.constructors': 'artist album playlist',
     'standalonePlayer.explicitContent.methods': 'isExplicitContent',
     'standalonePlayer.audioQualitySettings.methods': 'open',
     'standalonePlayer.lyrics.methods': (
@@ -137,8 +139,11 @@ def verify_player(profile):
         assert capabilities.get('standalonePlayer') is True, 'missing standalonePlayer capability'
         assert capabilities.get('startupPagePrewarm') is True, 'missing startupPagePrewarm capability'
     sections = {}
+    title_navigation = profile['standalonePlayer']['titleNavigation']
     for path, names in PLAYER_ROLES.items():
         if path.startswith('retiredFragmentPane.') and 'retiredFragmentPane' not in profile:
+            continue
+        if path.startswith('standalonePlayer.titleNavigation.direct.') and 'direct' not in title_navigation:
             continue
         data = profile
         for key in path.split('.'):
@@ -153,7 +158,7 @@ def verify_player(profile):
             continue
         if parent in ('retiredFragmentPane', 'lyricsComponentPresentation', 'lyricResultSubmission',
                       'metadataPresentation', 'metadataPresentation.recycler', 'metadataPresentation.epoxy',
-                      'metadataPresentation.collection'):
+                      'metadataPresentation.collection', 'standalonePlayer.titleNavigation.direct'):
             assert set(data) == set(names.split()), f'{path}: unexpected role'
         for role, member in data.items():
             label = f'{path}.{role}'
@@ -167,6 +172,17 @@ def verify_player(profile):
                     assert member.get('name') and member.get('returns') and isinstance(member.get('static'), bool), label
         if parent.startswith('standalonePlayer') or parent == 'retiredFragmentPane':
             sections[parent] = section
+    if 'direct' in title_navigation:
+        direct = title_navigation['direct']
+        route = direct['methods']['route']
+        item = 'com.apple.android.music.model.CollectionItemView'
+        parameters = route['parameters']
+        assert (len(parameters) == 4 and parameters[:3] == [item, 'android.view.View', 'int'] and
+                parameters[3] not in {'boolean', 'byte', 'char', 'short', 'int', 'long', 'float', 'double', 'void'} and
+                route['returns'] == 'void' and not route['static'] and route.get('invocationOnly') is True), (
+            'standalonePlayer.titleNavigation.direct.methods.route: invalid navigation executor descriptor')
+        for kind, constructor in direct['constructors'].items():
+            assert constructor['parameters'] == [], f'standalonePlayer.titleNavigation.direct.constructors.{kind}: expected no arguments'
     for name, version in (('lyricsComponentPresentation', 2), ('lyricsComponentLocalClock', 1),
                           ('lyricResultSubmission', 1), ('lyricsMenu', 2), ('metadataPresentation', 1)):
         assert profile[name].get('contractVersion') == version, f'{name}: invalid contract version'

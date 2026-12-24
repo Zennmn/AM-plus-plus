@@ -8,6 +8,7 @@ import android.widget.FrameLayout
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.hook.PlaybackTitleDestination.*
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
 import org.json.JSONArray
@@ -270,6 +271,7 @@ class StandaloneTitleNavigationTest {
         val source = Container(2)
         val actions = Actions({ fail("no collapse expected") }, { fail("no immediate navigation expected") })
         assertFalse(navigation.canOpen(7, actions, item, null))
+        assertNull(navigation.menu(actions, item, source, "26", anchor) { fail("no direct profile") })
         navigation.open(8, actions, item, source, "26", activity, anchor)
         assertNull(actions.arguments)
 
@@ -299,7 +301,7 @@ class StandaloneTitleNavigationTest {
         actions = Actions({
             motion.request(4) { expanded ->
                 assertFalse(expanded)
-                transferred = navigation.takePending(actions)
+                transferred = navigation.takePending(actions)?.let { titleNavigationAfterCollapse({ true }, it) }
                 motion.sync(.5f, 2)
             }
         }, { events += "navigated" })
@@ -312,9 +314,46 @@ class StandaloneTitleNavigationTest {
         checkNotNull(transferred).run()
         assertEquals(listOf("native collapsed", "ownership released", "navigated"), events)
     }
+
+    @Test fun pendingRouteChecksTheTrackAndHostViewAfterCollapse() {
+        var queueId = 7L
+        var attached = true
+        var executions = 0
+        fun route() = titleNavigationAfterCollapse({ queueId == 7L && attached }, Runnable { executions++ })
+
+        val trackChanged = route()
+        queueId = 8L
+        trackChanged.run()
+        assertEquals(0, executions)
+
+        queueId = 7L
+        val hostDetached = route()
+        attached = false
+        hostDetached.run()
+        assertEquals(0, executions)
+
+        attached = true
+        route().run()
+        assertEquals(1, executions)
+    }
 }
 
 class StandalonePlaybackTest {
+    @Test fun titleDestinationsFollowNativeIdsAndSourceContainerType() {
+        assertEquals(emptyList<PlaybackTitleDestination>(), titleNavigationDestinations(1, "0", "0", false, null))
+        assertEquals(listOf(Album), titleNavigationDestinations(1, null, "25", false, null))
+        assertEquals(listOf(Artist, Album), titleNavigationDestinations(1, "12", "25", false, null))
+        assertEquals(listOf(Artist, Album, Playlist), titleNavigationDestinations(1, "12", "25", true, "pl.1"))
+        assertEquals(listOf(Playlist), titleNavigationDestinations(1, null, null, true, null))
+    }
+
+    @Test fun titleDestinationsRespectTheMusicVideoEarlyExitAndSpecialTypeFallback() {
+        assertEquals(emptyList<PlaybackTitleDestination>(), titleNavigationDestinations(2, null, null, true, null))
+        assertEquals(listOf(Playlist), titleNavigationDestinations(2, null, null, true, "pl.1"))
+        assertNull(titleNavigationDestinations(30, "12", "25", true, "pl.1"))
+        assertNull(titleNavigationDestinations(27, "12", "25", false, null))
+    }
+
     @Test fun editorialMetadataMatchesTheSessionQueueAndAvailableCatalogIds() {
         assertTrue(matchesEditorialPublication(2, 2, 4, 4, "33", "33"))
         assertTrue(matchesEditorialPublication(2, 2, 4, 4, null, "33"))

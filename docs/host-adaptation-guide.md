@@ -536,9 +536,13 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 #### 独立播放器标题与队列元数据
 
-沿原生歌名和艺人绑定追踪标题导航方法，从当前构建核对 `standalonePlayer.titleNavigation` 的方法参数、宿主控制器和可写的待执行 `Runnable` 字段。使用浏览器元数据、快照及 `PlaybackItem` 一致的队列 ID 传入曲目、来源容器、`ARTIST_ID`、Activity 和锚点。候选筛选、候选顺序及 `playeractionsheet` 事务由宿主负责。`StandaloneActionSheet` 的替换范围为 `actionsheet`。
+沿原生歌名和艺人绑定定位 `standalonePlayer.titleNavigation.methods.open`，核对曲目、来源容器、`ARTIST_ID`、Activity 和 View 的参数顺序，以及 `pendingAction` 对应的可写 `Runnable` 字段。沿 `playeractionsheet` 项点击和单候选的 `Runnable` 追踪共用执行器。将声明在标题操作控制器或其父类上的实例方法登记为 `titleNavigation.direct.methods.route`，核对返回值、模型、View、位置与可空动作上下文的描述符。登记曲目分支实际创建的艺人、专辑、歌单模型构造器，并从当前 APK 核对命名模型的读写方法。找不到共同执行器或构造契约时，保留 `open` 与 `pendingAction`，省略 `direct`。
 
-沿单候选写入待执行字段及调用 `BottomSheetBehavior.M(4)` 的路径核对折叠交接。独立播放器接管 motion 时，在此次折叠请求中接收并清空宿主待执行字段，写回已折叠的原生位置和状态，待独立层退出并恢复原生播放器后执行一次。核对失效的会话或仍未折叠的宿主会中止这次导航。契约不可用时关闭标题导航入口。
+候选按当前播放项构造。核对原生的无效 ID、特殊内容分支、候选顺序、资料库标志和持久 ID。普通曲目先检查单个 `ARTIST_ID` 和专辑目录 ID，只有来源容器的 `getContentType() == 4` 才加入歌单。零候选无动作。一项交给原生单项分支。多项使用标题区液态玻璃浮层，艺人与专辑副标题沿用独立播放器的显示名，歌单副标题取来源容器标题。Movie、Show、缺少或无法解析 `direct` 时调用原生 `open`，由宿主选择直接导航或展示 `playeractionsheet`。`StandaloneActionSheet` 的替换范围仍为更多操作的 `actionsheet`。
+
+沿原生单候选写入 `pendingAction` 和申请折叠状态 4 的路径核对交接。改由浮层选项时，菜单退场结束后将共用执行器封入同一个 `pendingTitleNavigation`，再申请折叠。宿主端点写回、独立层让出后，从 `releaseMotion` 执行一次。点选时及执行前复核服务代次、队列与媒体身份、宿主操作控制器、已挂载的宿主 View。确认切曲、会话失效、重新展开和折叠取消不会执行过期跳转。
+
+使用实际接收点击的标题区坐标及其所在栏的可用范围定位菜单。标题行放置时采集坐标，宿主元数据就绪后即可按当前队列项启用点击。竖屏以安全视口居中，队列落稳后使用列表内标题。窄横屏和平板使用当前控件所在栏，避开系统栏与挖孔，下方放不下时向上翻转并限制高度。按返回键或点击透明外部触区关闭，换曲、收起、窗口尺寸变化及失焦时清除菜单与选中项。玻璃效果、前景对比度与低版本材质沿用独立播放器的材质路径。
 
 沿原生收藏按钮核对 `standalonePlayer` 的 `canFavorite`、`libraryReady`、`getLikeState`、`favorite` 和 `setLikeState`。按钮显隐以当前曲目的宿主资格和资料库就绪状态为准。核对 `LikeState` 与原生点击分支，`LIKED` 显示实心星，新曲目返回 `NONE`、`DISLIKED` 或 `UNKNOWN` 时显示空心星。切歌后只读与新队列身份一致的宿主曲目，已显示的按钮在写回等待期灰显，收到状态变更或 10 秒超时后重新按当前 `LikeState` 判定可点。
 

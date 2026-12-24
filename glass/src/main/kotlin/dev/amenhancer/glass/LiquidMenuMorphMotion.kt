@@ -10,6 +10,7 @@ package dev.amenhancer.glass
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -22,20 +23,21 @@ import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Physical geometry in screen coordinates; the renderer joins both lobes into one field. */
-internal data class LiquidMenuMorphFrame(
+/** Physical geometry in the coordinate space passed to [LiquidMenuMorphMotion.initialize]. */
+@ConsistentCopyVisibility
+data class LiquidMenuMorphFrame internal constructor(
     val bounds: Rect,
     val radiusX: Float,
     val radiusY: Float,
     val contentProgress: Float,
     val lensProgress: Float,
-    val sourceLobe: Rect = Rect.Zero,
-    val sourceRadiusX: Float = 0f,
-    val sourceRadiusY: Float = 0f,
-    val smoothing: Float = 0f,
-    val sourceOpacity: Float = 1f,
-    val sourceBlur: Float = 0f,
-    val sourceZoom: Float = 1f,
+    internal val sourceLobe: Rect = Rect.Zero,
+    internal val sourceRadiusX: Float = 0f,
+    internal val sourceRadiusY: Float = 0f,
+    internal val smoothing: Float = 0f,
+    internal val sourceOpacity: Float = 1f,
+    internal val sourceBlur: Float = 0f,
+    internal val sourceZoom: Float = 1f,
     val contentBlur: Float = 0f,
     val contentZoom: Float = 1f,
     val lensHeight: Float = 0f,
@@ -47,9 +49,8 @@ internal data class LiquidMenuMorphFrame(
  * Parameters follow AnimationKit V2. Its geometry helper applies withSpeed(0.7),
  * multiplying spring response while retaining each channel's live velocity.
  */
-internal class LiquidMenuMorphMotion {
-    var initialized by mutableStateOf(false)
-        private set
+class LiquidMenuMorphMotion {
+    private var initialized by mutableStateOf(false)
     var isRunning by mutableStateOf(false)
         private set
     var frame by mutableStateOf(
@@ -169,8 +170,21 @@ internal class LiquidMenuMorphMotion {
         return true
     }
 
+    /** Return once the shape and optics have settled. Cancelling leaves the live pose in place. */
+    suspend fun animateTo(expanded: Boolean) {
+        retarget(expanded)
+        if (isRunning) {
+            var previous = withFrameNanos { it }
+            while (isRunning) {
+                val now = withFrameNanos { it }
+                advanceBy((now - previous) / 1_000_000_000f)
+                previous = now
+            }
+        }
+    }
+
     /** Retarget every live channel. Values and velocities are never reset on interruption. */
-    fun retarget(expanded: Boolean) {
+    internal fun retarget(expanded: Boolean) {
         if (!initialized || this.expanded == expanded) return
         val pace = if (expanded) RecoilPlaybackRate else 1f / RecoilPlaybackRate
         recoilY.scaleVelocity(pace)
@@ -222,7 +236,7 @@ internal class LiquidMenuMorphMotion {
     }
 
     /** Advance the exact second-order solutions, splitting at timeline action boundaries. */
-    fun advanceBy(seconds: Float): Boolean {
+    internal fun advanceBy(seconds: Float): Boolean {
         if (!isRunning) return true
         var remaining = seconds.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
         while (remaining > 0f) {

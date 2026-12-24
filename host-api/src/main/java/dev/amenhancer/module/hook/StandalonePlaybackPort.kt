@@ -52,7 +52,8 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun moveQueueItem(id: Long, target: Long)
     fun perform(action: PlaybackAction, value: Long = 0)
     fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean)
-    fun openTitleNavigation(queueId: Long, anchor: View) {}
+    /** Returns popup rows when the host has multiple destinations. Single and native actions are handled here. */
+    fun openTitleNavigation(queueId: Long): List<PlaybackTitleAction> = emptyList()
     fun openMoreActions(onReady: (List<PlaybackMoreAction>?) -> Unit)
     fun selectMoreAction(position: Int)
     fun closeMoreActions()
@@ -66,6 +67,14 @@ data class PlaybackMoreAction(
     val enabled: Boolean,
     val collapsesPlayer: Boolean,
     val isAlbum: Boolean = false,
+)
+
+enum class PlaybackTitleDestination { Artist, Album, Playlist }
+
+data class PlaybackTitleAction(
+    val destination: PlaybackTitleDestination,
+    val subtitle: String?,
+    val select: () -> Unit,
 )
 
 data class AutoMixVisualSample(

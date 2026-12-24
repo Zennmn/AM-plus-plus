@@ -2,13 +2,13 @@ package dev.amenhancer.player.contract
 
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
-import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.amenhancer.module.hook.AutoMixVisualSample
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.module.hook.PlaybackMoreAction
+import dev.amenhancer.module.hook.PlaybackTitleAction
 import dev.amenhancer.module.hook.PlaybackVocalAttenuation
 import dev.amenhancer.module.hook.TabletTranslationAction
 import dev.amenhancer.module.hook.TabletTranslationMenu
@@ -39,6 +39,7 @@ data class StandalonePlayerState(
     val moreActions: List<PlaybackMoreAction>? = null,
     val explicit: Boolean = false,
     val vocalAttenuation: PlaybackVocalAttenuation? = null,
+    val titleActions: List<PlaybackTitleAction> = emptyList(),
 ) {
     val currentQueueId get() = queue.currentQueueId
 
@@ -90,7 +91,7 @@ data class PlayerCapabilities(
 
 enum class PlayerDetail { Lyrics, Queue }
 enum class LyricsAvailability { Pending, Available, Missing }
-enum class PlayerOverlay { QualityDetails, More, Output }
+enum class PlayerOverlay { QualityDetails, More, Output, TitleNavigation }
 
 data class PlayerPageState(
     val detail: PlayerDetail = PlayerDetail.Lyrics,
@@ -187,7 +188,8 @@ interface StandalonePlayerActions {
     fun setVocalAttenuationLevel(queueId: Long, level: Float) {}
     fun toggleAutoplay()
     fun toggleFavorite()
-    fun openTitleNavigation(queueId: Long, anchor: View) {}
+    fun openTitleNavigation(queueId: Long) {}
+    fun selectTitleAction(position: Int) {}
     fun showMore()
     fun selectMoreAction(position: Int)
     fun selectOutput()

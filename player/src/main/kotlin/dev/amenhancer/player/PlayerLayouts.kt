@@ -408,7 +408,9 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
         val coverTop = if (video) (available - side) / 2 else 0.dp
         NarrowCover(Modifier.offset(y = coverTop).size(side), side, video)
         Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
-        BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)) {
+        var titleMenuPane by remember { mutableStateOf<LayoutCoordinates?>(null) }
+        BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)
+            .onGloballyPositioned { titleMenuPane = it }) {
             val queue = rememberQueuePosition(entry == 0f)
             val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
             val visibility = animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
@@ -436,7 +438,8 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 Box(Modifier.matchParentSize().queueHeaderClip(queue, top) { entry }) {
                     TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth()
                         .graphicsLayer { translationY = queue.offset * entry }
-                        .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) }, 18, 34.dp)
+                        .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) }, 18, 34.dp,
+                        titleMenuPane = { titleMenuPane })
                 }
             }
             if (visibility.value > 0f) Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target)
@@ -494,8 +497,9 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
         val style = TabletProgressStyle(g.progressTrackHeight.toDp(),
             (8f * TabletArtworkLayoutPolicy.REFERENCE_PIXEL_SCALE).toDp(), g.progressLabelGap.toDp(),
             (g.progressHeight - g.progressTrackHeight - g.progressLabelGap).toDp(), g.labelFontPx.toDp().toSp())
+        var titleMenuPane by remember { mutableStateOf<LayoutCoordinates?>(null) }
         Box(Modifier.offset { IntOffset(lerp(centered, g.contentLeft.toDp(), pane.value).roundToPx(), 0) }
-            .width(width).fillMaxHeight()) {
+            .width(width).fillMaxHeight().onGloballyPositioned { titleMenuPane = it }) {
             val handleTarget = 40.dp
             Handle(Modifier.align(Alignment.TopCenter)
                 .offset(y = g.thumbCenterY.toDp() - handleTarget / 2).size(104.dp, handleTarget),
@@ -505,7 +509,8 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
                 .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) },
                 g.metadataFontPx.toDp().toSp().value.roundToInt(), minOf(g.menuSize.toDp(), title),
                 actionGap = (8f * TabletArtworkLayoutPolicy.REFERENCE_PIXEL_SCALE).toDp(),
-                textSize = g.metadataFontPx.toDp().toSp(), lineHeight = g.lineHeight.toDp().toSp())
+                textSize = g.metadataFontPx.toDp().toSp(), lineHeight = g.lineHeight.toDp().toSp(),
+                titleMenuPane = { titleMenuPane })
             Progress(Modifier.offset(y = g.progressTop.toDp()).fillMaxWidth().height(g.progressHeight.toDp()), tablet = style)
             Transport(Modifier.offset(y = mediaTop).fillMaxWidth().height(transport), target,
                 minOf(g.playIconSize.toDp(), target),

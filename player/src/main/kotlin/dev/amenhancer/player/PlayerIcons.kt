@@ -16,6 +16,26 @@ import androidx.compose.ui.graphics.vector.PathParser
  * Skip reuses play.fill for each triangle. Output retains its original viewBox units.
  */
 internal enum class Glyph(val ink: Rect, val data: String) {
+    // Title navigation symbols, drawn in a 2048-unit slot.
+    TitleArtist(Rect(116f, 98f, 1927f, 1958f),
+        "M1158 345L1321 181C1452 50 1642 72 1776 206C1910 340 1931 526 1799 657L1635 821Z" +
+            "M1077 426L1555 902L1349 1107L872 630ZM796 707L1273 1183L611 1658" +
+            "Q541 1708 479 1646L328 1495Q267 1434 316 1367L796 707Z" +
+            "M819 911L447 1428L548 1529L1069 1154Z" +
+            "M387 1514L501 1627L182 1946Q151 1975 121 1945Q92 1916 121 1886Z" +
+            "M1046 1331V1905Q1046 1946 1002 1946Q955 1946 955 1905V1396Z"),
+    TitleAlbum(Rect(114f, 144f, 1934f, 1810f),
+        "M457 144H1591Q1680 144 1727 238H321Q368 144 457 144Z" +
+            "M343 348H1705Q1816 348 1859 445H189Q232 348 343 348Z" +
+            "M386 554H1662Q1934 554 1934 826V1538Q1934 1810 1662 1810H386Q114 1810 114 1538V826Q114 554 386 554Z" +
+            "M386 658Q218 658 218 826V1538Q218 1706 386 1706H1662Q1830 1706 1830 1538V826Q1830 658 1662 658Z"),
+    TitlePlaylist(Rect(85f, 115f, 1948f, 1910f),
+        "M141 448H1001A55 55 0 0 1 1001 558H141A55 55 0 0 1 141 448Z" +
+            "M141 747H1001A55 55 0 0 1 1001 857H141A55 55 0 0 1 141 747Z" +
+            "M141 1046H1001A55 55 0 0 1 1001 1156H141A55 55 0 0 1 141 1046Z" +
+            "M1285 362Q1285 272 1372 248L1850 118Q1948 95 1948 190V469Q1948 541 1878 561L1412 689V1598" +
+            "C1412 1782 1278 1910 1099 1910C949 1910 848 1822 848 1705C848 1553 1023 1436 1194 1436" +
+            "Q1244 1436 1285 1447Z"),
     // Microphone and sparkles, sized for the 21dp Sing control.
     Sing(Rect(180f, 180f, 2079f, 2070f),
         "M810 225C630 225 517.5 360 517.5 522V1035A292.5 292.5 0 0 0 1102.5 1035V522C1102.5 360 990 225 810 225Z" +
@@ -610,7 +630,8 @@ internal enum class Glyph(val ink: Rect, val data: String) {
     val path by lazy {
         PathParser().parsePathString(data).toPath().apply {
             // In monochrome the two quotes are erase contours inside the bubble.
-            if (this@Glyph == LyricsFill) fillType = PathFillType.EvenOdd
+            if (this@Glyph == LyricsFill || this@Glyph == TitleArtist || this@Glyph == TitleAlbum)
+                fillType = PathFillType.EvenOdd
         }
     }
 }

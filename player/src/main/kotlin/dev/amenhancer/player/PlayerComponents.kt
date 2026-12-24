@@ -12,18 +12,21 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.PlatformTextStyle
@@ -210,13 +213,14 @@ internal fun PlayerUi.TitleRow(
     textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
     portraitEntry: State<Float>? = null, widthDelta: Dp = 0.dp, heightDelta: Dp = 0.dp,
     inlineHeaderVisible: Boolean = false, onAlbumSize: ((IntSize) -> Unit)? = null, onHeaderSize: ((IntSize) -> Unit)? = null,
+    titleMenuPane: (() -> LayoutCoordinates?)? = null,
 ) {
     val mix = state.autoMix
     val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
     val actionsEnabled = !incoming && (mix == null || state.currentQueueId != mix.followId)
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         if (portraitEntry == null) {
-            TitleMetadata(Modifier.weight(1f), font, textSize, lineHeight, marqueeEdge, controlsActive, incoming)
+            TitleMetadata(Modifier.weight(1f), font, textSize, lineHeight, marqueeEdge, controlsActive, incoming, titleMenuPane)
         } else {
             val headerActive by remember(portraitEntry) { derivedStateOf { portraitEntry.value >= .5f } }
             val active = controlsActive && !inlineHeaderVisible
@@ -228,9 +232,9 @@ internal fun PlayerUi.TitleRow(
                         val edge = (size.width - widthDelta.roundToPx() * progress).coerceAtLeast(0f)
                         clipRect(left = -28.dp.toPx(), right = edge) { this@drawWithContent.drawContent() }
                     }
-                }, 18, 18.sp, null, 28.dp, active && !headerActive, incoming)
+                }, 18, 18.sp, null, 28.dp, active && !headerActive, incoming, titleMenuPane)
                 TitleMetadata(Modifier.onSizeChanged { onHeaderSize?.invoke(it) },
-                    16, 16.sp, null, 12.dp, active && headerActive, incoming)
+                    16, 16.sp, null, 12.dp, active && headerActive, incoming, titleMenuPane)
             }, modifier = Modifier.weight(1f)) { slots, constraints ->
                 val album = slots[0].measure(constraints)
                 val header = slots[1].measure(constraints.offset(horizontal = -widthDelta.roundToPx()))
@@ -268,7 +272,7 @@ internal fun PlayerUi.TitleRow(
 @Composable
 private fun PlayerUi.TitleMetadata(
     modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
-    interactive: Boolean, incoming: Boolean,
+    interactive: Boolean, incoming: Boolean, titleMenuPane: (() -> LayoutCoordinates?)?,
 ) {
     val pages = trackSwipe.captured
     val inset = with(LocalDensity.current) { edge.roundToPx() }
@@ -278,7 +282,7 @@ private fun PlayerUi.TitleMetadata(
     Box(swipe, propagateMinConstraints = true) {
         // The live title keeps its measurement, marquee and AutoMix layers throughout the drag.
         val live = if (pages == null) Modifier else Modifier.alpha(0f).clearAndSetSemantics { }
-        LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming)
+        LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming, titleMenuPane)
         if (pages != null) {
             val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
             Box(Modifier.matchParentSize().layoutMarqueeInset(edge)
@@ -308,30 +312,37 @@ private fun PlayerUi.TitleMetadata(
 @Composable
 private fun PlayerUi.LiveTitleMetadata(
     modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
-    interactive: Boolean, incoming: Boolean,
+    interactive: Boolean, incoming: Boolean, titleMenuPane: (() -> LayoutCoordinates?)?,
 ) {
-    val anchor = LocalView.current
+    var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
     val mix = state.autoMix
     val next = mix?.incoming
+    // The row can become clickable before the next layout when host metadata arrives.
+    val positioned = modifier.fillMaxWidth().onPlaced { coordinates = it }
     fun Modifier.titleClick(displayedQueueId: Long?): Modifier {
         val id = state.titleNavigationTarget(displayedQueueId)
         return when {
             !interactive -> clearAndSetSemantics {}
             id != null -> playerClick {
-                if (trackSwipe.captured == null && !trackSwipe.dragging) actions.openTitleNavigation(id, anchor)
+                if (trackSwipe.captured != null || trackSwipe.dragging) return@playerClick
+                val title = coordinates?.takeIf { it.isAttached }?.boundsInWindow() ?: return@playerClick
+                val pane = titleMenuPane?.let { measure ->
+                    measure()?.takeIf { it.isAttached }?.boundsInWindow() ?: return@playerClick
+                }
+                if (!title.isEmpty) onTitleNavigation(id, PlayerTitleMenuAnchor(title, pane))
             }
             else -> this
         }
     }
     if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
-        Metadata(state.title, state.artist, modifier.fillMaxWidth().titleClick(state.currentQueueId), font,
+        Metadata(state.title, state.artist, positioned.titleClick(state.currentQueueId), font,
             marquee = interactive, explicitLabel = explicitLabel.takeIf { state.explicit }, textSize = textSize,
             lineHeight = lineHeight, marqueeEdge = edge)
     } else {
         val outgoing = mix.outgoing
         val hide = Modifier.clearAndSetSemantics {}
-        Box(modifier.fillMaxWidth().titleClick(if (incoming) next.queueId else outgoing?.queueId ?: state.currentQueueId),
+        Box(positioned.titleClick(if (incoming) next.queueId else outgoing?.queueId ?: state.currentQueueId),
             contentAlignment = Alignment.CenterStart) {
             Metadata(outgoing?.title ?: state.title, outgoing?.artist ?: state.artist,
                 Modifier.fillMaxWidth().graphicsLayer {
