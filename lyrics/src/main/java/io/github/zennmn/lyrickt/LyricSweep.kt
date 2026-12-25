@@ -25,7 +25,8 @@ internal class LyricSweepTrack private constructor(private val steps: List<Step>
         for (step in steps) {
             val from = step.from - if (step === opening) 1.5f * feather else 0f
             val to = step.to + if (step === closing) .5f * feather else 0f
-            if (distance <= to && to > from) {
+            val inStep = if (step === closing) distance <= to else distance < to
+            if (inStep && to > from) {
                 return step.start + (step.end - step.start) * ((distance - from) / (to - from)).coerceIn(0f, 1f)
             }
         }

@@ -3,6 +3,7 @@ package io.github.zennmn.lyrickt
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.text.StaticLayout
@@ -76,6 +77,138 @@ class ContiguousReadingSweepTest {
             readings[0].centerX() > body[0].centerX() + body[0].width() * .06f)
         assertTrue("the closing quote should shift the reading toward the letters",
             readings[1].centerX() < body[1].centerX() - body[1].width() * .06f)
+    }
+
+    @Test
+    fun inlineReadingIgnoresUnicodePunctuationAndSymbolsAcrossScripts() {
+        data class Case(
+            val text: String,
+            val letterStart: Int,
+            val letterEnd: Int,
+            val reading: String = "ai",
+            val readingStart: Int = 0,
+            val readingEnd: Int = reading.length,
+        )
+        val cases = listOf(
+            Case("!天地", 1, 3),
+            Case("天地?", 0, 2),
+            Case("“天地", 1, 3),
+            Case("‘天地", 1, 3),
+            Case("《天地", 1, 3),
+            Case("天地～", 0, 2),
+            Case("天地〜", 0, 2),
+            Case("—天地", 1, 3),
+            Case("·天地", 1, 3),
+            Case("・天地", 1, 3),
+            Case("♪天地", 1, 3),
+            Case("天地♫", 0, 2),
+            Case("🎵天地", 2, 4),
+            Case("「爱」!", 1, 2),
+            Case("爱！", 0, 1, reading = "ai!", readingStart = 0, readingEnd = 2),
+        )
+        for (case in cases) {
+            val row = inlineRow(LyricLine(1_000L, 2_000L, LyricVoice(tokens = listOf(
+                LyricToken(1_000L, 2_000L, case.text, pronunciation = case.reading),
+            ))))
+            val body = row.blocks().single { field(it, "pronunciation") == false }
+            val reading = row.blocks().single { field(it, "pronunciation") == true }
+            assertEquals(
+                "misaligned reading for ${case.text} / ${case.reading}",
+                body.selectionCenterX(case.letterStart, case.letterEnd),
+                reading.selectionCenterX(case.readingStart, case.readingEnd),
+                .5f,
+            )
+        }
+    }
+
+    @Test
+    fun inlineReadingStripsSpacesAndAutospaceGapsBetweenPunctuationAndText() {
+        val cases = listOf(
+            Triple("「 爱", 2, 3),
+            Triple("爱 ！", 0, 1),
+            Triple("123～", 0, 3),
+        )
+        for ((text, start, end) in cases) {
+            val row = inlineRow(LyricLine(1_000L, 2_000L, LyricVoice(tokens = listOf(
+                LyricToken(1_000L, 2_000L, text, pronunciation = "ai"),
+            ))))
+            val body = row.blocks().single { field(it, "pronunciation") == false }
+            val reading = row.blocks().single { field(it, "pronunciation") == true }
+            if (text == "123～") {
+                val layout = field(body, "layout") as StaticLayout
+                assertTrue(layout.text.contains(LyricTextAutospace.GAP_CHAR))
+            }
+            assertEquals(
+                "space or autospace gap stopped edge stripping for $text",
+                body.selectionCenterX(start, end),
+                reading.selectionCenterX(0, 2),
+                .5f,
+            )
+        }
+    }
+
+    @Test
+    fun inlineReadingPreservesCombiningMarksAndModifierLetters() {
+        val edgeCheck = LyricInkView::class.java
+            .getDeclaredMethod("hasInlineAlignmentEdges", CharSequence::class.java)
+            .apply { isAccessible = true }
+        val row = inlineRow(LyricLine(1_000L, 5_000L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_000L, "カー", pronunciation = "ka"),
+            LyricToken(2_000L, 3_000L, "別々", pronunciation = "bb"),
+            LyricToken(3_000L, 4_000L, "「か\u3099」!", pronunciation = "ga"),
+            LyricToken(4_000L, 5_000L, "(e\u0301)!", pronunciation = "e"),
+        ))))
+        for (preserved in listOf("か\u3099", "e\u0301", "カー", "別々")) {
+            assertEquals("must not treat $preserved edges as strippable", false, edgeCheck.invoke(row, preserved))
+        }
+        val bodies = row.blocks().filter { field(it, "pronunciation") == false }
+        val readings = row.blocks().filter { field(it, "pronunciation") == true }
+        assertEquals(bodies[0].selectionCenterX(0, 2), readings[0].selectionCenterX(0, 2), .5f)
+        assertEquals(bodies[1].selectionCenterX(0, 2), readings[1].selectionCenterX(0, 2), .5f)
+        assertEquals(bodies[2].selectionCenterX(1, 3), readings[2].selectionCenterX(0, 2), .5f)
+        assertEquals(bodies[3].selectionCenterX(1, 3), readings[3].selectionCenterX(0, 1), .5f)
+    }
+
+    @Test
+    fun rubyCentersOnLettersInsidePunctuationAndKeepsColumnSweepAligned() {
+        val line = LyricLine(1_000L, 4_000L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 3_000L, "「漢字", ruby = listOf(
+                LyricRuby("かん", 1_000L, 1_800L),
+                LyricRuby("じ", 1_800L, 3_000L),
+            )),
+            LyricToken(3_000L, 4_000L, "漢字」", ruby = listOf(LyricRuby("かんじ"))),
+        )))
+        val row = LyricInkView(RuntimeEnvironment.getApplication()).apply {
+            setTypography(LyricTypography(mainTextSizeSp = 34f, pronunciationTextSizeSp = READING_SIZE_SP))
+            bind(line, timing = "Word", credits = "", attribution = "", interlude = false,
+                translation = false, pronunciation = false, fontWeight = 0)
+            reduceMotion = true
+            setLinePresentation(emphasized = true, snap = true, now = SystemClock.uptimeMillis())
+            measureAndLayout(720)
+        }
+        val blocks = row.blocks()
+        val (firstRuby, firstBody, secondRuby, secondBody) = blocks
+        assertEquals(firstBody.selectionCenterX(1, 3), firstRuby.selectionCenterX(0, 3), .5f)
+        assertEquals(secondBody.selectionCenterX(0, 2), secondRuby.selectionCenterX(0, 3), .5f)
+
+        val firstRubyX = field(firstRuby, "x") as Float
+        val firstRubyLayout = field(firstRuby, "layout") as StaticLayout
+        val firstRubyScale = field(firstRuby, "scaleX") as Float
+        val firstBodyX = field(firstBody, "x") as Float
+        val firstBodyLayout = field(firstBody, "layout") as StaticLayout
+        val firstBodyScale = field(firstBody, "scaleX") as Float
+        assertTrue(firstRubyX >= firstBodyX - .5f)
+        assertTrue(firstRubyX + firstRubyLayout.width * firstRubyScale <= firstBodyX + firstBodyLayout.width * firstBodyScale + .5f)
+
+        // With sharesColumn active, both ruby and base share the exact sweep front at the ruby note seam.
+        val sample = row.sweepTrack().sample(1_800L).copy(featherOffset = 0f)
+        val rubySweep = field(firstRuby.singleBand(), "sweep") as LyricSweepBand
+        val bodySweep = field(firstBody.singleBand(), "sweep") as LyricSweepBand
+        val expectedSeam = firstRubyX + firstRubyLayout.getPrimaryHorizontal(2) * firstRubyScale
+        val rubyFront = firstRubyX + rubySweep.center(sample) * firstRubyScale
+        val bodyFront = firstBodyX + bodySweep.center(sample) * firstBodyScale
+        assertEquals(expectedSeam, rubyFront, .5f)
+        assertEquals(rubyFront, bodyFront, .5f)
     }
 
     @Test
@@ -154,6 +287,69 @@ class ContiguousReadingSweepTest {
         assertEquals(firstWidth, amll.sweepTrack().sample(1_600L).distance, .01f)
         assertEquals(amll.sweepTrack().firstTimeAt(firstWidth, amllSweeps.halfFeather * 2f)!!, amllSecondLift, .01)
         assertEquals(centeredGlyphs.map { field(it, "liftDuration") }, amllGlyphs.map { field(it, "liftDuration") })
+    }
+
+    @Test
+    fun inlineCjkAfterSilentGapDoesNotLiftBeforeItsOwnStart() {
+        val line = LyricLine(1_000L, 8_600L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_000L, "天地", pronunciation = "tiandi"),
+            LyricToken(5_000L, 5_600L, "空", pronunciation = "sora"),
+            LyricToken(8_000L, 8_600L, "星海", pronunciation = "xinghai"),
+        )))
+        val row = inlineRow(line).apply { reduceMotion = false }
+        val bodyBlocks = row.blocks().filter { field(it, "pronunciation") == false }
+        assertEquals(3, bodyBlocks.size)
+
+        val secondGlyph = ((field(bodyBlocks[1].singleBand(), "glyphs") as List<*>).single())!!
+        assertEquals(5_000.0, field(secondGlyph, "liftStart") as Double, .01)
+
+        val thirdGlyphs = (field(bodyBlocks[2].singleBand(), "glyphs") as List<*>).filterNotNull()
+        assertEquals(2, thirdGlyphs.size)
+        assertEquals(8_000.0, field(thirdGlyphs[0], "liftStart") as Double, .01)
+        assertTrue((field(thirdGlyphs[1], "liftStart") as Double) > 8_000.0)
+
+        // During the silent gap [2000, 5000], the second span must stay resting without lifting.
+        val secondBounds = row.inkBounds(pronunciation = false)[1]
+        fun cropSecond(time: Long): Bitmap {
+            val full = row.frame(time)
+            val left = (secondBounds.left - 4f).toInt().coerceIn(0, full.width - 1)
+            val top = (secondBounds.top - 12f).toInt().coerceIn(0, full.height - 1)
+            val width = (secondBounds.width() + 8f).toInt().coerceIn(1, full.width - left)
+            val height = (secondBounds.height() + 16f).toInt().coerceIn(1, full.height - top)
+            return Bitmap.createBitmap(full, left, top, width, height)
+        }
+        assertTrue(cropSecond(2_000L).sameAs(cropSecond(3_500L)))
+        assertTrue(!cropSecond(3_500L).sameAs(cropSecond(5_300L)))
+    }
+
+    @Test
+    fun projectSweepNeverPullsInlineCjkLiftEarlierThanTokenBeginOnSubUlpSeam() {
+        val line = LyricLine(1_000L, 5_600L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 2_000L, "天", pronunciation = "tian"),
+            LyricToken(5_000L, 5_600L, "空", pronunciation = "sora"),
+        )))
+        val row = inlineRow(line)
+        val bodyBlocks = row.blocks().filter { field(it, "pronunciation") == false }
+        val firstBlock = bodyBlocks[0]
+        val secondBlock = bodyBlocks[1]
+        val firstWidth = (field(checkNotNull(field(firstBlock.singleBand(), "inkBounds")), "width") as Float) *
+            (field(firstBlock, "scaleX") as Float)
+
+        val timedCellClass = Class.forName("io.github.zennmn.lyrickt.LyricInkView\$TimedCell")
+        val blockClass = Class.forName("io.github.zennmn.lyrickt.LyricInkView\$Block")
+        val cell = timedCellClass.getDeclaredConstructor(
+            blockClass, blockClass, Float::class.javaPrimitiveType, Float::class.javaPrimitiveType,
+        ).apply { isAccessible = true }.newInstance(secondBlock, null, 0f, 0f)
+        timedCellClass.getDeclaredField("distance").apply { isAccessible = true }
+            .setFloat(cell, Math.nextDown(firstWidth))
+
+        val glyph = ((field(secondBlock.singleBand(), "glyphs") as List<*>).single())!!
+        glyph.javaClass.getDeclaredField("liftStart").apply { isAccessible = true }.setDouble(glyph, 5_000.0)
+        row.javaClass.getDeclaredMethod(
+            "projectSweep", timedCellClass, LyricSweepTrack::class.java, Float::class.javaObjectType, Boolean::class.javaPrimitiveType,
+        ).apply { isAccessible = true }.invoke(row, cell, row.sweepTrack(), null, true)
+
+        assertEquals(5_000.0, field(glyph, "liftStart") as Double, .01)
     }
 
     @Test
@@ -707,6 +903,15 @@ class ContiguousReadingSweepTest {
             }
         }
         return peak
+    }
+
+    private fun Any.selectionCenterX(start: Int, end: Int): Float {
+        val layout = field(this, "layout") as StaticLayout
+        val path = Path()
+        val bounds = RectF()
+        layout.getSelectionPath(start, end, path)
+        path.computeBounds(bounds, true)
+        return (field(this, "x") as Float) + bounds.centerX() * (field(this, "scaleX") as Float)
     }
 
     private fun field(owner: Any, name: String): Any? =

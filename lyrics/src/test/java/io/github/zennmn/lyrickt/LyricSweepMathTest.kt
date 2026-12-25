@@ -87,6 +87,18 @@ class LyricSweepMathTest {
     }
 
     @Test
+    fun firstTimeAtSeamAcrossSilentGapReturnsNextWordStartAndPreservesEndpoints() {
+        val gapped = track(word(1000L, 2000L, 40f), word(5000L, 5600L, 60f))
+        assertEquals(1000.0 + 1000.0 * (30f / 70f), requireNotNull(gapped.firstTimeAt(0f, 20f)), .001)
+        assertEquals(5000.0, requireNotNull(gapped.firstTimeAt(40f, 20f)), .001)
+        assertEquals(5600.0, requireNotNull(gapped.firstTimeAt(110f, 20f)), .001)
+        assertEquals(null, gapped.firstTimeAt(110.1f, 20f))
+
+        val contiguous = track(word(1000L, 2000L, 40f), word(2000L, 3000L, 60f))
+        assertEquals(2000.0, requireNotNull(contiguous.firstTimeAt(40f, 20f)), .001)
+    }
+
+    @Test
     fun simultaneousOrZeroLengthSpansNeverReverseOrJumpTheCursor() {
         val track = track(word(1000L, 1500L, 30f), word(1200L, 1400L, 40f), word(1400L, 1400L, 5f))
         for (time in 950L..1800L) {

@@ -1065,13 +1065,19 @@ internal class LyricInkView(
         }
     }
 
-    private fun wordEnd(tokens: List<LyricToken>, first: Int): Int {
+    private fun wordEnd(tokens: List<LyricToken>, first: Int, maxGapMs: Long? = null): Int {
         if (tokens[first].ruby.isNotEmpty() || AmllWordMotion.isAmllCjk(tokens[first].text.trim())) return first
+        if (maxGapMs != null && !tokens[first].isTimed) return first
         var last = first
+        var groupEnd = tokens[first].end
         while (last + 1 < tokens.size && !tokens[last].spaceAfter &&
             tokens[last].text.lastOrNull()?.let(::isSpace) == false &&
             tokens[last + 1].text.firstOrNull()?.let(::isSpace) == false &&
-            tokens[last + 1].ruby.isEmpty() && !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim())) last++
+            tokens[last + 1].ruby.isEmpty() && !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim()) &&
+            (maxGapMs == null || (tokens[last + 1].isTimed && tokens[last + 1].begin - groupEnd <= maxGapMs))) {
+            last++
+            if (tokens[last].end > groupEnd) groupEnd = tokens[last].end
+        }
         return last
     }
 
@@ -1090,7 +1096,7 @@ internal class LyricInkView(
         var index = 0
         while (index < tokens.size) {
             val first = index
-            val last = wordEnd(tokens, first)
+            val last = wordEnd(tokens, first, MAX_EMPHASIS_MERGE_GAP_MS)
             index = last + 1
             if (tokens[first].text.isBlank()) continue
             val text = buildString { for (i in first..last) append(tokens[i].text.trim()) }
@@ -1321,12 +1327,13 @@ internal class LyricInkView(
                     else -> -bodyRoom
                 }
 
+                val mainLeft = left + (column.width - column.main.width * column.scale) / 2f + bodyShift
                 fun addCell(
                     layout: StaticLayout,
                     baseline: Float,
+                    cellLeft: Float,
                     reading: Boolean = false,
                     ruby: Boolean = false,
-                    cellLeft: Float = left + (column.width - layout.width * column.scale) / 2f + bodyShift,
                 ): Block {
                     val sourceText = when {
                         ruby -> column.rubySource
@@ -1349,16 +1356,27 @@ internal class LyricInkView(
                     return block
                 }
                 val ruby = column.ruby?.let {
-                    addCell(it, mainTop - it.height + it.getLineBaseline(0), ruby = true)
+                    val rubyFallbackLeft = left + (column.width - it.width * column.scale) / 2f + bodyShift
+                    addCell(
+                        it,
+                        mainTop - it.height + it.getLineBaseline(0),
+                        cellLeft = alignedAnnotationLeft(
+                            column.main, mainLeft, it, left, column.width, column.scale, 0f, rubyFallbackLeft,
+                        ),
+                        ruby = true,
+                    )
                 }
-                val main = addCell(column.main, mainTop + mainBaseline)
+                val main = addCell(column.main, mainTop + mainBaseline, cellLeft = mainLeft)
                 val reading = if (paired) column.reading?.let {
                     addCell(
                         it,
                         mainTop + mainBaseline + mainDescent + readingBaseline,
                         reading = true,
                         cellLeft = if (alignToColumnStart) startAlignedReadingLeft(it, left, column, rightToLeft) else
-                            alignedReadingLeft(main, it, left, column.width, readingPadding),
+                            alignedAnnotationLeft(
+                                main.layout, main.x, it, left, column.width, main.scaleX, readingPadding,
+                                left + (column.width - it.width * column.scale) / 2f,
+                            ),
                     )
                 } else null
                 // Keep the standalone Ruby mask. Paired layers each advance only
@@ -1414,50 +1432,63 @@ internal class LyricInkView(
         return columnEdge - readingEdge * column.scale
     }
 
-    private fun alignedReadingLeft(
-        main: Block,
-        reading: StaticLayout,
+    private fun alignedAnnotationLeft(
+        mainLayout: StaticLayout,
+        mainLeft: Float,
+        annotation: StaticLayout,
         columnLeft: Float,
         columnWidth: Float,
+        scale: Float,
         padding: Float,
+        fallbackLeft: Float,
     ): Float {
-        val scale = main.scaleX
-        val columnCenter = columnLeft + columnWidth / 2f
-        val centered = columnCenter - reading.width * scale / 2f
-        if (main.layout.lineCount != 1 || reading.lineCount != 1) return centered
-        val source = main.text
-        val roman = reading.text
-        if (!hasInlineAlignmentEdges(source) && !hasInlineAlignmentEdges(roman)) return centered
+        if (mainLayout.lineCount != 1 || annotation.lineCount != 1) return fallbackLeft
+        val source = mainLayout.text
+        val target = annotation.text
+        if (!hasInlineAlignmentEdges(source) && !hasInlineAlignmentEdges(target)) return fallbackLeft
 
         val sourceStart = source.indexOfFirst { !isSpace(it) }
         val sourceEnd = source.indexOfLast { !isSpace(it) } + 1
-        val readingStart = roman.indexOfFirst { !isSpace(it) }
-        val readingEnd = roman.indexOfLast { !isSpace(it) } + 1
-        val sourceCenter = letterCenter(main.layout, sourceStart, sourceEnd)
-        val readingCenter = letterCenter(reading, readingStart, readingEnd)
+        val targetStart = target.indexOfFirst { !isSpace(it) }
+        val targetEnd = target.indexOfLast { !isSpace(it) } + 1
+        val sourceCenter = letterCenter(mainLayout, sourceStart, sourceEnd)
+        val targetCenter = letterCenter(annotation, targetStart, targetEnd)
 
-        // Preserve both insets when the reading shifts toward the body text.
-        reading.getSelectionPath(readingStart, readingEnd, glyphPath)
+        // Preserve both insets when the annotation shifts toward the body text.
+        annotation.getSelectionPath(targetStart, targetEnd, glyphPath)
         glyphPath.computeBounds(glyphBounds, true)
-        val centeredReading = columnCenter - glyphBounds.centerX() * scale
+        val columnCenter = columnLeft + columnWidth / 2f
+        val centeredAnnotation = columnCenter - glyphBounds.centerX() * scale
         val room = ((columnWidth - glyphBounds.width() * scale) / 2f - padding * scale).coerceAtLeast(0f)
-        val aligned = main.x + (sourceCenter - readingCenter) * scale
-        return centeredReading + (aligned - centeredReading).coerceIn(-room, room)
+        val aligned = mainLeft + (sourceCenter - targetCenter) * scale
+        return centeredAnnotation + (aligned - centeredAnnotation).coerceIn(-room, room)
     }
 
     private fun hasInlineAlignmentEdges(text: CharSequence): Boolean =
-        isSpace(text.first()) || isSpace(text.last()) ||
-            text.first() in INLINE_ALIGNMENT_PUNCTUATION || text.last() in INLINE_ALIGNMENT_PUNCTUATION
+        text.isNotEmpty() && (
+            isInlineAlignmentEdge(Character.codePointAt(text, 0)) ||
+                isInlineAlignmentEdge(Character.codePointBefore(text, text.length))
+        )
 
     private fun letterCenter(layout: StaticLayout, start: Int, end: Int): Float {
         val text = layout.text
         var left = start
         var right = end
-        if ((text[start] in INLINE_ALIGNMENT_PUNCTUATION || text[end - 1] in INLINE_ALIGNMENT_PUNCTUATION) &&
+        if (left < right &&
+            (isInlineAlignmentEdge(Character.codePointAt(text, left)) ||
+                isInlineAlignmentEdge(Character.codePointBefore(text, right))) &&
             inlineAlignmentLetter.containsMatchIn(text)
         ) {
-            while (text[left] in INLINE_ALIGNMENT_PUNCTUATION) left++
-            while (text[right - 1] in INLINE_ALIGNMENT_PUNCTUATION) right--
+            while (left < right) {
+                val codePoint = Character.codePointAt(text, left)
+                if (!isInlineAlignmentEdge(codePoint)) break
+                left += Character.charCount(codePoint)
+            }
+            while (left < right) {
+                val codePoint = Character.codePointBefore(text, right)
+                if (!isInlineAlignmentEdge(codePoint)) break
+                right -= Character.charCount(codePoint)
+            }
         }
         // Use the laid-out advances, including the selected font and tracking.
         layout.getSelectionPath(left, right, glyphPath)
@@ -1915,7 +1946,9 @@ internal class LyricInkView(
                     if (glyph.emphasis != null) continue
                     val distance = distanceBefore + (glyph.x - origin) * main.scaleX
                     glyph.liftDuration /= characterCount
-                    glyph.liftStart = track.firstTimeAt(distance, feather) ?: glyph.liftStart
+                    track.firstTimeAt(distance, feather)?.let { liftStart ->
+                        glyph.liftStart = maxOf(glyph.liftStart, liftStart)
+                    }
                 }
             }
             distanceBefore += bandWidth
@@ -2248,12 +2281,10 @@ internal class LyricInkView(
         const val STATIC_LINE_HEIGHT_SP = 26f
         const val WORD_FADE_WIDTH = .5f
         const val INLINE_READING_PADDING_EM = .15f
-        // MusicPlus AMLL's edge punctuation for inline pronunciation.
-        const val INLINE_ALIGNMENT_PUNCTUATION =
-            "‥…、。「」『』【】〔〗！（），．：；？［］｛｝"
         val inlineAlignmentLetter = Regex("[\\p{L}\\p{N}]")
         const val BACKGROUND_OPACITY_MS = 300L
         const val BACKGROUND_EXIT_CHECK_MS = 50L
+        const val MAX_EMPHASIS_MERGE_GAP_MS = 100L
         val wordSpace = Regex("[\\s\\p{Z}]+")
     }
 }
@@ -2304,4 +2335,22 @@ internal fun List<LyricToken>.asText() = buildString {
 }
 
 private fun isSpace(char: Char) = Character.isWhitespace(char) || Character.isSpaceChar(char)
+private fun isSpaceCodePoint(codePoint: Int) = Character.isWhitespace(codePoint) || Character.isSpaceChar(codePoint)
+
+private fun isInlineAlignmentEdge(codePoint: Int): Boolean =
+    isSpaceCodePoint(codePoint) || when (Character.getType(codePoint).toByte()) {
+        Character.CONNECTOR_PUNCTUATION,
+        Character.DASH_PUNCTUATION,
+        Character.START_PUNCTUATION,
+        Character.END_PUNCTUATION,
+        Character.INITIAL_QUOTE_PUNCTUATION,
+        Character.FINAL_QUOTE_PUNCTUATION,
+        Character.OTHER_PUNCTUATION,
+        Character.MATH_SYMBOL,
+        Character.CURRENCY_SYMBOL,
+        Character.MODIFIER_SYMBOL,
+        Character.OTHER_SYMBOL -> true
+        else -> false
+    }
+
 private val wordAndSpace = Regex("[\\s\\p{Z}]+|[^\\s\\p{Z}]+")

@@ -387,6 +387,56 @@ class LyricInkViewTest {
         assertTrue(reveal(500L) < atHandoff)
     }
 
+    @Test
+    fun nonCjkSyllablesDoNotMergeIntoEmphasisAcrossSilentPause() {
+        fun glyphEmphases(vararg tokens: LyricToken): List<List<Any?>> {
+            val end = tokens.maxOf { it.end }.coerceAtLeast(1_000L)
+            val view = row(LyricLine(1_000L, end, LyricVoice(tokens = tokens.toList())))
+            val blocks = view.javaClass.getDeclaredField("blocks").apply { isAccessible = true }.get(view) as List<*>
+            return blocks.filterNotNull().map { block ->
+                val bands = block.javaClass.getDeclaredField("bands").apply { isAccessible = true }.get(block) as List<*>
+                bands.filterNotNull().flatMap { band ->
+                    val glyphs = band.javaClass.getDeclaredField("glyphs").apply { isAccessible = true }.get(band) as List<*>
+                    glyphs.filterNotNull().map { glyph ->
+                        glyph.javaClass.getDeclaredField("emphasis").apply { isAccessible = true }.get(glyph)
+                    }
+                }
+            }
+        }
+
+        // Split English or Korean syllables separated by a real silence pause must not trigger emphasis.
+        val pausedEnglishLine = LyricLine(1_000L, 3_300L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 1_300L, "Hel"),
+            LyricToken(3_000L, 3_300L, "lo"),
+        )))
+        val pausedEnglishView = row(pausedEnglishLine).apply {
+            setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
+        }
+        assertTrue(glyphEmphases(LyricToken(1_000L, 1_300L, "Hel"), LyricToken(3_000L, 3_300L, "lo")).flatten().all { it == null })
+        assertTrue(pausedEnglishView.frame(2_100L).sameAs(pausedEnglishView.frame(2_900L)))
+        assertFalse(pausedEnglishView.frame(2_900L).sameAs(pausedEnglishView.frame(3_300L)))
+
+        val pausedKorean = glyphEmphases(LyricToken(1_000L, 1_400L, "사"), LyricToken(2_200L, 2_600L, "랑"))
+        assertTrue(pausedKorean.flatten().all { it == null })
+
+        // Untimed trailing punctuation must not merge and drag the emphasis start down to 0ms.
+        val untimedPunct = glyphEmphases(LyricToken(1_000L, 1_400L, "you"), LyricToken(0L, 0L, "."))
+        assertTrue(untimedPunct.flatten().all { it == null })
+
+        // Continuous (0ms or brief consonant gap) non-CJK syllables still merge into one emphasis group.
+        val contiguousEnglish = glyphEmphases(LyricToken(1_000L, 1_600L, "Hel"), LyricToken(1_600L, 2_200L, "lo"))
+        assertEquals(2, contiguousEnglish.size)
+        assertTrue(contiguousEnglish.all { list -> list.isNotEmpty() && list.all { it === contiguousEnglish[0][0] && it != null } })
+
+        val briefGapEnglish = glyphEmphases(LyricToken(1_000L, 1_450L, "Hel"), LyricToken(1_500L, 2_200L, "lo"))
+        assertEquals(2, briefGapEnglish.size)
+        assertTrue(briefGapEnglish.all { list -> list.isNotEmpty() && list.all { it === briefGapEnglish[0][0] && it != null } })
+
+        val contiguousKorean = glyphEmphases(LyricToken(1_000L, 1_500L, "사"), LyricToken(1_500L, 2_100L, "랑"))
+        assertEquals(2, contiguousKorean.size)
+        assertTrue(contiguousKorean.all { list -> list.isNotEmpty() && list.all { it === contiguousKorean[0][0] && it != null } })
+    }
+
     private fun row(model: LyricLine = line, backgroundAbove: Boolean = false) =
         LyricInkView(RuntimeEnvironment.getApplication()).apply {
             bind(model, timing = "Word", credits = "", attribution = "", interlude = false,
