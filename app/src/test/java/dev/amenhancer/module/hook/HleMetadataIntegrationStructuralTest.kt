@@ -38,7 +38,7 @@ class HleMetadataIntegrationStructuralTest {
             "activeEpoxy?.refresh(mediaId)", "activeCollection?.refresh(mediaId)",
             "activeCompose?.refresh(mediaId)").forEach { assertTrue(it, resolved.contains(it)) }
         assertTrue(commit.indexOf("commitSongAlias(") in 1 until commit.indexOf("onResolved(id)"))
-        assertTrue(commit.contains("isActive() && alias != null"))
+        assertTrue(commit.indexOf("if (!isActive()) return@resolveManyForContentUiLanguage") in 1 until commit.indexOf("if (alias != null)"))
         assertFalse(commit.contains("onCandidate"))
         val native = metadata("AppleMedia3MetadataCoordinator.kt")
         assertTrue(native.contains("AppleMusicSymbols.PlayerMetadataPublishMethod"))
@@ -112,8 +112,10 @@ class HleMetadataIntegrationStructuralTest {
         assertFalse(resolver.contains("storefrontField.set("))
         assertFalse(resolver.contains("onCandidate"))
         assertTrue(resolver.contains("resolveRegionalRequests(requests, onResolved)"))
-        assertTrue(source("$provider/CatalogRequestScheduling.kt").contains("result == CatalogResult.Missing && tryIsrcFallback(request)"))
-        assertTrue(actions.contains("queryByIsrc(isrc, request.storefront, request.language, account)"))
+        val scheduling = source("$provider/CatalogRequestScheduling.kt")
+        assertTrue(scheduling.contains("result == CatalogResult.Missing && !request.isGlobalSongFallback"))
+        assertTrue(scheduling.contains("tryIsrcFallback(request) || tryGlobalSongFallback(request) || tryGlobalAlbumFallback(request)"))
+        assertTrue(actions.contains("queryByIsrc(isrc, request.storefront, request.language, account, localizedAlbum)"))
     }
 
     @Test fun queueAndRecyclerOnlyRebindRecordedPositions() {
