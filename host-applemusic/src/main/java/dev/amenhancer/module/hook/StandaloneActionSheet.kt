@@ -15,7 +15,9 @@ import java.lang.reflect.Method
 import java.lang.reflect.Proxy
 
 /** The native sheet builds its model and executors as a Fragment with a view lifecycle. */
-internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, private val main: Handler) : AutoCloseable {
+internal class StandaloneActionSheet(
+    loader: ClassLoader, names: JSONObject, private val main: Handler, paneType: Class<*>,
+) : AutoCloseable {
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer.actionSheet", inventory)
     private val scope = HookRegistrationScope()
     private val requestInCall = ThreadLocal<Request>()
@@ -40,6 +42,12 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
     private val getContentType = itemType.getMethod("getContentType")
     private val getTitle = itemType.getMethod("getTitle")
     private val albumLabel = names.getJSONObject("resources").getString("albumLabel")
+    private val buildMenu = members.method("buildMenu")
+    private val menuOwnerType = buildMenu.parameterTypes[5]
+    private val menuPane = menuOwnerType.methods.single { it.parameterCount == 0 && it.returnType == paneType }
+    private val songPane = checkNotNull(paneType.enumConstants).single { (it as Enum<*>).name == "SONG" }
+    private val sleepTimer = checkNotNull(members.field("icon").declaringClass.enumConstants)
+        .single { (it as Enum<*>).name == "SLEEP_TIMER" }
 
     private fun call(role: String, receiver: Any, vararg args: Any?) = members.method(role).invoke(receiver, *args)
     private fun read(role: String, receiver: Any) = members.field(role).get(receiver)
@@ -95,6 +103,16 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
                     param.args[0] = inflater.cloneInContext(ContextThemeWrapper(inflater.context, getTheme.invoke(fragment) as Int))
                 }
             })
+            hook(buildMenu, object : ModernMethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val fragment = attaching ?: return
+                    val owner = read("owner", fragment) ?: return
+                    if (param.args[5] !== owner) return
+                    val source = param.result ?: return
+                    runCatching { supplySleepTimer(source, owner, param.args) }
+                        .onFailure { ModernXposedRuntime.log("Standalone ActionSheet sleep timer unavailable", it) }
+                }
+            })
             scope.activate()
         } catch (error: Throwable) {
             close()
@@ -126,6 +144,25 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
                 throw error.targetException
             }
         }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun supplySleepTimer(source: Any, owner: Any, args: Array<Any?>) {
+        if (menuPane.invoke(owner) != null) return
+        val actions = read("actions", source) as MutableList<Any>
+        insertSleepTimer(actions, sleepTimer) {
+            // The native song pane normally supplies this context before opening More.
+            val songOwner = Proxy.newProxyInstance(menuOwnerType.classLoader, arrayOf(menuOwnerType)) { _, method, arguments ->
+                if (method == menuPane) songPane else try {
+                    method.invoke(owner, *arguments.orEmpty())
+                } catch (error: InvocationTargetException) {
+                    throw error.targetException
+                }
+            }
+            val songArgs = args.copyOf().apply { this[5] = songOwner }
+            val songSource = checkNotNull(buildMenu.invoke(null, *songArgs))
+            read("actions", songSource) as List<Any>
+        }
+    }
 
     private fun attach(fragment: Any, manager: Any) {
         // DialogFragment.onCreate normally infers a dialog from the absence of a container.
@@ -250,4 +287,13 @@ internal class StandaloneActionSheet(loader: ClassLoader, names: JSONObject, pri
             constructors = setOf("transaction", "savedState"),
         )
     }
+}
+
+internal fun <T> insertSleepTimer(actions: MutableList<T>, timer: T, songActions: () -> List<T>) {
+    if (timer in actions) return
+    val native = songActions()
+    val index = native.indexOf(timer)
+    if (index < 0) return
+    val next = native.drop(index + 1).firstOrNull(actions::contains)
+    actions.add(next?.let(actions::indexOf) ?: actions.size, timer)
 }

@@ -62,7 +62,7 @@ internal fun sliderKeyTarget(key: Key, value: Float, step: Float, rtl: Boolean, 
 }
 
 internal const val SeekHoldMillis = 1000L
-private data class PendingSeek(val target: Long, val started: Long)
+private data class PendingSeek(val railTime: Pair<Long, Long>, val started: Long)
 
 internal fun holdSeek(target: Long, position: Long, elapsed: Long) =
     elapsed < SeekHoldMillis && abs(target - position) > 1000L
@@ -192,7 +192,7 @@ internal fun PlayerUi.Progress(
                 continue
             }
             val elapsed = android.os.SystemClock.uptimeMillis() - target.started
-            if (!holdSeek(target.target, position, elapsed)) {
+            if (!holdSeek(target.railTime.first, position, elapsed)) {
                 pending = null
                 break
             }
@@ -200,16 +200,17 @@ internal fun PlayerUi.Progress(
         }
     }
     var preview by remember(session) { mutableStateOf<Float?>(null) }
-    var pressed by remember(session) { mutableStateOf(false) }
+    var pressedTime by remember(session) { mutableStateOf<Pair<Long, Long>?>(null) }
+    val pressed = pressedTime != null
     val reportPress by rememberUpdatedState(onProgressPress)
     DisposableEffect(session) {
         onDispose { reportPress(false) }
     }
-    val allowMix = showMixRail(pressed, preview, pending?.target)
-    val rail = mix?.takeIf { allowMix }?.sample?.railTime()
+    val allowMix = showMixRail(pressed, preview, pending?.railTime?.first)
+    val rail = pressedTime ?: pending?.railTime ?: mix?.sample?.railTime()
     val total = rail?.second ?: duration?.coerceAtLeast(0) ?: 0L
     val elapsed = preview?.let { (it * total.toDouble()).roundToLong() }
-        ?: (pending?.target ?: rail?.first ?: position).coerceIn(0, total)
+        ?: (rail?.first ?: position).coerceIn(0, total)
     val fraction = if (total > 0) unitFraction(elapsed.toFloat() / total) else 0f
     val rest = tablet?.thickness ?: 7.dp
     val railHeight = with(density) { rest.toPx() }
@@ -231,7 +232,8 @@ internal fun PlayerUi.Progress(
         Box(Modifier.fillMaxWidth().height(tablet?.trackHeight ?: 23.dp).then(trackPosition)
             .playerSlider(text(PLAYER_POSITION), active && canSeek && total > 0, fraction, session = session,
                 keyboardStep = .05f, keyboardEndpoints = true, press = {
-                    pressed = it
+                    // Keep the touched timeline from pointer down through the first move.
+                    pressedTime = if (it) elapsed to total else null
                     reportPress(it)
                 }, preview = {
                     if (it != null) pending = null
@@ -240,7 +242,7 @@ internal fun PlayerUi.Progress(
                     if (session !== latestSession || (mix != null && mix.sample.metadataProgress() >= .5f)) return@playerSlider
                     val target = (it * total.toDouble()).roundToLong()
                     val now = android.os.SystemClock.uptimeMillis()
-                    pending = PendingSeek(target, now)
+                    pending = PendingSeek(target to total, now)
                     lyricSeek.request(target, clock.positionMs(), now)
                 })) {
             // The parent is the measured anchor and hit target. Only the ink scales on press.

@@ -560,6 +560,8 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 沿 `ActionSheetDialogFragment.onCreateView` 定位原生菜单 builder、`ActionSheetDialogViewModel.getDataSource` 和点击执行器。用当前构建的 FragmentManager 驱动视图生命周期，在初始保存状态设定 `android:showsDialog=false`，并将事务的最高生命周期设为 `STARTED`。检查对应的保存状态层级，以及原生 `onResume`、关闭方法、各点击分支对 Dialog Window、Activity、FragmentManager 和宿主 View 的读取。确认退出后原生生命周期释放执行器订阅，并单独核对菜单内睡眠定时器的订阅。
 
+核对 `buildMenu` 的操作控制器参数及其无参页面取值方法，返回类型应与 `standalonePlayer.fields.pane` 一致。独立播放器的控制器还没有页面时，只在独立更多菜单构建期间用 `SONG` 页面上下文确认原生是否允许 `SLEEP_TIMER`。在 Fragment 从数据源复制动作到点击执行器之前补入这一个枚举项，保持其余动作的顺序与索引映射。
+
 按数据源顺序读取行的本地化标题、启用态、枚举语义和 `iconResourceId`。对第 0 位曲目头，从原生 binding 和位置分支核对 `getCollectionId()` 与对应的专辑导航资格，用同一个第 0 位点击执行器转发「前往专辑」。沿执行器确认站内页面、播放动作和二级弹窗的调用目标。抽屉退出完成后转发点击，并对可能被独立播放器遮住的宿主页调用收起。
 
 #### 独立播放器音频质量设置

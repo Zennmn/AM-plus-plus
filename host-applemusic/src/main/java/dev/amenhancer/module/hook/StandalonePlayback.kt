@@ -491,7 +491,7 @@ internal class StandalonePlayback(
                     .getOrNull()
             }
             actionSheet = names.optJSONObject("actionSheet")?.let { sheet ->
-                runCatching { StandaloneActionSheet(loader, sheet, main).also { it.install() } }
+                runCatching { StandaloneActionSheet(loader, sheet, main, members.field("pane").type).also { it.install() } }
                     .onFailure { ModernXposedRuntime.log("Standalone ActionSheet contract unavailable", it) }
                     .getOrNull()
             }
