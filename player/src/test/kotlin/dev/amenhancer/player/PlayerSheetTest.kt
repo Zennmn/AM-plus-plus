@@ -375,7 +375,7 @@ class PlayerSheetTest {
             collapsedSheetTop = 1440f,
             expandedSheetTop = 0f,
         ))
-        fun active() = lyricsMotionActive(true, true, sheet.status)
+        fun active() = lyricsMotionActive(true, sheet.status)
         assertFalse(active())
         assertFalse(playerFullContentActive(sheet.morphProgress))
 
@@ -401,12 +401,11 @@ class PlayerSheetTest {
         assertFalse(active())
     }
 
-    @Test fun hiddenLyricsStopEvenWhenTheSheetIsMovingOrExpanded() {
+    @Test fun backgroundOrCollapsedLyricsStopWhileOpenSheetKeepsMotionActive() {
         for (status in PlayerSheetStatus.entries) {
-            assertFalse(lyricsMotionActive(false, true, status))
-            assertFalse(lyricsMotionActive(true, false, status))
+            assertFalse(lyricsMotionActive(false, status))
             assertEquals(status == PlayerSheetStatus.DRAGGING || status == PlayerSheetStatus.SETTLING ||
-                status == PlayerSheetStatus.EXPANDED, lyricsMotionActive(true, true, status))
+                status == PlayerSheetStatus.EXPANDED, lyricsMotionActive(true, status))
         }
     }
 

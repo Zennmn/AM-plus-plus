@@ -138,6 +138,7 @@ internal class PlayerUi(
     val lyricsMenu: PlayerLyricsMenuState?,
     val trackSwipe: PlayerTrackSwipeState,
     val onTitleNavigation: (Long, PlayerTitleMenuAnchor) -> Unit,
+    val hostVisible: Boolean = foreground,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -334,7 +335,7 @@ fun StandalonePlayerRoot(
                 titleAnchor = anchor
                 actions.openTitleNavigation(queueId)
             }
-        })
+        }, hostVisible = visible)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     var dismissTitle by remember(titleOpen) { mutableStateOf(false) }

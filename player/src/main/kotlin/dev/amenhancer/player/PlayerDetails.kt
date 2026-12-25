@@ -84,8 +84,8 @@ internal class LyricSeek(private val seek: (Long) -> Unit) {
     }
 }
 
-internal fun lyricsMotionActive(selected: Boolean, foreground: Boolean, sheet: PlayerSheetStatus) =
-    selected && foreground && sheet != PlayerSheetStatus.COLLAPSED && sheet != PlayerSheetStatus.HIDDEN
+internal fun lyricsMotionActive(foreground: Boolean, sheet: PlayerSheetStatus) =
+    foreground && sheet != PlayerSheetStatus.COLLAPSED && sheet != PlayerSheetStatus.HIDDEN
 
 internal class LyricHost(context: Context, theme: LyricInkTheme) :
     NativeLyricsView(context, theme, applyViewportFade = false) {
@@ -260,7 +260,7 @@ internal fun PlayerUi.LyricsPage(
     fade: (Float) -> ClosedFloatingPointRange<Float>,
 ) {
     val tablet = layout == PlayerLayout.Tablet
-    val active = lyricsMotionActive(selected, foreground, artwork.sheet.status)
+    val active = lyricsMotionActive(hostVisible, artwork.sheet.status)
     val playing = state.isPlaying
     val playbackId = state.lyricsPlaybackId
     val available = state.page.lyrics == LyricsAvailability.Available
@@ -272,7 +272,7 @@ internal fun PlayerUi.LyricsPage(
             }
         }.value
     }
-    val pageInput = active && controlsActive && artwork.sheet.status == PlayerSheetStatus.EXPANDED &&
+    val pageInput = selected && active && controlsActive && artwork.sheet.status == PlayerSheetStatus.EXPANDED &&
         state.page.overlay == null && lyricsMenu?.blocking != true
     val gestures = !tablet && pageInput && available && playbackId != null && prepared != null
     val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
