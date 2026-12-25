@@ -196,7 +196,7 @@ object AutoMixPlanner {
     }
 
     fun incomingLimit(duration: Double, overlapContent: Double) =
-        minOf(duration * .25, 48.0, duration - overlapContent - .25)
+        minOf(duration * .15, 15.0, duration - overlapContent - .25)
 
     fun lateOverlap(aDuration: Double, bDuration: Double, outgoing: Double, incoming: Double,
                     plannedDuration: Double): AutoMixPlan? {
@@ -215,16 +215,16 @@ object AutoMixPlanner {
         val match = allowTempo && ratio in .95..1.05 && 1 / ratio in .95..1.05
         val aRate = if (match) 1 / ratio else 1.0
         val bRate = if (match) ratio else 1.0
-        val aEnd = aDuration - 16 * 60 / aBpm
+        val aEnd = aDuration - 4 * 60 / aBpm
         // A sink can require unity speed only after it opens (for example, high-resolution Float).
         val aBudgetRate = maxOf(1.0, (1 + aRate) / 2)
         val bBudgetRate = maxOf(1.0, (1 + bRate) / 2)
         val duration = minOf(32 * (60 / aBpm + 60 / folded) / 2,
-            (aEnd - .5) / aBudgetRate, (bDuration - .5) / bBudgetRate, 32.0)
+            (aEnd - .5) / aBudgetRate, (bDuration - .5) / bBudgetRate, 12.0)
         if (duration < 3) return null
         val aTarget = aEnd - duration * aBudgetRate
         val bLimit = incomingLimit(bDuration, duration * bBudgetRate)
-        val aCandidates = a.beats.filter { it in maxOf(aDuration * .52, aTarget - maxOf(2 * duration, 24.0))..aTarget }
+        val aCandidates = a.beats.filter { it in maxOf(aDuration * .80, aTarget - 8.0)..aTarget }
         val bCandidates = b.beats.filter { it in 0.0..bLimit }
         if (aCandidates.isEmpty() || bCandidates.isEmpty()) return null
         val aSignal = Signal(a)
