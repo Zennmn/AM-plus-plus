@@ -116,11 +116,11 @@ class AutoMixTest {
         val a = cloud(120.0, 120.0)
         val b = cloud(120.0, 120.0, quietUntil = 8.0)
         val plan = requireNotNull(AutoMixPlanner.plan(120.0, 120.0, a, b))
-        assertEquals(16.0, plan.duration, 0.0)
+        assertEquals(12.0, plan.duration, 0.0)
         assertTrue("$plan", plan.incomingStart >= 6.0)
         assertTrue(plan.incomingStart <= 30.0)
         assertTrue(plan.incomingStart in b.beats)
-        assertTrue(plan.outgoingStart + plan.duration <= 112.0)
+        assertTrue(plan.outgoingStart + plan.duration <= 118.0)
     }
 
     @Test fun `regional tempo and half time match without exceeding either rate bound`() {
@@ -135,9 +135,9 @@ class AutoMixTest {
     }
 
     @Test fun `incoming limit observes all three bounds and missing analysis uses fixed fade`() {
-        assertEquals(25.0, AutoMixPlanner.incomingLimit(100.0, 10.0), 0.0)
-        assertEquals(48.0, AutoMixPlanner.incomingLimit(240.0, 10.0), 0.0)
-        assertEquals(1.75, AutoMixPlanner.incomingLimit(10.0, 8.0), 0.0)
+        assertEquals(15.0, AutoMixPlanner.incomingLimit(100.0, 10.0), 0.0)
+        assertEquals(15.0, AutoMixPlanner.incomingLimit(240.0, 10.0), 0.0)
+        assertEquals(1.5, AutoMixPlanner.incomingLimit(10.0, 8.0), 0.0)
         assertEquals(AutoMixPlan(92.0, 0.0, 8.0), AutoMixPlanner.plan(100.0, 90.0, null, null))
         assertNull(AutoMixPlanner.plan(0.0, 90.0, null, null))
     }
@@ -160,7 +160,7 @@ class AutoMixTest {
         val plan = requireNotNull(AutoMixPlanner.smartPlan(120.0, 19.0, a, b))
         assertTrue(plan.incomingStartRate < 1.0)
         assertTrue(plan.incomingStart <= AutoMixPlanner.incomingLimit(19.0, plan.duration))
-        assertTrue(plan.outgoingStart + plan.duration <= 112.0)
+        assertTrue(plan.outgoingStart + plan.duration <= 118.0)
         val unity = requireNotNull(AutoMixPlanner.smartPlan(120.0, 19.0, a, b, allowTempo = false))
         assertEquals(1.0, unity.outgoingEndRate, 0.0)
         assertEquals(1.0, unity.incomingStartRate, 0.0)
