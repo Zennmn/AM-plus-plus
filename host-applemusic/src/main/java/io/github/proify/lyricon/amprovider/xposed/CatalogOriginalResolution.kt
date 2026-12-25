@@ -98,6 +98,7 @@ internal fun AppleInternalCatalogResolver.createRegionalRequest(
         storefront = target.storefront,
         language = target.language,
         priority = priority,
+        selection = selection,
     )
 }
 
@@ -172,8 +173,15 @@ internal fun AppleInternalCatalogResolver.finishRegionalRequest(
 
 internal fun AppleInternalCatalogResolver.tryGlobalAlbumFallback(request: LocalizedRequest): Boolean {
     if (request.entityType != LocalizedEntityType.ALBUM) return false
-    if (request.storefront.equals(GLOBAL_ALBUM_FALLBACK_STOREFRONT, ignoreCase = true)) return false
-    enqueueLocalizedRequest(request.copy(storefront = GLOBAL_ALBUM_FALLBACK_STOREFRONT))
+    if (request.storefront.equals(GLOBAL_FALLBACK_STOREFRONT, ignoreCase = true)) return false
+    enqueueLocalizedRequest(request.copy(storefront = GLOBAL_FALLBACK_STOREFRONT))
+    return true
+}
+
+internal fun AppleInternalCatalogResolver.tryGlobalSongFallback(request: LocalizedRequest): Boolean {
+    if (request.entityType != LocalizedEntityType.SONG) return false
+    if (request.storefront.equals(GLOBAL_FALLBACK_STOREFRONT, ignoreCase = true)) return false
+    enqueueLocalizedRequest(request.copy(storefront = GLOBAL_FALLBACK_STOREFRONT, isGlobalSongFallback = true))
     return true
 }
 
@@ -182,7 +190,7 @@ internal fun AppleInternalCatalogResolver.filterGlobalAlbumFallbackResult(
     result: CatalogResult<Alias>,
 ): CatalogResult<Alias> {
     if (request.entityType != LocalizedEntityType.ALBUM ||
-        !request.storefront.equals(GLOBAL_ALBUM_FALLBACK_STOREFRONT, ignoreCase = true) ||
+        !request.storefront.equals(GLOBAL_FALLBACK_STOREFRONT, ignoreCase = true) ||
         result !is CatalogResult.Hit
     ) return result
     val account = accountMetadata(request.mediaId) ?: return result
@@ -191,7 +199,7 @@ internal fun AppleInternalCatalogResolver.filterGlobalAlbumFallbackResult(
     return if (sameTitle && sameArtist) CatalogResult.Missing else result
 }
 
-private const val GLOBAL_ALBUM_FALLBACK_STOREFRONT = "us"
+private const val GLOBAL_FALLBACK_STOREFRONT = "us"
 
 internal fun AppleInternalCatalogResolver.tryIsrcFallback(request: LocalizedRequest): Boolean {
     if (request.entityType != LocalizedEntityType.SONG) return false
@@ -202,9 +210,7 @@ internal fun AppleInternalCatalogResolver.tryIsrcFallback(request: LocalizedRequ
     }
     enqueueLockedIsrcFallback(request) { done ->
         if (isrc != null) {
-            queryByIsrc(isrc, request.storefront, request.language, account) { outcome ->
-                completeIsrcFallback(request, account, account, outcome, done)
-            }
+            queryLocalizedIsrc(request, isrc, account, account, done)
         } else {
             queryAccountRegionSong(request.mediaId) { result ->
                 handleAccountRegionIsrcSupplement(request, account, result, done)
@@ -214,6 +220,23 @@ internal fun AppleInternalCatalogResolver.tryIsrcFallback(request: LocalizedRequ
     return true
 }
 
+private fun AppleInternalCatalogResolver.queryLocalizedIsrc(
+    request: LocalizedRequest,
+    isrc: String,
+    account: AccountMetadata,
+    previousAccount: AccountMetadata,
+    done: () -> Unit,
+) {
+    fun query(localizedAlbum: String?) {
+        queryByIsrc(isrc, request.storefront, request.language, account, localizedAlbum) { outcome ->
+            completeIsrcFallback(request, account, previousAccount, outcome, done)
+        }
+    }
+    val albumId = account.albumCatalogId
+    if (albumId == null) query(null)
+    else resolveCachedAlbumAlias(request.selection, albumId, request.language) { query(it?.title) }
+}
+
 private fun AppleInternalCatalogResolver.completeIsrcFallback(
     request: LocalizedRequest,
     account: AccountMetadata,
@@ -221,6 +244,10 @@ private fun AppleInternalCatalogResolver.completeIsrcFallback(
     outcome: CatalogResult<Alias>,
     done: () -> Unit,
 ) {
+    if ((outcome == CatalogResult.Missing || outcome == CatalogResult.Ambiguous) && tryGlobalSongFallback(request)) {
+        done()
+        return
+    }
     val current = accountMetadata(request.mediaId)
     val result = if (outcome is CatalogResult.Hit && current != account && current != previousAccount) {
         CatalogResult.Ambiguous
@@ -245,8 +272,7 @@ private fun AppleInternalCatalogResolver.handleAccountRegionIsrcSupplement(
             return
         }
         CatalogResult.Missing -> {
-            finishRegionalRequest(request, CatalogResult.Missing, fromNetwork = true, account = account)
-            done()
+            completeIsrcFallback(request, account, account, CatalogResult.Missing, done)
             return
         }
         CatalogResult.Ambiguous, CatalogResult.Unchanged -> {
@@ -258,8 +284,7 @@ private fun AppleInternalCatalogResolver.handleAccountRegionIsrcSupplement(
     val entity = page.entities.firstOrNull { it.id == request.mediaId }
     if (entity == null) {
         val outcome = if (page.complete) CatalogResult.Missing else CatalogResult.Failed
-        finishRegionalRequest(request, outcome, fromNetwork = true, account = account)
-        done()
+        completeIsrcFallback(request, account, account, outcome, done)
         return
     }
     val remote = entity.metadata
@@ -282,13 +307,10 @@ private fun AppleInternalCatalogResolver.handleAccountRegionIsrcSupplement(
     val isrc = fallbackIsrc(supplemented)
     if (isrc == null) {
         if (originalMode) rememberOriginalRegionalEvidence(supplemented)
-        finishRegionalRequest(request, CatalogResult.Missing, fromNetwork = true, account = supplemented)
-        done()
+        completeIsrcFallback(request, supplemented, account, CatalogResult.Missing, done)
         return
     }
-    queryByIsrc(isrc, request.storefront, request.language, supplemented) { outcome ->
-        completeIsrcFallback(request, supplemented, account, outcome, done)
-    }
+    queryLocalizedIsrc(request, isrc, supplemented, account, done)
 }
 
 internal fun mergeFallbackAccountMetadata(

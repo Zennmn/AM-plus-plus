@@ -25,6 +25,7 @@ import dev.amenhancer.module.hook.TargetResolution
 import dev.amenhancer.module.hook.TargetSymbolKey
 import dev.amenhancer.module.hook.TargetSymbolResolver
 import io.github.libxposed.api.XposedModule
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogAccess
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogPage
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogRequestLocalization
@@ -45,6 +46,8 @@ import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.Continuation
+import kotlin.coroutines.EmptyCoroutineContext
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -692,6 +695,26 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun matchIsrcFallbackDisambiguatesWithCachedLocalizedAlbum() {
+        val account = isrcAccount("TWK971601306").copy(
+            title = "Shouldn't Be (feat. a-mei)", artist = "Jay Chou", album = "Jay Chou's Bedtime Stories",
+            albumCatalogId = "1721456244",
+        )
+        val expected = isrcCandidate(
+            "1721456391", "不该 (feat. 张惠妹)", "周杰伦", "周杰伦的床边故事", isrc = "TWK971601306",
+        )
+        val soundtrack = isrcCandidate(
+            "1721456392", "不该", "周杰伦", "幻城 (电视原声带)", isrc = "TWK971601306",
+        )
+        val candidates = listOf(soundtrack, expected)
+        assertEquals(CatalogResult.Ambiguous, AppleMetadataResolutionEngine.matchIsrcFallback(account, candidates, true))
+        assertEquals(
+            CatalogResult.Hit(expected.alias),
+            AppleMetadataResolutionEngine.matchIsrcFallback(account, candidates, true, "周杰伦的床边故事"),
+        )
+    }
+
+    @Test
     fun accountRegionSupplementFillsMetadataAndRejectsUnsafeOriginalEvidence() {
         val local = AccountMetadata(
             title = "句号", artist = null, album = null,
@@ -757,7 +780,7 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
-    fun ambiguousIsrcIsTerminalNegative() {
+    fun terminalAmbiguousResultDoesNotEnterPositiveCaches() {
         val application = RuntimeEnvironment.getApplication()
         val store = AppleMetadataOverrideStore()
         val account = isrcAccount()
@@ -789,12 +812,119 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun regionalIsrcReadsTheCachedAlbumWithoutQueryingAnAlbumOrUs() {
+        val application = RuntimeEnvironment.getApplication()
+        val store = AppleMetadataOverrideStore()
+        val account = isrcAccount("TWK971601306", explicit = null).copy(albumCatalogId = "1721456244")
+        store.record("1721456390", SONG, account)
+        val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+        val selection = ORIGINAL_HYPER.contentUiLanguageSelection
+        val albumKey = localizedMetadataCacheKey(selection, ALBUM, "1721456244", "zh-Hans-CN")
+        val localizedAlbum = "周杰伦的床边故事"
+        resolver.persistentLocalizedCache.put(albumKey, Alias(localizedAlbum, "周杰伦", "zh-Hans-CN", localizedAlbum))
+        drainCacheExecutor(resolver.persistentLocalizedCache)
+        assertNull(resolver.localizedCache[albumKey])
+        val expected = Alias("不该 (feat. 张惠妹)", "周杰伦", "zh-Hans-CN", localizedAlbum)
+        val queries = mutableListOf<Pair<String, String>>()
+        stubSongCatalog(resolver) { target, params ->
+            val filter = params["filter[isrc]"]
+            queries += target.storefront to (filter ?: params.getValue("ids"))
+            if (filter == null) null else listOf(
+                catalogSong("601", expected.copy(title = "不该", album = "幻城 (电视原声带)"), filter),
+                catalogSong("602", expected, filter),
+            )
+        }
+        val request = resolver.createRegionalRequest(
+            LocalizedLookup("1721456390", emptyList(), SONG), selection,
+            CatalogRequestLocalization("cn", "zh-Hans-CN"), RequestPriority.VISIBLE,
+        )!!
+        val resolved = mutableListOf<Alias?>()
+        resolver.resolveRegionalRequests(listOf(request)) { _, alias -> resolved += alias }
+        awaitMain { resolver.localizedPending.size == 1 }
+        resolver.processLocalizedBatch()
+        awaitMain { resolved.size == 1 }
+        assertEquals(listOf("cn" to "1721456390", "cn" to "TWK971601306"), queries)
+        assertEquals(listOf(expected), resolved)
+        assertTrue(resolver.localizedInFlight.isEmpty())
+        assertEquals(0, resolver.lockedIsrcFallbackRunning)
+    }
+
+    @Test
+    fun songsBatchUsExactIdFallbackAndFinishAllMergedCallbacks() {
+        val application = RuntimeEnvironment.getApplication()
+        val store = AppleMetadataOverrideStore()
+        val ambiguous = isrcAccount("TWK971601306", explicit = null)
+        val missing = isrcAccount("TWK971601307", explicit = null)
+        val unchanged = isrcAccount("TWK971601308", explicit = null)
+        store.record("42", SONG, ambiguous)
+        store.record("43", SONG, missing)
+        store.record("44", SONG, unchanged)
+        val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+        val selection = ORIGINAL_HYPER.contentUiLanguageSelection
+        val requests = listOf("42", "43", "44", "45").map { id ->
+            resolver.createRegionalRequest(
+                LocalizedLookup(id, emptyList(), SONG), selection,
+                CatalogRequestLocalization("cn", "zh-Hans-CN"), RequestPriority.VISIBLE,
+            )!!
+        }
+        val localized = Alias("不该 (feat. 张惠妹)", "周杰伦", "zh-Hans-CN", "周杰伦的床边故事")
+        val accountAlias = Alias(unchanged.title!!, unchanged.artist!!, "zh-Hans-CN", unchanged.album!!)
+        val usQueries = mutableListOf<Pair<String, Set<String>>>()
+        val primaryQueries = mutableListOf<String>()
+        stubSongCatalog(resolver) { target, params ->
+            val filter = params["filter[isrc]"]
+            if (target.storefront == "us") {
+                usQueries += target.language to params.getValue("ids").split(',').toSet()
+                listOf(catalogSong("42", localized), catalogSong("44", accountAlias), catalogSong("45", localized))
+            } else {
+                primaryQueries += filter ?: params.getValue("ids")
+                if (filter == ambiguous.isrc) listOf(
+                    catalogSong("601", localized, filter),
+                    catalogSong("602", localized.copy(title = "不该", album = "幻城 (电视原声带)"), filter),
+                ) else null
+            }
+        }
+        val resolved = mutableListOf<Pair<String, Alias?>>()
+        resolver.resolveRegionalRequests(requests) { id, alias -> resolved += id to alias }
+        awaitMain { resolver.localizedPending.size == requests.size }
+        resolver.processLocalizedBatch()
+        awaitMain {
+            resolver.lockedIsrcFallbackRunning == 0 && resolver.localizedBatchesRunning == 0
+        }
+        assertEquals(listOf("42,43,44,45", ambiguous.isrc, missing.isrc, unchanged.isrc), primaryQueries)
+        assertTrue(resolved.isEmpty())
+        val usRequests = requests.map { request ->
+            request.copy(storefront = "us", isGlobalSongFallback = true)
+        }.associateBy(LocalizedRequest::requestKey)
+        assertEquals(usRequests, resolver.localizedPending)
+
+        val merged = mutableListOf<Pair<String, Alias?>>()
+        resolver.resolveRegionalRequests(requests) { id, alias -> merged += id to alias }
+        assertEquals(2, resolver.localizedInFlight.getValue(requests.first().requestKey).size)
+        resolver.processLocalizedBatch()
+        awaitMain { merged.size == requests.size }
+        assertEquals(listOf("zh-Hans-CN" to setOf("42", "43", "44", "45")), usQueries)
+        assertEquals(mapOf("42" to localized, "43" to null, "44" to null, "45" to localized), resolved.toMap())
+        assertEquals(resolved, merged)
+        assertTrue(resolver.localizedInFlight.isEmpty())
+        assertTrue(resolver.localizedPending.isEmpty())
+        assertEquals(0, resolver.lockedIsrcFallbackRunning)
+        assertEquals(CatalogResult.Missing, resolver.catalogMisses.get(requests[1].requestKey, missing))
+        assertEquals(CatalogResult.Unchanged, resolver.catalogMisses.get(requests[2].requestKey, unchanged))
+        val expectedCache = mapOf(requests[0].cacheKey to localized, requests[3].cacheKey to localized)
+        assertEquals(expectedCache, resolver.localizedCache)
+        drainCacheExecutor(resolver.persistentLocalizedCache)
+        assertEquals(expectedCache, resolver.persistentLocalizedCache.warmRecentBlocking("$selection:"))
+    }
+
+    @Test
     fun isrcFallbackHasItsOwnConcurrencySlotsAndDoesNotConsumeLocalizedBatchCapacity() {
         val application = RuntimeEnvironment.getApplication()
         val resolver = createResolver(application)
         val request = LocalizedRequest(
             cacheKey = "k", requestKey = "r", mediaId = "42", lookupIds = listOf("42"),
             entityType = SONG, storefront = "jp", language = "ja-JP", priority = RequestPriority.VISIBLE,
+            selection = JAPAN.contentUiLanguageSelection,
         )
         val completions = mutableListOf<() -> Unit>()
         var started = 0
@@ -863,6 +993,26 @@ class TitleCorrectionResolutionTest {
             onPersistentCacheWarm = onPersistentCacheWarm,
         )
     }
+
+    private fun stubSongCatalog(
+        resolver: AppleInternalCatalogResolver,
+        respond: (CatalogRequestLocalization, Map<String, String>) -> List<ResolutionFakeEntity>?,
+    ) {
+        val api = ResolutionFakeCatalog(respond)
+        resolver.catalogAccess = CatalogAccess(
+            api,
+            api.javaClass.getDeclaredMethod("query", String::class.java, Map::class.java, Continuation::class.java)
+                .apply { isAccessible = true },
+            Continuation::class.java,
+            EmptyCoroutineContext,
+        )
+    }
+
+    private fun catalogSong(id: String, alias: Alias, isrc: String? = null) = ResolutionFakeEntity(
+        "songs", ResolutionFakeAttributes(
+            name = alias.title, artistName = alias.artist, albumName = alias.album, isrc = isrc, durationMillis = 200_000L,
+        ), idValue = id,
+    )
 
     private fun appleMusicVersion() = AppleMusicVersion("7.0.0", 1614L)
 
@@ -2006,6 +2156,140 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
+    fun lateAlbumBackfillsFailedSongsInMemoryAndUpgradesPartialHitsInSqlite() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("800", ALBUM, AccountMetadata("Bedtime Stories", "Jay Chou", genres = listOf("Mandopop")))
+            val song = isrcAccount("TWK971601306").copy(artist = "jay chou", album = "Bedtime Stories", albumCatalogId = "800")
+            store.record("801", SONG, song.copy(title = "Missing Song"))
+            store.record("802", SONG, song.copy(title = "Duet", artist = "Jay Chou & a-mei"))
+            store.record("803", SONG, song.copy(title = "Partial Song"))
+            store.record("804", SONG, song.copy(title = "Another Song"))
+
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(resolver, store, ORIGINAL_HYPER, { true }, { resolved += it })
+            coordinator.ensureOverrides(listOf("801", "802", "803", "804", "800"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.size == 5 }
+            val requests = resolver.localizedPending.values.associateBy(LocalizedRequest::mediaId)
+            resolver.finishRegionalRequest(requests.getValue("801"), CatalogResult.Missing, fromNetwork = true)
+            resolver.finishRegionalRequest(requests.getValue("802"), CatalogResult.Missing, fromNetwork = true)
+            val partialAlbum = Alias("歌曲一", "周杰伦的艺名", "zh-Hans-CN", "Bedtime Stories")
+            val partialArtist = Alias("歌曲二", "jay chou", "zh-Hans-CN", "已翻译专辑名")
+            resolver.finishRegionalRequest(requests.getValue("803"), CatalogResult.Hit(partialAlbum), fromNetwork = true)
+            resolver.finishRegionalRequest(requests.getValue("804"), CatalogResult.Hit(partialArtist), fromNetwork = true)
+            assertEquals(listOf("803", "804"), resolved)
+            assertNull(store.songAlias("801", original = true))
+            assertNull(store.songAlias("802", original = true))
+
+            val album = Alias("周杰伦的床边故事", "周杰伦", "zh-Hans-CN", "周杰伦的床边故事")
+            resolver.finishRegionalRequest(requests.getValue("800"), CatalogResult.Hit(album), fromNetwork = true)
+            assertEquals(Alias("Missing Song", album.artist, album.language, album.title), store.songAlias("801", original = true))
+            assertEquals(Alias("Duet", "Jay Chou & a-mei", album.language, album.title), store.songAlias("802", original = true))
+            assertFalse(store.hasPublishedAlias("801", original = true))
+            assertFalse(store.hasPublishedAlias("802", original = true))
+            val upgraded = mapOf("803" to partialAlbum.copy(album = album.title), "804" to partialArtist.copy(artist = album.artist))
+            drainCacheExecutor(resolver.persistentLocalizedCache)
+            shadowOf(Looper.getMainLooper()).idle()
+            val disk = resolver.persistentLocalizedCache.warmRecentBlocking("0:").orEmpty()
+            upgraded.forEach { (id, alias) ->
+                val key = requests.getValue(id).cacheKey
+                assertEquals(alias, store.songAlias(id, original = true))
+                assertEquals(alias, resolver.localizedCache[key])
+                assertEquals(alias, disk[key])
+            }
+            listOf("801", "802").forEach { id ->
+                val key = requests.getValue(id).cacheKey
+                assertNull(resolver.localizedCache[key])
+                assertNull(disk[key])
+            }
+            assertEquals(mapOf("800" to 1, "801" to 1, "802" to 1, "803" to 2, "804" to 2), resolved.groupingBy { it }.eachCount())
+        }
+    }
+
+    @Test
+    fun derivedAlbumBackfillsMissedSongsAndLeavesThemEligibleForRetry() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("810", ALBUM, AccountMetadata("Bedtime Stories", "Jay Chou", genres = listOf("Mandopop")))
+            val song = isrcAccount("TWK971601306").copy(artist = "Jay Chou", album = "Bedtime Stories", albumCatalogId = "810")
+            store.record("811", SONG, song.copy(title = "Source Song"))
+            store.record("812", SONG, song.copy(title = "Early Miss"))
+            store.record("813", SONG, song.copy(title = "Late Miss"))
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(resolver, store, ORIGINAL_HYPER, { true }, { resolved += it })
+            coordinator.ensureOverrides(listOf("810", "811", "812"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.size == 3 }
+            val requests = resolver.localizedPending.values.associateBy(LocalizedRequest::mediaId)
+            val firstMiss = requests.getValue("812")
+            resolver.finishRegionalRequest(firstMiss, CatalogResult.Missing, fromNetwork = true)
+            resolver.finishRegionalRequest(requests.getValue("810"), CatalogResult.Missing, fromNetwork = true)
+            assertNull(store.songAlias("812", original = true))
+            assertTrue(resolved.isEmpty())
+
+            val source = Alias("不该", "周杰伦", "zh-Hans-CN", "周杰伦的床边故事")
+            resolver.finishRegionalRequest(requests.getValue("811"), CatalogResult.Hit(source), fromNetwork = true)
+            assertEquals(source.copy(title = source.album), store.songAlias("810", original = true))
+            assertEquals(source.copy(title = "Early Miss"), store.songAlias("812", original = true))
+            assertEquals(listOf("811", "810", "812"), resolved)
+
+            coordinator.ensureOverrides(listOf("813"), RequestPriority.VISIBLE)
+            awaitMain { resolver.localizedPending.values.any { it.mediaId == "813" } }
+            val lateMiss = resolver.localizedPending.values.single { it.mediaId == "813" }
+            resolver.finishRegionalRequest(lateMiss, CatalogResult.Missing, fromNetwork = true)
+            assertEquals(source.copy(title = "Late Miss"), store.songAlias("813", original = true))
+            assertEquals("813", resolved.last())
+            drainCacheExecutor(resolver.persistentLocalizedCache)
+            val disk = resolver.persistentLocalizedCache.warmRecentBlocking("0:").orEmpty()
+            assertNull(disk[firstMiss.cacheKey])
+            assertNull(disk[lateMiss.cacheKey])
+
+            resolver.localizedPending.remove(firstMiss.requestKey)
+            resolver.catalogMisses.remove(firstMiss.requestKey)
+            coordinator.ensureOverrides(listOf("812"), RequestPriority.VISIBLE)
+            awaitMain { firstMiss.requestKey in resolver.localizedPending }
+            val hit = source.copy(title = "迟到的译名")
+            resolver.finishRegionalRequest(firstMiss, CatalogResult.Hit(hit), fromNetwork = true)
+            assertEquals(hit, store.songAlias("812", original = true))
+            assertTrue(store.hasPublishedAlias("812", original = true))
+        }
+    }
+
+    @Test
+    fun albumReadThroughDoesNotUpgradeASongThatChangedAlbums() {
+        val application = RuntimeEnvironment.getApplication()
+        withDefaultLocale(Locale.US) {
+            val store = AppleMetadataOverrideStore()
+            store.record("820", ALBUM, AccountMetadata("Bedtime Stories", "Jay Chou", genres = listOf("Mandopop")))
+            val account = isrcAccount("TWK971601306").copy(artist = "Jay Chou", album = "Bedtime Stories", albumCatalogId = "820")
+            store.record("821", SONG, account)
+            val resolver = createResolver(application, store, holderHookResolver(application, "tr"))
+            val selection = ORIGINAL_HYPER.contentUiLanguageSelection
+            val albumKey = localizedMetadataCacheKey(selection, ALBUM, "820", "zh-Hans-CN")
+            val album = Alias("周杰伦的床边故事", "周杰伦", "zh-Hans-CN", "周杰伦的床边故事")
+            resolver.persistentLocalizedCache.put(albumKey, album)
+            drainCacheExecutor(resolver.persistentLocalizedCache)
+            val resolved = mutableListOf<String>()
+            val coordinator = AppleInAppMetadataResolutionCoordinator(resolver, store, ORIGINAL_HYPER, { true }, { resolved += it })
+            coordinator.ensureCurrentSong("821")
+            awaitMain { resolver.localizedPending.size == 1 }
+            val request = resolver.localizedPending.values.single()
+            val hit = Alias("不该", "Jay Chou", "zh-Hans-CN", "Bedtime Stories")
+            resolver.finishRegionalRequest(request, CatalogResult.Hit(hit), fromNetwork = true)
+            store.record("821", SONG, account.copy(albumCatalogId = "822"))
+            drainCacheExecutor(resolver.persistentLocalizedCache)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("821"), resolved)
+            assertEquals(hit, store.songAlias("821", original = true))
+            assertEquals(hit, resolver.localizedCache[request.cacheKey])
+            assertEquals(hit, resolver.persistentLocalizedCache.warmRecentBlocking("$selection:")?.get(request.cacheKey))
+        }
+    }
+
+    @Test
     fun missingAlbumFallsBackToUsAndSkipsUnchanged() {
         val application = RuntimeEnvironment.getApplication()
         withDefaultLocale(Locale.US) {
@@ -2150,6 +2434,28 @@ private class ResolutionMappingClassLoader(
 
 class ResolutionFakeApi {
     @JvmField var t: String? = null
+}
+
+private class ResolutionFakeCatalog(
+    private val respond: (CatalogRequestLocalization, Map<String, String>) -> List<ResolutionFakeEntity>?,
+) {
+    @JvmField val t = "tr"
+
+    @Suppress("UNUSED_PARAMETER")
+    fun query(path: String, params: Map<String, String>, continuation: Continuation<Any>): ResolutionFakeCatalogResponse {
+        check(path == "songs")
+        val token = params.getValue(AppleInternalCatalogResolver.CATALOG_REQUEST_TOKEN_PARAM)
+        val target = requireNotNull(AppleInternalCatalogResolver.catalogRequestLocalization(token))
+        check(params["l"] == target.language)
+        val rows = respond(target, params)
+        target.httpStatus = if (rows == null) 404 else 200
+        return ResolutionFakeCatalogResponse(rows.orEmpty())
+    }
+}
+
+private class ResolutionFakeCatalogResponse(private val rows: List<ResolutionFakeEntity>) {
+    fun getData() = rows
+    fun getNext(): String? = null
 }
 
 class ResolutionFakeHolder {

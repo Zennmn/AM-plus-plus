@@ -40,6 +40,7 @@ internal fun AppleInternalCatalogResolver.queryByIsrc(
     storefront: String,
     language: String,
     account: AccountMetadata,
+    localizedAlbum: String?,
     onResult: (CatalogResult<Alias>) -> Unit,
 ) = queryResponse(
     target = CatalogRequestLocalization(storefront, language),
@@ -50,6 +51,7 @@ internal fun AppleInternalCatalogResolver.queryByIsrc(
         val page = parseCatalogPage(response, language)
         AppleMetadataResolutionEngine.matchIsrcFallback(
             account, page.entities, page.complete && page.entities.size < ISRC_PAGE_SIZE,
+            localizedAlbum,
         )
     },
 )

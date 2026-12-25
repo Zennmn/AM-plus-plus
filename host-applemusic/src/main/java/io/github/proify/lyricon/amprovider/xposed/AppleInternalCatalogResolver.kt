@@ -189,14 +189,28 @@ internal class AppleInternalCatalogResolver(
         return target.language.takeIf { catalogMisses.get(key, account) == CatalogResult.Missing }
     }
 
-    internal fun cacheDerivedAlbumAlias(
+    internal fun resolveCachedAlbumAlias(selection: Int, albumId: String, language: String, onResult: (Alias?) -> Unit) {
+        val key = localizedMetadataCacheKey(selection, LocalizedEntityType.ALBUM, albumId, language)
+        fun usable(alias: Alias?) = alias?.takeIf {
+            it.language == language && AppleMetadataResolutionEngine.isCompleteEntityAlias(LocalizedEntityType.ALBUM, it)
+        }
+        val alias = synchronized(localizedCache) { usable(localizedCache[key]) }
+        if (alias != null) onResult(alias)
+        else persistentLocalizedCache.getMany(listOf(key)) { entries ->
+            val cached = synchronized(localizedCache) {
+                usable(localizedCache[key]) ?: usable(entries[key])?.also { localizedCache[key] = it }
+            }
+            onResult(cached)
+        }
+    }
+
+    internal fun cacheLocalizedAlias(
         mode: TitleCorrectionMode,
-        albumId: String,
+        entityType: LocalizedEntityType,
+        mediaId: String,
         alias: Alias,
     ) {
-        val id = catalogEntityId(albumId, LocalizedEntityType.ALBUM.path) ?: return
-        if (!AppleMetadataResolutionEngine.isCompleteEntityAlias(LocalizedEntityType.ALBUM, alias)) return
-        val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, LocalizedEntityType.ALBUM, id, alias.language)
+        val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, entityType, mediaId, alias.language)
         catalogMisses.remove(key)
         synchronized(localizedCache) { localizedCache[key] = alias }
         persistentLocalizedCache.put(key, alias)
@@ -347,7 +361,7 @@ internal class AppleInternalCatalogResolver(
         persistentLocalizedCache.putMany(changedEntries)
     }
 
-    private fun entityTarget(
+    internal fun entityTarget(
         mode: TitleCorrectionMode,
         mediaId: String,
         entityType: LocalizedEntityType,
@@ -701,6 +715,8 @@ internal class AppleInternalCatalogResolver(
         val storefront: String,
         val language: String,
         val priority: RequestPriority,
+        val selection: Int,
+        val isGlobalSongFallback: Boolean = false,
     )
 
     internal data class LockedIsrcFallbackTask(

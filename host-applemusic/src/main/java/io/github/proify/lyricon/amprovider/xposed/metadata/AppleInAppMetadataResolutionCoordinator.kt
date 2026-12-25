@@ -5,6 +5,8 @@ import dev.amenhancer.module.config.TitleCorrectionMode
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogPage
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.RequestPriority
+import io.github.proify.lyricon.amprovider.xposed.AppleMetadataResolutionEngine.isCompleteEntityAlias
+import io.github.proify.lyricon.amprovider.xposed.AppleMetadataResolutionEngine.sameText
 
 /** Resolves verified catalog rows outside their bind and commits one alias per ID. */
 internal class AppleInAppMetadataResolutionCoordinator(
@@ -27,6 +29,7 @@ internal class AppleInAppMetadataResolutionCoordinator(
     private val currentRequested = mutableSetOf<String>()
     private val accountLookupInFlight = mutableSetOf<String>()
     private val missingAlbums = mutableSetOf<String>()
+    private val missingSongs = mutableSetOf<String>()
 
     init {
         if (original) {
@@ -164,9 +167,14 @@ internal class AppleInAppMetadataResolutionCoordinator(
     }
 
     private fun commitSong(id: String, alias: AppleInternalCatalogResolver.Alias) {
+        missingSongs.remove(id)
         if (!metadataStore.commitSongAlias(id, alias, original)) return
         onResolved(id)
         metadataStore.albumIdForSong(id)?.let(::tryCommitDerivedAlbumIfEligible)
+        val account = metadataStore.accountMetadata(id)
+        if (sameText(alias.album, account?.album) || sameText(alias.artist, account?.artist)) {
+            tryCommitSongFromCachedAlbum(id, alias.language)
+        }
     }
 
     private fun requestAccountRegionLookups(ids: Collection<String>, priority: RequestPriority) {
@@ -283,19 +291,24 @@ internal class AppleInAppMetadataResolutionCoordinator(
     ) {
         catalogResolver.resolveManyForContentUiLanguage(lookups, selection, priority) { id, alias ->
             finishPending(id)
+            if (!isActive()) return@resolveManyForContentUiLanguage
             val type = metadataStore.entityType(id) ?: return@resolveManyForContentUiLanguage
-            if (isActive() && alias != null) {
-                if (catalogResolver.matchesEntityTarget(mode, id, type, alias.language)) {
-                    if (type == LocalizedEntityType.SONG) {
-                        commitSong(id, alias)
-                    } else {
-                        if (metadataStore.commitAlias(id, alias, original)) onResolved(id)
-                        if (type == LocalizedEntityType.ALBUM && hasUntranslatedAlbumTitle(id, alias)) {
-                            tryCommitDerivedAlbum(id, alias.language)
-                        }
+            if (alias != null) {
+                if (!catalogResolver.matchesEntityTarget(mode, id, type, alias.language)) return@resolveManyForContentUiLanguage
+                when (type) {
+                    LocalizedEntityType.SONG -> commitSong(id, alias)
+                    LocalizedEntityType.ALBUM -> {
+                        commitAlbum(id, alias)
+                        if (hasUntranslatedAlbumTitle(id, alias)) tryCommitDerivedAlbum(id, alias.language)
                     }
+                    else -> if (metadataStore.commitAlias(id, alias, original)) onResolved(id)
                 }
-            } else if (isActive() && type == LocalizedEntityType.ALBUM) {
+            } else if (type == LocalizedEntityType.SONG) {
+                val language = catalogResolver.entityTarget(mode, id, type)?.language
+                    ?: return@resolveManyForContentUiLanguage
+                missingSongs.add(id)
+                tryCommitSongFromCachedAlbum(id, language)
+            } else if (type == LocalizedEntityType.ALBUM) {
                 val language = catalogResolver.isAlbumTargetMissing(mode, id, metadataStore.accountMetadata(id))
                 if (language != null) {
                     missingAlbums.add(id)
@@ -303,6 +316,49 @@ internal class AppleInAppMetadataResolutionCoordinator(
                 }
             }
         }
+    }
+
+    private fun tryCommitSongFromCachedAlbum(id: String, language: String) {
+        val albumId = metadataStore.albumIdForSong(id) ?: return
+        fun currentAlbum() = metadataStore.songAlias(albumId, original)?.takeIf { it.language == language }
+        val album = currentAlbum()
+        if (album != null) {
+            tryCommitSongFromAlbum(id, albumId, album)
+        } else {
+            catalogResolver.resolveCachedAlbumAlias(selection, albumId, language) { cached ->
+                val resolved = currentAlbum() ?: cached ?: return@resolveCachedAlbumAlias
+                tryCommitSongFromAlbum(id, albumId, resolved)
+            }
+        }
+    }
+
+    private fun tryCommitSongFromAlbum(songId: String, albumId: String, album: AppleInternalCatalogResolver.Alias) {
+        // Keep account evidence, the album link and the cache write consistent with record().
+        val changed = synchronized(metadataStore) {
+            if (!isActive() || metadataStore.albumIdForSong(songId) != albumId) return
+            val current = metadataStore.resolvedSongAlias(songId, original)
+            val matchesTarget = when {
+                current == null && songId !in missingSongs -> false
+                current != null && current.language != album.language -> false
+                current != null && original -> catalogResolver.isOriginalSongAliasUsable(mode, songId, current)
+                else -> catalogResolver.matchesEntityTarget(mode, songId, LocalizedEntityType.SONG, album.language)
+            }
+            if (!matchesTarget) return
+            val upgraded = metadataStore.songAliasFromAlbum(songId, albumId, album, current) ?: return
+            if (current == null) {
+                metadataStore.commitSongAlbumFallback(songId, upgraded, original)
+            } else {
+                val committed = metadataStore.commitSongAlias(songId, upgraded, original)
+                if (committed) catalogResolver.cacheLocalizedAlias(mode, LocalizedEntityType.SONG, songId, upgraded)
+                committed
+            }
+        }
+        if (changed) onResolved(songId)
+    }
+
+    private fun commitAlbum(albumId: String, alias: AppleInternalCatalogResolver.Alias) {
+        if (metadataStore.commitAlias(albumId, alias, original)) onResolved(albumId)
+        metadataStore.songIdsForAlbum(albumId).forEach { tryCommitSongFromAlbum(it, albumId, alias) }
     }
 
     private fun hasUntranslatedAlbumTitle(albumId: String, alias: AppleInternalCatalogResolver.Alias?): Boolean {
@@ -331,10 +387,11 @@ internal class AppleInAppMetadataResolutionCoordinator(
         val derived = metadataStore.derivedAlbumAlias(albumId, language, original) { songId ->
             catalogResolver.cachedLocalizedMetadata(mode, LocalizedEntityType.SONG, songId)
         } ?: return
+        if (!isCompleteEntityAlias(LocalizedEntityType.ALBUM, derived)) return
         if (!catalogResolver.matchesEntityTarget(mode, albumId, LocalizedEntityType.ALBUM, derived.language)) return
-        catalogResolver.cacheDerivedAlbumAlias(mode, albumId, derived)
+        catalogResolver.cacheLocalizedAlias(mode, LocalizedEntityType.ALBUM, albumId, derived)
         missingAlbums.remove(albumId)
-        if (metadataStore.commitAlias(albumId, derived, original)) onResolved(albumId)
+        commitAlbum(albumId, derived)
     }
 
     private fun finishPending(id: String) {

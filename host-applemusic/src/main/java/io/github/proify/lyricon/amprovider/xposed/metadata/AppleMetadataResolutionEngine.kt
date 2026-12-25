@@ -117,6 +117,7 @@ internal object AppleMetadataResolutionEngine {
         account: AccountMetadata,
         candidates: List<AppleInternalCatalogResolver.CatalogSong>,
         complete: Boolean,
+        localizedAlbum: String? = null,
     ): CatalogResult<Alias> {
         val isrc = fallbackIsrc(account) ?: return CatalogResult.Missing
         if (!complete) return CatalogResult.Ambiguous
@@ -135,9 +136,11 @@ internal object AppleMetadataResolutionEngine {
         if (matches.isEmpty()) return CatalogResult.Missing
         if (matches.size == 1) return CatalogResult.Hit(matches.single())
 
+        // The cached title is tied to the account's album ID, even when the candidate artist is localized.
         val releases = matches.filter {
-            sameText(it.artist, account.artist, ignoreCase = true) &&
-                sameText(it.album, account.album, ignoreCase = true)
+            sameText(it.album, localizedAlbum, ignoreCase = true) ||
+                (sameText(it.artist, account.artist, ignoreCase = true) &&
+                    sameText(it.album, account.album, ignoreCase = true))
         }.ifEmpty { matches }
         val accountForm = releaseForm(account.album)
         val narrowed = releases.filter { candidate ->
@@ -171,7 +174,7 @@ internal object AppleMetadataResolutionEngine {
         }
     }
 
-    private fun sameText(left: String?, right: String?, ignoreCase: Boolean = false): Boolean {
+    fun sameText(left: String?, right: String?, ignoreCase: Boolean = false): Boolean {
         if (left.isNullOrBlank() || right.isNullOrBlank()) return false
         return Normalizer.normalize(left.trim(), Normalizer.Form.NFC).equals(
             Normalizer.normalize(right.trim(), Normalizer.Form.NFC),

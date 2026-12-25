@@ -3,6 +3,7 @@ package io.github.proify.lyricon.amprovider.xposed
 import com.juren233.hyperlyricsenhanced.common.lyric.AppleOriginalMetadataPolicy
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType
+import io.github.proify.lyricon.amprovider.xposed.AppleMetadataResolutionEngine.sameText
 import java.util.concurrent.ConcurrentHashMap
 
 /** Host evidence survives mode changes. The published overlay belongs to the active mode. */
@@ -10,7 +11,7 @@ internal class AppleMetadataOverrideStore(
     private val onAccountObserved: ((String, AccountMetadata) -> Unit)? = null,
     private val libraryGenre: (String) -> String? = { null },
 ) {
-    private data class Override(val alias: Alias, val published: Boolean)
+    private data class Override(val alias: Alias, val published: Boolean, val albumFallback: Boolean = false)
 
     private val catalogTypes = ConcurrentHashMap<String, LocalizedEntityType>()
     private val accountValues = ConcurrentHashMap<String, AccountMetadata>()
@@ -20,6 +21,7 @@ internal class AppleMetadataOverrideStore(
     private val songAlbumIds = ConcurrentHashMap<String, String>()
     private val albumSongIds = ConcurrentHashMap<String, Set<String>>()
 
+    @Synchronized
     fun record(id: String, type: LocalizedEntityType, account: AccountMetadata) {
         catalogTypes.putIfAbsent(id, type)
         val merged = accountValues.compute(id) { _, previous ->
@@ -46,6 +48,7 @@ internal class AppleMetadataOverrideStore(
         return if (languages == null) withGenres else withGenres.copy(relatedSongLanguages = languages)
     }
 
+    @Synchronized
     fun backfillLibraryGenres(): Boolean {
         var changed = false
         accountValues.keys.toList().forEach { id ->
@@ -132,7 +135,7 @@ internal class AppleMetadataOverrideStore(
         val songIds = albumSongIds[albumId].orEmpty()
         if (songIds.isEmpty()) return null
         val resolvedSongs = songIds.mapNotNull { songId ->
-            val alias = (aliases(original)[songId]?.alias ?: fallbackSongAlias(songId))
+            val alias = (resolvedSongAlias(songId, original) ?: fallbackSongAlias(songId))
                 ?.takeIf { it.language == targetLanguage && it.album.isNotBlank() }
                 ?: return@mapNotNull null
             songId to alias
@@ -160,11 +163,32 @@ internal class AppleMetadataOverrideStore(
         return Alias(title = albumTitle, artist = derivedArtist, language = targetLanguage, album = albumTitle)
     }
 
+    fun songAliasFromAlbum(songId: String, albumId: String, album: Alias, current: Alias?): Alias? {
+        val account = accountValues[songId] ?: return null
+        val albumAccount = accountValues[albumId]
+        val base = current ?: Alias(account.title.orEmpty(), account.artist.orEmpty(), album.language, account.album.orEmpty())
+        val albumTitle = album.title.takeUnless { sameText(it, account.album) }
+        val albumArtist = album.artist.takeIf {
+            sameText(account.artist, albumAccount?.artist, ignoreCase = true) &&
+                !sameText(it, account.artist, ignoreCase = true)
+        }
+        val upgraded = base.copy(
+            album = if (current == null || sameText(base.album, account.album)) albumTitle ?: base.album else base.album,
+            artist = if (current == null || sameText(base.artist, account.artist)) albumArtist ?: base.artist else base.artist,
+        )
+        return upgraded.takeIf {
+            it != current && AppleMetadataResolutionEngine.isCompleteSongAlias(it) &&
+                !AppleMetadataResolutionEngine.isEquivalentSongAlias(it, account)
+        }
+    }
+
     fun verifiedAccountMetadata(): Sequence<Map.Entry<String, AccountMetadata>> = accountValues.entries.asSequence()
     fun hasVerifiedCatalogId(mediaId: String): Boolean = catalogTypes.containsKey(mediaId)
     fun entityType(mediaId: String): LocalizedEntityType? = catalogTypes[mediaId]
     private fun aliases(original: Boolean) = if (original) this.original else configured
     fun songAlias(mediaId: String, original: Boolean): Alias? = aliases(original)[mediaId]?.alias
+    fun resolvedSongAlias(mediaId: String, original: Boolean): Alias? =
+        aliases(original)[mediaId]?.takeUnless { it.albumFallback }?.alias
     fun hasPublishedAlias(mediaId: String, original: Boolean): Boolean = aliases(original)[mediaId]?.published == true
 
     // A synchronous display read may seed the overlay while a cold consumer is waiting for publication.
@@ -173,6 +197,12 @@ internal class AppleMetadataOverrideStore(
 
     fun commitSongAlias(mediaId: String, alias: Alias, original: Boolean): Boolean =
         AppleMetadataResolutionEngine.isCompleteSongAlias(alias) && commitAlias(mediaId, alias, original)
+
+    // Display the fallback without blocking a later song lookup or feeding it back into album derivation.
+    fun commitSongAlbumFallback(mediaId: String, alias: Alias, original: Boolean): Boolean {
+        val fallback = Override(alias, published = false, albumFallback = true)
+        return aliases(original).put(mediaId, fallback) != fallback
+    }
 
     fun commitAlias(mediaId: String, alias: Alias, original: Boolean): Boolean {
         val type = entityType(mediaId) ?: return false
