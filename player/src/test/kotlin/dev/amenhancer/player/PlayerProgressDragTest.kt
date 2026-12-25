@@ -54,8 +54,12 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [33], manifest = Config.NONE, qualifiers = "w420dp-h780dp-mdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PlayerProgressDragTest {
+    @Test fun scrubKeepsTheLeadTimelineUntilTheHostAcknowledgesTheSeek() = checkSeek(buffering = false)
+
+    @Test fun bufferedSeekKeepsTheTargetThroughCommandLossAndClockRecovery() = checkSeek(buffering = true)
+
     @OptIn(ExperimentalComposeUiApi::class)
-    @Test fun scrubKeepsTheLeadTimelineUntilTheHostAcknowledgesTheSeek() {
+    private fun checkSeek(buffering: Boolean) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val owner = ComposeOwner()
         val view = ComposeView(activity.get()).apply {
@@ -70,12 +74,12 @@ class PlayerProgressDragTest {
         scope.launch { recomposer.runRecomposeAndApplyChanges() }
         val artwork = SheetArtwork(PlayerSheetState(scope,
             StandalonePlayerChromeGeometry(Rect.Zero, Rect.Zero, 0f, 0f), initiallyExpanded = true))
-        val mix = PlayerAutoMix(AutoMixVisualSample(Stamp(1, Phase.Active, 10), leadId = 7, followId = 8,
+        val mix = if (buffering) null else PlayerAutoMix(AutoMixVisualSample(Stamp(1, Phase.Active, 10), leadId = 7, followId = 8,
             lead = .25f, leadDurationMs = 240_000), null, null)
         var state by mutableStateOf(StandalonePlayerState(queue = PlayerQueueSnapshot(currentQueueId = 7),
             capabilities = PlayerCapabilities(canSeek = true), autoMix = mix))
-        var hostPosition = 0L
-        var hostDuration: Long? = null
+        var hostPosition = if (buffering) 60_000L else 0L
+        var hostDuration: Long? = if (buffering) 240_000L else null
         val clock = object : StandalonePlayerClock {
             override fun positionMs() = hostPosition
             override fun durationMs() = hostDuration
@@ -87,11 +91,12 @@ class PlayerProgressDragTest {
         val lyricSeek = LyricSeek { seeks += it }
         val trackSwipe = PlayerTrackSwipeState(scope)
 
-        fun advance(count: Int) = repeat(count) {
+        fun advance(count: Int, afterFrame: () -> Unit = {}) = repeat(count) {
             Snapshot.sendApplyNotifications()
             looper.idleFor(Duration.ofMillis(16))
             frames.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
             looper.idle()
+            afterFrame()
         }
 
         try {
@@ -105,39 +110,93 @@ class PlayerProgressDragTest {
             val root = view.getChildAt(0) as ViewRootForTest
             root.measureAndLayoutForTest()
             fun nodes() = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
-            fun assertElapsed(text: String) {
+            fun assertTimes(elapsed: String, remaining: String) {
                 val labels = nodes().flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { label -> label.text } }
-                assertTrue("Expected elapsed time $text in $labels", text in labels)
+                assertTrue("Expected $elapsed and $remaining in $labels", elapsed in labels && remaining in labels)
             }
             val rail = nodes().single { it.config.getOrNull(SemanticsProperties.ProgressBarRangeInfo) != null }.boundsInRoot
-            val downTime = SystemClock.uptimeMillis()
+            var downTime = 0L
             fun touch(action: Int, fraction: Float) {
+                if (action == MotionEvent.ACTION_DOWN) downTime = SystemClock.uptimeMillis()
                 val event = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action,
                     rail.left + rail.width * fraction, rail.center.y, 0)
-                try { assertTrue(view.dispatchTouchEvent(event)) } finally { event.recycle() }
+                try {
+                    val handled = view.dispatchTouchEvent(event)
+                    if (action != MotionEvent.ACTION_CANCEL) assertTrue(handled)
+                } finally { event.recycle() }
                 advance(4)
             }
 
-            assertElapsed("1:00")
+            assertTimes("1:00", "-3:00")
             touch(MotionEvent.ACTION_DOWN, .25f)
-            assertElapsed("1:00")
+            assertTimes("1:00", "-3:00")
             touch(MotionEvent.ACTION_MOVE, .5f)
-            assertElapsed("2:00")
+            assertTimes("2:00", "-2:00")
             state = state.copy(autoMix = null)
             advance(4)
-            assertElapsed("2:00")
+            assertTimes("2:00", "-2:00")
             touch(MotionEvent.ACTION_MOVE, .75f)
-            assertElapsed("3:00")
+            assertTimes("3:00", "-1:00")
             touch(MotionEvent.ACTION_UP, .75f)
             assertEquals(listOf(180_000L), seeks)
-            assertElapsed("3:00")
+            assertTimes("3:00", "-1:00")
 
-            hostPosition = 180_000L
+            if (buffering) {
+                fun advanceWhilePending(count: Int) = advance(count) { assertTimes("3:00", "-1:00") }
+                hostPosition = 0L
+                hostDuration = null
+                state = state.copy(isBuffering = true, capabilities = state.capabilities.copy(canSeek = false))
+                advanceWhilePending(10)
+
+                state = state.copy(capabilities = state.capabilities.copy(canSeek = true))
+                // Even a target sample during buffering can be followed by an unavailable clock.
+                hostPosition = 180_000L
+                hostDuration = 240_000L
+                advanceWhilePending(80)
+                hostPosition = 0L
+                hostDuration = null
+                advanceWhilePending(10)
+
+                state = state.copy(isBuffering = false)
+                hostPosition = 60_000L
+                hostDuration = 240_000L
+                advanceWhilePending(10)
+
+                touch(MotionEvent.ACTION_DOWN, .75f)
+                touch(MotionEvent.ACTION_MOVE, .5f)
+                assertTimes("2:00", "-2:00")
+                touch(MotionEvent.ACTION_CANCEL, .5f)
+                assertEquals(listOf(180_000L), seeks)
+                assertTimes("3:00", "-1:00")
+
+                touch(MotionEvent.ACTION_DOWN, .75f)
+                touch(MotionEvent.ACTION_MOVE, .5f)
+                touch(MotionEvent.ACTION_UP, .5f)
+                assertEquals(listOf(180_000L, 120_000L), seeks)
+                hostPosition = 180_000L
+                advance(10) { assertTimes("2:00", "-2:00") }
+            }
+
+            val target = seeks.last()
+            hostPosition = target
             hostDuration = 240_000L
             advance(10)
-            hostPosition = 184_000L
+            hostPosition = target + 4_000L
             advance(40)
-            assertElapsed("3:04")
+            if (buffering) assertTimes("2:04", "-1:56") else assertTimes("3:04", "-0:56")
+
+            if (buffering) {
+                touch(MotionEvent.ACTION_DOWN, .5f)
+                touch(MotionEvent.ACTION_MOVE, .25f)
+                touch(MotionEvent.ACTION_UP, .25f)
+                assertEquals(listOf(180_000L, 120_000L, 60_000L), seeks)
+                assertTimes("1:00", "-3:00")
+
+                state = state.copy(mediaId = "next")
+                hostPosition = 12_000L
+                advance(10)
+                assertTimes("0:12", "-3:48")
+            }
         } finally {
             activity.pause().stop().destroy()
             owner.registry.currentState = Lifecycle.State.DESTROYED

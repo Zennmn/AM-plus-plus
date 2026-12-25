@@ -226,12 +226,30 @@ class PlayerVisualTest {
         assertEquals(frame(.5f).translate(0f, -23f), frame(.5f, -23f))
     }
 
-    @Test fun seekOnlyWaitsForAnUnconfirmedClockWithinOneSecond() {
-        assertTrue(holdSeek(60_000, 20_000, 999))
-        assertTrue(holdSeek(20_000, 60_000, 999))
-        assertFalse(holdSeek(60_000, 20_000, 1000))
-        assertFalse(holdSeek(60_000, 59_000, 100))
-        assertFalse(holdSeek(60_000, 60_200, 200))
+    @Test fun unconfirmedSeekWithAnAvailableClockTimesOutAfterOneSecond() {
+        val seek = PendingSeek(60_000L to 240_000L, origin = 59_000L, started = 0L)
+        fun remaining(position: Long, now: Long) = seek.remainingWaitMillis(position, 240_000L, false, true, now)
+        assertEquals(900L, remaining(59_000L, 100L))
+        assertEquals(1L, remaining(20_000L, 999L))
+        assertEquals(0L, remaining(20_000L, 1000L))
+        val landed = PendingSeek(60_000L to 240_000L, origin = 20_000L, started = 0L)
+        assertEquals(0L, landed.remainingWaitMillis(60_200L, 240_000L, false, true, 200L))
+    }
+
+    @Test fun aNonzeroSeekWaitsForAUsableClockUpToTheBufferingDeadline() {
+        val seek = PendingSeek(800L to 240_000L, origin = 60_000L, started = 0L)
+        assertEquals(8_500L, seek.remainingWaitMillis(0L, 240_000L, false, true, 1_500L))
+        assertEquals(1L, seek.remainingWaitMillis(800L, null, false, true, 9_999L))
+        assertEquals(0L, seek.remainingWaitMillis(0L, null, true, false, 10_000L))
+
+        val seekToStart = PendingSeek(0L to 240_000L, origin = 60_000L, started = 0L)
+        assertEquals(0L, seekToStart.remainingWaitMillis(0L, 240_000L, false, true, 100L))
+    }
+
+    @Test fun replacementSeekDoesNotAcceptThePreviousTargetAsItsLanding() {
+        val seek = PendingSeek(60_500L to 240_000L, origin = 20_000L, started = 0L, previousTarget = 60_000L)
+        assertEquals(900L, seek.remainingWaitMillis(60_000L, 240_000L, false, true, 100L))
+        assertEquals(0L, seek.remainingWaitMillis(60_500L, 240_000L, false, true, 200L))
     }
 
     @Test fun horizontalLockLeavesVerticalDragsAndTapsToTheSheet() {

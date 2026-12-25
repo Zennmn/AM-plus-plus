@@ -62,10 +62,29 @@ internal fun sliderKeyTarget(key: Key, value: Float, step: Float, rtl: Boolean, 
 }
 
 internal const val SeekHoldMillis = 1000L
-private data class PendingSeek(val railTime: Pair<Long, Long>, val started: Long)
+private const val BufferedSeekHoldMillis = 10_000L
+private const val SeekPollMillis = 100L
 
-internal fun holdSeek(target: Long, position: Long, elapsed: Long) =
-    elapsed < SeekHoldMillis && abs(target - position) > 1000L
+internal class PendingSeek(
+    val railTime: Pair<Long, Long>, private val origin: Long, private val started: Long,
+    private val previousTarget: Long? = null,
+) {
+    private var holdMillis = SeekHoldMillis
+
+    fun remainingWaitMillis(position: Long, duration: Long?, buffering: Boolean, canSeek: Boolean, now: Long): Long {
+        val target = railTime.first
+        // The host can report zero when its position is unavailable.
+        val clockReady = !buffering && duration != null && (position != 0L || target == 0L)
+        if (!clockReady || !canSeek) holdMillis = BufferedSeekHoldMillis
+        val elapsed = now - started
+        val error = abs(target - position)
+        // A superseded seek can still publish its own target or leave the clock at the origin.
+        val latest = previousTarget == null || error < abs(previousTarget - position) &&
+            (target != origin || elapsed >= SeekPollMillis)
+        if (clockReady && latest && error <= 1000L && (error == 0L || error < abs(origin - position))) return 0L
+        return (holdMillis - elapsed).coerceAtLeast(0L)
+    }
+}
 
 /** Keep the raw x fraction for volume overshoot. A cancelled seek never commits. */
 @Composable
@@ -176,27 +195,29 @@ internal fun PlayerUi.Progress(
     val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
     // Cancel a gesture when its target deck changes. Keep the rail and badge mounted across promotion.
     val canSeek = caps.canSeek && !incoming && (mix == null || state.currentQueueId != mix.followId)
-    val session = remember(clock, state.currentQueueId, state.mediaId, canSeek) { Any() }
+    val track = remember(clock, state.currentQueueId, state.mediaId) { Any() }
+    val session = remember(track, canSeek) { Any() }
     val latestSession by rememberUpdatedState(session)
-    var position by remember(clock, state.currentQueueId) { mutableLongStateOf(0L) }
-    var duration by remember(clock, state.currentQueueId) { mutableStateOf<Long?>(null) }
-    var pending by remember(session) { mutableStateOf<PendingSeek?>(null) }
-    LaunchedEffect(session, active, state.isPlaying, pending) {
+    var position by remember(track) { mutableLongStateOf(0L) }
+    var duration by remember(track) { mutableStateOf<Long?>(null) }
+    var pending by remember(track, incoming) { mutableStateOf<PendingSeek?>(null) }
+    LaunchedEffect(track, active, state.isPlaying, state.isBuffering, caps.canSeek, pending) {
         if (!active) return@LaunchedEffect
-        val target = pending
-        while (true) {
+        val seek = pending
+        while (pending === seek) {
             position = clock.positionMs()
             duration = clock.durationMs()
-            if (target == null) {
+            if (seek == null) {
                 delay(if (state.isPlaying) 200L else 500L)
                 continue
             }
-            val elapsed = android.os.SystemClock.uptimeMillis() - target.started
-            if (!holdSeek(target.railTime.first, position, elapsed)) {
+            val wait = seek.remainingWaitMillis(position, duration, state.isBuffering, caps.canSeek,
+                android.os.SystemClock.uptimeMillis())
+            if (wait == 0L) {
                 pending = null
                 break
             }
-            delay(minOf(100L, SeekHoldMillis - elapsed))
+            delay(minOf(SeekPollMillis, wait))
         }
     }
     var preview by remember(session) { mutableStateOf<Float?>(null) }
@@ -236,14 +257,15 @@ internal fun PlayerUi.Progress(
                     pressedTime = if (it) elapsed to total else null
                     reportPress(it)
                 }, preview = {
-                    if (it != null) pending = null
                     preview = it?.let(::unitFraction)
                 }, commit = {
                     if (session !== latestSession || (mix != null && mix.sample.metadataProgress() >= .5f)) return@playerSlider
                     val target = (it * total.toDouble()).roundToLong()
                     val now = android.os.SystemClock.uptimeMillis()
-                    pending = PendingSeek(target to total, now)
-                    lyricSeek.request(target, clock.positionMs(), now)
+                    val origin = clock.positionMs()
+                    val previousTarget = pending?.railTime?.first?.takeUnless { it == target }
+                    pending = PendingSeek(target to total, origin, now, previousTarget)
+                    lyricSeek.request(target, origin, now)
                 })) {
             // The parent is the measured anchor and hit target. Only the ink scales on press.
             Canvas(Modifier.matchParentSize().graphicsLayer {
