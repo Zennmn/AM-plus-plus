@@ -56,6 +56,7 @@ data class ModuleSettings(
     val lyricsLightweightMode: Boolean = false,
     val hideChinesePronunciation: Boolean = false,
     val autoMixEnabled: Boolean = false,
+    val autoMixAlgorithm: AutoMixAlgorithm = AutoMixAlgorithm.CORE27,
     val lyricsTypography: LyricsTypographyOverrides = LyricsTypographyOverrides(),
     /** Restores native Data settings and the app's cellular availability predicate. */
     val forceCellularDataEntryEnabled: Boolean = false,
@@ -197,6 +198,16 @@ data class ModuleSettings(
                 MIN_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
                 MAX_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
             )
+    }
+}
+
+enum class AutoMixAlgorithm(val storageValue: String, val displayText: ModuleText) {
+    CORE27("core27", ModuleText.AUTO_MIX_CORE_27),
+    CORE26("core26", ModuleText.AUTO_MIX_CORE_26);
+
+    companion object {
+        fun decode(value: String): AutoMixAlgorithm =
+            entries.firstOrNull { it.storageValue == value } ?: CORE27
     }
 }
 

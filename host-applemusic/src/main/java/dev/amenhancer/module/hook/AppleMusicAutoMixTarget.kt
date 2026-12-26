@@ -26,10 +26,13 @@ import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import java.lang.reflect.Executable
 import java.lang.reflect.Method
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -37,11 +40,18 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToLong
 
+private val AutoMixAlgorithm.plannerCore: PlannerCore
+    get() = when (this) {
+        AutoMixAlgorithm.CORE27 -> PlannerCore.CORE27
+        AutoMixAlgorithm.CORE26 -> PlannerCore.CORE26
+    }
+
 internal class AppleMusicAutoMixTarget(
     private val application: Application,
     private val profile: AppleMusicHostProfile,
     private val loader: ClassLoader,
     private var initialEnabled: Boolean,
+    private var initialAlgorithm: AutoMixAlgorithm,
 ) : AutoMixTarget {
     private var session: AutoMixPlayback? = null
     fun observeVisual(coordinator: View, listener: ((AutoMixVisualSample) -> Unit)?) {
@@ -70,7 +80,7 @@ internal class AppleMusicAutoMixTarget(
             val visual = AutoMixVisualSamples { main.post(it) }
             val videoKind = standalone?.let { members.method("isMediaKindVideo") }
             val playback = AutoMixPlayback(
-                members, scope, visual, initialEnabled, videoKind, catalog, analysisClient,
+                members, scope, visual, initialEnabled, initialAlgorithm.plannerCore, videoKind, catalog, analysisClient,
             )
             playback.install()
             scope.activate()
@@ -82,9 +92,10 @@ internal class AppleMusicAutoMixTarget(
         }
     }
 
-    override fun setEnabled(enabled: Boolean) {
+    override fun configure(enabled: Boolean, algorithm: AutoMixAlgorithm) {
         initialEnabled = enabled
-        session?.setEnabled(enabled)
+        initialAlgorithm = algorithm
+        session?.configure(enabled, algorithm.plannerCore)
     }
 }
 
@@ -94,36 +105,74 @@ internal class AutoMixPlayback(
     private val scope: HookRegistrationScope,
     val visual: AutoMixVisualSamples,
     @Volatile private var enabled: Boolean,
+    @Volatile private var core: PlannerCore,
     private val videoKind: Method?,
     private val catalog: StyleCatalog,
     private val analysisClient: AppleMusicAutoMixAnalysisClient,
 ) {
     data class Track(val uid: Long, val item: Any, val catalog: String?, val durationMs: Long) {
         val durationSec: Double get() = durationMs / 1_000.0
+
+        fun input(song: AutoMixCatalogSong?, observedMs: Long?) = CupertinoTrack(
+            apple = null,
+            durationMs = song?.durationMs ?: durationMs,
+            observedAssetDurationMs = observedMs ?: durationMs,
+            genreTree = song?.genreTree,
+            supportsSmartTransitions = song?.supportsSmartTransitions,
+        )
+    }
+
+    data class PlanningInputs(val outgoing: CupertinoTrack, val incoming: CupertinoTrack, val core: PlannerCore) {
+        fun plan(catalog: StyleCatalog, positionMs: Long, logger: ((String) -> Unit)? = null) =
+            CupertinoAutoMixBridge.planWithFallback(
+                outgoing, incoming, catalog, core = core, currentOutgoingPositionMs = positionMs, logger = logger,
+                maxTempoStretchRatio = MAX_TEMPO_STRETCH_RATIO,
+            )
+
+        // Core 27's own fallback was evaluated by planWithFallback, including its safety margin.
+        fun emergency(catalog: StyleCatalog, positionMs: Long) = if (core == PlannerCore.CORE27) null else
+            CupertinoAutoMixBridge.fallbackPlan(
+                outgoing, incoming, catalog, core = core, currentOutgoingPositionMs = positionMs, allowLateStart = true,
+            )
     }
 
     data class PairId(val lead: Long, val follow: Long)
-    private data class PreRollWindow(
+    data class PreRollWindow(
         val songSec: Double,
-        val wallSec: Double,
         val effectiveIncomingStartSec: Double,
         val triggerOutgoingSec: Double,
     )
 
-    class Candidate(val id: PairId, val lead: Track, val follow: Track) {
+    class Candidate(val id: PairId, val lead: Track, val follow: Track, val core: PlannerCore) {
         var decision: CupertinoAutoMixDecision? = null
         var analysisRunning = false
-        var analysisDone = false
+        var declined = false
+        @Volatile var positionMs = 0L
         var nextReadMs = 0L
-        var fallbackDueMs = 0L
-        var analysisA: AppleAudioAnalysis? = null
-        var analysisB: AppleAudioAnalysis? = null
+        var inputs: PlanningInputs? = null
         var reselected = false
         var repositioned = false
         var positioned = false
         var alternateSelected = false
         var armedLead: Deck? = null
         var armedDecision: CupertinoAutoMixDecision? = null
+
+        fun prepareInputs(
+            leadMs: Long?, followMs: Long?, executor: Executor, fetchCatalog: (String) -> AutoMixCatalogSong?,
+        ): CompletableFuture<PlanningInputs> {
+            fun pair(a: AutoMixCatalogSong?, b: AutoMixCatalogSong?) =
+                PlanningInputs(lead.input(a, leadMs), follow.input(b, followMs), core)
+
+            if (core == PlannerCore.CORE26) {
+                // Duration-only emergency fades can start while audio analysis is still running.
+                val legacy = pair(null, null)
+                inputs = legacy
+                return CompletableFuture.completedFuture(legacy)
+            }
+            return CompletableFuture.supplyAsync({
+                pair(lead.catalog?.let(fetchCatalog), follow.catalog?.let(fetchCatalog))
+            }, executor)
+        }
     }
 
     class Deck(val renderer: Any, val sink: Any, val proc: AutoMixDeckAudioProcessor)
@@ -153,7 +202,9 @@ internal class AutoMixPlayback(
         var inPreRoll: Boolean,
     ) {
         val plan: SmartAutoMixPlan get() = decision.plan
-        val durationSec: Double get() = (plan.durationMs / 1_000.0).coerceAtLeast(0.3)
+        // The host fade and metadata handoff span only the interval where both decks play.
+        val durationSec = (plan.durationMs / 1_000.0 - plan.incomingDelaySec).coerceAtLeast(0.3)
+        val entranceSec = plan.incomingTriggerSongSec
         val outgoingSpanMs: Long get() = (if (plan.outgoingSpanMs > 0L) plan.outgoingSpanMs else plan.durationMs).coerceAtLeast(300L)
         val incomingSpanMs: Long get() = (if (plan.incomingSpanMs > 0L) plan.incomingSpanMs else plan.durationMs).coerceAtLeast(300L)
         val leadStartMs: Long get() = (leadStartSec * 1_000.0).roundToLong()
@@ -170,6 +221,17 @@ internal class AutoMixPlayback(
         var pausedAtMs = 0L
         var refreshVisual = false
         var lastVisual: AutoMixVisualSample? = null
+
+        fun progressAt(aPosSec: Double, bPosSec: Double): Double {
+            val outTime = autoMixRateLaneTransitionSec(plan.outgoingRateLane, aPosSec)
+            val inTime = autoMixRateLaneTransitionSec(plan.incomingRateLane, bPosSec)
+            return if (outTime != null && inTime != null) {
+                (min(outTime, inTime) - plan.incomingDelaySec) / durationSec
+            } else {
+                min((aPosSec - leadStartSec) / (outgoingSpanMs / 1_000.0),
+                    (bPosSec - followStartSec) / (incomingSpanMs / 1_000.0))
+            }.coerceIn(0.0, 1.0)
+        }
 
         fun advance(rawProgress: Double, endOfLead: Boolean, now: Long): String? {
             if (rawProgress > progress + 0.0001) {
@@ -222,7 +284,7 @@ internal class AutoMixPlayback(
     private val queues = ConcurrentHashMap<Any, Player>()
     private val processors = ConcurrentHashMap<Any, AutoMixDeckAudioProcessor>()
     private val sinkBindings = ConcurrentHashMap<Any, SinkBinding>()
-    private val worker = ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS, ArrayBlockingQueue(4), { work ->
+    private val worker = ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, ArrayBlockingQueue(4), { work ->
         Thread(work, "AM++ AutoMix analysis").apply { isDaemon = true }
     }).apply { allowCoreThreadTimeOut(true) }
 
@@ -256,8 +318,7 @@ internal class AutoMixPlayback(
         scope.onClose(visual::clear)
         after("createFadeControl") { p ->
             val control = p.result ?: return@after
-            val player = Player(p.args[0]!!, control)
-            players[control] = player
+            val player = registerPlayer(p.args[0]!!, control)
             val renderers = p.args[2] as Array<*>
             for ((index, renderer) in renderers.withIndex()) {
                 if (renderer == null) continue
@@ -311,13 +372,13 @@ internal class AutoMixPlayback(
         after("isEnabled") { p ->
             if (p.result == false && read("supportsFade", null) == true) {
                 val player = players[p.thisObject] ?: return@after
-                if (player.mix != null || (enabled && player.candidate != null)) p.result = true
+                if (player.mix != null || (enabled && player.candidate?.declined == false)) p.result = true
             }
         }
         after("canFade") { p ->
             val player = players[p.thisObject] ?: return@after
             val candidate = player.candidate ?: return@after
-            if (p.result == false && enabled && player.mix == null &&
+            if (p.result == false && enabled && !candidate.declined && player.mix == null &&
                 candidate.id.lead == uidOfHolder(p.args[0]) && candidate.id.follow == uidOfHolder(p.args[1]) &&
                 read("prepared", p.args[0]) == true && read("prepared", p.args[1]) == true) {
                 p.result = true
@@ -467,12 +528,19 @@ internal class AutoMixPlayback(
         return null
     }
 
-    fun setEnabled(value: Boolean) {
-        enabled = value
-        if (!value) visual.clear()
+    fun registerPlayer(host: Any, control: Any) = Player(host, control).also { players[control] = it }
+
+    fun configure(enabled: Boolean, core: PlannerCore) {
+        this.core = core
+        this.enabled = enabled
+        if (!enabled) visual.clear()
         for (player in players.values) post(player) {
-            if (!value) abort(player, "disabled", blockPair = false)
-            else {
+            if (!enabled) {
+                abort(player, "disabled", blockPair = false)
+            } else if (player.mix == null) {
+                // A running mix owns its decks and positioned period until native release.
+                val candidate = player.candidate
+                if (candidate != null && candidate.core != core) cancelCandidate(player, candidate)
                 player.blocked = null
                 player.nextRefresh = 0
             }
@@ -536,7 +604,7 @@ internal class AutoMixPlayback(
         if (previous != null && id != previous.id) {
             cancelCandidate(player, previous, nextChanged = entry == null || call("queueId", entry) != previous.id.follow)
         }
-        if (id == null || a == null || b == null || id == player.blocked) return
+        if (id == null || a == null || b == null || id == player.blocked || player.candidate?.declined == true) return
         val reason = when {
             a.uid == b.uid || read("engineRepeat", engine) == 1 -> "repeatOne"
             read("supportsFade", null) != true -> "hostUnavailable"
@@ -551,17 +619,19 @@ internal class AutoMixPlayback(
             if (player.candidate != null) abort(player, reason, blockPair = false)
             return
         }
-        val candidate = player.candidate ?: Candidate(id, a, b).also {
+        val candidate = player.candidate ?: Candidate(id, a, b, core).also {
             player.blocked = null
             player.candidate = it
             event(player, id, "candidate")
         }
         val pos = seconds(call("periodTime", lead, read("enginePosition", engine)) as Long)
-        readCandidateAnalysis(player, candidate, now, pos)
+        candidate.positionMs = (pos * 1_000.0).roundToLong()
+        val following = call("holderNext", lead)?.takeIf { uidOfHolder(it) == b.uid }
+        readCandidateAnalysis(player, candidate, now, lead, following)
         val decision = candidate.decision
         val plan = decision?.plan
         val preRoll = plan?.let(::preRollWindow)
-        val follow = call("holderNext", lead)?.takeIf { uidOfHolder(it) == b.uid } ?: run {
+        val follow = following ?: run {
             disarmCandidateLead(candidate, recoverOutGain = true)
             return
         }
@@ -572,7 +642,7 @@ internal class AutoMixPlayback(
         // and only once per (deck, decision) so Smart 33/44 does not rebuild its reverb state every tick.
         if (decision != null && plan != null && preRoll != null && alternate != null &&
             abs(followStartSec - preRoll.effectiveIncomingStartSec) <= 0.12 &&
-            pos >= preRoll.triggerOutgoingSec - 3.0) {
+            pos >= min(plan.outgoingStartMs / 1_000.0, preRoll.triggerOutgoingSec) - 3.0) {
             val leadDeck = deck(player, lead)
             if (leadDeck != null && (candidate.armedLead?.proc !== leadDeck.proc || candidate.armedDecision !== decision)) {
                 armOutgoingDeck(leadDeck, decision)
@@ -613,7 +683,7 @@ internal class AutoMixPlayback(
         }
         val followDur = seconds(read("periodDuration", info) as Long)
         val inSpanSec = ((if (plan.incomingSpanMs > 0L) plan.incomingSpanMs else plan.durationMs) / 1_000.0).coerceAtLeast(0.3)
-        if (targetStartSec + inSpanSec + 0.25 > followDur) return
+        if (plan.incomingStartMs / 1_000.0 + inSpanSec + 0.25 > followDur) return
         param.result = call("copyStart", info, micros(targetStartSec))
         candidate.positioned = true
     }
@@ -630,6 +700,7 @@ internal class AutoMixPlayback(
         }
         val engine = player.engine ?: return
         param.result = false
+        if (candidate.declined || candidate.core != core) return
         if (read("enginePlaying", engine) != true || read("playbackState", read("engineInfo", engine)) != 3) return
 
         val startPositionUs = read("startPosition", read("periodInfo", follow)) as Long
@@ -639,21 +710,11 @@ internal class AutoMixPlayback(
         val leadDur = duration(lead)
         val remaining = leadDur - pos
 
-        var decision = candidate.decision
-        if (decision == null) {
-            if (!candidate.analysisDone && remaining > EMERGENCY_FALLBACK_WINDOW_SEC &&
-                candidate.lead.catalog != null && candidate.follow.catalog != null) {
-                if (candidate.fallbackDueMs == 0L) candidate.fallbackDueMs = now + 1_250L
-                if (now < candidate.fallbackDueMs) return
-            }
-            if (remaining > EMERGENCY_FALLBACK_WINDOW_SEC && candidate.fallbackDueMs == 0L) return
-            decision = CupertinoAutoMixBridge.fallbackPlan(
-                outgoing = CupertinoTrack(candidate.analysisA, emptySet(), candidate.lead.durationMs),
-                incoming = CupertinoTrack(candidate.analysisB, emptySet(), candidate.follow.durationMs),
-                catalog = catalog,
-                currentOutgoingPositionMs = (pos * 1_000.0).roundToLong(),
-                allowLateStart = true,
-            ) ?: return
+        var decision = candidate.decision ?: run {
+            if (remaining > EMERGENCY_FALLBACK_WINDOW_SEC) return
+            val emergency = candidate.inputs?.emergency(catalog, (pos * 1_000.0).roundToLong()) ?: return
+            candidate.decision = emergency
+            emergency
         }
 
         var plan = decision.plan
@@ -672,13 +733,8 @@ internal class AutoMixPlayback(
                 skipStart(player, candidate, if (late) "latePositioned" else "incomingMismatch")
                 return
             }
-            val emergency = CupertinoAutoMixBridge.fallbackPlan(
-                outgoing = CupertinoTrack(candidate.analysisA, emptySet(), candidate.lead.durationMs),
-                incoming = CupertinoTrack(candidate.analysisB, emptySet(), candidate.follow.durationMs),
-                catalog = catalog,
-                currentOutgoingPositionMs = (pos * 1_000.0).roundToLong(),
-                allowLateStart = true,
-            ) ?: return skipStart(player, candidate, "lateInsufficient")
+            val emergency = candidate.inputs?.emergency(catalog, (pos * 1_000.0).roundToLong())
+                ?: return skipStart(player, candidate, "lateInsufficient")
             disarmCandidateLead(candidate, recoverOutGain = true)
             candidate.decision = emergency
             decision = emergency
@@ -789,7 +845,7 @@ internal class AutoMixPlayback(
         val aPosSec = contentPosition(mix.a, mix.lead)
         val bPosSec = contentPosition(mix.b, mix.follow)
         if (mix.inPreRoll) {
-            if (aPosSec < mix.leadStartSec - 0.005 && bPosSec < mix.followStartSec - 0.005) {
+            if (aPosSec < mix.entranceSec - 0.005 && bPosSec < mix.followStartSec - 0.005) {
                 gain(mix.a, 1f)
                 gain(mix.b, if (plan.outGainInDsp) 1f else 0f)
                 if (now - mix.startedMs > 1_000L) abort(player, "preRollStalled")
@@ -800,15 +856,7 @@ internal class AutoMixPlayback(
             mix.lastAdvance = now
         }
 
-        val outTransitionSec = autoMixRateLaneTransitionSec(plan.outgoingRateLane, aPosSec)
-        val inTransitionSec = autoMixRateLaneTransitionSec(plan.incomingRateLane, bPosSec)
-        val rawProgress = if (outTransitionSec != null && inTransitionSec != null) {
-            min(outTransitionSec, inTransitionSec) / mix.durationSec
-        } else {
-            val outProg = ((aPosSec - mix.leadStartSec) / (mix.outgoingSpanMs / 1_000.0)).coerceIn(0.0, 1.0)
-            val inProg = ((bPosSec - mix.followStartSec) / (mix.incomingSpanMs / 1_000.0)).coerceIn(0.0, 1.0)
-            min(outProg, inProg)
-        }.coerceIn(0.0, 1.0)
+        val rawProgress = mix.progressAt(aPosSec, bPosSec)
         val endOfLead = call("rendererEnded", mix.a.renderer) == true
         mix.advance(rawProgress, endOfLead, now)?.let { return abort(player, it) }
 
@@ -854,9 +902,8 @@ internal class AutoMixPlayback(
 
     private fun armOutgoingDeck(deck: Deck, decision: CupertinoAutoMixDecision) {
         val plan = decision.plan
-        deck.proc.armed = true
-        armFilterSchedule(deck.proc, plan, outgoing = true)
-        deck.proc.effectState.publishPitchPlan(plan.outgoingRateLane, 1f)
+        deck.proc.arm(decision, outgoing = true)
+        if (!deck.proc.postPitch) armFilterSchedule(deck.proc, plan, outgoing = true)
         if (isSmartReverbStyle(decision.styleId)) {
             val outStartSec = plan.outgoingStartMs / 1_000.0
             val outSpanSec = ((if (plan.outgoingSpanMs > 0L) plan.outgoingSpanMs else plan.durationMs) / 1_000.0)
@@ -872,10 +919,11 @@ internal class AutoMixPlayback(
 
     private fun armIncomingDeck(deck: Deck, decision: CupertinoAutoMixDecision, inPreRoll: Boolean) {
         val plan = decision.plan
-        deck.proc.armed = true
-        armFilterSchedule(deck.proc, plan, outgoing = false)
-        deck.proc.effectState.publishPitchPlan(plan.incomingRateLane, plan.incomingStartRate)
+        deck.proc.arm(decision, outgoing = false)
         deck.proc.smartState.clear()
+        deck.proc.muteUntilSongUs = if (inPreRoll) plan.incomingStartMs * 1_000L else AutoMixPcmEncoding.TIME_UNSET
+        if (deck.proc.postPitch) return
+        armFilterSchedule(deck.proc, plan, outgoing = false)
         if (!plan.filtersInDsp) {
             plan.styleFilters?.let { filters ->
                 autoMixFilterAt(0f, filters, filters.incoming)?.let { deck.proc.filterState.apply(it) }
@@ -884,7 +932,6 @@ internal class AutoMixPlayback(
         plan.styleEffects?.let { effects ->
             autoMixEffectAt(0f, effects, effects.incoming)?.let { deck.proc.effectState.apply(it) }
         }
-        deck.proc.muteUntilSongUs = if (inPreRoll) plan.incomingStartMs * 1_000L else AutoMixPcmEncoding.TIME_UNSET
     }
 
     private fun armFilterSchedule(proc: AutoMixDeckAudioProcessor, plan: SmartAutoMixPlan, outgoing: Boolean) {
@@ -935,6 +982,7 @@ internal class AutoMixPlayback(
         mix.a.proc.effectState.updatePitchFallback(outRate)
         mix.b.proc.effectState.updatePitchFallback(inRate)
 
+        if (mix.a.proc.postPitch) return
         val outDspProg = dspProgress(mix.a.proc.effectState, mix.leadStartMs, mix.outgoingSpanMs, outLaneProg)
         val inDspProg = dspProgress(mix.b.proc.effectState, mix.followStartMs, mix.incomingSpanMs, inLaneProg)
         if (!plan.filtersInDsp) {
@@ -1078,44 +1126,52 @@ internal class AutoMixPlayback(
         gain(deck, gain)
     }
 
-    private fun readCandidateAnalysis(player: Player, candidate: Candidate, now: Long, posSec: Double) {
+    private fun readCandidateAnalysis(player: Player, candidate: Candidate, now: Long, lead: Any, follow: Any?) {
         if (candidate.analysisRunning || now < candidate.nextReadMs || candidate.decision != null) return
-        val accepted = submitAnalysis {
-            var planned: CupertinoAutoMixDecision? = null
-            var left: AppleAudioAnalysis? = candidate.analysisA
-            var right: AppleAudioAnalysis? = candidate.analysisB
-            try {
-                if (!enabled || player.candidate !== candidate) return@submitAnalysis
-                if (left == null) {
-                    left = fetchTrackAnalysis(player.control, candidate.lead)
-                }
-                if (!enabled || player.candidate !== candidate) return@submitAnalysis
-                if (right == null) {
-                    right = fetchTrackAnalysis(player.control, candidate.follow)
-                }
-                if (!enabled || player.candidate !== candidate) return@submitAnalysis
-                planned = CupertinoAutoMixBridge.planWithFallback(
-                    outgoing = CupertinoTrack(left, emptySet(), candidate.lead.durationMs),
-                    incoming = CupertinoTrack(right, emptySet(), candidate.follow.durationMs),
-                    catalog = catalog,
-                    core = PlannerCore.CORE26,
-                    currentOutgoingPositionMs = (posSec * 1_000.0).roundToLong(),
-                    logger = ::log,
-                    maxTempoStretchRatio = MAX_TEMPO_STRETCH_RATIO,
+        fun observedMs(holder: Any) = (read("periodDuration", read("periodInfo", holder)) as Long)
+            .takeIf { it > 0 }?.div(1_000L)
+        val leadMs = observedMs(lead)
+        val followMs = follow?.let(::observedMs)
+        fun active() = enabled && candidate.core == core && player.candidate === candidate && player.mix == null
+        candidate.analysisRunning = true
+        try {
+            val analysis = CompletableFuture.supplyAsync({
+                fun audio(track: Track) = if (active()) fetchTrackAnalysis(player.control, track) else null
+                audio(candidate.lead) to audio(candidate.follow)
+            }, worker)
+            val metadata = candidate.prepareInputs(leadMs, followMs, worker) { id ->
+                if (active()) analysisClient.fetchCatalog(id) else null
+            }
+            metadata.thenCombineAsync(analysis, { pair, audio ->
+                if (!active()) return@thenCombineAsync null
+                val inputs = pair.copy(
+                    outgoing = pair.outgoing.copy(apple = audio.first),
+                    incoming = pair.incoming.copy(apple = audio.second),
                 )
-            } catch (error: Exception) {
-                log("analysis/plan failed: ${error.javaClass.simpleName}: ${error.message}")
-            } finally {
+                inputs to inputs.plan(catalog, candidate.positionMs, ::log)
+            }, worker).whenComplete { result, error ->
                 post(player) {
-                    if (!enabled || player.candidate !== candidate || player.mix != null) return@post
+                    if (!active()) return@post
                     candidate.analysisRunning = false
-                    candidate.analysisDone = true
-                    candidate.analysisA = left
-                    candidate.analysisB = right
-                    candidate.nextReadMs = SystemClock.elapsedRealtime() + if (planned != null) 60_000L else 5_000L
-                    planned?.let { decision ->
-                        candidate.decision = decision
-                        player.nextRefresh = 0
+                    if (candidate.decision != null) return@post
+                    if (error != null) {
+                        log("analysis/plan failed: ${error.message}")
+                        candidate.nextReadMs = SystemClock.elapsedRealtime() + 5_000L
+                        return@post
+                    }
+                    val (inputs, decision) = result ?: return@post
+                    candidate.inputs = inputs
+                    if (decision == null && inputs.core == PlannerCore.CORE27) {
+                        // Keep the veto for this pair even in native Manual/Automatic mode. Do not
+                        // enable crossfade or touch the queue while waiting for a new pair or seek.
+                        candidate.declined = true
+                        event(player, candidate.id, "skip", "core27Declined")
+                        return@post
+                    }
+                    candidate.decision = decision
+                    candidate.nextReadMs = Long.MAX_VALUE
+                    player.nextRefresh = 0
+                    if (decision != null) {
                         event(
                             player, candidate.id, "planReady", decision.source.name,
                             planDetails(decision, "pending", preRollWindow(decision.plan).songSec > 0.0),
@@ -1123,8 +1179,9 @@ internal class AutoMixPlayback(
                     }
                 }
             }
+        } catch (_: RejectedExecutionException) {
+            candidate.analysisRunning = false
         }
-        if (accepted) candidate.analysisRunning = true
     }
 
     private fun fetchTrackAnalysis(control: Any, track: Track): AppleAudioAnalysis? {
@@ -1158,13 +1215,6 @@ internal class AutoMixPlayback(
             barsMs = barsMs,
             loudnessCurve = loudnessCurve,
         )
-    }
-
-    private fun submitAnalysis(action: () -> Unit): Boolean = try {
-        worker.execute(action)
-        true
-    } catch (_: RejectedExecutionException) {
-        false
     }
 
     private fun track(queueItem: Any?): Track? {
@@ -1247,7 +1297,7 @@ internal class AutoMixPlayback(
             read("audioTrack", deck.sink) != null
     }
 
-    private fun unsupportedPcm(deck: Deck): Boolean = read("tunneling", deck.sink) == true ||
+    private fun unsupportedPcm(deck: Deck): Boolean = deck.proc.multichannel || read("tunneling", deck.sink) == true ||
         unsupportedConfiguration(read("sinkConfiguration", deck.sink)) ||
         unsupportedConfiguration(read("pendingConfiguration", deck.sink))
 
@@ -1263,21 +1313,19 @@ internal class AutoMixPlayback(
         return when { floatA && floatB -> "AB"; floatA -> "A"; floatB -> "B"; else -> "none" }
     }
 
-    private fun preRollWindow(plan: SmartAutoMixPlan): PreRollWindow {
-        val outgoingStartSec = plan.outgoingStartMs / 1_000.0
+    fun preRollWindow(plan: SmartAutoMixPlan): PreRollWindow {
         val incomingStartSec = plan.incomingStartMs / 1_000.0
         val hasIncomingTempo = abs(plan.incomingStartRate - 1f) >= 1e-4f ||
             plan.incomingRateLane?.steps?.any { abs(it.rate - 1f) >= 1e-4f } == true
         if (!hasIncomingTempo || incomingStartSec < PRE_ROLL_SONG_SEC) {
-            return PreRollWindow(0.0, 0.0, incomingStartSec, outgoingStartSec)
+            return PreRollWindow(0.0, incomingStartSec, plan.incomingTriggerSongSec)
         }
         val rate = plan.incomingStartRate.toDouble().coerceIn(0.5, 2.0)
         val wallSec = PRE_ROLL_SONG_SEC / rate
         return PreRollWindow(
             songSec = PRE_ROLL_SONG_SEC,
-            wallSec = wallSec,
             effectiveIncomingStartSec = (incomingStartSec - PRE_ROLL_SONG_SEC).coerceAtLeast(0.0),
-            triggerOutgoingSec = (outgoingStartSec - wallSec).coerceAtLeast(0.0),
+            triggerOutgoingSec = plan.outgoingSongAtTransitionSec(plan.incomingDelaySec - wallSec).coerceAtLeast(0.0),
         )
     }
 
@@ -1339,7 +1387,7 @@ internal class AutoMixPlayback(
 
     private fun planDetails(decision: CupertinoAutoMixDecision, float: String, preRoll: Boolean): String {
         val p = decision.plan
-        return "style=${decision.styleId}(${decision.styleName}) outMs=${p.outgoingStartMs} inMs=${p.incomingStartMs} " +
+        return "core=${decision.core} style=${decision.styleId}(${decision.styleName}) outMs=${p.outgoingStartMs} inMs=${p.incomingStartMs} " +
             "durMs=${p.durationMs} rateA=${p.outgoingEndRate} rateB=${p.incomingStartRate} " +
             "outGainInDsp=${p.outGainInDsp} preRoll=$preRoll float=$float"
     }

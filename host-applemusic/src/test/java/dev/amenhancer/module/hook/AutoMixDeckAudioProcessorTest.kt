@@ -1,9 +1,17 @@
 package dev.amenhancer.module.hook
 
+import dev.amautomix.automix.bridge.AutoMixLaneFilter
 import dev.amautomix.automix.bridge.AutoMixRateLane
 import dev.amautomix.automix.bridge.AutoMixRateStep
+import dev.amautomix.automix.bridge.AutoMixStyleFilters
+import dev.amautomix.automix.bridge.CupertinoAutoMixDecision
+import dev.amautomix.automix.bridge.SmartAutoMixPlan
+import dev.amautomix.automix.catalog.Curve
 import dev.amautomix.automix.dsp.AutoMixFilterSettings
 import dev.amautomix.automix.dsp.AutoMixPcmEncoding
+import dev.amautomix.automix.dsp.AutoMixTimePitchEngine
+import dev.amautomix.automix.planner.PlannerCore
+import dev.amautomix.automix.scheduler.ResolvedRamp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
@@ -11,6 +19,7 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import org.json.JSONObject
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -18,6 +27,165 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoMixDeckAudioProcessorTest {
+    private fun beat(ramps: List<ResolvedRamp>, speed: Float = 1f): CupertinoAutoMixDecision {
+        val filters = AutoMixStyleFilters(1.0, AutoMixLaneFilter(), AutoMixLaneFilter(), ramps, ramps)
+        val lane = AutoMixRateLane(0.0, 1.0, speed.toDouble(), speed.toDouble(),
+            listOf(AutoMixRateStep(0.0, 1.0, speed, 0.0, 1.0)))
+        val plan = SmartAutoMixPlan(0, 0, 1000, outgoingEndRate = speed, incomingStartRate = speed,
+            confidence = 1.0, styleFilters = filters, filtersInDsp = true, outGainInDsp = true,
+            outgoingRateLane = lane, incomingRateLane = lane)
+        return CupertinoAutoMixDecision(plan, 18, "Beat", null, 1.0, 4, 1.0, core = PlannerCore.CORE27)
+    }
+
+    @Test fun `Core 27 processes stretched output once at rendered time without changing renderer mapping`() {
+        val rate = 48_000
+        val speed = 1.125f
+        val (deck, processor) = createProcessor()
+        val decision = beat(listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 1.0, 0.0, 1.0, Curve.LINEAR)), speed)
+        deck.arm(decision, outgoing = false)
+        processor.configure(Format(rate, 2, AutoMixPcmEncoding.PCM_FLOAT))
+        deck.anchorIfNeeded(20_000_000, 100_000)
+        processor.flush()
+        // A legacy effect, if run in addition to the new graph, would alter the reference tone.
+        deck.filterState.apply(AutoMixFilterSettings(lowPassHz = 80f, lowPassEnabled = true))
+        val reference = AutoMixTimePitchEngine()
+        reference.configure(rate, 2, AutoMixPcmEncoding.PCM_FLOAT)
+        reference.setSpeed(speed)
+        var outputFrames = 0.0
+        var checked = 0
+        repeat(40) { index ->
+            val input = sineFloatStereo(512, rate, index * 512)
+            reference.queueInput(input.duplicate())
+            processor.queueInput(input)
+            val expected = reference.getOutput()
+            val actual = processor.getOutput()
+            assertEquals(expected.remaining(), actual.remaining())
+            if (index > 20 && actual.hasRemaining()) {
+                val mapped = reference.inputFramesForOutput(outputFrames)
+                val song = 0.1 + mapped / rate - reference.latencySec(speed.toDouble())
+                val gain = (song + 32.0 * speed / rate).toFloat()
+                for (i in 0 until 128) assertEquals(expected.getFloat(i * 4) * gain, actual.getFloat(i * 4), 1e-5f)
+                val raw = 20_000_000L + Math.round(outputFrames * 1_000_000 / rate)
+                val corrected = 20_000_000L + Math.round(mapped * 1_000_000 / rate)
+                assertTrue(abs(deck.correctRendererPositionUs(raw) - corrected) <= 1)
+                checked++
+            }
+            outputFrames += actual.remaining() / 8
+        }
+        assertTrue(checked > 5)
+        deck.disarm()
+        assertFalse(deck.postPitch)
+        assertTrue(deck.isTimePitchEngaged)
+        processor.queueEndOfStream()
+        processor.getOutput()
+        assertTrue(processor.isEnded())
+    }
+
+    @Test fun `pre-roll cannot leak dry B before rendered entry and EOS preserves undrained pitch output`() {
+        val beat = beat(listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.2, 1.0, 0.5, 0.5, Curve.LINEAR)), 1.125f)
+        val decision = beat.copy(plan = beat.plan.copy(incomingStartMs = 200))
+        fun render(drainLast: Boolean): ByteArray {
+            val (deck, processor) = createProcessor()
+            processor.configure(Format(48000, 2, AutoMixPcmEncoding.PCM_FLOAT))
+            processor.flush()
+            deck.arm(decision, outgoing = false)
+            deck.muteUntilSongUs = 200_000
+            deck.anchorIfNeeded(5_000_000, 100_000)
+            val result = java.io.ByteArrayOutputStream()
+            fun drain() {
+                val out = processor.getOutput()
+                val bytes = ByteArray(out.remaining())
+                out.get(bytes)
+                result.write(bytes)
+            }
+            repeat(24) { index ->
+                processor.queueInput(sineFloatStereo(1024, 48000, index * 1024))
+                if (index < 23 || drainLast) drain()
+            }
+            processor.queueEndOfStream()
+            drain()
+            assertTrue(processor.isEnded())
+            return result.toByteArray()
+        }
+        val pcm = render(true)
+        assertArrayEquals(pcm, render(false))
+        val samples = ByteBuffer.wrap(pcm).order(ByteOrder.nativeOrder()).asFloatBuffer()
+        // The first 4800 input frames are pre-roll. After TimePitch engages, its rendered
+        // window still precedes entry for several more blocks.
+        repeat(6400 * 2) { assertEquals(0f, samples.get(), 0f) }
+        var peak = 0f
+        while (samples.hasRemaining()) peak = maxOf(peak, abs(samples.get()))
+        assertTrue(peak > 0.1f)
+    }
+
+    @Test fun `Core 27 PCM16 gain is gated after processing and multichannel bypasses the graph`() {
+        val (deck, processor) = createProcessor()
+        val decision = beat(listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 1.0, 0.25, 0.25, Curve.LINEAR)))
+        processor.configure(Format(48000, 2, AutoMixPcmEncoding.PCM_16BIT))
+        processor.flush()
+        deck.arm(decision, outgoing = false)
+        deck.anchorIfNeeded(1_000_000, 0)
+        deck.muteUntilSongUs = 2_000
+        val input = ByteBuffer.allocateDirect(256 * 4).order(ByteOrder.nativeOrder())
+        repeat(256) { input.putShort(12000).putShort(-12000) }
+        input.flip()
+        processor.queueInput(input)
+        val out = processor.getOutput()
+        assertEquals(0, out.getShort(95 * 4).toInt())
+        assertEquals(3000, out.getShort(200 * 4).toInt())
+        assertEquals(-3000, out.getShort(200 * 4 + 2).toInt())
+        processor.configure(Format(48000, 6, AutoMixPcmEncoding.PCM_FLOAT))
+        processor.flush()
+        val surround = constantFloatStereo(3 * 128, 0.25f)
+        processor.queueInput(surround)
+        assertSame(surround, processor.getOutput())
+        processor.reset()
+        assertFalse(deck.postPitch)
+    }
+
+    @Test fun `Core 27 flush and replacement cannot carry a prior low pass history`() {
+        val (deck, processor) = createProcessor()
+        val decision = beat(listOf(ResolvedRamp("LOW_PASS", "lp_cutoff_freq", 0.0, 1.0, 600.0, 600.0, Curve.LINEAR)))
+        processor.configure(Format(48000, 2, AutoMixPcmEncoding.PCM_FLOAT))
+        processor.flush()
+        deck.arm(decision, outgoing = true)
+        repeat(2) { pass ->
+            deck.anchorIfNeeded(1_000_000, 0)
+            processor.queueInput(constantFloatStereo(512, 0.5f))
+            val out = processor.getOutput()
+            assertTrue(out.getFloat(0) < 0.1f)
+            assertTrue(out.getFloat(out.limit() - 4) > 0.4f)
+            if (pass == 0) processor.flush() else deck.arm(decision.copy(), outgoing = false)
+            deck.anchorIfNeeded(1_000_000, 0)
+            processor.queueInput(constantFloatStereo(256, 0f))
+            val silence = processor.getOutput()
+            assertTrue(silence.hasRemaining())
+            while (silence.hasRemaining()) assertEquals(0f, silence.float, 0f)
+        }
+    }
+
+    @Test fun `outgoing Core 27 stays silent past transition end while incoming returns to unity`() {
+        val (outDeck, outProc) = createProcessor()
+        val (inDeck, inProc) = createProcessor()
+        val decision = beat(listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 1.0, 1.0, 0.0, Curve.LINEAR)))
+        for ((deck, proc, outgoing) in listOf(
+            Triple(outDeck, outProc, true),
+            Triple(inDeck, inProc, false),
+        )) {
+            proc.configure(Format(48_000, 2, AutoMixPcmEncoding.PCM_FLOAT))
+            proc.flush()
+            deck.arm(decision, outgoing = outgoing)
+            deck.anchorIfNeeded(2_000_000L, 1_100_000L)
+            proc.queueInput(constantFloatStereo(128, 0.5f))
+        }
+        val outBuf = outProc.getOutput()
+        assertEquals(128 * 8, outBuf.remaining())
+        while (outBuf.hasRemaining()) assertEquals(0f, outBuf.float, 0f)
+        val inBuf = inProc.getOutput()
+        assertEquals(128 * 8, inBuf.remaining())
+        while (inBuf.hasRemaining()) assertEquals(0.5f, inBuf.float, 1e-6f)
+    }
+
     @Test fun `sink initialization flush preserves the timestamp of the first submitted PCM only`() {
         val (deck, processor) = createProcessor()
         processor.configure(Format(48_000, 2, AutoMixDeckAudioProcessor.PCM_FLOAT))

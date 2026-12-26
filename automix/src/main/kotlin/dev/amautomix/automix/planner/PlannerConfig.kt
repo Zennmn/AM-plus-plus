@@ -12,7 +12,7 @@ data class PlannerConfig(
     val maximumIncomingEnd: Double = Double.MAX_VALUE,
     val rateMultipliers: List<Double> = listOf(0.5, 1.0, 2.0),
     val minimumMatchedBarRatio: Double = 0.75,
-    val minimumMatchedBars: Int = 4
+    val minimumMatchedBars: Int = 8
 )
 
 /**
@@ -30,7 +30,7 @@ data class SongTimingBounds(
     val maximumIncomingEnd: Double
 ) {
     companion object {
-        fun fromPlanningDuration(durationSeconds: Double): SongTimingBounds {
+        fun fromPlanningDuration(durationSeconds: Double, incomingCap: Double = 60.0): SongTimingBounds {
             if (!durationSeconds.isFinite() || durationSeconds <= 0.0) {
                 return SongTimingBounds(0.0, 0.0, Double.MAX_VALUE)
             }
@@ -42,7 +42,7 @@ data class SongTimingBounds(
             return SongTimingBounds(
                 minimumOutgoingStart = durationSeconds - preferred,
                 minimumOutgoingEnd = durationSeconds - minOf(durationSeconds, 60.0),
-                maximumIncomingEnd = minOf(preferred, 60.0)
+                maximumIncomingEnd = minOf(preferred, incomingCap)
             )
         }
     }

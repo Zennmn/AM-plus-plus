@@ -5,6 +5,7 @@ import dev.amautomix.automix.bridge.AppleFlexEvent
 import dev.amautomix.automix.bridge.AppleVocalRegion
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -13,6 +14,79 @@ import org.junit.Assert.assertSame
 import org.junit.Test
 
 class AppleMusicAutoMixAnalysisClientTest {
+    @Test
+    fun `catalog retries only unsupported includes and never pins transient misses`() {
+        var now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM", now / 1000 + 86_400)
+        val urls = mutableListOf<String>()
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = AppleMusicDeveloperTokenProvider(
+                httpGet = { _, _ -> """var t="$token";""" }, clockMs = { now }, logger = {},
+            ),
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "CN" }, logger = {}),
+            httpClient = { url, headers ->
+                urls += url
+                assertEquals("Bearer $token", headers["Authorization"])
+                when (urls.size) {
+                    1 -> AmpApiHttpResponse(503, null)
+                    2 -> AmpApiHttpResponse(400, null)
+                    3 -> AmpApiHttpResponse(200, SONG.replace("raw-genres", "genres"))
+                    4 -> AmpApiHttpResponse(404, null)
+                    else -> AmpApiHttpResponse(200, SONG.replace("123", "456"))
+                }
+            },
+            clockMs = { now }, missBackoffMs = 100, logger = {},
+        )
+        assertNull(client.fetchCatalog("local-id"))
+        assertNull(client.fetchCatalog("123"))
+        assertNull(client.fetchCatalog("123"))
+        assertEquals(1, urls.size)
+        now += 101
+        val song = client.fetchCatalog("123")!!
+        assertEquals(180000L, song.durationMs)
+        assertEquals(false, song.supportsSmartTransitions)
+        assertEquals(17, song.genreTree!!.mainId)
+        assertEquals(setOf(34), song.genreTree.ancestorIds)
+        assertSame(song, client.fetchCatalog("123"))
+        assertNotNull(client.fetchCatalog("456")?.genreTree)
+        val raw = "https://amp-api.music.apple.com/v1/catalog/cn/songs?ids=123&include=raw-genres&extend=supportsSmartTransitions"
+        val normal = raw.replace("raw-genres", "genres")
+        assertEquals(listOf(raw, raw, normal, raw.replace("123", "456"), normal.replace("123", "456")), urls)
+    }
+
+    @Test
+    fun `only complete ordered genre relationships qualify and invalid trees retain the opt out`() {
+        fun parse(body: String) = AppleMusicAutoMixAnalysisClient.parseCatalogSong(JSONObject(body), "123")
+        assertEquals(17, parse(SONG)!!.genreTree!!.mainId)
+        assertNull(parse(SONG.replace("123", "789")))
+        for (invalid in listOf(
+            SONG.replace("\"raw-genres\":{", "\"raw-genres\":{\"next\":\"page2\","),
+            SONG.replace("\"17\"", "\"+17\""),
+            SONG.replace("\"parentId\":\"34\"", "\"parentId\":\"not-an-id\""),
+            SONG.replace("\"parentId\":\"34\"", "\"parentId\":\"12\""),
+        )) {
+            val song = parse(invalid)!!
+            assertNull(song.genreTree)
+            assertEquals(false, song.supportsSmartTransitions)
+        }
+    }
+
+    @Test
+    fun `empty vocal array is known but missing or malformed activity is unknown`() {
+        fun known(value: String): Boolean {
+            val json = JSONObject(FULL_AUDIO_ANALYSIS_JSON)
+            val attrs = json.getJSONArray("data").getJSONObject(0).getJSONObject("attributes")
+            attrs.remove("vocalActivities")
+            attrs.remove("vocalActivity")
+            if (value.isNotEmpty()) attrs.put("vocalActivity", org.json.JSONArray(value))
+            return AppleMusicAutoMixAnalysisClient.parseAudioAnalysis(json)!!.vocalMapKnown
+        }
+        assertEquals(true, known("[]"))
+        assertEquals(false, known(""))
+        assertEquals(false, known("[{}]"))
+        assertEquals(false, known("""[{"startInMilliseconds":1,"endInMilliseconds":5,"strength":"bad"}]"""))
+    }
+
     @Test
     fun `parses full audio-analysis and flexml-analysis responses and caches hit`() {
         val now = 1_700_000_000_000L
@@ -308,7 +382,36 @@ class AppleMusicAutoMixAnalysisClientTest {
         assertNotNull(client.cached("1003"))
     }
 
+    @Test
+    fun `parses catalog genre tree when root parentId and relationship next are explicit JSON null`() {
+        val json = org.json.JSONObject(
+            """
+            {"data":[{"id":"123","type":"songs",
+              "attributes":{"durationInMillis":180000,"supportsSmartTransitions":true},
+              "relationships":{"raw-genres":{"next":null,"data":[
+                {"id":"34","type":"genres","attributes":{"parentId":null}},
+                {"id":"14","type":"genres","attributes":{"parentId":"34"}}
+              ]}}}]}
+            """.trimIndent(),
+        )
+        val parsed = AppleMusicAutoMixAnalysisClient.parseCatalogSong(json, "123")
+        assertNotNull(parsed?.genreTree)
+        assertEquals(34, parsed?.genreTree?.rootId)
+        assertEquals(14, parsed?.genreTree?.mainId)
+        assertEquals(true, parsed?.supportsSmartTransitions)
+    }
+
     private companion object {
+        val SONG = """
+            {"data":[{"id":"999","type":"songs"},{"id":"123","type":"songs",
+              "attributes":{"durationInMillis":180000,"supportsSmartTransitions":false},
+              "relationships":{"raw-genres":{"data":[
+                {"id":"34","type":"genres"},
+                {"id":"17","type":"genres","attributes":{"parentId":"34"}},
+                {"id":"14","type":"genres","attributes":{"parentId":"34"}}
+              ]}}}]}
+        """.trimIndent()
+
         val FULL_AUDIO_ANALYSIS_JSON = """
             {
               "data": [

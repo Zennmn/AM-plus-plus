@@ -27,7 +27,7 @@ class TransitionStylesResourceTest {
     }
 
     @Test
-    fun bridgeDefaultsToCore26AndSupportsOptionalLogger() {
+    fun bridgeDefaultsToCore27AndSupportsOptionalLogger() {
         val catalog = StyleCatalog.loadFromClasspath()
         fun beatTrack(durationMs: Long): CupertinoTrack {
             val beatStep = 500L // 120 BPM
@@ -64,7 +64,7 @@ class TransitionStylesResourceTest {
         assertNull(core27)
         assertTrue(logs.any { it.contains("genres") })
 
-        // Default core (omitted) must be CORE26, so empty genres still plan a beat-matched transition.
+        // Only an explicit Core 26 selection permits BeatMatched without catalog trees.
         val defaultDecision = CupertinoAutoMixBridge.plan(
             outgoing = outgoing,
             incoming = incoming,
@@ -76,9 +76,12 @@ class TransitionStylesResourceTest {
             catalog = catalog,
             core = PlannerCore.CORE26,
         )
-        assertNotNull(defaultDecision)
-        assertEquals(explicitCore26?.styleId, defaultDecision?.styleId)
-        assertEquals(explicitCore26?.plan?.gainRampPerFrame, defaultDecision?.plan?.gainRampPerFrame)
-        assertTrue(defaultDecision!!.plan.gainRampPerFrame)
+        assertNull(defaultDecision)
+        assertNotNull(explicitCore26)
+        assertEquals(PlannerCore.CORE26, explicitCore26!!.core)
+        assertTrue(explicitCore26.plan.gainRampPerFrame)
+        val fallback = CupertinoAutoMixBridge.planWithFallback(outgoing, incoming, catalog)!!
+        assertEquals(PlannerCore.CORE27, fallback.core)
+        assertTrue(fallback.fallback)
     }
 }

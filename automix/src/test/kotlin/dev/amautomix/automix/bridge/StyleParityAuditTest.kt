@@ -204,7 +204,7 @@ class StyleParityAuditTest {
         // Integration: the 120 s / 120 BPM pair exercises each family exactly as the table predicts.
         val planner = AutoMixPlanner(catalog = catalog, core = PlannerCore.CORE27)
         fun genreStyles(genre: Int): Set<Int> =
-            planner.evaluate(plannerInput(outgoingGenre = genre, tonalityTag = 1)).map { it.styleId }.toSet()
+            planner.evaluate(plannerInput(outgoingGenre = genre, tonalityTag = 3)).map { it.styleId }.toSet()
 
         assertEquals(setOf(17, 19, 8, 9), genreStyles(17)) // 17 feeds Dance + Filtered; 12 fails the tight gate
         assertEquals(setOf(8, 9, 15, 18), genreStyles(15)) // HipHop genres also pass the Filtered table
@@ -227,7 +227,7 @@ class StyleParityAuditTest {
         assertEquals(40.01, scorer.score(9, false, 0.8, 10.0, 1), 1e-9) // 50 * 0.8 + 0.01
         assertEquals(16.01, scorer.score(12, false, 0.8, 10.0, 1), 1e-9)
         for (id in listOf(15, 16, 18, 20)) {
-            assertEquals(80.01, scorer.score(id, false, 0.8, 10.0, 1), 1e-9, "style " + id)
+            assertEquals(if (id == 16 || id == 20) 40.01 else 80.01, scorer.score(id, false, 0.8, 10.0, 1), 1e-9, "style " + id)
         }
         // Leading vocals multiply 15/16/18/20 and 9 by 0.75.
         assertEquals(30.01, scorer.score(9, true, 0.8, 10.0, 1), 1e-9) // 50 * 0.75 * 0.8 + 0.01
@@ -238,13 +238,13 @@ class StyleParityAuditTest {
 
         // Endpoint term: added only when the product is positive; can be negative.
         assertEquals(0.0, scorer.score(8, false, 0.0, 10.0, 1), 1e-9)
-        assertEquals(0.0, scorer.score(17, false, 0.0, 10.0, 1), 1e-9)
+        assertEquals(0.0, scorer.score(17, false, 0.0, 10.0, 2), 1e-9)
         assertEquals(19.99, scorer.score(8, false, 1.0, -10.0, 1), 1e-9)
 
         // Style 17: 75 * trailingLoudnessRatio + endpoint; leading vocals are not a factor.
-        assertEquals(60.01, scorer.score(17, false, 0.8, 10.0, 1), 1e-9)
-        assertEquals(60.01, scorer.score(17, true, 0.8, 10.0, 1), 1e-9)
-        assertEquals(75.0, scorer.score(17, false, Double.NaN, 0.0, 1), 1e-9)
+        assertEquals(60.01, scorer.score(17, false, 0.8, 10.0, 2), 1e-9)
+        assertEquals(60.01, scorer.score(17, true, 0.8, 10.0, 2), 1e-9)
+        assertEquals(75.0, scorer.score(17, false, Double.NaN, 0.0, 2), 1e-9)
 
         // Style 19: 17 * (leadingVocals ? 0.75 : 1.0) + endpoint; loudness is not a factor.
         assertEquals(12.76, scorer.score(19, true, 0.0, 10.0, 1), 1e-9) // 17 * 0.75 + 0.01
@@ -258,7 +258,7 @@ class StyleParityAuditTest {
         assertEquals(20.0, scorer.score(8, false, 1.0, 0.0, 0), 1e-9)
         assertEquals(20.0, scorer.score(12, false, 1.0, 0.0, 0), 1e-9)
         for (id in listOf(15, 16, 18, 20)) {
-            assertEquals(100.0, scorer.score(id, false, 1.0, 0.0, 0), 1e-9, "style " + id + " tonality")
+            assertEquals(if (id == 16 || id == 20) 50.0 else 100.0, scorer.score(id, false, 1.0, 0.0, 0), 1e-9, "style " + id + " tonality")
         }
 
         // 26B131 uses the raw tag, not an injectable gate (beta34 decomp TahoePlanner27.scoreStyle27).
@@ -268,7 +268,7 @@ class StyleParityAuditTest {
         assertEquals(50.0, permissive.score(9, false, 1.0, 0.0, 1), 1e-9)
 
         // Planner integration on the 120 s / 120 BPM fixture: exact target windows and scores.
-        val dance = AutoMixPlanner(catalog = catalog).evaluate(plannerInput(outgoingGenre = 17, tonalityTag = 1))
+        val dance = AutoMixPlanner(catalog = catalog).evaluate(plannerInput(outgoingGenre = 17, tonalityTag = 3))
             .associateBy { it.styleId }
         assertEquals(setOf(8, 9, 17, 19), dance.keys)
         assertWindow("style 17", dance.getValue(17), 44, 60, 0, 16)
@@ -322,10 +322,10 @@ class StyleParityAuditTest {
         val pop = AutoMixPlanner(catalog = catalog)
             .evaluate(plannerInput(outgoingGenre = 14)).associateBy { it.styleId }
         assertEquals(setOf(16, 20), pop.keys)
-        assertWindow("style 16 (in+1)", pop.getValue(16), 56, 60, 5, 9)
-        assertEquals(100.102, pop.getValue(16).score, 1e-9) // 100 + .001*(120-18)
-        assertWindow("style 20 (out+2)", pop.getValue(20), 54, 58, 4, 8)
-        assertEquals(100.100, pop.getValue(20).score, 1e-9) // 100 + .001*(116-16)
+        assertWindow("style 16 (in+2)", pop.getValue(16), 56, 60, 6, 10)
+        assertEquals(50.100, pop.getValue(16).score, 1e-9) // 50 + .001*(120-20)
+        assertWindow("style 20 (out+2/in+1)", pop.getValue(20), 54, 58, 5, 9)
+        assertEquals(50.098, pop.getValue(20).score, 1e-9) // 50 + .001*(116-18)
 
         // Style 12: tight-incompatible, expanded-compatible; 26B131 shifts the raw incoming by
         // barRange (span = outgoing bars, shift 4 at relationship 1).
@@ -344,33 +344,31 @@ class StyleParityAuditTest {
 
         // Matched-bar gate (TahoePlanner27 L386-393):
         //  - HipHop/Pop require matchedBars / outBars >= 0.75;
-        //  - other families require matchedBars >= min(recipeBars, 4).
+        //  - Style 8 admits partial bars. Other Filtered/Dance styles require at least eight matched bars.
         // Incoming candidates with section boundaries at bars 0..3 trim to a 3-bar window, so with
         // the 4-bar HipHop recipe the ratio is exactly 3/4 = 0.75 and both styles are admitted.
         val threeBarIncoming = song(90.0, boundaries = (0..3).toSet())
         val hiphopThree = AutoMixPlanner(catalog = catalog)
             .evaluate(plannerInput(outgoingGenre = 15, incoming = threeBarIncoming))
             .associateBy { it.styleId }
-        assertEquals(setOf(15, 18), hiphopThree.keys)
+        assertEquals(setOf(8, 15, 18), hiphopThree.keys)
         assertEquals(3, hiphopThree.getValue(18).matchedBars)
         assertWindow("15 3-bar in", hiphopThree.getValue(15), 53, 57, 1, 4)
         assertWindow("18 3-bar in", hiphopThree.getValue(18), 56, 60, 0, 3)
-        assertEquals(100.106, hiphopThree.getValue(15).score, 1e-9)
-        assertEquals(100.114, hiphopThree.getValue(18).score, 1e-9)
+        assertEquals(75.106, hiphopThree.getValue(15).score, 1e-9)
+        assertEquals(75.114, hiphopThree.getValue(18).score, 1e-9)
 
-        // Two bars (2/4 = 0.5) fails the HipHop ratio gate: no HipHop style survives (Filtered still
-        // runs but 2-bar incoming fails beta34 equality as well, so the family is empty altogether).
+        // Two bars cannot meet the Hip-Hop ratio gate.
         val twoBarIncoming = song(90.0, boundaries = (0..2).toSet())
         val hiphopTwo = AutoMixPlanner(catalog = catalog)
             .evaluate(plannerInput(outgoingGenre = 15, incoming = twoBarIncoming))
         assertTrue(hiphopTwo.none { it.styleId == 15 || it.styleId == 18 }, "2-bar incoming must not admit 15/18")
 
-        // Filtered/Dance equality (beta34 scheduleRecipe): [0,4] incoming gives 8/16 outgoing bars vs
-        // 4 incoming bars, so schedule admission rejects even though matchedBars (4) passes min 4.
+        // Four incoming bars qualify only for the partial Style 8 schedule.
         val fourBarIncoming = song(90.0, boundaries = (0..4).toSet())
         val danceFour = AutoMixPlanner(catalog = catalog)
             .evaluate(plannerInput(outgoingGenre = 17, incoming = fourBarIncoming))
-        assertTrue(danceFour.isEmpty(), "4-bar incoming must not admit 8/9/12/17/19")
+        assertEquals(listOf(8), danceFour.map { it.styleId }, "only Style 8 accepts a partial Filtered region")
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -566,7 +564,7 @@ class StyleParityAuditTest {
             outgoing = outgoing,
             incoming = incoming,
             catalog = catalog,
-            core = PlannerCore.CORE27,
+            core = PlannerCore.CORE26,
             currentOutgoingPositionMs = 0L,
         )
     }
@@ -831,8 +829,8 @@ class StyleParityAuditTest {
         assertEquals(116_980L, deadAir.plan.outgoingStartMs)
         assertEquals(1_500L, deadAir.plan.incomingStartMs)
         assertEquals(3_020L, deadAir.plan.durationMs)
-        // TahoeLowerPolicyScore: base 2.0 + 0.001 * (outgoingEnd 120 - incomingEnd 4.52)
-        assertEquals(2.11548, deadAir.score, 1e-9)
+        // TahoeLowerPolicyScore: base 1.0 + 0.001 * (outgoingEnd 120 - incomingEnd 4.52)
+        assertEquals(1.11548, deadAir.score, 1e-9)
         val deadGains = deadAir.plan.styleGains!!
         val atMiddle = deadGains.points.minByOrNull { abs(it.timeSec - 1.51) }!!
         assertEquals(1.0, atMiddle.outgoingGain, 1e-9) // still inside dead air, before the 0.3 s fade

@@ -157,7 +157,8 @@ object SmartCrossFadePlanner {
         currentOutgoingPositionSeconds: Double? = null,
         lateToEarly: Boolean = true,
         observedOutgoingDurationSeconds: Double? = null,
-        observedIncomingDurationSeconds: Double? = null
+        observedIncomingDurationSeconds: Double? = null,
+        core: PlannerCore = PlannerCore.CORE26,
     ): SmartCrossFadeDecision? {
         // probeLoudnessRegions rejects a pair without catalog durations before reading any map.
         if (!outgoingDurationSeconds.isFinite() || !(outgoingDurationSeconds > 0.0)) return null
@@ -192,7 +193,7 @@ object SmartCrossFadePlanner {
             outgoingSamples,
             lastSection.startTime,
             lastSectionEnd,
-            outgoing = true
+            outgoing = true, core = core,
         ) >= 0
         val stable = if (stableSeconds.isFinite()) maxOf(0.0, stableSeconds) else 0.0
         val outgoingSectionStart = lastSectionEnd + stable
@@ -232,14 +233,10 @@ object SmartCrossFadePlanner {
             incomingSamples,
             firstSection.startTime,
             firstSection.endTime,
-            outgoing = false
+            outgoing = false, core = core,
         )
-        // Target 5307: incomingTrend = incomingTag >= 0. TREND_UNAVAILABLE (0xFE) is nonnegative
-        // and therefore counts as a trend tag (it feeds the 4/44 branch); only a negative outgoing
-        // tag blocks Smart. Keep the target check rather than treating 0xFE as "missing".
-        val incomingTrend = incomingTag >= 0
+        val incomingTrend = if (core == PlannerCore.CORE27) incomingTag in 0..0x3f else incomingTag >= 0
 
-        // ---- Styling regions, truncation, placement and score (5313-5384). ----
         if (sectionMissing || !outgoingTrend || !incomingTrend) return null
 
         val styling = stylingRegionsFromSections(
@@ -284,7 +281,7 @@ object SmartCrossFadePlanner {
             truncated,
             incomingTag,
             outgoingNonSilentSeconds,
-            lateToEarly
+            lateToEarly, core
         )
         var bestStyle = -1
         var bestScore = 0.0
@@ -372,12 +369,13 @@ object SmartCrossFadePlanner {
         regions: SmartCrossFadeRegions?,
         incomingTag: Int,
         outgoingNonSilentSeconds: Double,
-        lateToEarly: Boolean
+        lateToEarly: Boolean,
+        core: PlannerCore = PlannerCore.CORE26,
     ): List<CandidateScore> {
-        if (regions == null || incomingTag < 0) return emptyList()
+        if (regions == null || incomingTag < 0 || core == PlannerCore.CORE27 && incomingTag > 0x3f) return emptyList()
         val preferredStyle = preferredStyleFromTrend(incomingTag, outgoingNonSilentSeconds)
         val endTimeTerm = if (lateToEarly) regions.outgoingEnd - regions.incomingEnd else 0.0
-        val score = BASE_STYLE_SCORE + END_TIME_SCORE_WEIGHT * endTimeTerm
+        val score = (if (core == PlannerCore.CORE27) 10.0 else BASE_STYLE_SCORE) + END_TIME_SCORE_WEIGHT * endTimeTerm
         return listOf(
             CandidateScore(3, if (preferredStyle == 3) score else 0.0),
             CandidateScore(33, if (preferredStyle == 33) score else 0.0),
@@ -601,7 +599,8 @@ object SmartCrossFadePlanner {
         samples: List<LoudnessSample>,
         start: Double,
         end: Double,
-        outgoing: Boolean
+        outgoing: Boolean,
+        core: PlannerCore = PlannerCore.CORE26,
     ): Int {
         if (samples.isEmpty() || !start.isFinite() || !end.isFinite()) {
             return if (outgoing) -1 else TREND_UNAVAILABLE
@@ -622,6 +621,12 @@ object SmartCrossFadePlanner {
             val tailMean = meanLevel(samples, tailStart, count)
             val delta = tailMean - sectionMean
             val consistent = hasConsistentTrend(samples, tailStart, count)
+            if (core == PlannerCore.CORE27) {
+                val slope = loudnessSlope(samples, tailStart, count, Double.POSITIVE_INFINITY)
+                return if (delta <= -TREND_DELTA_DB && consistent && slope.isFinite() &&
+                    slope <= -TREND_DEADBAND_DB
+                ) 0x41 else -1
+            }
             val consistency = consistencyBit(delta, consistent)
             val tag = when {
                 delta <= -TREND_DELTA_DB -> 0x40 or consistency
@@ -644,6 +649,11 @@ object SmartCrossFadePlanner {
         val sectionMean = meanLevel(samples, sectionStart, sectionEnd)
         val delta = sectionMean - headMean
         val consistent = hasConsistentTrend(samples, 0, headEnd)
+        if (core == PlannerCore.CORE27) {
+            if (delta < TREND_DELTA_DB) return TREND_NEUTRAL
+            val slope = loudnessSlope(samples, 0, headEnd, Double.POSITIVE_INFINITY)
+            return if (slope.isFinite() && slope >= TREND_DEADBAND_DB && consistent) 0 else 1
+        }
         return when {
             delta >= TREND_DELTA_DB -> consistencyBit(delta, consistent)
             delta > -TREND_DELTA_DB -> TREND_NEUTRAL

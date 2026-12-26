@@ -74,6 +74,7 @@ import dev.amenhancer.module.config.TitleCorrectionMode
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.plugin.runtime.PluginRunState
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
@@ -989,6 +990,18 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             feature(ModuleConstants.FEATURE_AUTO_MIX, ModuleText.AUTO_MIX_SUMMARY, settings.autoMixEnabled) { value ->
                 onEdit { it.copy(autoMixEnabled = value) }
             }
+            if (plugins?.replacement(ModuleConstants.FEATURE_AUTO_MIX) == null) {
+                val algorithms = AutoMixAlgorithm.entries
+                GlassDropdownPreference(
+                    backdrop = LocalEmbeddedPageBackdrop.current,
+                    items = algorithms.map { localizedText(it.displayText) },
+                    selectedIndex = algorithms.indexOf(settings.autoMixAlgorithm),
+                    title = localizedText(ModuleText.AUTO_MIX_ALGORITHM),
+                    summary = localizedText(ModuleText.AUTO_MIX_ALGORITHM_SUMMARY),
+                    insideMargin = EmbeddedPreferencePadding,
+                    onSelectedIndexChange = { index -> onEdit { it.copy(autoMixAlgorithm = algorithms[index]) } },
+                )
+            }
             if (nativeBridge.supportsStartupPagePrewarm(activity) ||
                 plugins?.replacement(ModuleConstants.FEATURE_STARTUP_PAGE_PREWARM) != null) feature(
                 ModuleConstants.FEATURE_STARTUP_PAGE_PREWARM, ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
@@ -1094,6 +1107,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         )
         EmbeddedSettingsPage.ADVANCED -> listOf(
             ModuleText.AUTO_MIX to ModuleText.AUTO_MIX_SUMMARY,
+            ModuleText.AUTO_MIX_ALGORITHM to ModuleText.AUTO_MIX_ALGORITHM_SUMMARY,
             ModuleText.STARTUP_PAGE_PREWARM to ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
             ModuleText.CELLULAR_SETTINGS to ModuleText.CELLULAR_SETTINGS_SUMMARY,
             ModuleText.MUSIC_DPI to ModuleText.MUSIC_DPI_NOTICE,

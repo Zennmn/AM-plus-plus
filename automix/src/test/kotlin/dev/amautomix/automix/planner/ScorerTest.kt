@@ -118,14 +118,14 @@ class ScorerTest {
 
     @Test
     fun core27BaseTableFollows26B131() {
-        // TahoePlanner27.scoreStyle27: 8/12 -> 20, 9 -> 50, else 100 (15/16/18/20).
+        // TahoePlanner27.scoreStyle27: 8/12 -> 20, 9 -> 50, Hip-Hop 100, Pop 50.
         assertEquals(20.0, scorer27.baseOf(8), tolerance)
         assertEquals(50.0, scorer27.baseOf(9), tolerance)
         assertEquals(20.0, scorer27.baseOf(12), tolerance)
         assertEquals(100.0, scorer27.baseOf(15), tolerance)
         assertEquals(100.0, scorer27.baseOf(18), tolerance)
-        assertEquals(100.0, scorer27.baseOf(16), tolerance)
-        assertEquals(100.0, scorer27.baseOf(20), tolerance)
+        assertEquals(50.0, scorer27.baseOf(16), tolerance)
+        assertEquals(50.0, scorer27.baseOf(20), tolerance)
         assertEquals(75.0, scorer27.baseOf(17), tolerance)
         assertEquals(17.0, scorer27.baseOf(19), tolerance)
         assertEquals(0.0, scorer27.baseOf(1), tolerance)
@@ -140,8 +140,8 @@ class ScorerTest {
         assertEquals(20.0, scorer27.score(12, false, null, 0.0, 1), tolerance)
         assertEquals(100.0, scorer27.score(15, false, 1.0, 0.0, 1), tolerance)
         assertEquals(75.0, scorer27.score(18, true, 1.0, 0.0, 1), tolerance)
-        assertEquals(50.0, scorer27.score(16, false, 0.5, 0.0, 1), tolerance)
-        assertEquals(100.0, scorer27.score(20, false, 1.0, 0.0, 1), tolerance)
+        assertEquals(25.0, scorer27.score(16, false, 0.5, 0.0, 1), tolerance)
+        assertEquals(50.0, scorer27.score(20, false, 1.0, 0.0, 1), tolerance)
         // the endpoint term is added only while the product is positive
         assertEquals(0.0, scorer27.score(8, false, 0.0, 5.0, 1), tolerance)
         assertEquals(-20.0, scorer27.score(8, false, -1.0, 5.0, 1), tolerance)
@@ -150,7 +150,7 @@ class ScorerTest {
     }
 
     @Test
-    fun core27IgnoresGateFactorsInTheScore() {
+    fun core27EnforcesStyleSpecificMatchedBarsAndCrossing() {
         // Matched bars, vocal crossing, bar count and tempo are gates in 26B131, not score factors.
         assertEquals(
             20.0,
@@ -161,7 +161,7 @@ class ScorerTest {
             tolerance
         )
         assertEquals(
-            50.0,
+            0.0,
             scorer27.score(
                 9, false, 1.0, 0.0, 1,
                 tempoCompatible = false, matchedBars = 7, crossing = true, barCount = 16
@@ -169,7 +169,7 @@ class ScorerTest {
             tolerance
         )
         assertEquals(
-            20.0,
+            0.0,
             scorer27.score(
                 12, false, 1.0, 0.0, 1,
                 tempoCompatible = false, matchedBars = 7, crossing = true, barCount = 16
@@ -186,7 +186,7 @@ class ScorerTest {
         assertEquals(0.0, scorer27.score(9, false, 1.0, 0.0, 0), tolerance)
         assertEquals(50.0, scorer27.score(9, false, 1.0, 0.0, 1), tolerance)
         assertEquals(0.0, scorer27.score(17, false, 0.8, 2.0, 0), tolerance)
-        assertEquals(60.002, scorer27.score(17, false, 0.8, 2.0, 1), tolerance)
+        assertEquals(60.002, scorer27.score(17, false, 0.8, 2.0, 2), tolerance)
         // 8 / 12 / 19 carry no tonality constraint
         assertEquals(20.0, scorer27.score(8, false, 1.0, 0.0, 0), tolerance)
         assertEquals(20.0, scorer27.score(12, false, 1.0, 0.0, 0), tolerance)
@@ -196,8 +196,8 @@ class ScorerTest {
     @Test
     fun core27StyleSeventeenUsesLoudnessOnlyAndStyleNineteenUsesVocalsOnly() {
         // style 17: 75 * loudness + endpoint, leading vocals ignored
-        assertEquals(60.002, scorer27.score(17, true, 0.8, 2.0, 1), tolerance)
-        assertEquals(75.0, scorer27.score(17, false, null, 0.0, 1), tolerance)
+        assertEquals(60.002, scorer27.score(17, true, 0.8, 2.0, 2), tolerance)
+        assertEquals(75.0, scorer27.score(17, false, null, 0.0, 2), tolerance)
         // contrast: CORE26 style 17 multiplies the 0.75 vocal factor
         assertEquals(45.002, scorer.score(17, true, 0.8, 2.0, 1), tolerance)
         // style 19: 17 * (leadingVocals ? 0.75 : 1.0) + endpoint, loudness and tempo ignored

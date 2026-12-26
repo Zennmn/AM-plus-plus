@@ -446,6 +446,9 @@ internal class AutoMixTimePitchRender(
     private val imag = FloatArray(bins)
     private val rotationReal = FloatArray(bins)
     private val rotationImag = FloatArray(bins)
+    private val next = AutoMixTimePitchTiming()
+    private val laneReal = FloatArray(4)
+    private val laneImag = FloatArray(4)
     private val inverseReal = FloatArray(bins)
     private val inverseImag = FloatArray(bins)
 
@@ -481,7 +484,6 @@ internal class AutoMixTimePitchRender(
         if (stereo && (side == null || side.size < windowLength)) return 0
         if (!output.canStage(windowLength)) return 0
         // The C updates a copy of the timing and commits it only when a hop can run.
-        val next = AutoMixTimePitchTiming()
         next.copyFrom(timing)
         next.updateHops(windowLength, 8.0f, rate)
         if (next.workingInput < 1.0) return 0
@@ -555,7 +557,7 @@ internal class AutoMixTimePitchRender(
         for (bin in 0 until binCount) {
             val re = real[bin]
             val im = imag[bin]
-            magnitude[bin] = sqrt((re.toDouble() * re + im.toDouble() * im).toDouble()).toFloat()
+            magnitude[bin] = sqrt(re.toDouble() * re + im.toDouble() * im).toFloat()
             val phase = measurePhase(re, im)
             var delta = phase - measured[bin] - bin.toFloat() * inputIncrement
             delta -= floor(delta + 0.5f)
@@ -646,8 +648,6 @@ internal class AutoMixTimePitchRender(
             inverseImag[bin] = 0.0f
         }
         val block = if (fast) 4 else 1
-        val laneReal = FloatArray(4)
-        val laneImag = FloatArray(4)
         var start = if (fast) 0 else 1
         while (start < binCount) {
             for (lane in 0 until block) {

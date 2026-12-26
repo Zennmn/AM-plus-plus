@@ -1,5 +1,7 @@
 package dev.amenhancer.module.hook
 
+import dev.amautomix.automix.bridge.CupertinoAutoMixDecision
+import dev.amautomix.automix.bridge.CupertinoAutoMixSource
 import dev.amautomix.automix.dsp.AutoMixEffectEngine
 import dev.amautomix.automix.dsp.AutoMixEffectState
 import dev.amautomix.automix.dsp.AutoMixFilterState
@@ -7,6 +9,8 @@ import dev.amautomix.automix.dsp.AutoMixPcmEncoding
 import dev.amautomix.automix.dsp.AutoMixSmartPcmEngine
 import dev.amautomix.automix.dsp.AutoMixSmartState
 import dev.amautomix.automix.dsp.AutoMixTimePitchEngine
+import dev.amautomix.automix.dsp.Core27StereoDsp
+import dev.amautomix.automix.planner.PlannerCore
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -18,8 +22,8 @@ import kotlin.math.roundToLong
 /**
  * Composite ExoPlayer 2 AudioProcessor for one SVAudioRendererV2 deck (16-bit PCM & Float/ALAC).
  *
- * Chains Effect/Filter -> TimePitch -> Pre-roll mute gate -> Smart 33/44 reverb while engaged,
- * and falls back to zero-copy passthrough whenever the deck is idle.
+ * Core 27 Beat applies its graph after TimePitch. Other plans retain the pre-pitch Effect/Filter,
+ * pre-roll gate and Smart reverb. Idle decks pass through without copying.
  */
 internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : InvocationHandler {
     val proxy: Any = members.method("processorConfigure").declaringClass.let { type ->
@@ -46,6 +50,12 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     private val timePitchEngine = AutoMixTimePitchEngine(effectState)
     private val smartEngine = AutoMixSmartPcmEngine(smartState)
 
+    private var postDecision: CupertinoAutoMixDecision? = null
+    private var outgoing = false
+    private var stereoDsp: Core27StereoDsp? = null
+    private val stereo = FloatArray(64 * 2)
+    private var bypassedFrames = 0L
+    private var pitchCopy = empty
     private var output = empty
     private var inputEnded = false
     private var pendingRate = 0
@@ -92,7 +102,43 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         return anchorRendererUs + (playedInputFrames * 1_000_000.0 / sampleRate.toDouble()).roundToLong()
     }
 
+    val postPitch: Boolean get() = postDecision != null
+    val multichannel: Boolean get() = channels > 2
+
+    fun arm(decision: CupertinoAutoMixDecision, outgoing: Boolean) {
+        armed = true
+        val plan = decision.plan
+        val lane = if (outgoing) plan.outgoingRateLane else plan.incomingRateLane
+        effectState.publishPitchPlan(lane, if (outgoing) 1f else plan.incomingStartRate)
+        if (decision === postDecision && this.outgoing == outgoing) return
+        clearStereoDsp()
+        if (decision.core == PlannerCore.CORE27 && decision.source == CupertinoAutoMixSource.BeatMatched) {
+            this.outgoing = outgoing
+            postDecision = decision
+            prepareStereoDsp()
+        }
+    }
+
+    private fun prepareStereoDsp() {
+        // B can be armed before its renderer has negotiated the sink format.
+        if (channels in 1..2 && supports(encoding)) {
+            stereoDsp = postDecision?.createStereoDsp(sampleRate, outgoing)
+        }
+    }
+
+    private fun clearStereoDsp() {
+        stereoDsp?.reset()
+        stereoDsp = null
+        postDecision = null
+        // B can stay engaged at unity until the next mix. Keep the legacy filter's input
+        // clock aligned if that next mix uses the pre-pitch chain.
+        if (bypassedFrames > 0 && anchorValid) {
+            effectEngine.setStreamContentOffsetUs(anchorContentUs + bypassedFrames * 1_000_000L / sampleRate)
+        }
+    }
+
     fun disarm(recoverOutGain: Boolean = false) {
+        clearStereoDsp()
         armed = false
         muteUntilSongUs = AutoMixPcmEncoding.TIME_UNSET
         filterState.reset(recoverOutGain = recoverOutGain)
@@ -133,9 +179,13 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         anchorRendererUs = AutoMixPcmEncoding.TIME_UNSET
         anchorContentUs = AutoMixPcmEncoding.TIME_UNSET
         timePitchOutputFrames = 0L
+        bypassedFrames = 0L
         smartWasActive = false
         preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
         val formatChanged = sampleRate != pendingRate || channels != pendingChannels || encoding != pendingEncoding
+        // Drop the old graph at a stream boundary, but keep an armed recipe across sink setup.
+        stereoDsp?.reset()
+        stereoDsp = null
         if (formatChanged) {
             sampleRate = pendingRate
             channels = pendingChannels
@@ -149,16 +199,19 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
                 effectEngine.configure(sampleRate, channels, encoding)
                 timePitchEngine.configure(sampleRate, channels, encoding)
                 smartEngine.configure(sampleRate, channels, encoding)
+                pitchCopy = ByteBuffer.allocateDirect(8192 * frameBytes).order(ByteOrder.nativeOrder())
             } else {
                 effectEngine.reset()
                 timePitchEngine.reset()
                 smartEngine.reset()
+                pitchCopy = empty
             }
         } else {
             effectEngine.flush()
             timePitchEngine.flush()
             smartEngine.flush()
         }
+        prepareStereoDsp()
     }
 
     private fun reset() {
@@ -181,7 +234,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
             output = input
             return
         }
-        if (!shouldProcess()) {
+        if (!shouldProcess() || (postPitch && multichannel)) {
             pendingRendererUs = AutoMixPcmEncoding.TIME_UNSET
             if (dspEntered) {
                 dspEntered = false
@@ -201,71 +254,129 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         if (!dspEntered) {
             dspEntered = true
             timePitchOutputFrames = 0L
+            bypassedFrames = 0L
             smartWasActive = false
             preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
         }
         if (!isUnset(pendingRendererUs)) commitAnchor()
-        effectEngine.queueInput(input)
-        val afterEffect = effectEngine.getOutput()
-        if (afterEffect.hasRemaining()) {
-            timePitchEngine.queueInput(afterEffect)
-        }
-        val afterPitch = timePitchEngine.getOutput()
-        val blockStartOutFrame = timePitchOutputFrames
-        if (afterPitch.hasRemaining()) {
-            val outFrames = afterPitch.remaining() / frameBytes
-            applyPreRollMuteGate(afterPitch, blockStartOutFrame, outFrames)
-            timePitchOutputFrames += outFrames
-        }
-        if (smartState.active) {
-            ensureSmartSynced(blockStartOutFrame)
-            if (afterPitch.hasRemaining()) {
-                smartEngine.queueInput(afterPitch)
-            }
-            val afterSmart = smartEngine.getOutput()
-            if (afterSmart.hasRemaining()) {
-                output = appendOutput(output, afterSmart)
-            }
+        if (postPitch) {
+            bypassedFrames += remaining / frameBytes
+            timePitchEngine.queueInput(input)
         } else {
-            if (smartWasActive) {
-                smartWasActive = false
-                smartEngine.flush()
-            }
-            if (afterPitch.hasRemaining()) {
-                output = appendOutput(output, afterPitch)
-            }
+            effectEngine.queueInput(input)
+            timePitchEngine.queueInput(effectEngine.getOutput())
         }
+        drainPitch()
     }
 
     private fun queueEndOfStream() {
         inputEnded = true
         if (!dspEntered) return
-        effectEngine.queueEndOfStream()
-        val tailEffect = effectEngine.getOutput()
-        if (tailEffect.hasRemaining()) {
-            timePitchEngine.queueInput(tailEffect)
+        if (!postPitch) {
+            effectEngine.queueEndOfStream()
+            timePitchEngine.queueInput(effectEngine.getOutput())
         }
         timePitchEngine.queueEndOfStream()
-        val tailPitch = timePitchEngine.getOutput()
-        val blockStartOutFrame = timePitchOutputFrames
-        if (tailPitch.hasRemaining()) {
-            val outFrames = tailPitch.remaining() / frameBytes
-            applyPreRollMuteGate(tailPitch, blockStartOutFrame, outFrames)
-            timePitchOutputFrames += outFrames
+        drainPitch()
+        if (smartState.active) smartEngine.queueEndOfStream()
+    }
+
+    private fun drainPitch() {
+        val buffer = timePitchEngine.getOutput()
+        val blockStart = timePitchOutputFrames
+        if (buffer.hasRemaining()) {
+            val frames = buffer.remaining() / frameBytes
+            val dsp = stereoDsp
+            val latencyUs = if (dsp != null && anchorValid) {
+                applyStereoDsp(dsp, buffer, blockStart, frames)
+            } else 0L
+            applyPreRollMuteGate(buffer, blockStart, frames, latencyUs)
+            timePitchOutputFrames += frames
         }
         if (smartState.active) {
-            ensureSmartSynced(blockStartOutFrame)
-            if (tailPitch.hasRemaining()) {
-                smartEngine.queueInput(tailPitch)
-                val afterSmart = smartEngine.getOutput()
-                if (afterSmart.hasRemaining()) {
-                    output = appendOutput(output, afterSmart)
-                }
-            }
-            smartEngine.queueEndOfStream()
-        } else if (tailPitch.hasRemaining()) {
-            output = appendOutput(output, tailPitch)
+            ensureSmartSynced(blockStart)
+            if (buffer.hasRemaining()) smartEngine.queueInput(buffer)
+            val afterSmart = smartEngine.getOutput()
+            if (afterSmart.hasRemaining()) output = appendOutput(output, afterSmart)
+            return
         }
+        if (smartWasActive) {
+            smartWasActive = false
+            smartEngine.flush()
+        }
+        if (!buffer.hasRemaining()) return
+        // TimePitch reuses its view on the next input or EOS. The sink owns a separate buffer.
+        if (output.hasRemaining()) {
+            output = appendOutput(output, buffer)
+        } else {
+            if (pitchCopy.capacity() < buffer.remaining()) {
+                pitchCopy = ByteBuffer.allocateDirect(buffer.remaining()).order(ByteOrder.nativeOrder())
+            }
+            pitchCopy.clear()
+            pitchCopy.put(buffer)
+            pitchCopy.flip()
+            output = pitchCopy
+        }
+    }
+
+    private fun applyStereoDsp(dsp: Core27StereoDsp, buffer: ByteBuffer, blockStart: Long, frames: Int): Long {
+        val plan = postDecision!!.plan
+        val start = (if (outgoing) plan.outgoingStartMs else plan.incomingStartMs) / 1_000.0
+        val span = if (outgoing) plan.outgoingSpanMs else plan.incomingSpanMs
+        val end = start + (if (span > 0) span else plan.durationMs) / 1_000.0
+        val inputFrame = timePitchEngine.inputFramesForOutput(blockStart.toDouble())
+        val slope = timePitchEngine.inputFramesForOutput(blockStart + 1.0) - inputFrame
+        val blockRate = if (slope > 0.1 && slope < 4.0) slope else 1.0
+        val song = anchorContentUs / 1_000_000.0 + inputFrame / sampleRate
+        val latency = timePitchEngine.latencySec(blockRate)
+        val latencyUs = (latency * 1_000_000.0).roundToLong()
+        val renderedSong = (song - latency).coerceAtLeast(0.0)
+        val step = blockRate / sampleRate
+        if (renderedSong + frames * step < start) return latencyUs
+        if (renderedSong > end) {
+            if (outgoing && plan.outGainInDsp) {
+                // Keep outgoing deck silent past region end while AudioTrack drains ahead of tick().
+                val limit = buffer.position() + frames * frameBytes
+                for (i in buffer.position() until limit) buffer.put(i, 0)
+            }
+            return latencyUs
+        }
+
+        val sampleBytes = frameBytes / channels
+        var first = 0
+        while (first < frames) {
+            val count = minOf(64, frames - first)
+            var offset = buffer.position() + first * frameBytes
+            for (i in 0 until count) {
+                val left = sample(buffer, offset)
+                stereo[2 * i] = left
+                stereo[2 * i + 1] = if (channels == 2) sample(buffer, offset + sampleBytes) else left
+                offset += frameBytes
+            }
+            dsp.processStereo(stereo, 0, count, renderedSong + first * step, blockRate)
+            offset = buffer.position() + first * frameBytes
+            for (i in 0 until count) {
+                val left = stereo[2 * i]
+                val right = stereo[2 * i + 1]
+                if (channels == 2) {
+                    writeSample(buffer, offset, left)
+                    writeSample(buffer, offset + sampleBytes, right)
+                } else {
+                    writeSample(buffer, offset, (left + right) * 0.5f)
+                }
+                offset += frameBytes
+            }
+            first += count
+        }
+        return latencyUs
+    }
+
+    private fun sample(buffer: ByteBuffer, offset: Int) =
+        if (encoding == PCM_FLOAT) buffer.getFloat(offset) else buffer.getShort(offset) / 32768f
+
+    private fun writeSample(buffer: ByteBuffer, offset: Int, sample: Float) {
+        if (encoding == PCM_FLOAT) buffer.putFloat(offset, sample)
+        else buffer.putShort(offset, Math.round(sample * 32768f).coerceIn(-32768, 32767).toShort())
     }
 
     private fun getOutput(): ByteBuffer {
@@ -299,13 +410,15 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         }
     }
 
-    private fun applyPreRollMuteGate(buffer: ByteBuffer, blockStartOutFrame: Long, outFrames: Int) {
-        val muteUntil = muteUntilSongUs
-        if (isUnset(muteUntil)) {
+    private fun applyPreRollMuteGate(buffer: ByteBuffer, blockStartOutFrame: Long, outFrames: Int, latencyUs: Long) {
+        val entry = muteUntilSongUs
+        if (isUnset(entry)) {
             preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
             return
         }
         if (!anchorValid || sampleRate <= 0 || outFrames <= 0) return
+        // The gate and the graph share rendered song time. Renderer/lyric mapping stays untouched.
+        val muteUntil = entry + latencyUs
         val startInputFrames = timePitchEngine.inputFramesForOutput(blockStartOutFrame.toDouble())
         val startSongUs = anchorContentUs + (startInputFrames * 1_000_000.0 / sampleRate.toDouble()).roundToLong()
         if (startSongUs >= muteUntil && preRollFadePos >= PRE_ROLL_UNMUTE_FADE_FRAMES) return

@@ -9,6 +9,7 @@ import dev.amautomix.automix.render.TimeRegion
 import dev.amautomix.automix.model.Tonality
 import dev.amautomix.automix.model.TonalityMode
 import dev.amautomix.automix.model.TonalityTonic
+import dev.amautomix.automix.planner.GenreTree
 import dev.amautomix.automix.planner.PlannerCore
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -99,6 +100,7 @@ class CupertinoAutoMixBridgeTest {
     ) = CupertinoTrack(
         apple = apple,
         genreIds = genres,
+        genreTree = if (genres.isEmpty()) null else GenreTree.build(listOf(34) + genres, genres.associateWith { 34 }),
         durationMs = durationMs,
     )
 
@@ -397,10 +399,10 @@ class CupertinoAutoMixBridgeTest {
         val decision = CupertinoAutoMixBridge.plan(outgoing, incoming, catalog, core = PlannerCore.CORE27)!!
         // Target weighted selection over the {17,19,8,9} winners of the 120/120 s pair draws
         // style 8 (score 20.096); its 8-bar recipe covers outgoing 96..112 s and incoming 0..16 s.
-        assertEquals(8, decision.styleId)
-        assertEquals("BM - Filter high to low", decision.styleName)
-        assertEquals(16_000L, decision.plan.durationMs)
-        assertEquals(96_000L, decision.plan.outgoingStartMs)
+        assertEquals(17, decision.styleId)
+        assertEquals("Dance - Repeater", decision.styleName)
+        assertEquals(32_000L, decision.plan.durationMs)
+        assertEquals(88_000L, decision.plan.outgoingStartMs)
         assertEquals(0L, decision.plan.incomingStartMs)
 
         val noGenres = track(120_000L, genres = emptySet())
@@ -673,9 +675,10 @@ class CupertinoAutoMixBridgeTest {
             apple = appleGrid(90_000L).copy(loudnessCurve = loudnessCurve(90_000L) { -20f }),
         )
         val decision = CupertinoAutoMixBridge.planWithFallback(
-            outgoing, incoming, catalog, currentOutgoingPositionMs = 0L, core = PlannerCore.CORE27
+            outgoing, incoming, catalog, core = PlannerCore.CORE26, currentOutgoingPositionMs = 0L
         )!!
 
+        assertEquals(PlannerCore.CORE26, decision.core)
         assertEquals(CupertinoAutoMixSource.Smart, decision.source)
         assertEquals(4, decision.styleId)
         assertEquals(111_000L, decision.plan.outgoingStartMs)
@@ -933,8 +936,8 @@ class CupertinoAutoMixBridgeTest {
         assertEquals(CupertinoAutoMixSource.FallbackDeadAir, decision.source)
         assertEquals(0, decision.styleId)
         assertEquals("Gapless", decision.styleName)
-        // TahoeLowerPolicyScore: base 2.0 + 0.001 * (leadEnd - followEnd) = 2 + 0.001 * (120 - 4.52)
-        assertEquals(2.11548, decision.score, 1e-12)
+        // TahoeLowerPolicyScore: base 1.0 + 0.001 * (leadEnd - followEnd) = 1 + 0.001 * (120 - 4.52)
+        assertEquals(1.11548, decision.score, 1e-12)
         assertNull(decision.family)
         assertEquals(1.0, decision.relationship, 1e-12)
         val plan = decision.plan
@@ -1089,18 +1092,17 @@ class CupertinoAutoMixBridgeTest {
 
     @Test
     fun fallbackPlacementCanRejectALatePlan() {
-        // Target candidateBounds -> outgoingAfter: region start/end must be >= the current
-        // playhead. Fallback outgoing [118,120] is eligible at 118 s, rejected at 119 s.
+        // The 10.5 s safety margin places the actual cutoff at 107.5 s for a 118 s start.
         val outgoing = track(120_000L, genres = emptySet())
         val incoming = track(90_000L)
 
         assertNull(
             CupertinoAutoMixBridge.planWithFallback(
-                outgoing, incoming, catalog, currentOutgoingPositionMs = 119_000L, core = PlannerCore.CORE27
+                outgoing, incoming, catalog, currentOutgoingPositionMs = 108_500L, core = PlannerCore.CORE27
             )
         )
         val edge = CupertinoAutoMixBridge.planWithFallback(
-            outgoing, incoming, catalog, currentOutgoingPositionMs = 118_000L, core = PlannerCore.CORE27
+            outgoing, incoming, catalog, currentOutgoingPositionMs = 107_500L, core = PlannerCore.CORE27
         )!!
         assertEquals(CupertinoAutoMixSource.FallbackCrossfade, edge.source)
         // Smart declines (no loudness/sections); only the fallback tier is involved.
@@ -1113,7 +1115,7 @@ class CupertinoAutoMixBridgeTest {
     @Test
     fun deadAirFallsBackToCrossfadeWhenTheDeadAirRegionIsBehindThePlayhead() {
         // Outgoing quiet tail from 117 s -> dead-air region [116.98,120]; fallback [118,120].
-        // At 117.5 s the dead-air candidate is INELIGIBLE (start 116.98 < current) but the
+        // At 107 s the dead-air candidate is too early (116.98 < 107 + 10.5) but the
         // fallback candidate [118,120] is still eligible, so target policy selects Fallback.
         val outgoing = trackWithLoudness(120_000L, genres = emptySet()) { seconds ->
             if (seconds < 117.0) -20f else -60f
@@ -1123,7 +1125,7 @@ class CupertinoAutoMixBridgeTest {
         }
 
         val fallback = CupertinoAutoMixBridge.planWithFallback(
-            outgoing, incoming, catalog, currentOutgoingPositionMs = 117_500L, core = PlannerCore.CORE27
+            outgoing, incoming, catalog, currentOutgoingPositionMs = 107_000L, core = PlannerCore.CORE27
         )!!
         assertEquals(CupertinoAutoMixSource.FallbackCrossfade, fallback.source)
         assertEquals(1, fallback.styleId)
@@ -1132,7 +1134,7 @@ class CupertinoAutoMixBridgeTest {
 
         // Before the dead-air start both candidates are eligible and DeadAir wins outer order.
         val deadAir = CupertinoAutoMixBridge.planWithFallback(
-            outgoing, incoming, catalog, currentOutgoingPositionMs = 116_000L, core = PlannerCore.CORE27
+            outgoing, incoming, catalog, currentOutgoingPositionMs = 105_500L, core = PlannerCore.CORE27
         )!!
         assertEquals(CupertinoAutoMixSource.FallbackDeadAir, deadAir.source)
         assertEquals(0, deadAir.styleId)
@@ -1170,8 +1172,12 @@ class CupertinoAutoMixBridgeTest {
             if (seconds < 1.5) -60f else -20f
         }.copy(observedAssetDurationMs = 90_000L)
 
-        val decision = CupertinoAutoMixBridge.planWithFallback(
+        // Core 27 cannot clear its safety margin. The legacy emergency path still has DeadAir.
+        assertNull(CupertinoAutoMixBridge.planWithFallback(
             outgoing, incoming, catalog, currentOutgoingPositionMs = 0L, core = PlannerCore.CORE27
+        ))
+        val decision = CupertinoAutoMixBridge.fallbackPlan(
+            outgoing, incoming, catalog, core = PlannerCore.CORE26, currentOutgoingPositionMs = 0L,
         )!!
         assertEquals(CupertinoAutoMixSource.FallbackDeadAir, decision.source)
         assertEquals(0, decision.styleId)
@@ -1372,13 +1378,14 @@ class CupertinoAutoMixBridgeTest {
         )
         val incoming = track(90_000L, genres = emptySet()).copy(
             apple = appleFlexGrid(90_000L),
-            localLoudness = localLoudness(90_000L) { -20f },
+            localLoudness = localLoudness(90_000L) { if (it == 0.0) -28f else -10f },
         )
 
         val decision = CupertinoAutoMixBridge.planWithFallback(
             outgoing, incoming, catalog, currentOutgoingPositionMs = 0L, core = PlannerCore.CORE27
         )!!
 
+        assertEquals(PlannerCore.CORE27, decision.core)
         assertEquals(CupertinoAutoMixSource.Smart, decision.source)
         assertEquals(44, decision.styleId)
         assertEquals(115_000L, decision.plan.outgoingStartMs)
@@ -1440,13 +1447,14 @@ class CupertinoAutoMixBridgeTest {
 
         // Normal target parity: no known incoming duration -> no fallback.
         assertNull(CupertinoAutoMixBridge.planWithFallback(outgoing, incoming, catalog, currentOutgoingPositionMs = 0L, core = PlannerCore.CORE27))
-        assertNull(CupertinoAutoMixBridge.fallbackPlan(outgoing, incoming, catalog, currentOutgoingPositionMs = 0L))
+        assertNull(CupertinoAutoMixBridge.fallbackPlan(outgoing, incoming, catalog, core = PlannerCore.CORE26, currentOutgoingPositionMs = 0L))
 
         // Emergency path: style 1 only needs the incoming first 2 s, so a nominal 2 s is enough.
         val decision = CupertinoAutoMixBridge.fallbackPlan(
             outgoing = outgoing,
             incoming = incoming,
             catalog = catalog,
+            core = PlannerCore.CORE26,
             currentOutgoingPositionMs = 0L,
             allowUnknownIncoming = true,
         )!!
@@ -1466,12 +1474,13 @@ class CupertinoAutoMixBridgeTest {
 
         // Target parity still rejects a late candidate.
         assertNull(CupertinoAutoMixBridge.planWithFallback(outgoing, incoming, catalog, currentOutgoingPositionMs = 119_000L, core = PlannerCore.CORE27))
-        assertNull(CupertinoAutoMixBridge.fallbackPlan(outgoing, incoming, catalog, currentOutgoingPositionMs = 119_000L))
+        assertNull(CupertinoAutoMixBridge.fallbackPlan(outgoing, incoming, catalog, core = PlannerCore.CORE26, currentOutgoingPositionMs = 119_000L))
 
         val decision = CupertinoAutoMixBridge.fallbackPlan(
             outgoing = outgoing,
             incoming = incoming,
             catalog = catalog,
+            core = PlannerCore.CORE26,
             currentOutgoingPositionMs = 119_000L,
             allowLateStart = true,
         )!!
@@ -1489,7 +1498,7 @@ class CupertinoAutoMixBridgeTest {
         // Nothing is left once the song has ended.
         assertNull(
             CupertinoAutoMixBridge.fallbackPlan(
-                outgoing, incoming, catalog, currentOutgoingPositionMs = 120_000L, allowLateStart = true,
+                outgoing, incoming, catalog, core = PlannerCore.CORE26, currentOutgoingPositionMs = 120_000L, allowLateStart = true,
             )
         )
     }
@@ -1510,6 +1519,7 @@ class CupertinoAutoMixBridgeTest {
             outgoing = outgoing,
             incoming = incoming,
             catalog = catalog,
+            core = PlannerCore.CORE26,
             currentOutgoingPositionMs = 119_000L,
             allowLateStart = true,
         )!!

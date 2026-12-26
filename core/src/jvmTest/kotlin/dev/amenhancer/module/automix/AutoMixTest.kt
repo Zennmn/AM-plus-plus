@@ -3,6 +3,7 @@ package dev.amenhancer.module.automix
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.config.ModuleSettingsSchema
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.ModuleSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,10 +92,19 @@ class AutoMixTest {
         assertFalse(Stamp(4, Phase.Active, 160).follows(Stamp(4, Phase.Abort, 155)))
     }
 
-    @Test fun `ordinary settings default off and persist exactly one AutoMix key`() {
-        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).autoMixEnabled)
-        val values = ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(autoMixEnabled = true))
-        assertEquals(listOf("auto_mix_enabled"), values.keys.filter { "auto_mix" in it })
-        assertTrue(ModuleSettingsSchema.decodeOrdinarySettings(values).autoMixEnabled)
+    @Test fun `AutoMix defaults off with Core 27 and remembers the algorithm independently`() {
+        val schema = ModuleSettingsSchema
+        assertFalse(schema.decodeOrdinarySettings(emptyMap<String, Any>()).autoMixEnabled)
+        val legacy = schema.decodeOrdinarySettings(mapOf("auto_mix_enabled" to true))
+        assertTrue(legacy.autoMixEnabled)
+        assertEquals(AutoMixAlgorithm.CORE27, legacy.autoMixAlgorithm)
+        assertEquals(AutoMixAlgorithm.CORE27,
+            schema.decodeOrdinarySettings(mapOf("auto_mix_algorithm" to "unknown")).autoMixAlgorithm)
+        val values = schema.encodeOrdinarySettings(ModuleSettings(autoMixAlgorithm = AutoMixAlgorithm.CORE26))
+        assertEquals(listOf("auto_mix_enabled", "auto_mix_algorithm"), values.keys.filter { "auto_mix" in it })
+        assertEquals("core26", values["auto_mix_algorithm"])
+        val restored = schema.decodeOrdinarySettings(values)
+        assertFalse(restored.autoMixEnabled)
+        assertEquals(AutoMixAlgorithm.CORE26, restored.autoMixAlgorithm)
     }
 }

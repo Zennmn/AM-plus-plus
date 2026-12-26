@@ -70,7 +70,9 @@ object AppleMusicHostFactory {
             currentSong = currentSong,
             autoLyricsRuntime = autoLyricsRuntime,
         )
-        val autoMix = AppleMusicAutoMixTarget(application, profile, classLoader, settings.autoMixEnabled)
+        val autoMix = AppleMusicAutoMixTarget(
+            application, profile, classLoader, settings.autoMixEnabled, settings.autoMixAlgorithm,
+        )
         val metadataRuntime = ModernXposedRuntime.activeModule()?.let { module ->
             runCatching { HleMetadataRuntime(module, application, classLoader, profile, resolver) }
                 .onFailure { ModernXposedRuntime.log("HLE metadata runtime unavailable", it) }.getOrNull()?.also { runtime ->

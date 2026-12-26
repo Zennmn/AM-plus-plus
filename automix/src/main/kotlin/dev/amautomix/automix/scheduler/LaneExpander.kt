@@ -79,17 +79,26 @@ object LaneExpander {
         regionStartSec: Double,
         regionEndSec: Double,
         bpm: Double,
-        dynamicBeatLengthSec: Double
+        dynamicBeatLengthSec: Double,
+        clampToRegion: Boolean = false,
     ): List<ResolvedRamp> {
         if (!regionStartSec.isFinite() || !regionEndSec.isFinite()) return emptyList()
         if (regionEndSec < regionStartSec) return emptyList()
         val result = ArrayList<ResolvedRamp>()
         for (instruction in style.lane(outgoingLane)) {
-            val placementStart = instruction.placement.resolveStart(regionStartSec, regionEndSec)
-            val placementEnd = instruction.placement.resolveEnd(regionStartSec, regionEndSec)
+            var placementStart = instruction.placement.resolveStart(regionStartSec, regionEndSec)
+            var placementEnd = instruction.placement.resolveEnd(regionStartSec, regionEndSec)
+            if (clampToRegion) {
+                placementStart = placementStart.coerceIn(regionStartSec, regionEndSec)
+                placementEnd = placementEnd.coerceIn(placementStart, regionEndSec)
+            }
             for (automation in instruction.automations) {
                 var startSec = automation.startTime.resolve(placementStart, placementEnd)
                 var endSec = automation.endTime.resolve(placementStart, placementEnd)
+                if (clampToRegion) {
+                    startSec = startSec.coerceIn(placementStart, placementEnd)
+                    endSec = endSec.coerceIn(placementStart, placementEnd)
+                }
                 if (endSec < startSec) {
                     val midpoint = startSec + (endSec - startSec) * 0.5
                     startSec = midpoint
@@ -132,7 +141,8 @@ object LaneExpander {
         var first: ResolvedRamp? = null
         var active: ResolvedRamp? = null
         var lastEnded: ResolvedRamp? = null
-        for (ramp in ramps) {
+        for (i in ramps.indices) {
+            val ramp = ramps[i]
             if (ramp.parameterId != parameterId) continue
             if (first == null || ramp.startSec < first.startSec) first = ramp
             if (songSec >= ramp.startSec && songSec <= ramp.endSec) {

@@ -81,16 +81,17 @@ enum class StrategyFamily(
          * being Pop is handled exclusively by BeatMatchedPop.
          */
         fun matches(family: StrategyFamily, leadGenres: Set<Int>, followGenres: Set<Int>): Boolean =
-            when (family) {
-                BEAT_MATCHED_DANCE ->
-                    matchesAllowedDenied(leadGenres, followGenres, DANCE_ALLOWED)
-                BEAT_MATCHED_FILTERED_CROSSFADE ->
-                    matchesAllowedDenied(leadGenres, followGenres, FILTERED_ALLOWED, FILTERED_DENIED) &&
-                        !matchesAllowedDenied(leadGenres, followGenres, POP_ALLOWED)
-                BEAT_MATCHED_HIPHOP ->
-                    matchesAllowedDenied(leadGenres, followGenres, HIPHOP_ALLOWED)
-                BEAT_MATCHED_POP ->
-                    matchesAllowedDenied(leadGenres, followGenres, POP_ALLOWED)
+            matches(family, GenreTree.flat(leadGenres), GenreTree.flat(followGenres))
+
+        fun matches(family: StrategyFamily, lead: GenreTree?, follow: GenreTree?): Boolean {
+            if (lead == null || follow == null || !lead.allowed || !follow.allowed) return false
+            fun both(ids: Set<Int>) = matchesAllowedDenied(lead.significantIds, follow.significantIds, ids)
+            return when (family) {
+                BEAT_MATCHED_DANCE -> both(DANCE_ALLOWED)
+                BEAT_MATCHED_FILTERED_CROSSFADE -> both(FILTERED_ALLOWED) && !both(POP_ALLOWED)
+                BEAT_MATCHED_HIPHOP -> both(HIPHOP_ALLOWED)
+                BEAT_MATCHED_POP -> both(POP_ALLOWED)
             }
+        }
     }
 }

@@ -1,5 +1,7 @@
 package dev.amenhancer.module.hook
 
+import dev.amenhancer.module.model.AutoMixAlgorithm
+
 /**
  * The complete target-specific seam used by feature hooks.
  *
@@ -56,7 +58,7 @@ fun interface CellularDataEntryTarget {
 
 fun interface AutoMixTarget {
     fun install(): TargetCapabilityInstall
-    fun setEnabled(enabled: Boolean) = Unit
+    fun configure(enabled: Boolean, algorithm: AutoMixAlgorithm) = Unit
 }
 
 fun interface StartupPagePrewarmTarget {

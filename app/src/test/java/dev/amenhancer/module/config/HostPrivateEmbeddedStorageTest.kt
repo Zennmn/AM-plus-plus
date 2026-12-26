@@ -2,6 +2,7 @@ package dev.amenhancer.module.config
 
 import android.content.SharedPreferences
 import dev.amenhancer.module.settings.saveWithAutoMix
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.ModuleSettings
 import java.lang.reflect.Proxy
 import org.junit.Assert.assertArrayEquals
@@ -17,20 +18,24 @@ class HostPrivateEmbeddedStorageTest {
         val storage = HostPrivateEmbeddedStorage(preferences(mutableMapOf()), temporaryFolder.newFolder())
         val queue = EmbeddedConfigurationSession(storage)
         val settings = EmbeddedConfigurationSession(storage)
-        val calls = mutableListOf<Boolean>()
-        fun change(session: EmbeddedConfigurationSession, enabled: Boolean): Boolean {
+        val calls = mutableListOf<Pair<Boolean, AutoMixAlgorithm>>()
+        fun change(session: EmbeddedConfigurationSession, enabled: Boolean, algorithm: AutoMixAlgorithm? = null): Boolean {
             val before = session.settings()
-            return session.saveWithAutoMix(before, before.copy(autoMixEnabled = enabled)) { calls.add(it) }
+            val next = before.copy(autoMixEnabled = enabled, autoMixAlgorithm = algorithm ?: before.autoMixAlgorithm)
+            return session.saveWithAutoMix(before, next) { value, core -> calls.add(value to core) }
         }
         assertTrue(queue.saveSettings(ModuleSettings(autoMixEnabled = false, dualPaneHideStatusBarEnabled = true)))
         assertTrue(change(queue, true))
         assertTrue(settings.settings().autoMixEnabled)
         assertTrue(settings.settings().dualPaneHideStatusBarEnabled)
         assertTrue(change(settings, true))
-        assertTrue(change(settings, false))
+        assertTrue(change(settings, true, AutoMixAlgorithm.CORE26))
+        assertTrue(change(queue, false))
         assertFalse(queue.settings().autoMixEnabled)
-        assertFalse(change(EmbeddedConfigurationSession(storage, writable = false), true))
-        assertTrue(calls == listOf(true, false))
+        assertTrue(settings.settings().autoMixAlgorithm == AutoMixAlgorithm.CORE26)
+        assertFalse(change(EmbeddedConfigurationSession(storage, writable = false), true, AutoMixAlgorithm.CORE27))
+        assertTrue(calls == listOf(true to AutoMixAlgorithm.CORE27, true to AutoMixAlgorithm.CORE26,
+            false to AutoMixAlgorithm.CORE26))
     }
 
     @get:Rule

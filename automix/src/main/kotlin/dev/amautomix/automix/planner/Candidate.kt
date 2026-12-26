@@ -13,7 +13,9 @@ data class Candidate(
     val lastIndex: Int,
     val startSec: Double,
     val endSec: Double,
-    val relationship: Double = 1.0
+    val relationship: Double = 1.0,
+    val firstBeat: Int? = null,
+    val lastBeat: Int? = null,
 ) {
     val bars: Int get() = (lastIndex - firstIndex).coerceAtLeast(0)
 
@@ -25,7 +27,7 @@ data class Candidate(
 /** A scored outgoing/incoming pair plus the style it was scored for. */
 data class PlannedTransition(
     val family: StrategyFamily,
-    val styleId: Int,
+    override val styleId: Int,
     val styleName: String,
     override val score: Double,
     val outgoing: Candidate,
@@ -46,5 +48,6 @@ data class PlannedTransition(
 
 /** Anything the weighted selector can order / draw from. */
 interface WeightedCandidate {
+    val styleId: Int get() = 0
     val score: Double
 }

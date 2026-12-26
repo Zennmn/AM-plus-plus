@@ -35,6 +35,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsSaveResult
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateProgress
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateResult
 import dev.amenhancer.module.lyrics.CustomLyricsUpdateSources
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsDeviceOffset
@@ -43,10 +44,12 @@ import java.io.File
 import java.io.FileOutputStream
 
 internal fun EmbeddedConfigurationSession.saveWithAutoMix(
-    before: ModuleSettings, next: ModuleSettings, onChanged: (Boolean) -> Unit,
+    before: ModuleSettings, next: ModuleSettings, onChanged: (Boolean, AutoMixAlgorithm) -> Unit,
 ): Boolean {
     if (!saveSettings(next)) return false
-    if (before.autoMixEnabled != next.autoMixEnabled) onChanged(next.autoMixEnabled)
+    if (before.autoMixEnabled != next.autoMixEnabled || before.autoMixAlgorithm != next.autoMixAlgorithm) {
+        onChanged(next.autoMixEnabled, next.autoMixAlgorithm)
+    }
     return true
 }
 
@@ -69,7 +72,7 @@ internal class EmbeddedRuntimeSettingsController(
         saveOrdinarySettings(currentSettings().copy(autoMixEnabled = enabled))
     } else null
 
-    internal var onAutoMixChanged: (Boolean) -> Unit = {}
+    internal var onAutoMixChanged: (Boolean, AutoMixAlgorithm) -> Unit = { _, _ -> }
     internal var onTitleCorrectionChanged: (dev.amenhancer.module.config.TitleCorrectionMode?) -> Unit = {}
 
     override fun saveOrdinarySettings(settings: ModuleSettings): Boolean {

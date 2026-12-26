@@ -146,7 +146,7 @@ class AutoMixReverb2(
         ) {
             return false
         }
-        val draws = if (randomize) draws(FIXED_SEED) else IntArray(DELAY_COUNT - 2)
+        val draws = fixedDraws
         reverbLengths(lengths, sampleRate, minimumDelay, maximumDelay, draws, randomize)
         allocateRings()
         configuredMinimumDelay = minimumDelay
@@ -166,10 +166,17 @@ class AutoMixReverb2(
     /** True when the current ring layout was built with randomize=true (jittered). */
     val delayJitterEnabled: Boolean get() = hasDelayConfig && configuredRandomize
 
+    /** Reserve the maximum automated delay during plan setup, outside the audio callback. */
+    internal fun reserveDelay(seconds: Double) {
+        val capacity = ringCapacity(nextPrime((sampleRate * seconds).toInt() + 2) + 128)
+        for (i in rings.indices) if (rings[i].size < capacity) rings[i] = FloatArray(capacity)
+        reset()
+    }
+
     private fun allocateRings() {
         for (index in 0 until DELAY_COUNT) {
             val capacity = ringCapacity(lengths[index])
-            rings[index] = FloatArray(capacity)
+            if (rings[index].size < capacity) rings[index] = FloatArray(capacity)
             masks[index] = capacity - 1
             delaySeconds[index] = lengths[index] / sampleRate
         }
@@ -511,6 +518,8 @@ class AutoMixReverb2(
          * Darwin libsystem_c srandom/random (31-word state, separation 3) from a
          * seed; returns the 14 draws CoreAudio uses for the delay jitter.
          */
+        private val fixedDraws = draws(FIXED_SEED)
+
         fun draws(seed: Int): IntArray {
             val state = IntArray(31)
             state[0] = seed

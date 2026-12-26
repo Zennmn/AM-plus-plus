@@ -51,14 +51,13 @@ internal fun remixRateIndex(rate: Float, count: Int): Int {
  *  - pulse width (remixfx_gater_pw, default 0.5, not sampled by the bridge) sets
  *    lower = 0.8 - 1.8*pw, upper = 1.0 - 1.8*pw; open = clamp((sin(phase) - lower) /
  *    (upper - lower), 0, 1); gain = 1 - depth * (1 - open);
- *  - the gater noise layer (remixfx_gater_noise_level/cutoff) is not modelled: every
- *    reachable style leaves noise_level at 0, so gateNoiseGain would be 0 anyway.
+ *  - the seeded noise layer has independent gain and low-pass cutoff on Core 27.
  *
  * TahoeDsp27 L467-468 advances gaterPhase on EVERY frame while the lane has REMIX_FX, even while
  * rxGateOn is false: the effect chain calls advance() once per frame. A style that switches the
  * gater on mid-transition (styles 17/19) therefore starts at the full song-locked LFO phase.
  */
-internal class AutoMixGaterDsp {
+internal class AutoMixGaterDsp(private val core27: Boolean = false) {
     private var phase = 0.0
     private var increment = 0.0
     private var lower = 0.0
@@ -88,13 +87,13 @@ internal class AutoMixGaterDsp {
         lower = 0.8 - 1.8 * pw
         upper = 1.0 - 1.8 * pw
         this.depth = depth.coerceIn(0f, 1f)
-        // TahoeDsp27: n = noiseLevel * noiseCutoff; gateNoiseGain = 10^(3 * (n - 1)) when n > 0.
+        // Core 27 uses cutoff only in the noise low-pass filter.
         val cutoff = noiseCutoff.coerceIn(0f, 1f)
-        val n = noiseLevel.coerceIn(0f, 1f) * cutoff
+        val n = noiseLevel.coerceIn(0f, 1f) * if (core27) 1f else cutoff
         noiseGain = if (n <= 0f) 0f else 10.0.pow(3.0 * (n - 1.0)).toFloat()
         this.noiseCutoff = cutoff
         // Like the native gate, the noise layer keeps running even at depth 0 (gain stays 1).
-        active = on && (this.depth > BYPASS_EPSILON || noiseGain > 0f)
+        active = on && (core27 || this.depth > BYPASS_EPSILON || noiseGain > 0f)
     }
 
     fun flush() {
@@ -112,7 +111,7 @@ internal class AutoMixGaterDsp {
         if (!active) return input
         val waveform = sin(phase)
         val open = ((waveform - lower) / (upper - lower)).coerceIn(0.0, 1.0)
-        val gain = (1.0 - depth * (1.0 - open)).toFloat()
+        val gain = if (core27) 1f - depth * (1f - open.toFloat()) else (1.0 - depth * (1.0 - open)).toFloat()
         var output = input * gain
         if (noiseGain > 0f) {
             // TahoeDsp27 gater noise layer: one xorshift sample per channel, one-pole low-passed
@@ -156,18 +155,18 @@ internal class AutoMixGaterDsp {
  *  - loop length = REPEATER_BEATS[(int) clamp(remixfx_repeater_rate)] beats
  *    (8, 4, 2, 1, 0.5, 0.25, 0.125, 0.0625 beats) resolved with the remix BPM clamp (30..260);
  *  - the dry/wet pair is equal-power: dry = cos(mix*pi/2), wet = sin(mix*pi/2) (dry = 0 at mix 1),
- *    smoothed per frame with a 2 ms one-pole including the native +1e-10 term and 1e-5 snap;
+ *    smoothed per frame with a one-pole (8.7 ms on Core 27, 2 ms on the earlier path).
  *  - the first loop is captured, then played back in place of the live signal; a 2 ms
- *    raised-cosine splice blends the loop tail into repBuf[0] over the last
+ *    raised-cosine splice blends the loop tail into the loop head over the last
  *    min(loopLen/4, int(sr*0.002)) samples (L414-421) and the dry/wet blend is applied only to
  *    the loop playback (while capturing, live samples pass through untouched, L404-410);
  *  - active follows remixfx_repeater_on only (mix does not gate capture);
- *  - on a rate change while active the capture/loop cursors carry over: loopPos %= newLoop,
- *    loopPos = 0 when still capturing past the new loop, and repCapturing = capturePos < newLoop
+ *  - on a rate change while active the capture/loop cursors carry over: loopPos %= loopSamples,
+ *    loopPos = 0 when still capturing past the new loop, and repCapturing = capturePos < loopSamples
  *    (a longer loop finishes capturing the existing phrase prefix, L566-576). Disabling keeps
  *    the positions and only clears active/capturing; the next enable starts a fresh capture.
  */
-internal class AutoMixRepeaterDsp {
+internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
     private var sampleRate = 0
     private var channelCount = 0
     /** repLoopLen: current loop length in frames. */
@@ -187,7 +186,7 @@ internal class AutoMixRepeaterDsp {
     private var smoothAlpha = 1f
     private var buffers = emptyArray<FloatArray>()
 
-    fun configure(sampleRate: Int, channelCount: Int) {
+    fun configure(sampleRate: Int, channelCount: Int, reserveFrames: Int = 0) {
         this.sampleRate = sampleRate
         this.channelCount = channelCount
         buffers = emptyArray()
@@ -201,18 +200,26 @@ internal class AutoMixRepeaterDsp {
         wetSmoothed = 0f
         dryGain = 1f
         wetGain = 0f
-        smoothAlpha = (1.0 - exp(-1.0 / max(1.0, sampleRate * 0.002))).toFloat()
+        val smoothing = if (core27) 0.0087 else 0.002
+        smoothAlpha = (1.0 - exp(-1.0 / max(1.0, sampleRate * smoothing))).toFloat()
+        if (core27) ensureCapacity(reserveFrames)
     }
 
     fun apply(bpm: Float, rate: Float, mix: Float, on: Boolean) {
-        val safeBpm = remixBeatsPerMinute(bpm)
-        val beatFrames = 60.0 * sampleRate / safeBpm
-        val index = remixRateIndex(rate, REMIX_REPEATER_BEATS.size)
-        // TahoeDsp27.clamp maps a non-finite mix to its lower bound (0).
-        val clampedMix = if (mix.isFinite()) mix.coerceIn(0f, 1f) else 0f
+        setMix(mix.toDouble())
+        updateLoop(remixBeatsPerMinute(bpm), rate, on)
+    }
+
+    fun setMix(mix: Double) {
+        val clampedMix = if (mix.isFinite()) mix.coerceIn(0.0, 1.0) else 0.0
         val mixAngle = clampedMix * (PI / 2.0)
         dryGain = if (clampedMix >= 1f) 0f else cos(mixAngle).toFloat()
         wetGain = sin(mixAngle).toFloat()
+    }
+
+    fun updateLoop(safeBpm: Double, rate: Float, on: Boolean) {
+        val beatFrames = 60.0 * sampleRate / safeBpm
+        val index = remixRateIndex(rate, REMIX_REPEATER_BEATS.size)
         if (sampleRate <= 0) return
 
         // TahoeDsp27 updateRepeater L550-555: while disabled only clear active/capturing and
@@ -226,17 +233,17 @@ internal class AutoMixRepeaterDsp {
         if (active && index == lastRateIndex) return
 
         val newLoop = max(1, (REMIX_REPEATER_BEATS[index] * beatFrames).roundToInt())
-        ensureCapacity(newLoop)
-        loopSamples = newLoop
+        if (!core27) ensureCapacity(newLoop)
+        loopSamples = min(newLoop, buffers[0].size)
         if (!active) {
             capturePos = 0
             loopPos = 0
         } else {
-            loopPos %= newLoop
-            if (capturing && capturePos >= newLoop) loopPos = 0
+            loopPos %= loopSamples
+            if (capturing && capturePos >= loopSamples) loopPos = 0
         }
         // L573-576: a longer loop can finish capturing past the existing phrase prefix.
-        capturing = capturePos < newLoop
+        capturing = capturePos < loopSamples
         active = true
         lastRateIndex = index
     }
@@ -301,7 +308,8 @@ internal class AutoMixRepeaterDsp {
                 val remain = loopSamples - index
                 if (remain < xfadeSamples) {
                     val w = (0.5 - 0.5 * cos(PI * remain / xfadeSamples)).toFloat()
-                    looped = looped * w + buffer[0] * (1f - w)
+                    val head = if (core27) xfadeSamples - remain else 0
+                    looped = looped * w + buffer[head] * (1f - w)
                 }
                 output = input * drySmoothed + looped * wetSmoothed
             }

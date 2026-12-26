@@ -1,6 +1,7 @@
 package dev.amautomix.automix.planner
 
 import dev.amautomix.automix.catalog.StyleCatalog
+import dev.amautomix.automix.events.toFlexSequence
 import dev.amautomix.automix.model.Beat
 import dev.amautomix.automix.model.Downbeat
 import dev.amautomix.automix.model.Phrase
@@ -49,7 +50,7 @@ class PlannerTest {
         )
     }
 
-    private fun danceInput(tonalityTag: Int = 1): PlannerInput = PlannerInput(
+    private fun danceInput(tonalityTag: Int = 3): PlannerInput = PlannerInput(
         outgoing = makeSong(),
         incoming = makeSong(),
         outgoingGenres = setOf(17),
@@ -114,8 +115,8 @@ class PlannerTest {
         // last section boundary is bar 56 of 60 (eight-bar sections)
         assertEquals(56, planner.anchorIndex(input.outgoing.downbeatList, input.outgoing, StrategyFamily.BEAT_MATCHED_HIPHOP))
         // outgoingCandidatesLastSection: four-bar phase from 0.4 * 120 = 48 s, 16-bar windows
-        assertEquals(8, candidates.first().firstIndex)
-        assertEquals(24, candidates.first().lastIndex)
+        assertEquals(44, candidates.first().firstIndex)
+        assertEquals(48, candidates.first().lastIndex)
     }
 
     @Test
@@ -220,7 +221,7 @@ class PlannerTest {
         assertTrue(hipHopOutgoing.all { it.lastIndex % 4 == 0 && it.endSec >= 48.0 - tolerance })
         val popIncoming = planner.generateCandidates(song, StrategyFamily.BEAT_MATCHED_POP, 4, incoming = true)
         assertEquals(listOf(8), popIncoming.map { it.lastIndex })
-        assertEquals(0, popIncoming.first().firstIndex)
+        assertEquals(4, popIncoming.first().firstIndex)
     }
 
     @Test
@@ -239,7 +240,7 @@ class PlannerTest {
         val song = makeSong().copy(beatStabilityMap = emptyList())
         assertTrue(planner.generateCandidates(song, StrategyFamily.BEAT_MATCHED_DANCE, 16).isEmpty())
         // Last-section grids do not consult stable ranges.
-        assertTrue(planner.generateCandidates(song, StrategyFamily.BEAT_MATCHED_HIPHOP, 4).isNotEmpty())
+        assertTrue(planner.generateCandidates(song, StrategyFamily.BEAT_MATCHED_HIPHOP, 4).isEmpty())
     }
 
     @Test
@@ -273,13 +274,14 @@ class PlannerTest {
         val downbeats = song.downbeatList
         val candidate = Candidate(20, 24, downbeats[20].time, downbeats[24].time)
         // TahoePlanner27.shiftBars: styles 15/16/20 shift by +1/+1/+2 bars
-        val shifted = planner.shiftBars(candidate, 2, song)!!
+        val shifted = planner.shiftBeats(candidate, 8, song.toFlexSequence())!!
         assertEquals(22, shifted.firstIndex)
         assertEquals(26, shifted.lastIndex)
         // TahoePlanner27.styleTwelveIncoming: span = outgoing bars, shift 4 (same tempo)
         val outgoing = Candidate(20, 36, downbeats[20].time, downbeats[36].time) // 16 bars
         val incoming = Candidate(0, 16, downbeats[0].time, downbeats[16].time)
-        val twelve = planner.styleTwelveIncoming(outgoing, incoming, 1, song)!!
+        val prepared = planner.trimIncoming(outgoing, incoming, 1, song)!!
+        val twelve = planner.styleTwelveIncomingEvents(prepared, 1, song)!!
         assertEquals(4, twelve.firstIndex)
         assertEquals(20, twelve.lastIndex)
     }
@@ -355,7 +357,7 @@ class PlannerTest {
     }
 
     @Test
-    fun styleNineVocalCrossingZeroesTheScoreOnlyOnCore26() {
+    fun styleNineRejectsVocalCrossingOnBothCores() {
         val core26 = AutoMixPlanner(StyleCatalog.EMPTY, core = PlannerCore.CORE26)
         // no vocal map: the crossing factor stays at 1.0 (style 9 keeps its score)
         assertTrue(core26.evaluate(danceInput()).any { it.styleId == 9 })
@@ -366,7 +368,7 @@ class PlannerTest {
         assertTrue(core26.evaluate(input).none { it.styleId == 9 })
         // 26B131: scoring has no crossing factor, so style 9 is still planned
         val core27 = AutoMixPlanner(StyleCatalog.EMPTY)
-        assertTrue(core27.evaluate(input).any { it.styleId == 9 })
+        assertTrue(core27.evaluate(input).none { it.styleId == 9 })
     }
 
     @Test

@@ -71,7 +71,7 @@ class StylePlannerParityTest {
         incoming = makeSong(),
         outgoingGenres = setOf(genre),
         incomingGenres = setOf(genre),
-        tonalityTag = 1
+        tonalityTag = 3
     )
 
     @Test
@@ -187,16 +187,16 @@ class StylePlannerParityTest {
         val p16 = pop.getValue(16)
         assertEquals(112.0, p16.outgoing.startSec, tolerance)
         assertEquals(120.0, p16.outgoing.endSec, tolerance)
-        assertEquals(10.0, p16.incoming.startSec, tolerance)
-        assertEquals(18.0, p16.incoming.endSec, tolerance)
-        assertEquals(100.102, p16.score, tolerance)
+        assertEquals(12.0, p16.incoming.startSec, tolerance)
+        assertEquals(20.0, p16.incoming.endSec, tolerance)
+        assertEquals(50.100, p16.score, tolerance)
         // Style 20 (out +2, in 0): [52,56] shifted [54,58] 108..116; incoming [4,8] 8..16.
         val p20 = pop.getValue(20)
         assertEquals(108.0, p20.outgoing.startSec, tolerance)
         assertEquals(116.0, p20.outgoing.endSec, tolerance)
-        assertEquals(8.0, p20.incoming.startSec, tolerance)
-        assertEquals(16.0, p20.incoming.endSec, tolerance)
-        assertEquals(100.100, p20.score, tolerance)
+        assertEquals(10.0, p20.incoming.startSec, tolerance)
+        assertEquals(18.0, p20.incoming.endSec, tolerance)
+        assertEquals(50.098, p20.score, tolerance)
 
         // --- Dance family (17/19) + Filtered (8/9/12) for a genre-17 pair ---
         val dance = planner.evaluate(pairInput(17)).associateBy { it.styleId }

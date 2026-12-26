@@ -24,7 +24,8 @@ object StepSchedule {
 
     fun boundaries(
         anchors: List<Double>,
-        step: Double = DEFAULT_STEP_SECONDS
+        step: Double = DEFAULT_STEP_SECONDS,
+        tolerance: Double = EPSILON,
     ): List<Double> {
         if (anchors.isEmpty() || !(step > 0.0) || !step.isFinite()) return emptyList()
         for (index in anchors.indices) {
@@ -43,7 +44,7 @@ object StepSchedule {
         for (index in anchors.indices) {
             val anchor = anchors[index]
             var remaining = anchor - previous
-            while (twoSteps <= remaining + EPSILON) {
+            while (twoSteps <= remaining + tolerance) {
                 previous += step
                 result.add(previous)
                 remaining = anchor - previous
@@ -53,7 +54,7 @@ object StepSchedule {
                     previous = anchor
                     result.add(previous)
                 }
-            } else if (remaining >= step - EPSILON) {
+            } else if (remaining >= step - tolerance) {
                 previous = anchor
                 result.add(previous)
             }

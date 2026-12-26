@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import dev.amautomix.automix.bridge.AppleAudioAnalysis
 import dev.amautomix.automix.bridge.AppleFlexEvent
 import dev.amautomix.automix.bridge.AppleVocalRegion
+import dev.amautomix.automix.planner.GenreTree
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
@@ -18,11 +19,13 @@ internal fun interface AmpApiHttpClient {
     fun get(url: String, headers: Map<String, String>): AmpApiHttpResponse?
 }
 
-/**
- * Fetches Apple Music's public catalog `audio-analysis?extend=loudnessCurve` and optional
- * `flexml-analysis` endpoints from `amp-api.music.apple.com` and parses them into
- * [AppleAudioAnalysis].
- */
+internal data class AutoMixCatalogSong(
+    val durationMs: Long?,
+    val supportsSmartTransitions: Boolean?,
+    val genreTree: GenreTree?,
+)
+
+/** Catalog policy and audio analysis are independent. A miss in either must not poison the other. */
 internal class AppleMusicAutoMixAnalysisClient(
     private val tokenProvider: AppleMusicDeveloperTokenProvider,
     private val storefrontProvider: AppleMusicStorefrontProvider,
@@ -33,13 +36,50 @@ internal class AppleMusicAutoMixAnalysisClient(
     private val logger: (String) -> Unit = ::safeLog,
 ) {
     private val cacheLock = Any()
-    private val cache = object : LinkedHashMap<String, AppleAudioAnalysis>(maxCacheEntries, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AppleAudioAnalysis>?): Boolean =
+    private val cache = lru<AppleAudioAnalysis>()
+    private val songs = lru<AutoMixCatalogSong>()
+    private val missBackoffUntilMs = lru<Long>()
+
+    private fun <T> lru() = object : LinkedHashMap<String, T>(maxCacheEntries, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean =
             size > maxCacheEntries
     }
-    private val missBackoffUntilMs = object : LinkedHashMap<String, Long>(maxCacheEntries, 0.75f, false) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean =
-            size > maxCacheEntries
+
+    private inline fun <T : Any> fetchCached(key: String, entries: MutableMap<String, T>, load: () -> T?): T? {
+        synchronized(cacheLock) {
+            entries[key]?.let { return it }
+            if (clockMs() < (missBackoffUntilMs[key] ?: 0L)) return null
+        }
+        val result = load()
+        synchronized(cacheLock) {
+            if (result == null) {
+                missBackoffUntilMs[key] = clockMs() + missBackoffMs
+            } else {
+                missBackoffUntilMs.remove(key)
+                entries[key] = result
+            }
+        }
+        return result
+    }
+
+    fun fetchCatalog(catalogId: String): AutoMixCatalogSong? {
+        val id = catalogId.trim()
+        if (!isCatalogSongId(id)) return null
+        val storefront = storefrontProvider.storefront()
+        return fetchCached("$storefront/$id", songs) {
+            val url = "$AMP_API_ORIGIN/v1/catalog/$storefront/songs?ids=$id"
+            var token = tokenProvider.token() ?: return@fetchCached null
+            fun get(include: String) = request("$url&include=$include&extend=supportsSmartTransitions", token)
+            var response = get("raw-genres")
+            if (response?.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                tokenProvider.invalidate(token)
+                token = tokenProvider.token() ?: return@fetchCached null
+                response = get("raw-genres")
+            }
+            if (response?.statusCode == 400 || response?.statusCode == 404) response = get("genres")
+            if (response == null || response.statusCode !in 200..299) return@fetchCached null
+            response.body?.let(::parseJsonObject)?.let { parseCatalogSong(it, id) }
+        }
     }
 
     fun cached(catalogId: String): AppleAudioAnalysis? {
@@ -62,34 +102,7 @@ internal class AppleMusicAutoMixAnalysisClient(
         val id = catalogId.trim()
         if (!isCatalogSongId(id)) return null
 
-        val inBackoff = synchronized(cacheLock) {
-            cache[id]?.let { return it }
-            val until = missBackoffUntilMs[id]
-            if (until != null) {
-                if (clockMs() < until) true
-                else {
-                    missBackoffUntilMs.remove(id)
-                    false
-                }
-            } else {
-                false
-            }
-        }
-        if (inBackoff) return hostFallback?.invoke()
-
-        val online = fetchOnline(id)
-        if (online != null) {
-            synchronized(cacheLock) {
-                missBackoffUntilMs.remove(id)
-                cache[id] = online
-            }
-            return online
-        }
-
-        synchronized(cacheLock) {
-            missBackoffUntilMs[id] = clockMs() + missBackoffMs
-        }
-        return hostFallback?.invoke()
+        return fetchCached(id, cache) { fetchOnline(id) } ?: hostFallback?.invoke()
     }
 
     private fun fetchOnline(catalogId: String): AppleAudioAnalysis? {
@@ -178,6 +191,44 @@ internal class AppleMusicAutoMixAnalysisClient(
         internal fun isCatalogSongId(value: String): Boolean =
             value.isNotEmpty() && value.length <= MAX_CATALOG_ID_LENGTH && value.all { it in '0'..'9' }
 
+        internal fun parseCatalogSong(body: JSONObject, catalogId: String): AutoMixCatalogSong? {
+            val data = body.optJSONArray("data") ?: return null
+            for (index in 0 until data.length()) {
+                val song = data.optJSONObject(index) ?: continue
+                if (song.text("type") != "songs" || song.optString("id") != catalogId) continue
+                val attrs = song.optJSONObject("attributes")
+                val links = song.optJSONObject("relationships")
+                val genres = links?.optJSONObject("raw-genres") ?: links?.optJSONObject("genres")
+                return AutoMixCatalogSong(
+                    durationMs = attrs?.wholeNumber("durationInMillis")?.takeIf { it > 0 },
+                    supportsSmartTransitions = attrs?.opt("supportsSmartTransitions") as? Boolean,
+                    genreTree = genres?.let(::parseGenreTree),
+                )
+            }
+            return null
+        }
+
+        private fun parseGenreTree(relationship: JSONObject): GenreTree? {
+            val data = relationship.optJSONArray("data") ?: return null
+            if (!relationship.isNull("next") || data.length() !in 1..128) return null
+            fun id(value: String) = value.takeIf { it.length in 1..20 && it.all { c -> c in '0'..'9' } }
+                ?.toIntOrNull()?.takeIf { it > 0 }
+            val ids = LinkedHashSet<Int>()
+            val parents = mutableMapOf<Int, Int>()
+            for (index in 0 until data.length()) {
+                val genre = data.optJSONObject(index) ?: return null
+                if (genre.text("type") != "genres") return null
+                val child = id(genre.optString("id")) ?: return null
+                val attrs = genre.optJSONObject("attributes")
+                val parent = if (attrs != null && !attrs.isNull("parentId")) {
+                    id(attrs.optString("parentId")) ?: return null
+                } else null
+                if (!ids.add(child) && parents[child] != parent) return null
+                if (parent != null) parents[child] = parent
+            }
+            return GenreTree.build(ids.toList(), parents)
+        }
+
         internal fun parseAudioAnalysis(body: JSONObject): AppleAudioAnalysis? {
             val data = body.optJSONArray("data") ?: return null
             var attributes: JSONObject? = null
@@ -201,8 +252,10 @@ internal class AppleMusicAutoMixAnalysisClient(
 
             val loudnessObject = attributes.optJSONObject("loudness")
             val vocalRegions = ArrayList<AppleVocalRegion>()
-            appendVocalRegions(attributes.optJSONArray("vocalActivity"), vocalRegions)
-            appendVocalRegions(attributes.optJSONArray("vocalActivities"), vocalRegions)
+            val activity = attributes.optJSONArray("vocalActivity")
+            val activities = attributes.optJSONArray("vocalActivities")
+            appendVocalRegions(activity, vocalRegions)
+            appendVocalRegions(activities, vocalRegions)
             vocalRegions.sortBy(AppleVocalRegion::startMs)
 
             return AppleAudioAnalysis(
@@ -224,6 +277,9 @@ internal class AppleMusicAutoMixAnalysisClient(
                 loudnessBeginning = loudnessObject?.optJSONObject("beginning")?.doubleNumber("value"),
                 loudnessEnding = loudnessObject?.optJSONObject("ending")?.doubleNumber("value"),
                 vocalActivity = vocalRegions,
+                vocalMapKnown = (activity != null || activities != null) &&
+                    vocalRegions.size == (activity?.length() ?: 0) + (activities?.length() ?: 0) &&
+                    vocalRegions.all { it.strengthRank != null },
                 loudnessCurve = attributes.optJSONObject("loudnessCurve")?.doubleList("value").orEmpty(),
             )
         }
@@ -262,6 +318,7 @@ internal class AppleMusicAutoMixAnalysisClient(
                 val row = array.optJSONObject(index) ?: continue
                 val start = row.wholeNumber("startInMilliseconds") ?: continue
                 val end = row.wholeNumber("endInMilliseconds") ?: continue
+                if (start < 0 || end <= start) continue
                 destination.add(AppleVocalRegion(start, end, row.text("strength")))
             }
         }

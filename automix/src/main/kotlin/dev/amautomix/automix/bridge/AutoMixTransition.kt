@@ -83,7 +83,24 @@ data class SmartAutoMixPlan(
      * for style gain/filter progress.
      */
     val outgoingSpanMs: Long = 0L,
-)
+) {
+    /** Wall time from the first outgoing step to the audible incoming entrance. */
+    val incomingDelaySec: Double
+        get() = incomingRateLane?.steps?.firstOrNull()?.transitionStartSec?.takeIf { it.isFinite() } ?: 0.0
+
+    /** Outgoing song position at the incoming entrance, before subtracting any pre-roll. */
+    val incomingTriggerSongSec: Double
+        get() = outgoingSongAtTransitionSec(incomingDelaySec)
+
+    /** Pre-roll can cross a rate step or start before the first outgoing step (unity rate). */
+    fun outgoingSongAtTransitionSec(time: Double): Double {
+        val step = outgoingRateLane?.steps?.firstOrNull { it.transitionEndSec >= time }
+            ?: return outgoingStartMs / 1000.0 + time
+        if (time < step.transitionStartSec) return step.songStartSec + time - step.transitionStartSec
+        val fraction = (time - step.transitionStartSec) / (step.transitionEndSec - step.transitionStartSec)
+        return step.songStartSec + (step.songEndSec - step.songStartSec) * fraction
+    }
+}
 
 /**
  * One song-time step of the native rate schedule (RateSchedule.packSteps / playbackRate).
@@ -550,10 +567,13 @@ fun autoMixTempoRate(
     fallback: Float,
 ): Float {
     if (lane == null || lane.steps.isEmpty() || !songPositionSec.isFinite()) return fallback
-    val step = lane.steps.firstOrNull {
-        songPositionSec >= it.songStartSec - 1e-9 && songPositionSec < it.songEndSec - 1e-9
-    } ?: return fallback
-    return if (step.rate.isFinite() && step.rate > 0f) step.rate else fallback
+    for (index in lane.steps.indices) {
+        val step = lane.steps[index]
+        if (songPositionSec >= step.songStartSec - 1e-9 && songPositionSec < step.songEndSec - 1e-9) {
+            return if (step.rate.isFinite() && step.rate > 0f) step.rate else fallback
+        }
+    }
+    return fallback
 }
 
 /**

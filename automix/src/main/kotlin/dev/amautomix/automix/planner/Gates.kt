@@ -143,6 +143,8 @@ fun interface TonalityGate {
  * And-Mix combineScore when the ratio is NaN).
  */
 interface LoudnessProvider {
+    fun outgoingPopPasses(startSec: Double, endSec: Double): Boolean = true
+
     fun trailingLoudnessRatio(
         incoming: TransitionInfo,
         startSec: Double,

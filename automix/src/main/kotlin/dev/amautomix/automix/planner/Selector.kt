@@ -31,7 +31,7 @@ object Selector {
     fun <T : WeightedCandidate> select(seed: Long, candidates: List<T>): T? {
         val ordered = candidates
             .filter { it.score.isFinite() && it.score > 0.0 }
-            .sortedByDescending { it.score }
+            .sortedWith(compareByDescending<T> { it.score }.thenBy { it.styleId })
         if (ordered.isEmpty()) return null
         // 26B131 TahoePlanner27.selectWeighted: truncate each score*1000 with a Java
         // (long) cast; do not round. The endpoint term makes most scores fractional.

@@ -33,6 +33,8 @@ data class AppleAudioAnalysis(
     val flexEvents: List<AppleFlexEvent> = emptyList(),
     /** Host AudioAnalysis.loudnessCurve (Float[] values), available with extend=loudnessCurve. */
     val loudnessCurve: List<Double> = emptyList(),
+    /** An observed empty array is meaningful for Style 9. */
+    val vocalMapKnown: Boolean = vocalActivity.isNotEmpty(),
 )
 
 /** One decoded flexml-analysis videoEvents marker. */
@@ -51,11 +53,11 @@ data class AppleVocalRegion(
     /** 0..4 for very-low..very-high; null for a bucket this build does not know. */
     val strengthRank: Int?
         get() = when (strength?.lowercase()) {
-            "very-low" -> 0
+            "very-low", "verylow" -> 0
             "low" -> 1
             "medium" -> 2
             "high" -> 3
-            "very-high" -> 4
+            "very-high", "veryhigh" -> 4
             else -> null
         }
 }

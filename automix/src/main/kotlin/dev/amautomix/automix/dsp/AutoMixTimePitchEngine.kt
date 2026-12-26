@@ -1,7 +1,6 @@
 package dev.amautomix.automix.dsp
 
 import dev.amautomix.automix.bridge.autoMixTempoRate
-import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -11,10 +10,10 @@ import kotlin.math.min
 /**
  * Pure-JVM time-stretching engine around [AutoMixTimePitch] (ported AUNewTimePitch).
  *
- * Deliberately transparent while no tempo change has occurred: the first non-unity rate creates
+ * Deliberately transparent while no tempo change has occurred: the first non-unity rate engages
  * the pitch engine after a 7/8-window warmup history, and the engine stays engaged afterwards
  * (at rate 1 the AUNewTimePitch route is transparent while preserving its window latency). The
- * next [flush] releases it.
+ * next [flush] prepares a fresh engine.
  *
  * Maintains a fixed-capacity allocation-free ring ledger of `(cumulativeOutputFrames,
  * cumulativeInputFrames)` pairs (after deducting `primingDropFrames`) so host audio clocks can
@@ -33,11 +32,16 @@ class AutoMixTimePitchEngine(
     @Volatile private var pitch = 1f
     @Volatile private var engine: AutoMixTimePitch? = null
     private var inputEnded = false
-    private val output = ByteArrayOutputStream()
+    private var output = AutoMixPcmEncoding.EMPTY_BUFFER
+    private var outputBytes = 0
+    private var floats = FloatArray(0)
+    private var shorts = ShortArray(0)
+    private var prepared: AutoMixTimePitch? = null
     // Last 7/8 window of pass-through input, used to prime the stretcher like
     // TahoePcmProcessor.prime. Its own overlap output is dropped so the first live block starts
     // at the current song position.
     private var history = ByteArray(0)
+    private var historyBuffer = AutoMixPcmEncoding.EMPTY_BUFFER
     private var historyFrames = 0
     private var primingDropFrames = 0L
     private var passthroughOnly = false
@@ -60,6 +64,12 @@ class AutoMixTimePitchEngine(
     /** Last speed applied by the caller; exposed for duration mapping and diagnostics. */
     val currentSpeed: Float get() = speed
     val isEngaged: Boolean get() = engine != null
+
+    /** Algorithmic overlap at the output rate. Convert to song seconds with the rendered block rate. */
+    val latencyFrames: Int get() = if (isEngaged) windowLength - windowLength / 8 else 0
+
+    fun latencySec(blockRate: Double): Double =
+        if (sampleRate > 0) latencyFrames.toDouble() / sampleRate * blockRate else 0.0
 
     fun setSpeed(speed: Float) {
         this.speed = speed.coerceIn(0.25f, 4f)
@@ -145,6 +155,14 @@ class AutoMixTimePitchEngine(
         this.windowLength = targetWindowLength(sampleRate)
         this.passthroughOnly = sampleRate <= 0 || channelCount !in 1..2 ||
             (encoding != AutoMixPcmEncoding.PCM_16BIT && encoding != AutoMixPcmEncoding.PCM_FLOAT)
+        if (!passthroughOnly) {
+            val samples = max(4096, windowLength) * channelCount
+            if (encoding == AutoMixPcmEncoding.PCM_FLOAT) floats = FloatArray(samples) else shorts = ShortArray(samples)
+            history = ByteArray(windowLength * 7 / 8 * frameBytes)
+            historyBuffer = ByteBuffer.wrap(history).order(ByteOrder.nativeOrder())
+        }
+        output = ByteBuffer.allocateDirect(8 * windowLength * frameBytes).order(ByteOrder.nativeOrder())
+        prepared = null
         flush()
         return !passthroughOnly
     }
@@ -182,11 +200,8 @@ class AutoMixTimePitchEngine(
             }
         }
         val target = engine ?: run {
-            val created = AutoMixTimePitch(
-                sampleRate = sampleRate,
-                channelCount = channelCount,
-                windowLength = windowLength,
-            )
+            val created = checkNotNull(prepared)
+            prepared = null
             engageInputFrames = inputFramesSinceFlush
             lastMappedInputFrames = engageInputFrames.toDouble()
             lastRate = 1.0
@@ -207,20 +222,7 @@ class AutoMixTimePitchEngine(
             appendRaw(inputBuffer)
             return
         }
-        when (encoding) {
-            AutoMixPcmEncoding.PCM_16BIT -> {
-                val samples = ShortArray(frames * channelCount)
-                inputBuffer.asShortBuffer().get(samples)
-                inputBuffer.position(inputBuffer.position() + frames * frameBytes)
-                feed(target, samples, frames, inputFramesSinceFlush)
-            }
-            AutoMixPcmEncoding.PCM_FLOAT -> {
-                val samples = FloatArray(frames * channelCount)
-                inputBuffer.asFloatBuffer().get(samples)
-                inputBuffer.position(inputBuffer.position() + frames * frameBytes)
-                feed(target, samples, frames, inputFramesSinceFlush)
-            }
-        }
+        feed(target, inputBuffer, frames)
         if (inputBuffer.hasRemaining()) appendRaw(inputBuffer)
         inputFramesSinceFlush += inputFrames
     }
@@ -234,17 +236,25 @@ class AutoMixTimePitchEngine(
         }
     }
 
+    /** The returned view is valid until the next input, flush, or end-of-stream. */
     fun getOutput(): ByteBuffer {
-        if (output.size() == 0) return AutoMixPcmEncoding.EMPTY_BUFFER
-        val bytes = output.toByteArray()
-        output.reset()
-        val buffer = ByteBuffer.allocateDirect(bytes.size).order(ByteOrder.nativeOrder())
-        buffer.put(bytes)
-        buffer.flip()
-        return buffer
+        if (outputBytes == 0) return AutoMixPcmEncoding.EMPTY_BUFFER
+        output.limit(outputBytes).position(0)
+        outputBytes = 0
+        return output
     }
 
-    fun isEnded(): Boolean = inputEnded && output.size() == 0
+    fun isEnded(): Boolean = inputEnded && outputBytes == 0
+
+    private fun writable(bytes: Int): ByteBuffer {
+        if (outputBytes + bytes > output.capacity()) {
+            val grown = ByteBuffer.allocateDirect(max(outputBytes + bytes, output.capacity() * 2)).order(ByteOrder.nativeOrder())
+            output.position(0).limit(outputBytes)
+            grown.put(output)
+            output = grown
+        }
+        return output.clear().position(outputBytes)
+    }
 
     fun setStreamContentOffsetUs(offsetUs: Long) {
         this.streamContentOffsetUs = offsetUs
@@ -257,8 +267,10 @@ class AutoMixTimePitchEngine(
             ledgerSize = 0
         }
         inputEnded = false
-        output.reset()
-        history = ByteArray(0)
+        outputBytes = 0
+        if (!passthroughOnly && frameBytes > 0 && prepared == null) {
+            prepared = AutoMixTimePitch(sampleRate = sampleRate, channelCount = channelCount, windowLength = windowLength)
+        }
         historyFrames = 0
         primingDropFrames = 0L
         this.streamContentOffsetUs = streamContentOffsetUs
@@ -271,6 +283,13 @@ class AutoMixTimePitchEngine(
     }
 
     fun reset() {
+        prepared = null
+        passthroughOnly = true
+        output = AutoMixPcmEncoding.EMPTY_BUFFER
+        history = ByteArray(0)
+        historyBuffer = AutoMixPcmEncoding.EMPTY_BUFFER
+        floats = FloatArray(0)
+        shorts = ShortArray(0)
         flush()
         sampleRate = 0
         channelCount = 0
@@ -308,122 +327,52 @@ class AutoMixTimePitchEngine(
 
     /** Appends PCM bytes for a raw pass-through range. */
     private fun appendRaw(buffer: ByteBuffer) {
-        val remaining = buffer.remaining()
-        if (remaining <= 0) return
-        val bytes = ByteArray(remaining)
-        buffer.get(bytes)
-        output.write(bytes)
+        val bytes = buffer.remaining()
+        writable(bytes).put(buffer)
+        outputBytes += bytes
     }
 
-    /** Keeps the last 7/8 window of pass-through PCM for the next stretch start. */
     private fun rememberHistory(buffer: ByteBuffer) {
-        if (frameBytes <= 0) return
-        val capacity = (windowLength * 7 / 8) * frameBytes
-        if (capacity <= 0) return
-        val remaining = buffer.remaining()
-        if (remaining <= 0) return
-        val take = min(remaining, capacity)
-        val incoming = ByteArray(take)
-        val source = buffer.duplicate()
-        source.position(source.limit() - take)
-        source.get(incoming)
-        if (history.size + take <= capacity) {
-            val joined = ByteArray(history.size + take)
-            System.arraycopy(history, 0, joined, 0, history.size)
-            System.arraycopy(incoming, 0, joined, history.size, take)
-            history = joined
-        } else {
-            val keepFromOld = (capacity - take).coerceAtLeast(0)
-            val joined = ByteArray(keepFromOld + take)
-            System.arraycopy(history, history.size - keepFromOld, joined, 0, keepFromOld)
-            System.arraycopy(incoming, 0, joined, keepFromOld, take)
-            history = joined
-        }
-        historyFrames = history.size / frameBytes
+        val take = min(buffer.remaining(), history.size)
+        val keep = min(historyFrames * frameBytes, history.size - take)
+        history.copyInto(history, 0, historyFrames * frameBytes - keep, historyFrames * frameBytes)
+        val pos = buffer.position()
+        buffer.position(buffer.limit() - take)
+        buffer.get(history, keep, take)
+        buffer.position(pos)
+        historyFrames = (keep + take) / frameBytes
     }
 
-    /** Primes a newly created engine with the pass-through history and marks its replay for drop. */
-    private fun prime(target: AutoMixTimePitch) {
-        val bytes = history
-        history = ByteArray(0)
-        historyFrames = 0
-        if (bytes.isEmpty()) {
-            primedInputFrames = 0L
-            return
-        }
-        val frames = bytes.size / frameBytes
-        if (frames <= 0) {
-            primedInputFrames = 0L
-            return
-        }
-        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder())
+    private fun queueFrames(target: AutoMixTimePitch, source: ByteBuffer, frames: Int): Int {
+        val position = source.position()
         val accepted = if (encoding == AutoMixPcmEncoding.PCM_FLOAT) {
-            val samples = FloatArray(frames * channelCount)
-            buffer.asFloatBuffer().get(samples)
-            target.queueFloat(samples, frames)
+            for (i in 0 until frames * channelCount) floats[i] = source.float
+            target.queueFloat(floats, frames)
         } else {
-            val samples = ShortArray(frames * channelCount)
-            buffer.asShortBuffer().get(samples)
-            target.queue(samples, frames)
+            for (i in 0 until frames * channelCount) shorts[i] = source.short
+            target.queue(shorts, frames)
         }
+        source.position(position + accepted * frameBytes)
+        return accepted
+    }
+
+    private fun prime(target: AutoMixTimePitch) {
+        val accepted = queueFrames(target, historyBuffer.clear(), historyFrames)
+        historyFrames = 0
         primedInputFrames = accepted.toLong()
         primingDropFrames = accepted.toLong()
     }
 
-    private fun feed(
-        target: AutoMixTimePitch,
-        samples: ShortArray,
-        frames: Int,
-        startFrame: Long,
-    ) {
-        // Target updates the rate on 512-frame hops; sample our per-deck rate plan with the same
-        // granularity so a ts_rate ramp is smooth instead of stepping once per buffer.
-        val chunkFrames = min(frames, 512)
+    private fun feed(target: AutoMixTimePitch, input: ByteBuffer, frames: Int) {
         var offset = 0
         while (offset < frames) {
-            val want = min(frames - offset, chunkFrames)
-            val chunkRate = rateAt(startFrame + offset)
-            val chunk = samples.copyOfRange(
-                offset * channelCount, (offset + want) * channelCount
-            )
-            val accepted = target.queue(chunk, want)
-            if (accepted == 0) {
-                pump(target, chunkRate)
-                pump(target, chunkRate)
-                if (target.outputPublishedFrames > target.outputReadFrames) continue
-                break
-            }
-            offset += accepted
+            val chunkRate = rateAt(inputFramesSinceFlush + offset)
+            val accepted = queueFrames(target, input, min(frames - offset, 512))
             pump(target, chunkRate)
-        }
-        pump(target, rateAt(startFrame + frames))
-    }
-
-    private fun feed(
-        target: AutoMixTimePitch,
-        samples: FloatArray,
-        frames: Int,
-        startFrame: Long,
-    ) {
-        val chunkFrames = min(frames, 512)
-        var offset = 0
-        while (offset < frames) {
-            val want = min(frames - offset, chunkFrames)
-            val chunkRate = rateAt(startFrame + offset)
-            val chunk = samples.copyOfRange(
-                offset * channelCount, (offset + want) * channelCount
-            )
-            val accepted = target.queueFloat(chunk, want)
-            if (accepted == 0) {
-                pump(target, chunkRate)
-                pump(target, chunkRate)
-                if (target.outputPublishedFrames > target.outputReadFrames) continue
-                break
-            }
+            if (accepted == 0) break
             offset += accepted
-            pump(target, chunkRate)
         }
-        pump(target, rateAt(startFrame + frames))
+        pump(target, rateAt(inputFramesSinceFlush + frames))
     }
 
     /** Runs hops and drains every available output frame into [output], recording ledger steps. */
@@ -454,27 +403,18 @@ class AutoMixTimePitchEngine(
         while (target.outputPublishedFrames > target.outputReadFrames) {
             val pending = target.outputPublishedFrames - target.outputReadFrames
             val want = min(pending, 4096L).toInt()
-            if (encoding == AutoMixPcmEncoding.PCM_FLOAT) {
-                val buffer = FloatArray(want * channelCount)
-                val got = target.drain(buffer, want)
-                if (got <= 0) break
-                val skip = min(primingDropFrames, got.toLong()).toInt()
-                primingDropFrames -= skip
-                for (index in skip * channelCount until got * channelCount) {
-                    putFloat(buffer[index])
-                }
-                total += got - skip
-            } else {
-                val buffer = ShortArray(want * channelCount)
-                val got = target.drain16(buffer, want)
-                if (got <= 0) break
-                val skip = min(primingDropFrames, got.toLong()).toInt()
-                primingDropFrames -= skip
-                for (index in skip * channelCount until got * channelCount) {
-                    putShort(buffer[index])
-                }
-                total += got - skip
+            val isFloat = encoding == AutoMixPcmEncoding.PCM_FLOAT
+            val got = if (isFloat) target.drain(floats, want) else target.drain16(shorts, want)
+            if (got <= 0) break
+            val skip = min(primingDropFrames, got.toLong()).toInt()
+            primingDropFrames -= skip
+            val bytes = (got - skip) * frameBytes
+            val destination = writable(bytes)
+            for (i in skip * channelCount until got * channelCount) {
+                if (isFloat) destination.putFloat(floats[i]) else destination.putShort(shorts[i])
             }
+            outputBytes += bytes
+            total += got - skip
         }
         return total
     }
@@ -491,7 +431,9 @@ class AutoMixTimePitchEngine(
     private fun shouldPreWarmEngine(frame: Long): Boolean {
         if (sampleRate <= 0) return false
         val lane = state?.pitchRateLane ?: return false
-        val firstNonUnity = lane.steps.firstOrNull { abs(it.rate - 1f) >= 1e-4f } ?: return false
+        var index = 0
+        while (index < lane.steps.size && abs(lane.steps[index].rate - 1f) < 1e-4f) index++
+        val firstNonUnity = lane.steps.getOrNull(index) ?: return false
         val song = songSeconds(frame)
         val lookAheadSec = windowLength.toDouble() / sampleRate.toDouble()
         return song >= firstNonUnity.songStartSec - lookAheadSec && song < firstNonUnity.songEndSec
@@ -520,20 +462,6 @@ class AutoMixTimePitchEngine(
         sampleRate < 32_768 -> 2_048
         sampleRate < 65_536 -> 4_096
         else -> 8_192
-    }
-
-    private fun putFloat(value: Float) {
-        val bits = java.lang.Float.floatToRawIntBits(value)
-        output.write(bits and 0xFF)
-        output.write(bits ushr 8 and 0xFF)
-        output.write(bits ushr 16 and 0xFF)
-        output.write(bits ushr 24 and 0xFF)
-    }
-
-    private fun putShort(value: Short) {
-        val bits = value.toInt()
-        output.write(bits and 0xFF)
-        output.write(bits ushr 8 and 0xFF)
     }
 
     private companion object {

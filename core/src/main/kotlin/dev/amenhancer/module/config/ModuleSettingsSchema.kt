@@ -2,6 +2,7 @@ package dev.amenhancer.module.config
 
 import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.ModuleConstants
+import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.GlassMaterialStyle
@@ -88,6 +89,7 @@ object ModuleSettingsSchema {
         lyricsLightweightMode = values.boolean(KEY_LYRICS_LIGHTWEIGHT_MODE, default = false),
         hideChinesePronunciation = values.boolean(KEY_HIDE_CHINESE_PRONUNCIATION, default = false),
         autoMixEnabled = values.boolean(KEY_AUTO_MIX, default = false),
+        autoMixAlgorithm = AutoMixAlgorithm.decode(values.string(KEY_AUTO_MIX_ALGORITHM)),
         lyricsTypography = values.lyricsTypography(),
         forceCellularDataEntryEnabled = values.boolean(KEY_FORCE_CELLULAR_DATA_ENTRY, default = false),
         startupPagePrewarmEnabled = values.boolean(KEY_STARTUP_PAGE_PREWARM,
@@ -175,6 +177,7 @@ object ModuleSettingsSchema {
             KEY_LYRICS_LIGHTWEIGHT_MODE to settings.lyricsLightweightMode,
             KEY_HIDE_CHINESE_PRONUNCIATION to settings.hideChinesePronunciation,
             KEY_AUTO_MIX to settings.autoMixEnabled,
+            KEY_AUTO_MIX_ALGORITHM to settings.autoMixAlgorithm.storageValue,
             KEY_FORCE_CELLULAR_DATA_ENTRY to settings.forceCellularDataEntryEnabled,
             KEY_STARTUP_PAGE_PREWARM to settings.startupPagePrewarmEnabled,
             KEY_LYRIC_BLUR_RADIUS_OFFSET to settings.lyricBlurRadiusOffsetPx.coerceIn(
@@ -486,6 +489,7 @@ object ModuleSettingsSchema {
         KEY_LYRICS_LIGHTWEIGHT_MODE,
         KEY_HIDE_CHINESE_PRONUNCIATION,
         KEY_AUTO_MIX,
+        KEY_AUTO_MIX_ALGORITHM,
         KEY_LYRICS_TEXT_SIZE_OFFSET,
         KEY_LYRICS_LINE_SPACING_OFFSET,
         KEY_LYRICS_FONT_WEIGHT,
@@ -553,6 +557,7 @@ object ModuleSettingsSchema {
     private const val KEY_LYRICS_LIGHTWEIGHT_MODE = "lyrics_lightweight_mode"
     private const val KEY_HIDE_CHINESE_PRONUNCIATION = "hide_chinese_pronunciation"
     private const val KEY_AUTO_MIX = "auto_mix_enabled"
+    private const val KEY_AUTO_MIX_ALGORITHM = "auto_mix_algorithm"
     private const val KEY_LYRICS_TEXT_SIZE_OFFSET = "lyrics_typography_text_size_offset_sp"
     private const val KEY_LYRICS_LINE_SPACING_OFFSET = "lyrics_typography_line_spacing_offset_dp"
     private const val KEY_LYRICS_MAIN_SIZE = "lyrics_typography_main_size_sp"
