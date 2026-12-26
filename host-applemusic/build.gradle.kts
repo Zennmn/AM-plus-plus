@@ -23,6 +23,7 @@ android {
 dependencies {
     implementation(project(":core"))
     implementation(project(":lyrics"))
+    implementation(project(":automix"))
     api(project(":host-api"))
     implementation(project(":hook-runtime"))
     compileOnly("io.github.libxposed:api:102.0.0")

@@ -8,7 +8,7 @@ ALLOWED = {
     'app': {'core','host-api','hook-runtime','host-applemusic','glass','player','plugin-api','plugin-runtime'},
     'plugin-api': set(), 'plugin-runtime': {'plugin-api','hook-runtime'},
     'core': set(), 'host-api': {'core','lyrics'}, 'hook-runtime': {'core'},
-    'host-applemusic': {'core','host-api','hook-runtime','lyrics'}, 'lyrics': set(),
+    'host-applemusic': {'core','host-api','hook-runtime','lyrics','automix'}, 'lyrics': set(), 'automix': set(),
     'glass': {'core','backdrop'}, 'player': {'core','host-api','glass','lyrics'}, 'backdrop': set(),
 }
 
@@ -23,6 +23,11 @@ def check():
         source = path.read_text(encoding='utf-8')
         for forbidden in (r'^import android[x]?\.',r'^import io\.github\.libxposed\.',r'^import java\.lang\.reflect\.',
                           r'^import dev\.amenhancer\.glass\.',r'^import org\.luckypray\.dexkit\.'):
+            if re.search(forbidden,source,re.M): failures.append(f'{path.relative_to(ROOT)}: {forbidden}')
+    for path in (ROOT/'automix/src/main').rglob('*.kt'):
+        source = path.read_text(encoding='utf-8')
+        for forbidden in (r'^import android[x]?\.',r'^import io\.github\.libxposed\.',r'^import java\.lang\.reflect\.',
+                          r'^import timber\.log\.',r'^import org\.luckypray\.dexkit\.'):
             if re.search(forbidden,source,re.M): failures.append(f'{path.relative_to(ROOT)}: {forbidden}')
     for module in ('plugin-api', 'plugin-runtime'):
         for path in (ROOT/module/'src/main').rglob('*'):

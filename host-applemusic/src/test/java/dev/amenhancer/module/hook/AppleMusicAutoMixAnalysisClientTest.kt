@@ -1,0 +1,376 @@
+package dev.amenhancer.module.hook
+
+import dev.amautomix.automix.bridge.AppleAudioAnalysis
+import dev.amautomix.automix.bridge.AppleFlexEvent
+import dev.amautomix.automix.bridge.AppleVocalRegion
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Test
+
+class AppleMusicAutoMixAnalysisClientTest {
+    @Test
+    fun `parses full audio-analysis and flexml-analysis responses and caches hit`() {
+        val now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM1", (now / 1000L) + 86_400L)
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ -> """var t="$token";""" },
+            clockMs = { now },
+            logger = {},
+        )
+        val storefrontProvider = AppleMusicStorefrontProvider(
+            observedStorefront = { "CN" },
+            logger = {},
+        )
+        val requests = mutableListOf<Pair<String, Map<String, String>>>()
+
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = storefrontProvider,
+            httpClient = { url, headers ->
+                requests += url to headers
+                when {
+                    url.endsWith("/audio-analysis?extend=loudnessCurve") ->
+                        AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                    url.endsWith("/flexml-analysis") ->
+                        AmpApiHttpResponse(200, FULL_FLEXML_JSON)
+                    else -> AmpApiHttpResponse(404, null)
+                }
+            },
+            clockMs = { now },
+            logger = {},
+        )
+
+        val analysis = client.fetch("123456789")
+        assertNotNull(analysis)
+        analysis!!
+
+        assertEquals(2, requests.size)
+        assertEquals(
+            "https://amp-api.music.apple.com/v1/catalog/cn/songs/123456789/audio-analysis?extend=loudnessCurve",
+            requests[0].first,
+        )
+        assertEquals(
+            "https://amp-api.music.apple.com/v1/catalog/cn/songs/123456789/flexml-analysis",
+            requests[1].first,
+        )
+        assertEquals("Bearer $token", requests[0].second["Authorization"])
+        assertEquals("https://music.apple.com", requests[0].second["Origin"])
+        assertEquals("https://music.apple.com/", requests[0].second["Referer"])
+        assertEquals("application/json", requests[0].second["Accept"])
+
+        assertEquals(124.5, analysis.bpm, 1e-9)
+        assertEquals(124.0, analysis.bpmBeginning!!, 1e-9)
+        assertEquals(125.0, analysis.bpmEnding!!, 1e-9)
+        assertEquals(0.42, analysis.percentDeviation!!, 1e-9)
+        assertArrayEquals(longArrayOf(500L, 1000L, 1500L, 2000L), analysis.beatsMs)
+        assertArrayEquals(longArrayOf(500L, 2500L), analysis.barsMs)
+        assertEquals("C minor", analysis.key)
+        assertEquals("C minor", analysis.keyBeginning)
+        assertEquals("G major", analysis.keyEnding)
+        assertEquals(-7.8, analysis.loudness!!, 1e-9)
+        assertEquals(-9.1, analysis.loudnessBeginning!!, 1e-9)
+        assertEquals(-11.4, analysis.loudnessEnding!!, 1e-9)
+        assertEquals(0.81, analysis.energy!!, 1e-9)
+        assertEquals(0.73, analysis.danceability!!, 1e-9)
+        assertEquals(0.12, analysis.acousticness!!, 1e-9)
+        assertEquals(0.64, analysis.melodicness!!, 1e-9)
+        assertEquals(0.55, analysis.valence!!, 1e-9)
+        assertEquals(listOf(-18.5, -12.0, -7.25), analysis.loudnessCurve)
+        assertEquals(
+            listOf(
+                AppleVocalRegion(1_000L, 5_000L, "low"),
+                AppleVocalRegion(12_000L, 20_000L, "high"),
+            ),
+            analysis.vocalActivity,
+        )
+        assertEquals(
+            listOf(
+                AppleFlexEvent(0.5, scale = 0, amplitude = 0.25),
+                AppleFlexEvent(2.5, scale = 1, amplitude = 0.80),
+                AppleFlexEvent(10.0, scale = 2, amplitude = 0.50),
+                AppleFlexEvent(32.0, scale = 3, amplitude = 0.99),
+            ),
+            analysis.flexEvents,
+        )
+
+        // Second fetch hits LRU cache without any network call.
+        assertSame(analysis, client.fetch("123456789"))
+        assertEquals(2, requests.size)
+    }
+
+    @Test
+    fun `retries audio-analysis once after HTTP 401 and refreshes developer token`() {
+        val now = 1_700_000_000_000L
+        val token1 = AppleMusicDeveloperTokenProviderTest.fakeJwt("OLD", (now / 1000L) + 86_400L)
+        val token2 = AppleMusicDeveloperTokenProviderTest.fakeJwt("NEW", (now / 1000L) + 86_400L)
+        val tokenDownloads = AtomicInteger(0)
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ ->
+                val value = if (tokenDownloads.incrementAndGet() == 1) token1 else token2
+                """var t="$value";"""
+            },
+            clockMs = { now },
+            logger = {},
+        )
+        val seenAuth = mutableListOf<String?>()
+
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { url, headers ->
+                val auth = headers["Authorization"]
+                seenAuth += auth
+                when {
+                    url.endsWith("/audio-analysis?extend=loudnessCurve") && auth == "Bearer $token1" ->
+                        AmpApiHttpResponse(401, null)
+                    url.endsWith("/audio-analysis?extend=loudnessCurve") && auth == "Bearer $token2" ->
+                        AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                    url.endsWith("/flexml-analysis") && auth == "Bearer $token2" ->
+                        AmpApiHttpResponse(200, FULL_FLEXML_JSON)
+                    else -> AmpApiHttpResponse(500, null)
+                }
+            },
+            clockMs = { now },
+            logger = {},
+        )
+
+        val result = client.fetch("99887766")
+        assertNotNull(result)
+        assertEquals(2, tokenDownloads.get())
+        assertEquals(listOf("Bearer $token1", "Bearer $token2", "Bearer $token2"), seenAuth)
+        assertEquals(4, result!!.flexEvents.size)
+    }
+
+    @Test
+    fun `stops after one 401 retry and falls back to host analysis`() {
+        val now = 1_700_000_000_000L
+        val token1 = AppleMusicDeveloperTokenProviderTest.fakeJwt("OLD", (now / 1000L) + 86_400L)
+        val token2 = AppleMusicDeveloperTokenProviderTest.fakeJwt("NEW", (now / 1000L) + 86_400L)
+        val tokenDownloads = AtomicInteger(0)
+        val httpCalls = AtomicInteger(0)
+        val fallback = AppleAudioAnalysis(bpm = 118.0, beatsMs = longArrayOf(500L, 1000L))
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ ->
+                val value = if (tokenDownloads.incrementAndGet() == 1) token1 else token2
+                """var t="$value";"""
+            },
+            clockMs = { now },
+            logger = {},
+        )
+
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { _, _ ->
+                httpCalls.incrementAndGet()
+                AmpApiHttpResponse(401, null)
+            },
+            clockMs = { now },
+            logger = {},
+        )
+
+        assertSame(fallback, client.fetch("44556677", hostFallback = { fallback }))
+        assertEquals(2, httpCalls.get())
+        assertEquals(2, tokenDownloads.get())
+        assertNull(client.cached("44556677"))
+    }
+
+    @Test
+    fun `degrades to empty flexEvents when flexml returns 404`() {
+        val now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM1", (now / 1000L) + 86_400L)
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ -> """var t="$token";""" },
+            clockMs = { now },
+            logger = {},
+        )
+
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "jp" }, logger = {}),
+            httpClient = { url, _ ->
+                when {
+                    url.endsWith("/audio-analysis?extend=loudnessCurve") ->
+                        AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                    url.endsWith("/flexml-analysis") ->
+                        AmpApiHttpResponse(404, null)
+                    else -> null
+                }
+            },
+            clockMs = { now },
+            logger = {},
+        )
+
+        val result = client.fetch("55443322")
+        assertNotNull(result)
+        assertEquals(124.5, result!!.bpm, 1e-9)
+        assertEquals(emptyList<AppleFlexEvent>(), result.flexEvents)
+        assertSame(result, client.cached("55443322"))
+    }
+
+    @Test
+    fun `offline hostFallback does not pollute online cache and retries after miss backoff`() {
+        val clock = AtomicLong(1_700_000_000_000L)
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM1", (clock.get() / 1000L) + 86_400L)
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ -> """var t="$token";""" },
+            clockMs = clock::get,
+            logger = {},
+        )
+        var online = false
+        val httpCalls = AtomicInteger(0)
+        val fallbackAnalysis = AppleAudioAnalysis(bpm = 120.0, beatsMs = longArrayOf(500L, 1000L))
+
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { url, _ ->
+                httpCalls.incrementAndGet()
+                if (!online) return@AppleMusicAutoMixAnalysisClient null
+                when {
+                    url.endsWith("/audio-analysis?extend=loudnessCurve") ->
+                        AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                    url.endsWith("/flexml-analysis") ->
+                        AmpApiHttpResponse(200, FULL_FLEXML_JSON)
+                    else -> null
+                }
+            },
+            clockMs = clock::get,
+            missBackoffMs = 15_000L,
+            logger = {},
+        )
+
+        // First call offline -> hits network once, returns fallback without polluting online cache.
+        val offline1 = client.fetch("777777", hostFallback = { fallbackAnalysis })
+        assertSame(fallbackAnalysis, offline1)
+        assertNull(client.cached("777777"))
+        assertEquals(1, httpCalls.get())
+
+        // Within 15s backoff -> skips network and still serves hostFallback.
+        clock.addAndGet(5_000L)
+        val offline2 = client.fetch("777777", hostFallback = { fallbackAnalysis })
+        assertSame(fallbackAnalysis, offline2)
+        assertEquals(1, httpCalls.get())
+
+        // Backoff expires and network recovers -> upgrades to full online analysis with flexEvents.
+        online = true
+        clock.addAndGet(11_000L)
+        val recovered = client.fetch("777777", hostFallback = { fallbackAnalysis })
+        assertNotNull(recovered)
+        assertEquals(4, recovered!!.flexEvents.size)
+        assertSame(recovered, client.cached("777777"))
+        assertEquals(3, httpCalls.get())
+    }
+
+    @Test
+    fun `rejects non-catalog ids and evicts least-recently-used entries`() {
+        val now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM1", (now / 1000L) + 86_400L)
+        val tokenProvider = AppleMusicDeveloperTokenProvider(
+            httpGet = { _, _ -> """var t="$token";""" },
+            clockMs = { now },
+            logger = {},
+        )
+        val httpCalls = AtomicInteger(0)
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = tokenProvider,
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { url, _ ->
+                httpCalls.incrementAndGet()
+                if (url.endsWith("/audio-analysis?extend=loudnessCurve")) {
+                    AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                } else {
+                    AmpApiHttpResponse(404, null)
+                }
+            },
+            clockMs = { now },
+            maxCacheEntries = 2,
+            logger = {},
+        )
+
+        assertNull(client.fetch("i.libraryId"))
+        assertNull(client.fetch(""))
+        assertEquals(0, httpCalls.get())
+
+        assertNotNull(client.fetch("1001"))
+        assertNotNull(client.fetch("1002"))
+        // Touch 1001 so 1002 becomes LRU.
+        assertNotNull(client.fetch("1001"))
+        assertNotNull(client.fetch("1003"))
+
+        assertNotNull(client.cached("1001"))
+        assertNull(client.cached("1002"))
+        assertNotNull(client.cached("1003"))
+    }
+
+    private companion object {
+        val FULL_AUDIO_ANALYSIS_JSON = """
+            {
+              "data": [
+                {
+                  "id": "123456789",
+                  "type": "audio-analysis",
+                  "attributes": {
+                    "beats": {
+                      "beatsInMilliseconds": [500, 1000, "bad", 1500, 2000],
+                      "barsInMilliseconds": [500, 2500]
+                    },
+                    "bpm": {
+                      "main": 124.5,
+                      "beginning": 124.0,
+                      "ending": 125.0,
+                      "percentDeviation": 0.42
+                    },
+                    "key": {
+                      "main": { "tonic": "C", "mode": "minor" },
+                      "beginning": { "tonic": "C", "mode": "minor" },
+                      "ending": { "tonic": "G", "mode": "major" }
+                    },
+                    "loudness": {
+                      "main": { "value": -7.8 },
+                      "beginning": { "value": -9.1 },
+                      "ending": { "value": -11.4 }
+                    },
+                    "energy": { "main": 0.81 },
+                    "danceability": { "main": 0.73 },
+                    "acousticness": { "main": 0.12 },
+                    "melodicness": { "main": 0.64 },
+                    "valence": { "main": 0.55 },
+                    "vocalActivity": [
+                      { "startInMilliseconds": 12000, "endInMilliseconds": 20000, "strength": "high" }
+                    ],
+                    "vocalActivities": [
+                      { "startInMilliseconds": 1000, "endInMilliseconds": 5000, "strength": "low" }
+                    ],
+                    "loudnessCurve": {
+                      "value": [-18.5, -12.0, null, -7.25]
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val FULL_FLEXML_JSON = """
+            {
+              "data": [
+                {
+                  "id": "123456789",
+                  "type": "flexml-analysis",
+                  "attributes": {
+                    "videoEvents": {
+                      "timeInSeconds": [0.5, 1.0, 2.5, 5.0, 10.0, 20.0, 32.0, 40.0],
+                      "score": [225, 150, 480, 350, 650, 750, 899, 900]
+                    }
+                  }
+                }
+              ]
+            }
+        """.trimIndent()
+    }
+}

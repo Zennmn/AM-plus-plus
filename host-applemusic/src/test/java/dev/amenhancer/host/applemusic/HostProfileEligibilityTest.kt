@@ -64,8 +64,14 @@ class HostProfileEligibilityTest {
             assertFalse(profile.document.has("fragmentDualPane"))
             val members = checkNotNull(AppleMusicHostProfiles.autoMixMembers(profile))
             assertTrue(members.getJSONObject("methods").has("startFade"))
+            assertTrue(members.getJSONObject("methods").has("sinkHandleBuffer"))
             assertFalse(members.getJSONObject("methods").has("progressCreate"))
+            assertFalse(members.has("analysisFetch"))
         }
+        val stylesheet = checkNotNull(
+            AppleMusicHostProfiles.readPackagedResource(dev.amautomix.automix.catalog.StyleCatalog.DEFAULT_RESOURCE_PATH)
+        )
+        assertTrue(dev.amautomix.automix.catalog.StyleCatalog.parse(stylesheet).size > 0)
     }
 
     @Test fun newStandaloneProfileSkipsRetiredPaneCleanupWithoutResolvingHostClasses() {

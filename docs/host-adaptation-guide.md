@@ -681,12 +681,11 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 
 ### 5.11 AutoMix 与音频过渡
 
-- 生产档案声明 `autoMix: 1`，在共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 中将准确构建号映射到 `analysisFetch.builds` 变体。沿选轨、period 准备、时钟交接和释放核对调用语义。
-- 从 `BaseAssetRequest.fetchAudioAnalysisIfAvailable` 的播放分支追踪分析服务单例、`PLAYBACK` 枚举和接收曲目列表的入队方法。按同一调用点确认这三个成员后再选择或新增 `analysisFetch` 变体。旧服务的混淆类名可能已被其他类复用。
-- 复用 `PlayerAudioFadeControl` 的分析缓存。宿主交叉淡化关闭时，从实际资产请求或该构建的同一宿主分析服务预取当前曲和下一曲。用 catalog ID 去重，并按 period 身份发布结果。缓存读取、网络请求和评分在播放线程之外进行。
-- 非零入点在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点。仅在下一曲音频流尚未进入读取期时允许重建；在 renderer 启用前建立新的时间映射。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
-- 每路 renderer 持有独立 EQ，在 sink 格式配置前追加到 PCM16 和高位深转 Float 处理链。保持宿主采样率和编码，Float 链保留选点、入点、增益和 EQ。`audio/alac` 无损曲目禁用 Sonic 变速并保持原速，只保留 EQ 与音量/进度过渡；仅双侧均非无损且 sink 支持 Tempo 时写速率（连续步进需节流）和协调主时钟。增益保留宿主 Sound Check，完成或取消时恢复增益及 EQ，并按实际速率写入情况执行复位。
-- 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。分析不足时可使用固定交叠。拖动已越过计划起点时，用实际 A/B 位置和剩余媒体预算缩短过渡，同时保留已经确认的入点；剩余不足即放行宿主。
+- 生产档案声明 `autoMix: 1`，复用共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json)（不再维护按构建变动的 `analysisFetch` 混淆变体）。沿选轨、period 准备、`DefaultAudioSink.handleBuffer` 首帧锚定、`SVAudioRendererV2.getPositionUs` 时钟还原、交接和释放核对调用语义。
+- 云端分析以 `amp-api` 公开目录接口（`audio-analysis?extend=loudnessCurve` 与可选 `flexml-analysis`，配合网页 Developer JWT 缓存与三级 storefront 解析）为主通道，保留只读 `PlayerAudioFadeControl.getAudioAnalysis` 作为离线兜底；规划由纯 JVM 模块 `:automix`（默认 `CORE26` 与内置 `TransitionStyles.json`）在播放线程之外完成，云端缺失或临近切歌时退回 `DeadAir`/Style 1 应急兜底。
+- 非零入点（存在入歌变速时提前 4096 帧预滚并在 `incomingStartUs` 前门限静音）在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点；仅在下一曲已选中独立渲染器且实际入点匹配后才提前武装出歌 DSP，避免单边淡出。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
+- 每路 `SVAudioRendererV2` 持有单一复合 `AutoMixDeckAudioProcessor`（串联 `Effect → TimePitch → 预滚静音门限 → SmartPcm`），在 sink 格式配置前同时追加到 PCM16 与高位深转 Float 处理链；空闲时零拷贝直通，不改变采样率、编码与 Sound Check。全程停用宿主 Sonic 变速，AAC 与 `audio/alac` / `PCM_FLOAT` 无损统一由纯 Kotlin `AUNewTimePitch` 变速并通过首帧锚定与输出/输入帧账本修正 `getPositionUs()`，避免进度条、歌词与双轨节拍漂移。`outGainInDsp` 样式由音频线程烘焙增益并维持宿主音量为 `1.0`，取消时平滑斜坡恢复；Smart 33/44 交接完成后先结束 UI 视觉过渡并延迟释放出歌渲染器以排空 6.5 s 混响尾音（8 s 上限与新曲剩余不足 12 s 保护，暂停/seek/切歌时仅释放尾音且不对已交接的新曲 `reseek`）。
+- 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。拖动已越过计划起点时按应急兜底重新规划或放行宿主。
 - 从音频过渡追到 `AutoMixVisualSample`，确认交叠进度、队列身份、封面与音质随同一次交接更新。进度和视觉过渡由独立播放器绘制，退出交叠或切歌时清除过期样本。
 - 独立播放器按 `AutoMixVisualSample.handoffMs` 与 `followId` 对齐音频交接和队列提升。核对 `playWhenReady` 的缓冲态播放意图。对齐前保留 lead，对齐后立即用 follow 的预览、普通封面或占位色接住画面。方卡间沿用 `AutoMixCoverLayer`，手机竖屏优先 3:4 全幅，同构图淡变，跨构图同步切换。只允许一份静态退场画面，最晚在交接后 `holdMs + dissolveMs` 撤下，不能依赖首帧或图片交付。
 - 每次展开复用单一 `ExoPlayer` 和 `TextureView`，按输出尺寸限流，视频首帧须匹配媒体代次和输出。竖版完全遮挡背景时暂停网格时钟，开始收起或进入详情时恢复。平板和窄横屏优先方版，竖版居中裁入方卡。

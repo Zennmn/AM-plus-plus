@@ -866,6 +866,7 @@ internal class AppleInternalCatalogResolver(
         internal val pendingCatalogRequests = ConcurrentHashMap<String, CatalogRequestLocalization>()
         @Volatile private var observedAccountLocalization: Pair<String, String?>? = null
 
+        internal fun observedAccountStorefront(): String? = observedAccountLocalization?.first
         internal fun catalogRequestLocalization(token: String): CatalogRequestLocalization? = pendingCatalogRequests[token]
         internal fun pendingCatalogRequestCount(): Int = pendingCatalogRequests.size
         internal fun observeAccountCatalogRequest(storefront: String, language: String?) {

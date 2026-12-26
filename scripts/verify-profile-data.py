@@ -304,35 +304,28 @@ def main():
 
 def verify_auto_mix_contract():
     contract = json.loads((DIRECTORY/'auto-mix-v1.json').read_text(encoding='utf-8'))
-    fetch = contract['analysisFetch']
+    assert 'analysisFetch' not in contract, 'retired analysisFetch block must be removed'
     index = json.loads((DIRECTORY/'index.json').read_text(encoding='utf-8'))
-    enabled = []
     for filename in index['profiles']:
         profile = json.loads((DIRECTORY/filename).read_text(encoding='utf-8'))
         if profile['productionEnabled']:
             assert profile.get('autoMix') == 1, f'missing AutoMix contract: {filename}'
-        if profile.get('autoMix') == 1:
-            enabled.append(profile)
-    assert fetch['builds'].keys() == {str(profile['versionCode']) for profile in enabled}
     runtime = ROOT/'host-applemusic/src/main/java/dev/amenhancer/module/hook'
     source = '\n'.join((runtime/name).read_text(encoding='utf-8') for name in
-                       ('AppleMusicAutoMixTarget.kt', 'AutoMixPcmEqualizer.kt'))
+                       ('AppleMusicAutoMixTarget.kt', 'AutoMixDeckAudioProcessor.kt'))
     usages = {'methods': 'before|after|call|numbers|method', 'fields': 'read|write|field', 'constructors': 'constructor'}
-    for variant in set(fetch['builds'].values()):
-        for group, calls in usages.items():
-            extra = fetch[variant].get(group, {})
-            assert not contract[group].keys() & extra.keys()
-            members = contract[group] | extra
-            used = set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source))
-            assert used <= members.keys()
-            for role, member in members.items():
-                assert member.get('owner'), (group, role)
-                if group == 'fields':
-                    assert member.get('name') and member.get('type'), role
-                else:
-                    assert isinstance(member.get('parameters'), list), role
-                    if group == 'methods':
-                        assert member.get('name') and member.get('returns') and isinstance(member['static'], bool), role
+    for group, calls in usages.items():
+        members = contract[group]
+        used = set(re.findall(r'\b(?:' + calls + r')\("([A-Za-z][A-Za-z0-9]*)"', source))
+        assert used <= members.keys(), f'{group}: unknown roles {sorted(used - members.keys())}'
+        for role, member in members.items():
+            assert member.get('owner'), (group, role)
+            if group == 'fields':
+                assert member.get('name') and member.get('type'), role
+            else:
+                assert isinstance(member.get('parameters'), list), role
+                if group == 'methods':
+                    assert member.get('name') and member.get('returns') and isinstance(member['static'], bool), role
 
 if __name__ == '__main__':
     main()
