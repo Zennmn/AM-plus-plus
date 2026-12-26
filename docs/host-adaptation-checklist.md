@@ -403,12 +403,11 @@
 
 ### 4.11 AutoMix 与音频过渡
 
-- [ ] 精确档案声明 `autoMix: 1`，共享 `auto-mix-v1.json` 的 `analysisFetch.builds` 指向已核实的变体。核对分析、选轨、period、renderer、sink、processor 及过渡样本的成员和调用语义。
-- [ ] 已从资产请求的同一播放分支确认 `analysisService` 单例、`analysisPlaybackReason` 的 `PLAYBACK` 值和 `enqueueAnalysis` 的接收者与实参类型，三者与所选变体一致。
-- [ ] 原生 Off、Manual、Automatic 下各检查一组点播曲目。验证 Off 冷缓存能在切歌和 seek 后补齐当前与下一曲，覆盖资产请求已结束的情况。总开关关闭时保持宿主原播放效果。
-- [ ] 验证 PCM16、Float 和混合链的独立 EQ 与增益，确认采样率、编码和 Sound Check 行为。仅双侧均非 ALAC 无损且 sink 具备能力时使用 Sonic；ALAC 无损曲目保持原速且无杂音。核实非零入点经 prepare、队列刷新和时钟交接后，进度及歌词从实际位置连续推进。
-- [ ] 在交接前后分别验证跳歌、手动 seek、暂停、换队列、单曲循环、模块关闭和释放，确认两路回到正常音量、原速与平直 EQ。
-- [ ] 拖动到计划起点之后分别测试可缩短交叠与剩余不足的情形，核实入点、媒体预算和再次拖动后的接管资格。对同碟连续、直通、单 renderer、非可 seek 或来不及准备的曲目验证原生回退。检查候选、规划、降级和取消日志的原因及去重。
+- [ ] 精确档案声明 `autoMix: 1`，共享 `auto-mix-v1.json` 经 `verify-host-profile.py` 核对无误（重点确认 `DefaultAudioSink.handleBuffer` 签名以及分析、选轨、period、renderer、sink、processor 和交接成员语义）。
+- [ ] 在原生 Off、Manual、Automatic 下各检查一组点播曲目；验证 `amp-api` 在线分析（含 `flexml-analysis` 缺失降级与 401 刷新）、断网宿主缓存兜底及无分析应急兜底，总开关关闭时保持宿主原播放效果。
+- [ ] 验证 PCM16、ALAC/Float 无损及混合链的复合处理器链路：平时零拷贝直通、采样率编码与 Sound Check 不变；AAC 与 ALAC 无损均可触发 `AUNewTimePitch` 变速且无杂音/预滚泄音；非零入点、预滚与时钟还原后，进度条与逐字歌词连续无漂移。
+- [ ] 在交接前后及 Smart 33/44 混响尾音延迟释放期间，分别验证跳歌、手动 seek、暂停、换队列、单曲循环、连续短曲、模块关闭和释放：确认尾音自然衰减或秒停且不对已交接新曲误 `reseek`，两路平滑回到正常音量与直通状态。
+- [ ] 拖动到计划起点之后分别测试应急兜底与剩余不足的情形，核实入点、媒体预算与未就位时不提前单边淡出。对同碟连续、直通、单 renderer、非可 seek 或来不及准备的曲目验证原生回退。检查候选、规划、降级、尾音和取消日志的原因及去重。
 - [ ] 独立播放器在普通播放、交叠、切歌和取消后按同一 `AutoMixVisualSample` 更新进度、音质与封面。验证无样本时回到普通显示，音质操作可用，宿主原版展开页不挂叠加层。
 - [ ] 平板与窄横屏检查方卡亮度溶解、竖版居中裁切。手机竖屏覆盖 3:4 与方卡的四种交接组合。分别延迟队列提升和 `handoffMs`，对齐前保持 lead，对齐后用 follow 预览、普通封面或占位色接住，新视频首帧独立淡入。让图片和视频均缺失，确认 `Complete` 后退场层仍在交接后 `holdMs + dissolveMs` 内清空。打断交接后检查 `TransitionGlass` 共享封面轨迹。
 
@@ -425,7 +424,7 @@
 | 预热 | 隐藏事务/同步副作用归属、有界任务与日志阶段，不改导航状态 | [规则](host-adaptation-guide.md#startup-page-prewarm)；矩阵结果链接 |
 | 平板布局/视频 | 窗口断点、右栏预备、状态栏与 Insets、Mini 交还及 MV 全屏往返 | [规则](host-adaptation-guide.md#tablet-layout)；矩阵结果链接 |
 | 设置与数据 | 最新草稿保存、返回/失败/取消、LLM 思考格式及有效参数、普通设置 schema 升级与资产兼容 | [规则](host-adaptation-guide.md#settings-data-plugins)；矩阵结果链接 |
-| AutoMix | 规划/包络与分析缓存边界、`audio/alac` 无损原速、PCM16/Float EQ 与 Sonic 复位、非零入点提交与过渡样本清理 | [规则](host-adaptation-guide.md#auto-mix)；[接入清单](#auto-mix-checks) |
+| AutoMix | `:automix`（`CORE26`）规划与 `amp-api`/离线兜底边界、PCM16/ALAC Float 复合处理器直通与 `AUNewTimePitch` 时钟还原、4096 帧预滚、Smart 33/44 尾音延迟释放及打断安全阀、过渡样本清理 | [规则](host-adaptation-guide.md#auto-mix)；[接入清单](#auto-mix-checks) |
 
 ## 6. 安装、生命周期与失败
 

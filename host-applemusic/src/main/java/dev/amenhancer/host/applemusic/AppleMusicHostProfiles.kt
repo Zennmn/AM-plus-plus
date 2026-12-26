@@ -39,17 +39,24 @@ object AppleMusicHostProfiles {
         find(packageName, versionName, versionCode)?.productionEnabled == true
 
     internal fun autoMixMembers(profile: AppleMusicHostProfile): JSONObject? =
-        if (profile.productionEnabled && profile.document.optInt("autoMix") == 1) {
-            val contract = read("auto-mix-v1.json")
-            val fetch = contract.getJSONObject("analysisFetch")
-            val roles = fetch.getJSONObject(fetch.getJSONObject("builds").getString(profile.versionCode.toString()))
-            for (group in listOf("methods", "fields")) {
-                val destination = contract.getJSONObject(group)
-                val source = roles.getJSONObject(group)
-                source.keys().forEach { role -> destination.put(role, source.getJSONObject(role)) }
-            }
-            contract
-        } else null
+        if (profile.productionEnabled && profile.document.optInt("autoMix") == 1) read("auto-mix-v1.json") else null
+
+    internal fun readPackagedResource(path: String): String? {
+        val normalized = path.removePrefix("/")
+        val resource = AppleMusicHostProfiles::class.java.classLoader?.getResourceAsStream(normalized)
+        if (resource != null) return resource.bufferedReader(Charsets.UTF_8).use { it.readText() }
+        apkPaths.forEach { apk ->
+            val bytes = runCatching {
+                ZipFile(apk).use { zip ->
+                    zip.getEntry(normalized)?.let { entry ->
+                        zip.getInputStream(entry).use { it.readBytes() }
+                    }
+                }
+            }.getOrNull()
+            if (bytes != null) return bytes.toString(Charsets.UTF_8)
+        }
+        return null
+    }
 
     fun supportsGlass(versionCode: Long, versionName: String): Boolean =
         find("com.apple.android.music", versionName, versionCode)?.let { it.productionEnabled && it.capability("glass") } == true
@@ -70,15 +77,8 @@ object AppleMusicHostProfiles {
     private fun read(name: String): JSONObject {
         require(Regex("[A-Za-z0-9._-]+\\.json").matches(name))
         val path = "host-profiles/$name"
-        val resource = AppleMusicHostProfiles::class.java.classLoader?.getResourceAsStream(path)
-        if (resource != null) return resource.bufferedReader(Charsets.UTF_8).use { JSONObject(it.readText()) }
-        apkPaths.forEach { apk ->
-            val bytes = runCatching { ZipFile(apk).use { zip -> zip.getEntry(path)?.let { entry ->
-                zip.getInputStream(entry).use { it.readBytes() }
-            } } }.getOrNull()
-            if (bytes != null) return JSONObject(bytes.toString(Charsets.UTF_8))
-        }
-        error("Packaged Apple Music profile is unavailable: $path")
+        val text = readPackagedResource(path) ?: error("Packaged Apple Music profile is unavailable: $path")
+        return JSONObject(text)
     }
 }
 

@@ -286,15 +286,7 @@ def verify_fragment_contracts(document, classes, failures):
         return 0
     if 'autoMix' in document:
         if document['autoMix'] == 1:
-            contract = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
-            fetch = contract.pop('analysisFetch')
-            variant = fetch['builds'].get(str(document['versionCode']))
-            if variant in fetch:
-                for group, roles in fetch[variant].items():
-                    contract[group].update(roles)
-                sections['autoMix'] = contract
-            else:
-                failures.append('autoMix: missing analysis fetch variant for exact host')
+            sections['autoMix'] = json.loads((PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
         else:
             failures.append('autoMix: unsupported contract or host')
     sections['fragmentChrome.members'] = (document.get('fragmentChrome') or {}).get('members')

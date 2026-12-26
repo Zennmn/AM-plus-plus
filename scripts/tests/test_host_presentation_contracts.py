@@ -113,8 +113,6 @@ class HostResourceContractsTest(unittest.TestCase):
         profile['verification']['version_code'] = '1700'
         del profile['retiredFragmentPane']
         mix = json.loads((DATA.DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
-        fetch = mix['analysisFetch']
-        fetch['builds'] = {'1700': fetch['builds']['1635']}
         with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)), \
                 patch.object(VERIFIER, 'PROFILE_DIRECTORY', Path(directory)):
             for name, data in [('index.json', dict(schemaVersion=1, profiles=['7.2.0-1700.json'])),
@@ -122,7 +120,7 @@ class HostResourceContractsTest(unittest.TestCase):
                 (Path(directory) / name).write_text(json.dumps(data), encoding='utf-8')
             with patch('sys.stdout', io.StringIO()):
                 DATA.main()
-            classes = self.dex_members(profile, mix, fetch[fetch['builds']['1700']])
+            classes = self.dex_members(profile, mix)
             lockup = profile['metadataPresentation']['methods']['lockup']
             override = profile['metadataPresentation']['methods']['lockupOverride']
             classes[VERIFIER.class_descriptor(override['owner'])]['super'] = VERIFIER.class_descriptor(lockup['owner'])
@@ -189,11 +187,10 @@ class HostResourceContractsTest(unittest.TestCase):
                     DATA.verify_player(profile)
                 section[key] = value
 
-    def test_future_production_fragment_requires_auto_mix_before_fetch_lookup(self):
+    def test_future_production_fragment_requires_auto_mix_contract(self):
         with TemporaryDirectory() as directory, patch.object(DATA, 'DIRECTORY', Path(directory)):
             (DATA.DIRECTORY / 'index.json').write_text('{"profiles":["future.json"]}', encoding='utf-8')
             contract = json.loads((VERIFIER.PROFILE_DIRECTORY / 'auto-mix-v1.json').read_text(encoding='utf-8'))
-            contract['analysisFetch']['builds'] = {}
             (DATA.DIRECTORY / 'auto-mix-v1.json').write_text(json.dumps(contract), encoding='utf-8')
             profile = dict(family='fragment-content', productionEnabled=False, versionCode=9999)
             path = DATA.DIRECTORY / 'future.json'
