@@ -852,19 +852,18 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
         EmbeddedSettingsPage.INTERFACE -> {
             EmbeddedSettingsGroup {
                 Setting(
-                    ModuleText.TABLET_HIDE_STATUS_BAR,
-                    ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY,
-                    settings.dualPaneHideStatusBarEnabled,
-                ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
-                Setting(ModuleText.LIQUID_GLASS_NAVIGATION, ModuleText.SHORT_GLASS_SUMMARY,
-                    settings.phoneLiquidGlassEnabled) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
+                    ModuleText.LIQUID_GLASS_NAVIGATION,
+                    ModuleText.SHORT_GLASS_SUMMARY,
+                    settings.phoneLiquidGlassEnabled,
+                ) { value -> onEdit { it.copy(phoneLiquidGlassEnabled = value) } }
                 EmbeddedSettingVisibility(
                     visible = settings.phoneLiquidGlassEnabled && nativeBridge.supportsGlassScrollCollapse(activity),
                 ) {
-                    Setting(ModuleText.BOTTOM_BAR_COLLAPSE, ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY,
-                        settings.phoneLiquidGlassCollapseEnabled) {
-                        value -> onEdit { it.copy(phoneLiquidGlassCollapseEnabled = value) }
-                    }
+                    Setting(
+                        ModuleText.BOTTOM_BAR_COLLAPSE,
+                        ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY,
+                        settings.phoneLiquidGlassCollapseEnabled,
+                    ) { value -> onEdit { it.copy(phoneLiquidGlassCollapseEnabled = value) } }
                     EmbeddedSettingVisibility(visible = settings.phoneLiquidGlassCollapseEnabled) {
                         EmbeddedSettingLink(
                             localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS),
@@ -882,7 +881,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                     settings.phoneLiquidGlassBottomGapDp != defaults.phoneLiquidGlassBottomGapDp ||
                     settings.phoneLiquidGlassDiffusionPercent != defaults.phoneLiquidGlassDiffusionPercent
                 EmbeddedSettingsSection(
-                    title = localizedText(ModuleText.LIQUID_GLASS_NAVIGATION),
+                    title = localizedText(ModuleText.GLASS_APPEARANCE),
                     endAction = if (modified) {
                         {
                             EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {
@@ -899,10 +898,6 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                     } else null,
                 ) {
                     EmbeddedSettingsGroup {
-                        Setting(ModuleText.GLASS_ADAPTIVE_FOREGROUND, ModuleText.GLASS_ADAPTIVE_FOREGROUND_SUMMARY,
-                            settings.glassAdaptiveForegroundEnabled) { value ->
-                            onEdit { it.copy(glassAdaptiveForegroundEnabled = value) }
-                        }
                         val styles = GlassMaterialStyle.entries
                         GlassDropdownPreference(
                             backdrop = LocalEmbeddedPageBackdrop.current,
@@ -916,16 +911,6 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                         HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                         EmbeddedSettingRange(
                             activity = activity,
-                            title = localizedText(ModuleText.BOTTOM_BAR_HEIGHT),
-                            value = settings.phoneLiquidGlassBottomGapDp,
-                            range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP..ModuleSettings.MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
-                            unit = " dp",
-                            summary = localizedText(ModuleText.BOTTOM_BAR_HEIGHT_SUMMARY),
-                            defaultValue = GlassPolicy.BOTTOM_DP,
-                        ) { value -> onEdit { it.copy(phoneLiquidGlassBottomGapDp = value) } }
-                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        EmbeddedSettingRange(
-                            activity = activity,
                             title = localizedText(ModuleText.GLASS_DIFFUSION),
                             value = settings.phoneLiquidGlassDiffusionPercent,
                             range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT..ModuleSettings.MAX_PHONE_LIQUID_GLASS_DIFFUSION_PERCENT,
@@ -934,7 +919,32 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
                             defaultValue = EnhancementDefaults.GLASS_DIFFUSION_PERCENT,
                             step = 5,
                         ) { value -> onEdit { it.copy(phoneLiquidGlassDiffusionPercent = value) } }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        Setting(
+                            ModuleText.GLASS_ADAPTIVE_FOREGROUND,
+                            ModuleText.GLASS_ADAPTIVE_FOREGROUND_SUMMARY,
+                            settings.glassAdaptiveForegroundEnabled,
+                        ) { value -> onEdit { it.copy(glassAdaptiveForegroundEnabled = value) } }
+                        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                        EmbeddedSettingRange(
+                            activity = activity,
+                            title = localizedText(ModuleText.BOTTOM_BAR_HEIGHT),
+                            value = settings.phoneLiquidGlassBottomGapDp,
+                            range = ModuleSettings.MIN_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP..ModuleSettings.MAX_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
+                            unit = " dp",
+                            summary = localizedText(ModuleText.BOTTOM_BAR_HEIGHT_SUMMARY),
+                            defaultValue = GlassPolicy.BOTTOM_DP,
+                        ) { value -> onEdit { it.copy(phoneLiquidGlassBottomGapDp = value) } }
                     }
+                }
+            }
+            EmbeddedSettingsSection(title = localizedText(ModuleText.PLAYER)) {
+                EmbeddedSettingsGroup {
+                    Setting(
+                        ModuleText.TABLET_HIDE_STATUS_BAR,
+                        ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY,
+                        settings.dualPaneHideStatusBarEnabled,
+                    ) { value -> onEdit { it.copy(dualPaneHideStatusBarEnabled = value) } }
                 }
             }
         }
@@ -990,8 +1000,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             EmbeddedSettingLink(
                 localizedText(ModuleText.MUSIC_DPI),
                 if (dpi == ModuleSettings.FOLLOW_SYSTEM_APPLE_MUSIC_DPI) {
-                    localizedText(ModuleText.MUSIC_DPI_DEFAULT_SUMMARY).substringBefore(" ·")
-                } else localizedText(ModuleText.MUSIC_DPI_VALUE_SUMMARY, dpi).substringBefore(" ·"),
+                    localizedText(ModuleText.MUSIC_DPI_DEFAULT_SUMMARY)
+                } else localizedText(ModuleText.MUSIC_DPI_VALUE_SUMMARY, dpi),
             ) {
                 showEmbeddedDpiDialog(activity, dpi) { value -> onEdit { it.copy(appleMusicDpiOverrideDpi = value) } }
             }
@@ -1044,6 +1054,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         EmbeddedSettingsPage.CUSTOM_LYRICS -> listOf(
             ModuleText.CUSTOM_LYRICS_REPLACEMENT to ModuleText.CUSTOM_LYRICS_REPLACEMENT_SUMMARY,
             ModuleText.AUTO_LYRICS to ModuleText.AUTO_LYRICS_SUMMARY,
+            ModuleText.LYRICS_CACHE_MANAGEMENT to ModuleText.LYRICS_CACHE_MANAGEMENT_SUMMARY,
             ModuleText.LLM_LYRICS_FALLBACK to ModuleText.SHORT_LLM_LYRICS_SUMMARY,
         )
         EmbeddedSettingsPage.AUTOMATIC_LYRICS -> listOf(
@@ -1063,6 +1074,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             nativeBridge.supportsLyricsEffects(activity) -> listOf(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                 ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
+                ModuleText.HIDE_CHINESE_PRONUNCIATION to ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY,
                 ModuleText.LYRICS_TYPOGRAPHY to ModuleText.LYRICS_TYPOGRAPHY_SUMMARY,
                 ModuleText.LYRICS_OFFSET_TITLE to ModuleText.LYRICS_OFFSET_HELP,
                 ModuleText.LYRICS_FONT to ModuleText.LYRICS_FONT_IMPORT_SUMMARY,
@@ -1070,13 +1082,18 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             else -> emptyList()
         }
         EmbeddedSettingsPage.INTERFACE -> buildList {
-            add(ModuleText.TABLET_HIDE_STATUS_BAR to ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY)
             add(ModuleText.LIQUID_GLASS_NAVIGATION to ModuleText.LIQUID_GLASS_NAVIGATION_SUMMARY)
             add(ModuleText.BOTTOM_BAR_COLLAPSE to ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY)
             add(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS to ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY)
+            add(ModuleText.GLASS_APPEARANCE to ModuleText.GLASS_APPEARANCE_SUMMARY)
+            add(ModuleText.TABLET_HIDE_STATUS_BAR to ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY)
         }
-        EmbeddedSettingsPage.TITLE_REGION -> listOf(ModuleText.TITLE_CORRECTION to ModuleText.TITLE_CORRECTION_SUMMARY)
+        EmbeddedSettingsPage.TITLE_REGION -> listOf(
+            ModuleText.TITLE_CORRECTION to ModuleText.TITLE_CORRECTION_SUMMARY,
+            ModuleText.TITLE_CORRECTION_MODE to ModuleText.TITLE_CORRECTION_MODE_SUMMARY,
+        )
         EmbeddedSettingsPage.ADVANCED -> listOf(
+            ModuleText.AUTO_MIX to ModuleText.AUTO_MIX_SUMMARY,
             ModuleText.STARTUP_PAGE_PREWARM to ModuleText.STARTUP_PAGE_PREWARM_SUMMARY,
             ModuleText.CELLULAR_SETTINGS to ModuleText.CELLULAR_SETTINGS_SUMMARY,
             ModuleText.MUSIC_DPI to ModuleText.MUSIC_DPI_NOTICE,
@@ -1090,6 +1107,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             ModuleText.LLM_LYRICS_BASE_URL to ModuleText.LLM_LYRICS_BASE_URL_SUMMARY,
             ModuleText.LLM_LYRICS_API_KEY to ModuleText.LLM_LYRICS_API_KEY_SUMMARY,
             ModuleText.LLM_LYRICS_MODEL to ModuleText.LLM_LYRICS_MODEL_SUMMARY,
+            ModuleText.LLM_LYRICS_CUSTOM_HEADERS to ModuleText.LLM_LYRICS_CUSTOM_HEADERS_SUMMARY,
             ModuleText.LLM_LYRICS_THINKING_FORMAT to ModuleText.LLM_LYRICS_THINKING_FORMAT_SUMMARY,
             ModuleText.LLM_LYRICS_THINKING to ModuleText.LLM_LYRICS_THINKING_SUMMARY,
             ModuleText.LLM_LYRICS_THINKING_EFFORT to ModuleText.LLM_LYRICS_THINKING_EFFORT_SUMMARY,
@@ -1108,8 +1126,11 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         footer = { dismiss -> EmbeddedDialogActions(localizedText(ModuleText.GOT_IT), dismiss) },
     ) {
         if (page == EmbeddedSettingsPage.MAIN) {
-            listOf(ModuleText.PRIVATE_STORAGE_NOTICE, ModuleText.RESTART_NOTICE,
-                ModuleText.LSPOSED_HELP_SCOPE, ModuleText.LSPOSED_HELP_RESTART).forEach {
+            listOf(
+                ModuleText.PRIVATE_STORAGE_NOTICE,
+                ModuleText.RESTART_NOTICE,
+                ModuleText.LSPOSED_HELP_SCOPE,
+            ).forEach {
                 Text(
                     text = localizedText(it),
                     modifier = Modifier.fillMaxWidth(),
@@ -1142,14 +1163,19 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
                     )
                 }
             }
-            HorizontalDivider(Modifier.fillMaxWidth().padding(vertical = 4.dp))
-            Text(
-                text = localizedText(ModuleText.RESTART_NOTICE),
-                modifier = Modifier.fillMaxWidth(),
-                style = MiuixTheme.textStyles.body1,
-                color = MiuixTheme.colorScheme.onSurface,
-                textAlign = TextAlign.Start,
-            )
+            if (page == EmbeddedSettingsPage.LYRICS_EFFECTS ||
+                page == EmbeddedSettingsPage.INTERFACE ||
+                page == EmbeddedSettingsPage.ADVANCED
+            ) {
+                HorizontalDivider(Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                Text(
+                    text = localizedText(ModuleText.RESTART_NOTICE),
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MiuixTheme.textStyles.body1,
+                    color = MiuixTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Start,
+                )
+            }
         }
     }
 }

@@ -21,7 +21,7 @@ internal fun EmbeddedSettingsHost.EmbeddedAnimationSettingsPage(
         settings.phoneLiquidGlassMiniSinkBounceDp != EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP ||
         settings.phoneLiquidGlassExpandReboundPercent != EnhancementDefaults.GLASS_EXPAND_REBOUND_PERCENT
     EmbeddedSettingsSection(
-        title = localizedText(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS),
+        title = localizedText(ModuleText.BOTTOM_BAR_REBOUND),
         endAction = if (modified) {
             {
                 EmbeddedSettingsResetAction(localizedText(ModuleText.RESET_DEFAULT)) {

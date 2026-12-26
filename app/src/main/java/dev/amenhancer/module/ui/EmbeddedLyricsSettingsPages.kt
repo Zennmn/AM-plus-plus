@@ -705,7 +705,7 @@ private fun EmbeddedSettingsHost.CustomLyricsEntryRow(
             append(it)
             append(" · ")
         }
-        append("AM ID: ")
+        append("Apple Music ID: ")
         append(entry.appleMusicId)
         if (group.entries.size > 1) {
             append(localizedText(ModuleText.LYRICS_ID_COUNT, group.entries.size))
@@ -1045,9 +1045,9 @@ private fun EmbeddedSettingsHost.showBackupRestoreDialog(activity: Activity) {
 
 internal fun automaticLyricsSourceName(source: String, localizedText: (ModuleText) -> String): String = when (source) {
     CustomLyricsSources.AUTO_CACHE -> localizedText(ModuleText.AUTO_CACHE)
-    CustomLyricsSources.AMLL -> "AMLL"
+    CustomLyricsSources.AMLL -> localizedText(ModuleText.LYRICS_SOURCE_AMLL)
     CustomLyricsSources.AM_LYRICS -> localizedText(ModuleText.LYRICS_SOURCE_AM_LYRICS)
-    CustomLyricsSources.LUNABEAT -> "Lunabeat"
+    CustomLyricsSources.LUNABEAT -> localizedText(ModuleText.LYRICS_SOURCE_LUNABEAT)
     CustomLyricsSources.AM_NATIVE -> localizedText(ModuleText.AM_NATIVE)
     else -> localizedText(ModuleText.MANUAL_TTML)
 }

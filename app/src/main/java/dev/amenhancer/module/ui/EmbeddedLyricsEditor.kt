@@ -403,8 +403,8 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
 
 internal fun EmbeddedSettingsHost.embeddedLyricsSourceName(source: String): String = when (source) {
     CustomLyricsSources.AUTO_CACHE -> localizedText(ModuleText.AUTO_CACHE)
-    CustomLyricsSources.AMLL -> "AMLL"
+    CustomLyricsSources.AMLL -> localizedText(ModuleText.LYRICS_SOURCE_AMLL)
     CustomLyricsSources.AM_LYRICS -> localizedText(ModuleText.AM_LYRICS_REPOSITORY)
-    CustomLyricsSources.LUNABEAT -> "Lunabeat"
+    CustomLyricsSources.LUNABEAT -> localizedText(ModuleText.LYRICS_SOURCE_LUNABEAT)
     else -> localizedText(ModuleText.MANUAL_TTML)
 }
