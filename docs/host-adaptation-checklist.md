@@ -70,7 +70,7 @@
 | 名称修正 | 目录访问、三种发布边界与通用行接缝 | 待填写 | 待填写 | 待填写 |
 | 设置、蜂窝、DPI | 设置桥、原生资格、宿主密度与重建 | 待填写 | 待填写 | 待填写 |
 | 配置与数据 | 迁移、原子存储、备份与恢复 | 待填写 | 待填写 | 待填写 |
-| AutoMix 与音频过渡 | 精确 `autoMix`、共享 `auto-mix-v1.json` 与 `analysisFetch` 变体、PCM/EQ/Tempo 与独立过渡样本 | 待填写 | 待填写 | [接入清单](#auto-mix-checks) |
+| AutoMix 与音频过渡 | 精确 `autoMix`、共享 `auto-mix-v1.json`、`:automix` 复合 DSP/无损变速与独立过渡样本 | 待填写 | 待填写 | [接入清单](#auto-mix-checks) |
 
 ## 3. 页面族与资源判定
 
@@ -406,7 +406,7 @@
 - [ ] 精确档案声明 `autoMix: 1`，共享 `auto-mix-v1.json` 经 `verify-host-profile.py` 核对无误（重点确认 `DefaultAudioSink.handleBuffer` 签名以及分析、选轨、period、renderer、sink、processor 和交接成员语义）。
 - [ ] 在原生 Off、Manual、Automatic 下各检查一组点播曲目；验证 `amp-api` 在线分析（含 `flexml-analysis` 缺失降级与 401 刷新）、断网宿主缓存兜底及无分析应急兜底，总开关关闭时保持宿主原播放效果。
 - [ ] 验证 PCM16、ALAC/Float 无损及混合链的复合处理器链路：平时零拷贝直通、采样率编码与 Sound Check 不变；AAC 与 ALAC 无损均可触发 `AUNewTimePitch` 变速且无杂音/预滚泄音；非零入点、预滚与时钟还原后，进度条与逐字歌词连续无漂移。
-- [ ] 在交接前后及 Smart 33/44 混响尾音延迟释放期间，分别验证跳歌、手动 seek、暂停、换队列、单曲循环、连续短曲、模块关闭和释放：确认尾音自然衰减或秒停且不对已交接新曲误 `reseek`，两路平滑回到正常音量与直通状态。
+- [ ] 在交接前后及 Smart 33/44 混响尾音延迟释放期间，验证暂停后恢复继续完成原混音过渡且不误触发超时取消；再分别验证跳歌、手动 seek、换队列、单曲循环、连续短曲、模块关闭和释放（含暂停态取消）：确认尾音自然衰减或秒停、播放态不对已交接新曲误 `reseek`，两路平滑回到正常音量与直通状态。
 - [ ] 拖动到计划起点之后分别测试应急兜底与剩余不足的情形，核实入点、媒体预算与未就位时不提前单边淡出。对同碟连续、直通、单 renderer、非可 seek 或来不及准备的曲目验证原生回退。检查候选、规划、降级、尾音和取消日志的原因及去重。
 - [ ] 独立播放器在普通播放、交叠、切歌和取消后按同一 `AutoMixVisualSample` 更新进度、音质与封面。验证无样本时回到普通显示，音质操作可用，宿主原版展开页不挂叠加层。
 - [ ] 平板与窄横屏检查方卡亮度溶解、竖版居中裁切。手机竖屏覆盖 3:4 与方卡的四种交接组合。分别延迟队列提升和 `handoffMs`，对齐前保持 lead，对齐后用 follow 预览、普通封面或占位色接住，新视频首帧独立淡入。让图片和视频均缺失，确认 `Complete` 后退场层仍在交接后 `holdMs + dissolveMs` 内清空。打断交接后检查 `TransitionGlass` 共享封面轨迹。
@@ -424,7 +424,7 @@
 | 预热 | 隐藏事务/同步副作用归属、有界任务与日志阶段，不改导航状态 | [规则](host-adaptation-guide.md#startup-page-prewarm)；矩阵结果链接 |
 | 平板布局/视频 | 窗口断点、右栏预备、状态栏与 Insets、Mini 交还及 MV 全屏往返 | [规则](host-adaptation-guide.md#tablet-layout)；矩阵结果链接 |
 | 设置与数据 | 最新草稿保存、返回/失败/取消、LLM 思考格式及有效参数、普通设置 schema 升级与资产兼容 | [规则](host-adaptation-guide.md#settings-data-plugins)；矩阵结果链接 |
-| AutoMix | `:automix`（`CORE26`）规划与 `amp-api`/离线兜底边界、PCM16/ALAC Float 复合处理器直通与 `AUNewTimePitch` 时钟还原、4096 帧预滚、Smart 33/44 尾音延迟释放及打断安全阀、过渡样本清理 | [规则](host-adaptation-guide.md#auto-mix)；[接入清单](#auto-mix-checks) |
+| AutoMix | `:automix`（`CORE26`）规划与 `amp-api`/离线兜底边界、PCM16/ALAC Float 复合处理器直通与 `AUNewTimePitch` 时钟还原、4096 帧预滚、暂停/恢复过渡保留、Smart 33/44 尾音延迟释放及打断安全阀、过渡样本清理 | [规则](host-adaptation-guide.md#auto-mix)；[接入清单](#auto-mix-checks) |
 
 ## 6. 安装、生命周期与失败
 

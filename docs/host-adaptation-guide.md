@@ -83,7 +83,7 @@
 | `lyricResultSubmission` / `lyricPronunciation` | 当前请求的结果与指针、官方发音请求 |
 | `lyricsComponentLocalClock` | 本机路由、精确位置供应者及微秒读数 |
 | `lyricsComponentPresentation` / `lyricsMenu` | 两个注解偏好写入方法、歌词菜单末端图标 |
-| `autoMix` | 共享 [auto-mix-v1.json](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 的音频与过渡采样契约，按构建号登记 `analysisFetch.builds` |
+| `autoMix` | 共享 [auto-mix-v1.json](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json) 的音频与过渡采样契约 |
 | `startupPagePrewarm` / `metadataPresentation` | 独立预热的成员与通用元数据行接缝 |
 | `verification` / 匹配策略 | 离线描述符/资源证据、`ambiguityPolicy` |
 
@@ -684,7 +684,7 @@ LLM 设置在自定义歌词二级页集中管理，翻译与音译开关彼此�
 - 生产档案声明 `autoMix: 1`，复用共享 [AutoMix Profile](../host-applemusic/src/main/resources/host-profiles/auto-mix-v1.json)（不再维护按构建变动的 `analysisFetch` 混淆变体）。沿选轨、period 准备、`DefaultAudioSink.handleBuffer` 首帧锚定、`SVAudioRendererV2.getPositionUs` 时钟还原、交接和释放核对调用语义。
 - 云端分析以 `amp-api` 公开目录接口（`audio-analysis?extend=loudnessCurve` 与可选 `flexml-analysis`，配合网页 Developer JWT 缓存与三级 storefront 解析）为主通道，保留只读 `PlayerAudioFadeControl.getAudioAnalysis` 作为离线兜底；规划由纯 JVM 模块 `:automix`（默认 `CORE26` 与内置 `TransitionStyles.json`）在播放线程之外完成，云端缺失或临近切歌时退回 `DeadAir`/Style 1 应急兜底。
 - 非零入点（存在入歌变速时提前 4096 帧预滚并在 `incomingStartUs` 前门限静音）在 following period 的描述生成阶段提交，缓存、装载和时间线刷新使用同一入点；仅在下一曲已选中独立渲染器且实际入点匹配后才提前武装出歌 DSP，避免单边淡出。保留宿主的 phase 交接与位置通知，让进度条、歌词和曲目元数据使用原有数据源。
-- 每路 `SVAudioRendererV2` 持有单一复合 `AutoMixDeckAudioProcessor`（串联 `Effect → TimePitch → 预滚静音门限 → SmartPcm`），在 sink 格式配置前同时追加到 PCM16 与高位深转 Float 处理链；空闲时零拷贝直通，不改变采样率、编码与 Sound Check。全程停用宿主 Sonic 变速，AAC 与 `audio/alac` / `PCM_FLOAT` 无损统一由纯 Kotlin `AUNewTimePitch` 变速并通过首帧锚定与输出/输入帧账本修正 `getPositionUs()`，避免进度条、歌词与双轨节拍漂移。`outGainInDsp` 样式由音频线程烘焙增益并维持宿主音量为 `1.0`，取消时平滑斜坡恢复；Smart 33/44 交接完成后先结束 UI 视觉过渡并延迟释放出歌渲染器以排空 6.5 s 混响尾音（8 s 上限与新曲剩余不足 12 s 保护，暂停/seek/切歌时仅释放尾音且不对已交接的新曲 `reseek`）。
+- 每路 `SVAudioRendererV2` 持有单一复合 `AutoMixDeckAudioProcessor`（串联 `Effect → TimePitch → 预滚静音门限 → SmartPcm`），在 sink 格式配置前同时追加到 PCM16 与高位深转 Float 处理链；空闲时零拷贝直通，不改变采样率、编码与 Sound Check。全程停用宿主 Sonic 变速，AAC 与 `audio/alac` / `PCM_FLOAT` 无损统一由纯 Kotlin `AUNewTimePitch` 变速并通过首帧锚定与输出/输入帧账本修正 `getPositionUs()`，避免进度条、歌词与双轨节拍漂移。`outGainInDsp` 样式由音频线程烘焙增益并维持宿主音量为 `1.0`，取消时平滑斜坡恢复；过渡及 Smart 33/44 尾音排空期间放行原生 `pauseFadeOut`/`resumeFadeOut`，由 `setPlayWhenReadyInternal` 追踪暂停/恢复并在恢复播放时顺延墙钟计时，暂停不打断混音（交接前取消及已交接后暂停态主动取消仍通过 `reseek` 释放闲置渲染器）；Smart 33/44 交接完成后先结束 UI 视觉过渡并延迟释放出歌渲染器以排空 6.5 s 混响尾音（8 s 上限与新曲剩余不足 12 s 保护，已交接且播放态下 seek/切歌时仅释放尾音且不对新曲 `reseek`）。
 - 同碟连续、单曲循环、非可 seek 点播、单 renderer、未及时准备或编码直通，交给宿主原生路径。拖动已越过计划起点时按应急兜底重新规划或放行宿主。
 - 从音频过渡追到 `AutoMixVisualSample`，确认交叠进度、队列身份、封面与音质随同一次交接更新。进度和视觉过渡由独立播放器绘制，退出交叠或切歌时清除过期样本。
 - 独立播放器按 `AutoMixVisualSample.handoffMs` 与 `followId` 对齐音频交接和队列提升。核对 `playWhenReady` 的缓冲态播放意图。对齐前保留 lead，对齐后立即用 follow 的预览、普通封面或占位色接住画面。方卡间沿用 `AutoMixCoverLayer`，手机竖屏优先 3:4 全幅，同构图淡变，跨构图同步切换。只允许一份静态退场画面，最晚在交接后 `holdMs + dissolveMs` 撤下，不能依赖首帧或图片交付。

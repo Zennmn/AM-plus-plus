@@ -37,8 +37,8 @@ the profile path and the expected resource type and name.
 
 DEX checks cover the independent player, Chrome and Mini bindings, the Compose settings and
 cellular entry, lyrics result and annotation contracts, Library refresh and startup prewarm.
-For AutoMix, production profiles declare `"autoMix": 1` and map the build to the exact
-`analysisFetch` variant. The artwork and audio descriptors follow the shared playback contract.
+For AutoMix, production profiles declare `"autoMix": 1` and reuse the shared
+`auto-mix-v1.json` contract. The artwork and audio descriptors follow the shared playback contract.
 Profiles for upgrades that restore the retired right pane can declare `retiredFragmentPane`.
 Record the corresponding call path and layout evidence in the [adaptation checklist](../docs/host-adaptation-checklist.md).
 

@@ -62,7 +62,7 @@
 ## Interface, Mixing & Polish
 
 - **Liquid Glass UI (Android 13+)**: Available on phones and landscape dual-pane tablets, with *Regular* / *Clear* materials, adjustable diffusion, adaptive foreground inversion, and tunable iOS-style scroll collapse animations.
-- **AutoMix**: Beat-matched transitions between supported tracks with a 3-band EQ sweep, dawn progress glow, and artwork dissolve.
+- **AutoMix**: Beat-matched transitions between supported tracks powered by Apple-style planning, lossless tempo-stretching and filter DSP, dawn progress glow, and artwork dissolve.
 - **Tablet dual-pane player**: Side-by-side controls and live lyrics in landscape, paired with a Liquid Glass translation menu and optional status bar hiding.
 - **Quality of life**: Native cellular data settings entry, per-app internal DPI override, and startup prewarming for navigation tabs.
 
