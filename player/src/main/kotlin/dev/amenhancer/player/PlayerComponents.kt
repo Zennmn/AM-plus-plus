@@ -335,28 +335,40 @@ private fun PlayerUi.LiveTitleMetadata(
             else -> this
         }
     }
-    if (mix == null || next == null || (mix.outgoing == null && state.currentQueueId == mix.followId)) {
-        Metadata(state.title, state.artist, positioned.titleClick(state.currentQueueId), font,
-            marquee = interactive, explicitLabel = explicitLabel.takeIf { state.explicit }, textSize = textSize,
-            lineHeight = lineHeight, marqueeEdge = edge)
-    } else {
-        val outgoing = mix.outgoing
-        val hide = Modifier.clearAndSetSemantics {}
-        Box(positioned.titleClick(if (incoming) next.queueId else outgoing?.queueId ?: state.currentQueueId),
-            contentAlignment = Alignment.CenterStart) {
-            Metadata(outgoing?.title ?: state.title, outgoing?.artist ?: state.artist,
-                Modifier.fillMaxWidth().graphicsLayer {
-                    alpha = 1f - mix.sample.metadataProgress()
-                    compositingStrategy = CompositingStrategy.ModulateAlpha
-                }.then(if (incoming) hide else Modifier), font, marquee = interactive && !incoming,
-                explicitLabel = explicitLabel.takeIf { outgoing?.explicit ?: state.explicit },
-                textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge)
-            Metadata(next.title, next.artist, Modifier.fillMaxWidth().graphicsLayer {
-                alpha = mix.sample.metadataProgress()
+    val crossfading = mix != null && next != null && !(mix.outgoing == null && state.currentQueueId == mix.followId)
+    val outgoing = mix?.outgoing
+    val hide = Modifier.clearAndSetSemantics {}
+    val displayedQueueId = when {
+        !crossfading -> state.currentQueueId
+        incoming -> next!!.queueId
+        else -> outgoing?.queueId ?: state.currentQueueId
+    }
+    Box(positioned.titleClick(displayedQueueId), contentAlignment = Alignment.CenterStart) {
+        val primaryModifier = if (crossfading) {
+            Modifier.fillMaxWidth().graphicsLayer {
+                alpha = 1f - mix!!.sample.metadataProgress()
                 compositingStrategy = CompositingStrategy.ModulateAlpha
-            }.then(if (incoming) Modifier else hide), font, marquee = interactive && incoming,
-                explicitLabel = explicitLabel.takeIf { next.explicit },
-                textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge)
+            }.then(if (incoming) hide else Modifier)
+        } else {
+            Modifier.fillMaxWidth()
+        }
+        Metadata(
+            if (crossfading) outgoing?.title ?: state.title else state.title,
+            if (crossfading) outgoing?.artist ?: state.artist else state.artist,
+            primaryModifier, font, marquee = interactive && !(crossfading && incoming),
+            explicitLabel = explicitLabel.takeIf { if (crossfading) outgoing?.explicit ?: state.explicit else state.explicit },
+            textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge,
+        )
+        if (crossfading) {
+            Metadata(
+                next!!.title, next.artist,
+                Modifier.fillMaxWidth().graphicsLayer {
+                    alpha = mix!!.sample.metadataProgress()
+                    compositingStrategy = CompositingStrategy.ModulateAlpha
+                }.then(if (incoming) Modifier else hide),
+                font, marquee = false, explicitLabel = explicitLabel.takeIf { next.explicit },
+                textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge,
+            )
         }
     }
 }
