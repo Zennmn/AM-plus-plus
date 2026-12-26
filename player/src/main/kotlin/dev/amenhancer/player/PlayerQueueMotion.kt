@@ -24,6 +24,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.unit.*
 import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.contract.PlayerQueueItem
 import dev.amenhancer.player.sheet.mix
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
@@ -158,12 +159,64 @@ internal fun queueSectionTop(
     indices[row.key]?.let { index -> row.offset - index * rowHeight - precedingSectionHeight(index) }
 }
 
+/** One move in host slot coordinates. A refreshed snapshot supplies the latest row metadata. */
+internal class QueueReorder(val id: Long, index: Int, center: Float) {
+    var slot by mutableIntStateOf(index)
+    var center by mutableFloatStateOf(center)
+        private set
+    var moved by mutableStateOf(false)
+        private set
+    var released by mutableStateOf(false)
+        private set
+    val remaining = Animatable(1f)
+
+    fun dragBy(dy: Float) {
+        // A long press alone must not start scrolling a partially visible row.
+        if (dy == 0f) return
+        moved = true
+        center += dy
+    }
+
+    fun display(host: List<PlayerQueueItem>, from: Int): List<PlayerQueueItem> {
+        if (from == slot || from < 0 || slot !in host.indices) return host
+        return host.toMutableList().apply { add(slot, removeAt(from)) }
+    }
+
+    fun release(host: List<PlayerQueueItem>): Long? {
+        if (released) return null
+        released = true
+        // Use the host's original slot id in both directions, never the preview's displaced neighbour.
+        return host.getOrNull(slot)?.queueId?.takeUnless { it == id }
+    }
+}
+
+internal fun queueDragCenter(center: Float, top: Float, bottom: Float, row: Float): Float {
+    if (bottom - top <= row) return (top + bottom) / 2f
+    return center.coerceIn(top + row / 2f, bottom - row / 2f)
+}
+
+/** Keep the real handle in the layout until the next swap and stop at the first/last song. */
+internal fun queueDragScrollDelta(
+    items: List<LazyListItemInfo>, id: Long, delta: Float, top: Float, bottom: Float, first: Int, last: Int,
+): Float {
+    val source = items.firstOrNull { it.key == id } ?: return 0f
+    return if (delta < 0f) {
+        val start = items.firstOrNull { it.index == first }
+        maxOf(delta, source.offset - bottom + 1f, start?.let { it.offset - top } ?: delta).coerceAtMost(0f)
+    } else {
+        val end = items.firstOrNull { it.index == last }
+        minOf(delta, source.offset + source.size - top - 1f, end?.let { it.offset + it.size - bottom } ?: delta)
+            .coerceAtLeast(0f)
+    }
+}
+
 internal fun queueReorderScrollSpeed(center: Float, top: Float, bottom: Float, edge: Float, maxSpeed: Float): Float {
     val band = minOf(edge, (bottom - top) / 2f)
     if (band <= 0f) return 0f
     val up = ((top + band - center) / band).coerceIn(0f, 1f)
     val down = ((center - bottom + band) / band).coerceIn(0f, 1f)
-    return (down * down - up * up) * maxSpeed
+    fun speed(depth: Float) = if (depth == 0f) 0f else .1f + .9f * depth * depth
+    return (speed(down) - speed(up)) * maxSpeed
 }
 
 @Composable
@@ -207,11 +260,11 @@ internal fun PlayerQueueSnapEffect(
             }
         }
         snapshotFlow {
-            Pair(listState.isScrollInProgress || dragStart != null,
-                currentCanSnap() && pendingSettle)
-        }.collect { (scrolling, ready) ->
-            if (!ready) snapJob?.cancel()
-            if (!scrolling && ready && snapJob?.isActive != true) {
+            Triple(listState.isScrollInProgress || dragStart != null, currentCanSnap(), pendingSettle)
+        }.collect { (scrolling, canSettle, pending) ->
+            if (!canSettle) pendingSettle = false
+            if (!canSettle || !pending) snapJob?.cancel()
+            if (!scrolling && canSettle && pending && snapJob?.isActive != true) {
                 val top = currentCoverTop()
                 val target = currentSnapTarget(top, gestureStartCoverTop - top)
                 val distance = target?.let { top - it }

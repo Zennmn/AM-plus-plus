@@ -240,12 +240,13 @@ class PlayerDetailTest {
         assertEquals(95f, playerQueueTailHeight(400f, 1200f, 56f, 95f, 84f))
     }
 
+    private data class Row(
+        override val key: Any, override val index: Int, override val offset: Int, override val size: Int,
+    ) : LazyListItemInfo {
+        override val contentType: Any? = null
+    }
+
     @Test fun queueDropCrossesMeasuredAutoplayGapAndClampsToMovableSongRows() {
-        data class Row(
-            override val key: Any, override val index: Int, override val offset: Int, override val size: Int,
-        ) : LazyListItemInfo {
-            override val contentType: Any? = null
-        }
         val visible = listOf(
             Row(9L, 0, 0, 56), Row(10L, 3, 80, 56), Row("autoplay", 4, 136, 72),
             Row(11L, 5, 208, 56), Row(12L, 6, 264, 56), Row("tail", 7, 320, 100),
@@ -255,13 +256,72 @@ class PlayerDetailTest {
         assertEquals(10L, queueDropTarget(visible, movable, 158f))
         assertEquals(11L, queueDropTarget(visible, movable, 236f))
         assertEquals(12L, queueDropTarget(visible, movable, 408f))
+        assertEquals(11L, queueDropTarget(visible, movable, 140f, top = 136f))
         // Edge scrolling can move the dragging row entirely out of the measured viewport.
         assertEquals(11L, queueDropTarget(visible.drop(2), movable, 140f))
         assertEquals(-56f, queueSectionTop(visible, mapOf<Any, Int>(9L to 1), 56f))
         assertEquals(80f, queueSectionTop(visible.drop(2), mapOf<Any, Int>(11L to 1, 12L to 2), 56f) { 72f })
         assertEquals(0f, queueReorderScrollSpeed(210f, 60f, 360f, 56f, 900f))
-        assertEquals(-225f, queueReorderScrollSpeed(88f, 60f, 360f, 56f, 900f))
+        assertEquals(-292.5f, queueReorderScrollSpeed(88f, 60f, 360f, 56f, 900f))
         assertEquals(900f, queueReorderScrollSpeed(361f, 60f, 360f, 56f, 900f))
+    }
+
+    @Test fun queueReorderKeepsLocalSlotAcrossMetadataAndStaleHostUpdatesUntilAcknowledged() {
+        val host = (1L..5L).map { PlayerQueueItem(it, "same", "old", "") }
+        val drag = QueueReorder(5L, 4, 300f)
+        drag.slot = 2
+        assertEquals(listOf(1L, 2L, 5L, 3L, 4L), drag.display(host, 4).map { it.queueId })
+        val updated = host.map { it.copy(title = "new") }
+        drag.slot = 1
+        val dropped = drag.display(updated, 4)
+        assertEquals(listOf(1L, 5L, 2L, 3L, 4L), dropped.map { it.queueId })
+        assertEquals("new", dropped[1].title)
+        assertEquals(2L, drag.release(updated))
+        assertNull(drag.release(updated))
+        assertEquals(dropped, drag.display(updated, 4))
+        assertSame(dropped, drag.display(dropped, 1))
+        val removed = updated.dropLast(1)
+        assertSame(removed, drag.display(removed, -1))
+    }
+
+    @Test fun queueReorderCommitsTheOriginalDestinationOnceAndSkipsRoundTrips() {
+        val host = (1L..5L).map { PlayerQueueItem(it, null, "", "") }
+        val drag = QueueReorder(2L, 1, 200f)
+        drag.slot = 4
+        drag.slot = 3
+        assertEquals(listOf(1L, 3L, 4L, 2L, 5L), drag.display(host, 1).map { it.queueId })
+        assertEquals(4L, drag.release(host))
+        val returned = QueueReorder(2L, 1, 200f)
+        returned.slot = 0
+        returned.slot = 1
+        assertSame(host, returned.display(host, 1))
+        assertNull(returned.release(host))
+    }
+
+    @Test fun queueEdgeScrollStartsPromptlyAndKeepsTheRowBelowStickyControls() {
+        fun speed(y: Float) = queueReorderScrollSpeed(y, 100f, 400f, 56f, 900f)
+        assertEquals(0f, speed(156f))
+        assertTrue(speed(155f) <= -90f)
+        assertTrue(speed(146f) < speed(155f))
+        assertEquals(-speed(155f), speed(345f))
+        assertEquals(-900f, speed(20f))
+        assertEquals(128f, queueDragCenter(-200f, 100f, 400f, 56f))
+        assertEquals(372f, queueDragCenter(700f, 100f, 400f, 56f))
+        assertEquals(168f, queueDragCenter(168f, 100f, 400f, 56f))
+        assertEquals(110f, queueDragCenter(500f, 100f, 120f, 56f))
+    }
+
+    @Test fun queueScrollKeepsTheHandleVisibleAndStopsAtSongsInsteadOfHistoryOrTail() {
+        fun step(rows: List<Row>, delta: Float) = queueDragScrollDelta(rows, 7L, delta, 100f, 400f, 3, 30)
+        val source = Row(7L, 16, 200, 56)
+        assertEquals(-36f, step(listOf(source), -36f))
+        assertEquals(36f, step(listOf(source), 36f))
+        assertEquals(-4f, step(listOf(source.copy(offset = 395)), -36f))
+        assertEquals(5f, step(listOf(source.copy(offset = 50)), 36f))
+        assertEquals(-8f, step(listOf(Row(1L, 3, 92, 56), source), -36f))
+        assertEquals(0f, step(listOf(Row(1L, 3, 100, 56), source), -36f))
+        assertEquals(6f, step(listOf(source, Row(9L, 30, 350, 56)), 36f))
+        assertEquals(0f, step(listOf(source, Row(9L, 30, 344, 56)), 36f))
     }
 }
 

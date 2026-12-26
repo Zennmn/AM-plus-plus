@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -27,6 +28,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.zIndex
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
@@ -34,6 +36,8 @@ import dev.amenhancer.player.contract.RepeatMode
 import kotlin.math.roundToInt
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val Current = "queue_current_song"
 private const val Controls = "queue_upcoming_controls"
@@ -127,9 +131,11 @@ private fun PlayerUi.QueueSongRow(
 internal fun PlayerQueueSnapshot.upcoming() =
     (queued + upNext + autoplay).filter { it.queueId == null || it.queueId != currentQueueId }
 
-internal fun queueDropTarget(visible: List<LazyListItemInfo>, movable: Set<Long>, center: Float): Long? =
+internal fun queueDropTarget(
+    visible: List<LazyListItemInfo>, movable: Set<Long>, center: Float, top: Float = Float.NEGATIVE_INFINITY,
+): Long? =
     visible.asSequence()
-        .filter { (it.key as? Long) in movable }
+        .filter { (it.key as? Long) in movable && it.offset + it.size > top }
         // In a section gap, use the closest song edge. Headers never become drop targets.
         .minByOrNull { maxOf(it.offset - center, center - (it.offset + it.size), 0f) }
         ?.key as? Long
@@ -142,8 +148,28 @@ internal fun PlayerUi.PlayerQueuePage(
 ) {
     val tablet = layout == PlayerLayout.Tablet
     val queue = state.queue
-    val upcoming = remember(queue) { queue.upcoming() }
-    val movable = remember(upcoming) { upcoming.mapNotNull { it.queueId }.toSet() }
+    val host = remember(queue) { queue.upcoming() }
+    val movable = remember(host) { host.mapNotNull { it.queueId }.toSet() }
+    var reorder by remember(queue.currentQueueId, active, queue.canMove) { mutableStateOf<QueueReorder?>(null) }
+    val move = reorder
+    val from = remember(host, move) { if (move == null) -1 else host.indexOfFirst { it.queueId == move.id } }
+    val upcoming = remember(host, move, move?.slot) { move?.display(host, from) ?: host }
+    val latestHost by rememberUpdatedState(host)
+    val latestActions by rememberUpdatedState(actions)
+    LaunchedEffect(move, move?.released, from < 0) {
+        if (move == null) return@LaunchedEffect
+        if (from < 0) {
+            reorder = null
+        } else if (move.released) {
+            val settle = launch { move.remaining.animateTo(0f, spring(1f, 500f)) }
+            // Old snapshots can still arrive from a read started before the move.
+            withTimeoutOrNull(2500L) {
+                snapshotFlow { latestHost.getOrNull(move.slot)?.queueId }.first { it == move.id }
+            }
+            settle.join()
+            reorder = null
+        }
+    }
     val history = queue.history
     fun historyKey(index: Int): Any = history[index].queueId ?: "history$index"
     fun upcomingKey(index: Int): Any = upcoming[index].queueId ?: "next$index"
@@ -165,6 +191,7 @@ internal fun PlayerUi.PlayerQueuePage(
         PlayerQueueTopOverscroll(scope, if (tablet) row else coverPx,
             isAtTop = { !list.canScrollBackward }, enabled = { allowPull })
     }
+    val latestPull by rememberUpdatedState(pull)
     var controlsHeight by remember { mutableIntStateOf(0) }
     var historyHeading by remember { mutableIntStateOf(0) }
     var autoHeight by remember { mutableIntStateOf(0) }
@@ -204,40 +231,53 @@ internal fun PlayerUi.PlayerQueuePage(
     val normal = Modifier.queueViewportFade(viewport, list, controlsFadeRange = { fade }, contentTop = sticky)
     val additive = Modifier.queueViewportFade(viewport, list, additive = true,
         controlsFadeRange = { fade }, contentTop = sticky)
-    var dragging by remember(queue) { mutableStateOf<Long?>(null) }
-    var dragCenter by remember(queue) { mutableFloatStateOf(0f) }
-    var lastTarget by remember(queue) { mutableStateOf<Long?>(null) }
-    fun visibleDestination() = queueDropTarget(list.layoutInfo.visibleItemsInfo, movable, dragCenter - pull.offset)
-    val dragId = dragging
-    val from = dragId?.let { upcomingIndices[it] } ?: -1
-    val to = if (from >= 0) (visibleDestination() ?: lastTarget)?.let { upcomingIndices[it] } ?: from else from
-    SideEffect { anchor.update(state.lyricsPlaybackId, active && dragId == null && requested == null) }
-    LaunchedEffect(list, queue, dragId, active) {
-        if (!active || dragId == null) return@LaunchedEffect
-        val edge = with(density) { 56.dp.toPx() }
-        val maxSpeed = with(density) { 900.dp.toPx() }
-        list.scroll(MutatePriority.UserInput) {
-            var previous = withFrameNanos { it }
-            while (isActive && dragging == dragId) {
-                val now = withFrameNanos { it }
-                if (dragging != dragId) break
-                val layoutInfo = list.layoutInfo
-                val speed = queueReorderScrollSpeed(dragCenter, maxOf(layoutInfo.viewportStartOffset.toFloat(), sticky()),
-                    layoutInfo.viewportEndOffset.toFloat(), edge, maxSpeed)
-                val seconds = ((now - previous) / 1_000_000_000f).coerceIn(0f, .04f)
-                if (speed != 0f) scrollBy(speed * seconds)
-                previous = now
-            }
+    fun dragTop() = visible(Controls)?.let { it.offset + it.size + pull.offset } ?: sticky()
+    fun dragCenter(drag: QueueReorder) = queueDragCenter(
+        drag.center, dragTop(), list.layoutInfo.viewportEndOffset.toFloat(), row,
+    ) - pull.offset
+    val firstSong = currentIndex + 2 // current song and controls
+    fun songIndex(slot: Int) = firstSong + slot + if (auto && slot >= autoIndex) 1 else 0
+    fun moveToFinger(drag: QueueReorder) {
+        val items = list.layoutInfo.visibleItemsInfo
+        val key = queueDropTarget(items, movable, dragCenter(drag), dragTop() - pull.offset) ?: return
+        // Resolve the measured key in the displayed order, independent of history and section headers.
+        val slot = upcomingIndices[key] ?: return
+        if (slot == drag.slot || host.getOrNull(slot)?.queueId == null) return
+        val first = list.firstVisibleItemIndex
+        if (items.any { it.index == first && (it.key == key || it.key == drag.id) }) {
+            list.requestScrollToItem(first, list.firstVisibleItemScrollOffset)
         }
+        drag.slot = slot
+        haptics.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackType.SegmentFrequentTick
+            else HapticFeedbackType.TextHandleMove)
     }
-    LaunchedEffect(list, queue, dragId, active) {
-        if (!active || dragId == null) return@LaunchedEffect
-        snapshotFlow { visibleDestination().takeIf { dragging == dragId } }.collect { target ->
-            if (target != null && target != lastTarget) {
-                lastTarget = target
-                haptics.performHapticFeedback(if (Build.VERSION.SDK_INT >= 34) HapticFeedbackType.SegmentFrequentTick
-                    else HapticFeedbackType.TextHandleMove)
-            }
+    // Local function references compare equal even when their captured queue or layout changes.
+    val updateSlot by rememberUpdatedState { drag: QueueReorder -> moveToFinger(drag) }
+    fun scrollStep(drag: QueueReorder, seconds: Float): Float {
+        val info = list.layoutInfo
+        val top = dragTop()
+        val bottom = info.viewportEndOffset.toFloat()
+        val speed = queueReorderScrollSpeed(drag.center, top, bottom, row, with(density) { 900.dp.toPx() })
+        if (speed == 0f) return 0f
+        return queueDragScrollDelta(info.visibleItemsInfo, drag.id, speed * seconds,
+            top - pull.offset, bottom - pull.offset, songIndex(0), songIndex(upcoming.lastIndex))
+    }
+    val nextScroll by rememberUpdatedState { drag: QueueReorder, seconds: Float -> scrollStep(drag, seconds) }
+    SideEffect { anchor.update(state.lyricsPlaybackId, active && move == null && requested == null) }
+    val dragging = move?.takeIf { it.moved && !it.released }
+    LaunchedEffect(list, dragging) {
+        val drag = dragging ?: return@LaunchedEffect
+        var previous = withFrameNanos { it }
+        while (isActive) {
+            val now = withFrameNanos { it }
+            if (reorder !== drag || drag.released) break
+            val seconds = ((now - previous) / 1_000_000_000f).coerceIn(0f, .04f)
+            previous = now
+            val delta = nextScroll(drag, seconds)
+            if (delta == 0f) continue
+            // requestScrollToItem cancels an in-progress scroll. Finish this step before changing the anchor.
+            list.scroll(MutatePriority.UserInput) { scrollBy(delta) }
+            updateSlot(drag)
         }
     }
     val tabletPadding = if (tablet) Modifier.fillMaxSize().padding(top = 32.dp, bottom = 72.dp) else Modifier
@@ -270,7 +310,7 @@ internal fun PlayerUi.PlayerQueuePage(
                 ?: songSectionStart(items)?.minus(slotPx + controlsHeight)
             anchor.restore(layoutInfo, measured)
         }
-        val restoreLatest by rememberUpdatedState(::restoreHeader)
+        val restoreLatest by rememberUpdatedState { info: LazyListLayoutInfo -> restoreHeader(info) }
         LaunchedEffect(list, anchor) {
             snapshotFlow { list.layoutInfo }.collect { restoreLatest(it) }
         }
@@ -290,7 +330,7 @@ internal fun PlayerUi.PlayerQueuePage(
                 position.visible = ((minOf(top + coverPx, end) - maxOf(top, 0f)) / coverPx).coerceIn(0f, 1f)
             }
         }
-        PlayerQueueSnapEffect(list, active, { dragging == null }, ::headerTop, onUserDrag = {
+        PlayerQueueSnapEffect(list, active, { reorder == null }, { headerTop() }, onUserDrag = {
             requested = null
             anchor.cancel()
         }) { top, travel ->
@@ -361,48 +401,45 @@ internal fun PlayerUi.PlayerQueuePage(
                         val index = start + i
                         val track = upcoming[index]
                         val id = track.queueId
-                        val moving = id != null && id == dragging
-                        val shift by animateFloatAsState(when {
-                            index > from && index <= to -> -row
-                            index < from && index >= to -> row
-                            else -> 0f
-                        }, spring(1f, 400f))
                         val pin = LocalPinnableContainer.current
                         val handle = when {
                             !queue.canMove || id == null -> null
-                            !active -> Modifier
-                            else -> Modifier.pointerInput(queue, id, pin, actions) {
+                            !active || move?.released == true -> Modifier
+                            else -> Modifier.pointerInput(id, queue.currentQueueId) {
                                 var pinned: PinnableContainer.PinnedHandle? = null
-                                fun finishDrag() {
-                                    if (dragging == id) dragging = null
+                                fun finishDrag(commit: Boolean = false) {
                                     pinned?.release()
                                     pinned = null
+                                    val drag = reorder?.takeIf { it.id == id && !it.released } ?: return
+                                    if (!commit || !drag.moved) {
+                                        reorder = null
+                                        return
+                                    }
+                                    drag.release(latestHost)?.let { latestActions.moveQueueItem(id, it) }
+                                    haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
                                 }
                                 try {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
                                             val source = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == id }
-                                            if (source != null) {
+                                            if (source != null && reorder == null) {
                                                 requested = null
                                                 anchor.cancel()
                                                 pinned = pin?.pin()
-                                                dragCenter = source.offset + source.size / 2f + pull.offset
-                                                lastTarget = id
-                                                dragging = id
+                                                reorder = QueueReorder(id, latestHost.indexOfFirst { it.queueId == id },
+                                                    source.offset + source.size / 2f + latestPull.offset)
                                                 haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
                                             }
                                         },
-                                        onDragCancel = ::finishDrag,
-                                        onDragEnd = {
-                                            val target = if (dragging == id) visibleDestination() ?: lastTarget else null
-                                            finishDrag()
-                                            if (target != null && target != id) actions.moveQueueItem(id, target)
-                                            haptics.performHapticFeedback(HapticFeedbackType.GestureEnd)
-                                        },
+                                        onDragCancel = { finishDrag() },
+                                        onDragEnd = { finishDrag(commit = true) },
                                     ) { change, amount ->
-                                        if (dragging == id) {
+                                        val drag = reorder
+                                        if (drag != null && drag.id == id && !drag.released) {
                                             change.consume()
-                                            dragCenter += amount.y
+                                            // Only pointer deltas move the viewport center. Scrolling moves the slot.
+                                            drag.dragBy(amount.y)
+                                            if (drag.moved) updateSlot(drag)
                                         }
                                     }
                                 } finally {
@@ -410,11 +447,26 @@ internal fun PlayerUi.PlayerQueuePage(
                                 }
                             }
                         }
-                        QueueSongRow(track, tablet, index < end - 1,
-                            Modifier.animateItem(placementSpec = tween(400, easing = rowEasing))
-                                .graphicsLayer { translationY = shift; alpha = if (moving) 0f else 1f }
-                                .then(if (moving) Modifier.clearAndSetSemantics {} else Modifier),
-                            normal, additive, handle, active, placed, ::select)
+                        val moving = move?.takeIf { it.id == id }
+                        val placement = if (moving != null) {
+                            // During a swap layoutInfo can still map the key to its previous slot.
+                            // The destination slot already has the right offset, including the autoplay gap.
+                            val destination = songIndex(index)
+                            Modifier.zIndex(1f).graphicsLayer {
+                                val slotTop = list.layoutInfo.visibleItemsInfo.firstOrNull { it.index == destination }?.offset
+                                translationY = if (!moving.moved || slotTop == null) 0f else
+                                    (dragCenter(moving) - row / 2f - slotTop) * moving.remaining.value
+                            }
+                        } else Modifier.animateItem(placementSpec = tween(400, easing = rowEasing))
+                        // Layer-only motion doesn't change layoutInfo. Invalidate the moving row's
+                        // masks inside both drawing layers, including the release spring.
+                        val redraw = if (moving != null) Modifier.drawWithContent {
+                            moving.center
+                            moving.remaining.value
+                            drawContent()
+                        } else Modifier
+                        QueueSongRow(track, tablet, index < end - 1, placement,
+                            normal.then(redraw), additive.then(redraw), handle, active, placed, ::select)
                     }
                 }
                 songs(0, autoIndex)
@@ -435,13 +487,6 @@ internal fun PlayerUi.PlayerQueuePage(
                         TextStyle(Color.White.copy(alpha = .5f), 15.sp))
                 }
                 item("tail") { Spacer(Modifier.height(with(density) { tail.toDp() })) }
-            }
-            if (from >= 0) {
-                QueueSongRow(upcoming[from], tablet, divider = false,
-                    Modifier.fillMaxWidth().padding(horizontal = horizontal - 5.dp)
-                        .offset { IntOffset(0, (dragCenter - row / 2f).roundToInt()) }
-                        .clearAndSetSemantics {},
-                    normal, additive, Modifier, interactive = false, placed = placed, select = {})
             }
             val before = historyHeight + slotPx + controlsHeight
             val fullList = layout != PlayerLayout.Portrait
