@@ -137,6 +137,15 @@ class KotlinSmartPcm(
         if (dryOutgoing) return true
 
         val bufferEnd = songFrame + frames
+        if (bufferEnd > tailEndFrameValue) {
+            val frameBytes = 2 * sampleBytes
+            val firstSilent = (tailEndFrameValue - songFrame).coerceAtLeast(0L).toInt()
+            for (i in firstSilent * frameBytes until frames * frameBytes) pcm.put(pcm.position() + i, 0)
+            if (songFrame >= tailEndFrameValue) {
+                tailFinished = true
+                return true
+            }
+        }
         if (songFrame < startFrameValue && nextEffectFrame < 0) {
             preRegionSeen = true
             val warmEnd = min(bufferEnd, startFrameValue)

@@ -937,7 +937,7 @@ internal class StandalonePlayback(
         }
 
         private var catalogMetadata: HostSubscription? = null
-        private val localPosition = lyricsClock?.let(::StandaloneLyricsClock)
+        private val localPosition = lyricsClock?.let { StandaloneLyricsClock(it, autoMix::handoffPositionMs) }
 
         private fun connectedBrowser() = modes.connectedBrowser().also { localPosition?.observeBrowser(it) }
 

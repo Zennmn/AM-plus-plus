@@ -92,6 +92,7 @@ data class AutoMixVisualSample(
     val followId: Long? = null,
     val leadDurationMs: Long = 0,
     val followDurationMs: Long = 0,
+    val fallback: Boolean = false,
 ) {
     fun appliesTo(queueId: Long?) = stamp.phase.visible && queueId != null &&
         (queueId == leadId || queueId == followId)

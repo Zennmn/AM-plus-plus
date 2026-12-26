@@ -322,10 +322,34 @@ object CupertinoAutoMixBridge {
         core: PlannerCore = PlannerCore.CORE26,
         currentOutgoingPositionMs: Long? = null,
         logger: ((String) -> Unit)? = null,
-    ): CupertinoAutoMixDecision? =
-        plan(outgoing, incoming, catalog, core, currentOutgoingPositionMs, logger)
+        maxTempoStretchRatio: Double = Double.POSITIVE_INFINITY,
+    ): CupertinoAutoMixDecision? {
+        val beat = plan(outgoing, incoming, catalog, core, currentOutgoingPositionMs, logger)
+            ?.takeUnless { decision ->
+                exceedsTempoStretchLimit(decision.plan, maxTempoStretchRatio).also { exceeded ->
+                    if (exceeded) {
+                        logger?.invoke(
+                            "cupertino decline: rate limit style=${decision.styleId} " +
+                                "rateA=${decision.plan.outgoingEndRate} rateB=${decision.plan.incomingStartRate} " +
+                                "maxRatio=$maxTempoStretchRatio",
+                        )
+                    }
+                }
+            }
+        return beat
             ?: smartDecision(outgoing, incoming, catalog, currentOutgoingPositionMs, logger)
             ?: fallbackDecision(outgoing, incoming, catalog, currentOutgoingPositionMs)
+    }
+
+    internal fun exceedsTempoStretchLimit(plan: SmartAutoMixPlan, maxRatio: Double): Boolean {
+        if (!maxRatio.isFinite() || maxRatio <= 1.0) return false
+        val minRate = 1.0 / maxRatio
+        fun outOfBounds(rate: Float): Boolean = !rate.isFinite() || rate < minRate || rate > maxRatio
+        if (outOfBounds(plan.outgoingEndRate) || outOfBounds(plan.incomingStartRate)) return true
+        if (plan.outgoingRateLane?.steps?.any { outOfBounds(it.rate) } == true) return true
+        if (plan.incomingRateLane?.steps?.any { outOfBounds(it.rate) } == true) return true
+        return false
+    }
 
     /**
      * The A1 fallback tier alone (DeadAir/Gapless when both loudness maps show dead air, else the

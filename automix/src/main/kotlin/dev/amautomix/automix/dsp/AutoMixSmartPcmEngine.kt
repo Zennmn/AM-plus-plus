@@ -3,6 +3,7 @@ package dev.amautomix.automix.dsp
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.ceil
 import kotlin.math.min
 import kotlin.math.roundToLong
 
@@ -87,25 +88,16 @@ class AutoMixSmartPcmEngine(
         if (!inputBuffer.hasRemaining()) return
         inputBuffer.order(ByteOrder.nativeOrder())
         val frames = if (frameBytes > 0) inputBuffer.remaining() / frameBytes else 0
-        if (!supported || !state.active || frames <= 0) {
-            appendRaw(inputBuffer)
-            processedFrames += frames
-            return
-        }
-        val effect = ensureEffect()
-        if (effect == null) {
+        if (!state.active) {
             appendRaw(inputBuffer)
             processedFrames += frames
             return
         }
         val songFrame = frameAt(processedFrames)
-        if (songFrame >= effect.tailEndFrame() && effect.tailFinished()) {
-            // Tail already finished but the outgoing deck is still being held. Target suppresses
-            // the outgoing dry path after the tail; emit silence until the controller stops it.
-            appendZeros(frames)
-            inputBuffer.position(inputBuffer.limit())
-            processedFrames += frames
-            state.tailFinished = true
+        processedFrames += frames
+        val effect = if (supported && frames > 0 && !state.tailFinished) ensureEffect() else null
+        if (effect == null) {
+            bypassUntilTail(inputBuffer, songFrame, frames)
             return
         }
         val byteCount = frames * frameBytes
@@ -120,9 +112,7 @@ class AutoMixSmartPcmEngine(
             false
         }
         if (!ok) {
-            output.write(original)
-            inputBuffer.position(inputBuffer.limit())
-            processedFrames += frames
+            bypassUntilTail(inputBuffer, songFrame, frames)
             return
         }
         work.rewind()
@@ -130,12 +120,12 @@ class AutoMixSmartPcmEngine(
         work.get(processed)
         output.write(processed)
         inputBuffer.position(inputBuffer.limit())
-        processedFrames += frames
         if (effect.tailFinished()) state.tailFinished = true
     }
 
     fun queueEndOfStream() {
         inputEnded = true
+        if (smart == null) state.tailFinished = true
     }
 
     fun getOutput(): ByteBuffer {
@@ -235,8 +225,17 @@ class AutoMixSmartPcmEngine(
         output.write(bytes)
     }
 
-    private fun appendZeros(frames: Int) {
-        val bytes = ByteArray(frames * frameBytes)
+    // Only the active region may fall back to dry audio, including in a block straddling its end.
+    private fun bypassUntilTail(input: ByteBuffer, songFrame: Long, frames: Int) {
+        val end = ceil(state.outgoingEndSec * sampleRate).toLong()
+        val dryFrames = if (state.tailFinished) 0 else (end - songFrame).coerceIn(0L, frames.toLong()).toInt()
+        val bytes = ByteArray(input.remaining())
+        input.get(bytes, 0, dryFrames * frameBytes)
+        if (input.hasRemaining()) {
+            input.position(input.limit())
+            state.tailFinished = true
+            smart = null
+        }
         output.write(bytes)
     }
 

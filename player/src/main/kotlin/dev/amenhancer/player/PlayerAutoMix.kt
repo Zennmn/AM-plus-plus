@@ -69,7 +69,7 @@ internal fun PlayerUi.ProgressBadge(active: Boolean, style: TextStyle, quality: 
         quality()
         return
     }
-    val mix = state.autoMix
+    val mix = state.autoMix?.takeUnless { it.sample.fallback }
     var label by remember { mutableStateOf<PlayerAutoMix?>(null) }
     var mixedAt by remember { mutableLongStateOf(0L) }
     LaunchedEffect(mix) {

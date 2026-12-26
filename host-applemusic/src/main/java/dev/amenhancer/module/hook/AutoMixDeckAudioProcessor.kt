@@ -59,6 +59,8 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     @Volatile private var anchorValid = false
     @Volatile private var anchorRendererUs = AutoMixPcmEncoding.TIME_UNSET
     @Volatile private var anchorContentUs = AutoMixPcmEncoding.TIME_UNSET
+    private var pendingRendererUs = AutoMixPcmEncoding.TIME_UNSET
+    private var pendingContentUs = AutoMixPcmEncoding.TIME_UNSET
     private var timePitchOutputFrames = 0L
     private var smartWasActive = false
     private var preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
@@ -66,12 +68,19 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     fun anchorIfNeeded(presentationTimeUs: Long, contentTimeUs: Long) {
         if (isUnset(presentationTimeUs) || isUnset(contentTimeUs)) return
         if (dspEntered && anchorValid) return
-        anchorRendererUs = presentationTimeUs
-        anchorContentUs = contentTimeUs
+        // handleBuffer can initialize and flush the chain before delivering this very buffer.
+        pendingRendererUs = presentationTimeUs
+        pendingContentUs = contentTimeUs
+    }
+
+    private fun commitAnchor() {
+        anchorRendererUs = pendingRendererUs
+        anchorContentUs = pendingContentUs
+        pendingRendererUs = AutoMixPcmEncoding.TIME_UNSET
+        effectEngine.setStreamContentOffsetUs(anchorContentUs)
+        timePitchEngine.setStreamContentOffsetUs(anchorContentUs)
+        smartEngine.setStreamContentOffsetUs(anchorContentUs)
         anchorValid = true
-        effectEngine.setStreamContentOffsetUs(contentTimeUs)
-        timePitchEngine.setStreamContentOffsetUs(contentTimeUs)
-        smartEngine.setStreamContentOffsetUs(contentTimeUs)
     }
 
     fun correctRendererPositionUs(rawRendererPosUs: Long): Long {
@@ -153,6 +162,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     }
 
     private fun reset() {
+        pendingRendererUs = AutoMixPcmEncoding.TIME_UNSET
         pendingRate = 0
         pendingChannels = 0
         pendingEncoding = AutoMixPcmEncoding.INVALID
@@ -172,6 +182,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
             return
         }
         if (!shouldProcess()) {
+            pendingRendererUs = AutoMixPcmEncoding.TIME_UNSET
             if (dspEntered) {
                 dspEntered = false
                 anchorValid = false
@@ -193,6 +204,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
             smartWasActive = false
             preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
         }
+        if (!isUnset(pendingRendererUs)) commitAnchor()
         effectEngine.queueInput(input)
         val afterEffect = effectEngine.getOutput()
         if (afterEffect.hasRemaining()) {

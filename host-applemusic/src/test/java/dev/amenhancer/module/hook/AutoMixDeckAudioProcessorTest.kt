@@ -18,6 +18,25 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoMixDeckAudioProcessorTest {
+    @Test fun `sink initialization flush preserves the timestamp of the first submitted PCM only`() {
+        val (deck, processor) = createProcessor()
+        processor.configure(Format(48_000, 2, AutoMixDeckAudioProcessor.PCM_FLOAT))
+        deck.armed = true
+        deck.muteUntilSongUs = 5_000_000L
+        deck.anchorIfNeeded(20_000_000L, 4_990_000L)
+        processor.flush()
+        processor.queueInput(constantFloatStereo(128, 0.5f))
+        assertTrue(deck.isAnchoredAndEntered)
+        val first = processor.getOutput()
+        assertEquals(128 * 8, first.remaining())
+        while (first.hasRemaining()) assertEquals(0f, first.float, 0f)
+        processor.flush()
+        assertFalse(deck.isAnchoredAndEntered)
+        deck.anchorIfNeeded(30_000_000L, 6_000_000L)
+        processor.queueInput(constantFloatStereo(128, 0.5f))
+        assertEquals(0.5f, processor.getOutput().float, 1e-5f)
+    }
+
     @Test fun `idle processor passes complete and partial buffers through without copying`() {
         val (deck, processor) = createProcessor()
         val format = Format(192_000, 2, AutoMixDeckAudioProcessor.PCM_FLOAT)
@@ -196,6 +215,9 @@ class AutoMixDeckAudioProcessorTest {
         val expectedElapsedUs = (expectedInputFrames * 1_000_000.0 / sampleRate).toLong()
         assertEquals(expectedElapsedUs.toDouble(), correctedElapsedUs.toDouble(), 40_000.0)
 
+        deck.disarm()
+        assertEquals(correctedPosUs, deck.correctRendererPositionUs(rawRendererPosUs))
+
         // Flush resets engagement and returns identity mapping.
         processor.flush()
         assertFalse(deck.isTimePitchEngaged)
@@ -367,7 +389,7 @@ class AutoMixDeckAudioProcessorTest {
         return buf
     }
 
-    private fun createProcessor(): Pair<AutoMixDeckAudioProcessor, Processor> {
+    internal fun createProcessor(): Pair<AutoMixDeckAudioProcessor, Processor> {
         val format = Format::class.java.name
         val processor = Processor::class.java
         val methods = mapOf(

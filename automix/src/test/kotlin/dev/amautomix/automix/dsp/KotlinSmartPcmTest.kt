@@ -14,6 +14,42 @@ import kotlin.math.sin
 
 class KotlinSmartPcmTest {
     @Test
+    fun failedOrUnsupportedSmartProcessingKeepsDryAudioOnlyBeforeTheTail() {
+        for (channels in 1..2) {
+            val state = AutoMixSmartState()
+            // Mono is unsupported. Stereo has an invalid region and cannot create the effect.
+            state.activate(44, if (channels == 1) 0.0 else 0.5, 0.5, 0.0, 1.0)
+            val engine = AutoMixSmartPcmEngine(state)
+            engine.configure(8000, channels, AutoMixPcmEncoding.PCM_16BIT)
+            engine.flush(499_750L) // Two frames before the outgoing region ends.
+            repeat(2) { block ->
+                val bytes = ByteArray(8 * channels) { 42 }
+                val input = ByteBuffer.wrap(bytes)
+                engine.queueInput(input)
+                assertFalse(input.hasRemaining())
+                val actual = ByteArray(bytes.size)
+                engine.getOutput().get(actual)
+                bytes.fill(0, if (block == 0) 4 * channels else 0)
+                assertArrayEquals(bytes, actual)
+                assertTrue(state.tailFinished)
+            }
+        }
+    }
+
+    @Test
+    fun smartTailSilencesTheRestOfTheLastBlockAndLaterBlocks() {
+        val effect = KotlinSmartPcm(33, 8000, 0.0, 0.5, 0.0, 0.5)
+        for (offset in listOf(-2L, 2L)) {
+            val data = ByteArray(40) { 42 }
+            val pcm = ByteBuffer.wrap(data).order(ByteOrder.nativeOrder()).apply { position(8) }
+            assertTrue(effect.process(pcm, 4, 4, effect.tailEndFrame() + offset))
+            assertTrue(effect.tailFinished())
+            assertTrue(data.take(8).all { it == 42.toByte() })
+            assertTrue(data.drop(8).all { it == 0.toByte() })
+        }
+    }
+
+    @Test
     fun style33RendersActiveWindowAndDrainsTheTail() {
         val rate = 8000
         val engine = KotlinSmartPcm(33, rate, 0.0, 0.5, 1.0, 2.0)

@@ -311,7 +311,7 @@ internal fun PlayerUi.Progress(
                     val pressed by interaction.collectIsPressedAsState()
                     val openDetails = Modifier.clickable(
                         interactionSource = interaction, indication = null,
-                        enabled = mix == null && caps.canShowQualityDetails,
+                        enabled = (mix == null || mix.sample.fallback) && caps.canShowQualityDetails,
                         role = Role.Button, onClick = actions::showQualityDetails,
                     )
                     val container = Modifier.fillMaxWidth(.60f).wrapContentWidth()

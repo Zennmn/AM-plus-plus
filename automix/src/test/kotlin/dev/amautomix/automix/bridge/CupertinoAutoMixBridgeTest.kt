@@ -416,6 +416,25 @@ class CupertinoAutoMixBridgeTest {
     }
 
     @Test
+    fun excessiveTempoStretchDeclinesBeatMatchedAndFallsBackAtUnityRate() {
+        val outgoing = CupertinoTrack(apple = appleFlexGrid(120_000L, bpm = 100.0), genreIds = emptySet(), durationMs = 120_000L)
+        val incoming = CupertinoTrack(apple = appleFlexGrid(120_000L, bpm = 128.0), genreIds = emptySet(), durationMs = 120_000L)
+
+        val uncapped = CupertinoAutoMixBridge.planWithFallback(
+            outgoing, incoming, catalog, core = PlannerCore.CORE26,
+        )!!
+        assertEquals(CupertinoAutoMixSource.BeatMatched, uncapped.source)
+        assertTrue(CupertinoAutoMixBridge.exceedsTempoStretchLimit(uncapped.plan, 1.18))
+
+        val capped = CupertinoAutoMixBridge.planWithFallback(
+            outgoing, incoming, catalog, core = PlannerCore.CORE26, maxTempoStretchRatio = 1.18,
+        )!!
+        assertFalse(capped.source == CupertinoAutoMixSource.BeatMatched)
+        assertEquals(1.0f, capped.plan.outgoingEndRate, 1e-6f)
+        assertEquals(1.0f, capped.plan.incomingStartRate, 1e-6f)
+    }
+
+    @Test
     fun noAppleAnalysisMeansNoPlan() {
         val local = CupertinoTrack(apple = null, genreIds = setOf(17), durationMs = 120_000L)
         assertNull(CupertinoAutoMixBridge.plan(local, track(90_000L), catalog, core = PlannerCore.CORE27))

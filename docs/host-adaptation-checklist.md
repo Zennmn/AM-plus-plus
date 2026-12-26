@@ -404,6 +404,8 @@
 ### 4.11 AutoMix 与音频过渡
 
 - [ ] 精确档案声明 `autoMix: 1`，共享 `auto-mix-v1.json` 经 `verify-host-profile.py` 核对无误（重点确认 `DefaultAudioSink.handleBuffer` 签名以及分析、选轨、period、renderer、sink、processor 和交接成员语义）。
+- [ ] 核对 `handleSourceInfoRefreshed` 的参数和周期更新顺序。在预载后、交接前后分别拖拽重排、插播和移除下一曲，检查实际播放 UID、备用 renderer 和新入点。原生淡化关闭时中止过渡，确认旧 renderer 先禁用再恢复增益，下一曲仍能自然推进。
+- [ ] 检查 sink 初始化 flush 后首块 PCM 的预滚静音、减速过渡与 Smart 尾音末块。核对 `PlaybackInfo.periodId`、`positionUs`，浏览器与本地位置相差超过 500 ms 时仍能验证已交接歌曲的歌词时钟，视觉过渡结束后保持同步。
 - [ ] 在原生 Off、Manual、Automatic 下各检查一组点播曲目；验证 `amp-api` 在线分析（含 `flexml-analysis` 缺失降级与 401 刷新）、断网宿主缓存兜底及无分析应急兜底，总开关关闭时保持宿主原播放效果。
 - [ ] 验证 PCM16、ALAC/Float 无损及混合链的复合处理器链路：平时零拷贝直通、采样率编码与 Sound Check 不变；AAC 与 ALAC 无损均可触发 `AUNewTimePitch` 变速且无杂音/预滚泄音；非零入点、预滚与时钟还原后，进度条与逐字歌词连续无漂移。
 - [ ] 在交接前后及 Smart 33/44 混响尾音延迟释放期间，验证暂停后恢复继续完成原混音过渡且不误触发超时取消；再分别验证跳歌、手动 seek、换队列、单曲循环、连续短曲、模块关闭和释放（含暂停态取消）：确认尾音自然衰减或秒停、播放态不对已交接新曲误 `reseek`，两路平滑回到正常音量与直通状态。

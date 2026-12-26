@@ -38,7 +38,7 @@ class StandaloneLyricsClockTest {
         companion object { @JvmField var current: Supplier? = null }
     }
 
-    private fun clock(): StandaloneLyricsClock {
+    private fun clock(handoffPositionMs: (Long) -> Long? = { null }): StandaloneLyricsClock {
         fun method(owner: Class<*>, name: String, returns: Class<*>) = JSONObject()
             .put("owner", owner.name).put("name", name).put("returns", returns.name)
             .put("parameters", JSONArray()).put("static", false)
@@ -52,7 +52,8 @@ class StandaloneLyricsClockTest {
                 .put("owner", supplier.name).put("name", "current").put("type", supplier.name).put("static", true)))
         document.put("lyricsComponentLocalClock", section)
         val loader = checkNotNull(javaClass.classLoader)
-        return StandaloneLyricsClock(checkNotNull(AppleMusicLyricsLocalClock.resolve(AppleMusicHostProfile(document), loader)))
+        return StandaloneLyricsClock(checkNotNull(AppleMusicLyricsLocalClock.resolve(AppleMusicHostProfile(document), loader)),
+            handoffPositionMs)
     }
 
     private fun StandaloneLyricsClock.refresh(browser: Browser) {
@@ -137,8 +138,27 @@ class StandaloneLyricsClockTest {
         supplier.positionUs = 210_000
         clock.sync(browser, 2L, browser.extras, 30) { 210 }
         assertFalse(clock.handoff(1L))
+        assertTrue(clock.handoff(null))
         assertEquals(210L, clock.positionMs())
         clock.observeBrowser(null)
+        assertNull(clock.positionMs())
+    }
+
+    @Test fun stretchedFollowRequiresTheMatchingPeriodAndStillHonorsPendingSeek() {
+        val browser = Browser()
+        val clock = clock { if (it == 2L) 12_000L else null }
+        Supplier.current = Supplier(12_010_000)
+        clock.handoff(1L)
+        clock.sync(browser, 3L, browser.extras, 0) { 10_000 }
+        assertNull(clock.positionMs())
+        clock.sync(browser, 2L, browser.extras, 0) { 10_000 }
+        clock.handoff(null)
+        assertEquals(12_010L, clock.positionMs())
+        clock.invalidateSupplier()
+        clock.sync(browser, 2L, browser.extras, 10) { 10_000 }
+        assertEquals(12_010L, clock.positionMs())
+        clock.seekTo(20_000L, 12_010L, 20)
+        clock.sync(browser, 2L, browser.extras, 30) { 10_000 }
         assertNull(clock.positionMs())
     }
 

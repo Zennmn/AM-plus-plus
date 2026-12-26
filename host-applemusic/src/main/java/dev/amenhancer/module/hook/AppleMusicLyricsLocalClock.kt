@@ -53,7 +53,10 @@ internal class AppleMusicLyricsLocalClock private constructor(
 }
 
 /** A process-wide supplier can only be used after this playback session has verified its position. */
-internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClock) {
+internal class StandaloneLyricsClock(
+    private val clock: AppleMusicLyricsLocalClock,
+    private val handoffPositionMs: (Long) -> Long? = { null },
+) {
     private class Verified(val browser: Any, val queueId: Long, val supplier: Any)
     @Volatile private var verified: Verified? = null
     private var handedOffLead: Long? = null
@@ -69,7 +72,7 @@ internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClo
     fun handoff(leadId: Long?): Boolean {
         if (handedOffLead == leadId) return false
         handedOffLead = leadId
-        invalidateSupplier()
+        if (leadId != null && verified?.queueId == leadId) invalidateSupplier()
         return true
     }
 
@@ -91,7 +94,10 @@ internal class StandaloneLyricsClock(private val clock: AppleMusicLyricsLocalClo
         if (supplier == null) return
         val reference = browserPosition() ?: return
         val position = clock.positionMs(supplier) ?: return
-        if (abs(position - reference) > AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS) return
+        if (abs(position - reference) > AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS) {
+            val follow = handoffPositionMs(queueId) ?: return
+            if (abs(position - follow) > AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS) return
+        }
         val pending = seek
         if (pending != null && !pending.expired(now)) {
             fun landed(value: Long) = pending.landed(value, false, value == pending.targetMs, now)
