@@ -202,6 +202,7 @@ private fun PlayerUi.Cover(
             staticSwap -> { { StaticCoverDissolve(artwork.track, artwork.displayedBitmap, region) } }
             else -> null
         },
+        aspect = { aspect.value },
     ) { base ->
         with(density) {
             val p = entry?.value ?: 0f

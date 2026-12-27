@@ -66,44 +66,22 @@ internal fun Artwork(
             value = image to artworkContent(image, trimBlackBars)
         }.value
     }
-    if (fit) {
+    val analytic = RoundedCornerShape(radius)
+    val continuous = RoundedRectangle(radius)
+    val cardModifier = if (fit) {
         val aspect = key(art?.queueId) { animateFloatAsState(bitmap.cardAspect(region), tween(400)) }
-        val density = LocalDensity.current
-        ArtworkImage(bitmap, modifier.artworkFrame({ size ->
-            val card = artworkCardSize(size.minDimension, aspect.value)
-            val origin = Offset((size.width - card.width) / 2f, (size.height - card.height) / 2f)
-            with(density) { ArtworkFrame(Rect(origin, card), radius.toPx(), elevation.toPx()) }
-        }), region)
-        return
-    }
-    val shape = RoundedRectangle(radius)
-    ArtworkImage(bitmap, modifier.shadow(elevation, shape, clip = false).clip(shape), region)
-}
-
-// Keep the anchor's measured slot stable. Lay out only the picture at the actual clip size,
-// so its centre crop, continuous corners and shadow all use the same physical pixels.
-internal fun Modifier.artworkFrame(frame: (Size) -> ArtworkFrame?) =
-    layout { measurable, constraints ->
-        val w = constraints.maxWidth
-        val h = constraints.maxHeight
-        val pose = frame(Size(w.toFloat(), h.toFloat()))
-        val bounds = pose?.bounds ?: Rect.Zero
-        val width = bounds.width.roundToInt().coerceAtLeast(0)
-        val height = bounds.height.roundToInt().coerceAtLeast(0)
-        val child = measurable.measure(Constraints.fixed(width, height))
-        layout(w, h) {
-            if (pose != null && width > 0 && height > 0) {
-                child.placeWithLayer(0, 0) {
-                    translationX = bounds.left
-                    translationY = bounds.top
-                    alpha = pose.opacity
-                    shape = RoundedRectangle(pose.cornerRadius().toDp())
-                    clip = true
-                    shadowElevation = pose.shadow
-                }
-            }
+        modifier.layout { measurable, constraints ->
+            val w = constraints.maxWidth
+            val h = constraints.maxHeight
+            val card = artworkCardSize(minOf(w, h).toFloat(), aspect.value)
+            val cw = card.width.roundToInt().coerceAtLeast(0)
+            val ch = card.height.roundToInt().coerceAtLeast(0)
+            val child = measurable.measure(Constraints.fixed(cw, ch))
+            layout(w, h) { child.place((w - cw) / 2, (h - ch) / 2) }
         }
-    }
+    } else modifier
+    ArtworkImage(bitmap, cardModifier.shadow(elevation, analytic, clip = false).clip(continuous), region)
+}
 
 internal fun ArtworkFrame.cornerRadius() = radius.coerceAtMost(bounds.size.minDimension / 2f)
 

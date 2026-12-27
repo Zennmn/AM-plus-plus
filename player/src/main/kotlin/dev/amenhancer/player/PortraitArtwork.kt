@@ -9,6 +9,7 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -26,10 +27,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import dev.amenhancer.player.sheet.ArtworkFrame
+import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val PortraitArtworkRatio = .75f
@@ -261,18 +263,31 @@ internal fun EditorialOverlay(
             portraitVideoBlurVisible(artwork.fullActive, progress?.value ?: 0f, player.needsSurface, fade.value)
         }.portraitImage()
     } else {
-        // Keep one stable square TextureView. Crop its uniformly scaled output to the moving card.
-        val card = artwork.full.baseSize?.maxDimension ?: artwork.sheet.geometry.hostBounds.minDimension
-        slot.artworkFrame { _ ->
-            artwork.full.frame?.takeUnless { source == null || artwork.sharing }?.let {
-                it.copy(shadow = 0f, opacity = it.opacity * editorialTextureAlpha(player.needsSurface, fade.value))
-            } ?: ArtworkFrame(Rect(Offset.Zero, Size(card, card)), 0f, opacity = 0f)
-        }.wrapContentSize(Alignment.Center, unbounded = true)
+        val card = artwork.full.baseSize?.minDimension ?: artwork.sheet.geometry.hostBounds.minDimension
+        val clipCache = remember { object { var radius = Float.NaN; var shape: RoundedRectangle? = null } }
+        slot.wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
             .requiredSize(with(LocalDensity.current) { card.toDp() })
             .graphicsLayer {
-                val bounds = artwork.full.frame?.bounds ?: return@graphicsLayer
-                scaleX = bounds.size.maxDimension / size.width
-                scaleY = scaleX
+                val frame = artwork.full.frame
+                if (frame == null || frame.bounds.isEmpty || artwork.sharing || source == null ||
+                    size.width <= 0f || size.height <= 0f) {
+                    alpha = 0f
+                    return@graphicsLayer
+                }
+                transformOrigin = TransformOrigin(0f, 0f)
+                translationX = frame.bounds.left
+                translationY = frame.bounds.top
+                scaleX = frame.bounds.width / size.width
+                scaleY = frame.bounds.height / size.height
+                alpha = frame.opacity * editorialTextureAlpha(player.needsSurface, fade.value)
+                val scale = minOf(scaleX, scaleY).coerceAtLeast(.0001f)
+                val localRadius = frame.cornerRadius() / scale
+                if (clipCache.shape == null || abs(localRadius - clipCache.radius) > .01f) {
+                    clipCache.radius = localRadius
+                    clipCache.shape = RoundedRectangle(localRadius.toDp())
+                }
+                shape = checkNotNull(clipCache.shape)
+                clip = true
             }
     }
     EditorialArtworkTexture(player, source, play, modifier)
