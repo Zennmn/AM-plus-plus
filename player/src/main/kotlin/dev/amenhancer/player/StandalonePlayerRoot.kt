@@ -316,9 +316,18 @@ fun StandalonePlayerRoot(
         portraitProgress == null || if (detail == null) portraitProgress.value <= 0f else portraitProgress.value >= 1f
     } }
     val scene = artworkMixScene(layout, detail, sheet.status, sheet.transitioning || !detailSettled, visible, focused, state.isVideo)
-    val fullPortrait = portraitSource != null && detail == null
+    val narrow = layout == PlayerLayout.Narrow
+    val fullPortrait = portraitSource != null && (narrow || detail == null)
+    val poster = portraitSource?.let { source ->
+        preview ?: editorialArt?.bitmap ?: artwork.bitmap.takeIf { artwork.track?.first == source.queueId }
+    }
+    val posterContent = if (poster != null && poster === artwork.bitmap) artwork.region else WholeArtwork
+    val surround = if (narrow && portraitSource != null) {
+        rememberLandscapeSurround(portraitSource, poster, posterContent, host.size)
+    } else null
     val mixArtwork = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene) { artworkMix ->
-        artwork.autoMixArtwork(artworkMix, state.currentQueueId, fullPortrait, preview, portraitColor)
+        artwork.autoMixArtwork(artworkMix, state.currentQueueId, fullPortrait,
+            if (narrow) poster else preview, portraitColor, surround)
     }
     val lyricsAvailable = state.page.lyrics == LyricsAvailability.Available
     var lastLyrics by remember(sheet, state.lyricsPlaybackId) { mutableStateOf(lyrics) }
@@ -390,13 +399,15 @@ fun StandalonePlayerRoot(
     }
     val titleTop = with(density) { portraitGeometry?.let { (it.titleTop + top).toPx() } ?: 0f }
     val editorialFade = rememberEditorialFade(editorialPlayer, editorialSource)
+    // Keep the texture mounted but let the captured cards own the screen during a swipe.
+    val narrowSwipe = narrow && trackSwipe.captured != null
     val toolsVisible = menuVisible || singVisible
     val toolsGlass = toolsVisible && lyricsGlassEnabled
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
         musicVideo = state.isVideo,
-        portraitHandoff = ui.portraitArtworkVisible && detail == null,
+        portraitHandoff = fullPortrait,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
@@ -411,53 +422,46 @@ fun StandalonePlayerRoot(
             else ui.PortraitMiniPlayer(chrome.collapseHorizontal, chrome.collapseContent)
         },
         background = { opacity ->
+            // Retain the prepared mesh for swipes and handoffs without drawing under opaque artwork.
+            val covered = narrow && fullPortrait && expanded && !sheet.transitioning && !narrowSwipe
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 trimBlackBars = trim.value,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused, portraitSource != null,
-                    expanded, detail, detailSettled), opacity = opacity, motion = backgroundMotion)
-            if (portraitProgress != null) {
+                pauseMotion = covered || playerBackgroundPauseMotion(sheet.transitioning, focused, portraitSource != null,
+                    expanded, detail, detailSettled),
+                opacity = if (covered) ({ 0f }) else opacity, motion = backgroundMotion)
+            if (portraitProgress != null || narrow && !narrowSwipe) {
                 if (portraitSource != null) {
-                    val poster = preview ?: editorialArt?.bitmap ?: artwork.bitmap.takeIf {
-                        artwork.track?.first == portraitSource.queueId
-                    }
                     PortraitArtwork(poster, artwork, portraitProgress, opacity = {
-                        // Both layers share portraitFrame, so a fully faded-in video replaces the poster.
+                        // The poster and video share the same frame.
                         if (editorialFade.value == 1f && playerContentAlpha(sheet.morphProgress) == 1f) 0f else opacity()
                     }, titleTop = titleTop, color = portraitColor,
-                        content = if (poster === artwork.bitmap) artwork.region else WholeArtwork)
+                        content = posterContent, surround = surround)
                 }
                 val outgoing = mixArtwork?.outgoing
                 if (outgoing?.portrait == true) {
                     PortraitArtwork(outgoing.image, artwork, portraitProgress,
                         opacity = { opacity() * (1f - mixArtwork.progress.value) },
                         titleTop = titleTop, color = outgoing.color,
-                        content = outgoing.content)
+                        content = outgoing.content, surround = outgoing.surround)
                 }
             }
         },
         full = {
             if (editorialPlayer != null && !state.isVideo && sheetShown) {
                 EditorialOverlay(editorialPlayer, editorialSource,
-                    editorialTarget == EditorialArtworkTarget.Playing && detailSettled, artwork,
-                    titleTop, portraitColor, portraitProgress, editorialFade)
-            }
-            val safe = with(density) {
-                val horizontal = if (layout == PlayerLayout.Narrow) 64.dp else 0.dp
-                val vertical = if (layout == PlayerLayout.Narrow) 40.dp else 0.dp
-                Modifier.fillMaxSize().absolutePadding(
-                    left = maxOf(left, horizontal),
-                    top = maxOf(top, vertical),
-                    right = maxOf(right, horizontal),
-                    bottom = if (layout == PlayerLayout.Tablet) bottom else 0.dp,
-                )
+                    editorialTarget == EditorialArtworkTarget.Playing && detailSettled && !narrowSwipe, artwork,
+                    titleTop, portraitColor, portraitProgress, if (narrowSwipe) rememberUpdatedState(0f) else editorialFade,
+                    surround = surround)
             }
             Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                 when (layout) {
                     PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
                         checkNotNull(portraitProgress), top, left, right)
-                    PlayerLayout.Narrow -> Box(safe) { ui.NarrowLandscapePlayer(maxOf(40.dp, bottom)) }
-                    PlayerLayout.Tablet -> Box(safe) { ui.TabletPlayerLayout() }
+                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, top), maxOf(40.dp, bottom), left, right)
+                    PlayerLayout.Tablet -> Box(Modifier.fillMaxSize().absolutePadding(left, top, right, bottom)) {
+                        ui.TabletPlayerLayout()
+                    }
                 }
             }
         },

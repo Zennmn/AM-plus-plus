@@ -26,6 +26,7 @@ import dev.amenhancer.module.i18n.ModuleText.*
 import dev.amenhancer.player.contract.*
 import io.github.zennmn.lyrickt.LyricInkTheme
 import io.github.zennmn.lyrickt.LyricSong
+import io.github.zennmn.lyrickt.LyricTypography
 import io.github.zennmn.lyrickt.NativeLyricsView
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
@@ -87,9 +88,25 @@ internal class LyricSeek(private val seek: (Long) -> Unit) {
 internal fun lyricsMotionActive(foreground: Boolean, sheet: PlayerSheetStatus) =
     foreground && sheet != PlayerSheetStatus.COLLAPSED && sheet != PlayerSheetStatus.HIDDEN
 
-internal class LyricHost(context: Context, theme: LyricInkTheme) :
+internal class LyricHost(context: Context, theme: LyricInkTheme, private val focusClearancePx: Float? = null) :
     NativeLyricsView(context, theme, applyViewportFade = false) {
     init { wordLeadMs = 50L }
+
+    // Read by the fade brush only. Use the measured group, including translations and readings.
+    var focusTopPx by mutableFloatStateOf(0f)
+        private set
+    var focusBottomPx by mutableFloatStateOf(0f)
+        private set
+
+    override fun focusTop(rowHeight: Int): Float {
+        val top = super.focusTop(rowHeight)
+        val clearance = focusClearancePx ?: return top
+        // Give up the fade margin before cropping the first line of a wrapped group.
+        val aligned = maxOf(top, minOf(clearance, (height - rowHeight).coerceAtLeast(0).toFloat()))
+        focusTopPx = aligned
+        focusBottomPx = aligned + rowHeight
+        return aligned
+    }
 
     var touch: ((Boolean) -> Unit)? = null
     var swipe: ((Boolean) -> Unit)? = null
@@ -193,6 +210,7 @@ internal class LyricHost(context: Context, theme: LyricInkTheme) :
     }
 }
 
+internal val NarrowLyricsFocusClearance = 8.dp
 private val TabletLyricsEdgeFade = 100.dp
 
 internal fun tabletLyricsFadeStops(height: Float, edge: Float): List<Pair<Float, Color>> {
@@ -204,21 +222,27 @@ internal fun tabletLyricsFadeStops(height: Float, edge: Float): List<Pair<Float,
 internal fun Modifier.viewportFade(
     top: Dp, tablet: Boolean = false,
     range: (Float) -> ClosedFloatingPointRange<Float>,
+    landscapeFocus: (() -> LyricHost?)? = null,
 ) = drawWithCache {
     val mask = if (tablet) Brush.verticalGradient(*tabletLyricsFadeStops(size.height, TabletLyricsEdgeFade.toPx()).toTypedArray())
     else {
         val h = size.height.coerceAtLeast(1f)
         val fade = range(h)
-        val start = (fade.start / h).coerceIn(0f, 1f)
+        val focus = landscapeFocus?.invoke()
+        val upper = focus?.let { minOf(it.focusTopPx, h * .17f) } ?: top.toPx()
+        // Keep a soft lower edge after the controls disappear, never over the focused group.
+        val lower = focus?.let { maxOf(it.focusBottomPx, h * .66f) } ?: h
+        val start = (minOf(fade.start, lower) / h).coerceIn(0f, 1f)
         val end = (fade.endInclusive / h).coerceIn(start, 1f)
         val tail = when {
+            lower < h -> 0f
             fade.start >= h -> 1f
             fade.endInclusive <= h -> 0f
             else -> (fade.endInclusive - h) / (fade.endInclusive - fade.start)
         }
         Brush.verticalGradient(
-            0f to if (top > 0.dp) Color.Transparent else Color.Black,
-            (top.toPx() / h).coerceIn(0f, start) to Color.Black,
+            0f to if (upper > 0f) Color.Transparent else Color.Black,
+            (upper / h).coerceIn(0f, start) to Color.Black,
             start to Color.Black,
             end to Color.Black.copy(alpha = tail),
             endY = h,
@@ -294,8 +318,19 @@ internal fun PlayerUi.LyricsPage(
                 TabletLyricsMenuClearance.roundToPx()
             } else 0
         }
-        val viewport = remember(bounds, density, constraints, coverCenter, toolClearance, rtl) {
-            if (coverCenter != null) {
+        val plain = document?.timing == "None"
+        // The row renderer already excludes highlighted voices, browsing and lightweight mode.
+        val narrowTimed = layout == PlayerLayout.Narrow && !plain
+        val blurOffset = if (narrowTimed) {
+            lyrics.blurOffsetPx + with(density) { 1.75.dp.roundToPx() }
+        } else lyrics.blurOffsetPx
+        val topFade = if (layout == PlayerLayout.Narrow) 20.dp else 60.dp
+        val viewport = remember(bounds, density, constraints, layout, coverCenter, lyricInset, plain, toolClearance, rtl) {
+            if (layout == PlayerLayout.Narrow && !plain) {
+                // Center the entire timed row, including wrapped words and pronunciation.
+                LyricViewport(lyricFocusCenter(with(density) { lyricInset.toPx() }, constraints.maxHeight),
+                    LyricTypography(leftContentInsetDp = 28f, rightContentInsetDp = 28f))
+            } else if (coverCenter != null) {
                 val metrics = TabletTypographyMetrics(bounds.width.toInt(), bounds.height.toInt(),
                     constraints.maxWidth, toolClearance, density.density, density.fontScale)
                 val typography = tabletTypography(metrics, context.resources.displayMetrics)
@@ -304,14 +339,16 @@ internal fun PlayerUi.LyricsPage(
                         rightContentInsetDp = typography.leftContentInsetDp) else typography)
             } else handset.viewport(bounds.height.toInt())
         }
-        val plain = document?.timing == "None"
         val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
         var tapRequest by remember(host, lyricSeek) { mutableStateOf<PendingLyricSeek?>(null) }
         AndroidView(
             modifier = Modifier.fillMaxSize()
                 .playerAdditiveLayer { LayerOutsets(left = 8.dp, right = 8.dp) }
-                .viewportFade(if (layout == PlayerLayout.Narrow) 20.dp else 60.dp, tablet, fade),
-            factory = { context -> LyricHost(context, lyrics.theme).also { host = it } },
+                .viewportFade(topFade, tablet, fade, if (narrowTimed) ({ host }) else null),
+            factory = { context ->
+                val clearance = if (layout == PlayerLayout.Narrow) with(density) { NarrowLyricsFocusClearance.toPx() } else null
+                LyricHost(context, lyrics.theme, clearance).also { host = it }
+            },
             onRelease = {
                 if (host === it) host = null
                 it.release()
@@ -329,7 +366,7 @@ internal fun PlayerUi.LyricsPage(
                 view.setViewport(viewport.focusCenter, style, viewport.topInset(plain, extraTop, handset.staticMargin))
                 view.setFontWeight(lyrics.typography.fontWeight)
                 view.setLightweightMode(lyrics.lightweight)
-                view.setDistanceBlur(lyrics.distanceBlur, lyrics.blurOffsetPx)
+                view.setDistanceBlur(lyrics.distanceBlur, blurOffset)
                 view.showAnnotations(lyrics.translation, lyrics.pronunciation)
                 view.install(prepared?.second, playbackId, {
                     lyricSeek.positionForInstall(SystemClock.uptimeMillis(), clock::positionMs)

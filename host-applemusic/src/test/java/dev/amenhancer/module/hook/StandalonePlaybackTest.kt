@@ -2,6 +2,7 @@ package dev.amenhancer.module.hook
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
@@ -67,7 +68,8 @@ class StandaloneLyricsClockTest {
 
     private class Supplier(var positionUs: Long) {
         var fail = false
-        fun position(): Any { check(!fail); return positionUs }
+        var reads = 0
+        fun position(): Any { reads++; check(!fail); return positionUs }
 
         companion object { @JvmField var current: Supplier? = null }
     }
@@ -155,6 +157,29 @@ class StandaloneLyricsClockTest {
         sync()
         clock.sync(browser, 2L, browser.extras, 10) { 2_000 }
         assertNull(clock.positionMs())
+    }
+
+    @Test fun rapidPauseAndResumeKeepFrameReadsAndEarlyRefreshesOffTheAudioTrack() {
+        val browser = Browser()
+        val clock = clock()
+        val supplier = Supplier(4_000_000L).also { Supplier.current = it }
+        clock.sync(browser, 1L, browser.extras, 0) { 4_000 }
+        assertEquals(4_000L, clock.positionMs())
+        val initial = supplier.reads
+        for (tap in listOf(10L, 85L, 150L, 220L)) {
+            clock.playbackChanging(tap)
+            repeat(8) { frame ->
+                clock.sync(browser, 1L, browser.extras, tap + frame * 8) { error("Early clock verification") }
+                assertNull(clock.positionMs())
+            }
+        }
+        assertEquals(initial, supplier.reads)
+        val confirm = 220L + PlaybackConfirmDelayMs
+        clock.sync(browser, 1L, browser.extras, confirm) { 7_000 }
+        assertNull(clock.positionMs()) // Never reuse the pre-pause verification after a discontinuity.
+        supplier.positionUs = 7_120_000
+        clock.sync(browser, 1L, browser.extras, confirm + 1) { 7_100 }
+        assertEquals(7_120L, clock.positionMs())
     }
 
     @Test fun autoMixHandoffBlocksTheLeadUntilTheFollowDeckIsVerified() {
@@ -411,6 +436,16 @@ class StandaloneTitleNavigationTest {
 }
 
 class StandalonePlaybackTest {
+    @Test fun onlyThePhoneMainActivityPortraitLockFollowsUserRotation() {
+        val phone = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        assertEquals(ActivityInfo.SCREEN_ORIENTATION_USER, playerOrientation("Main", "Main", phone))
+        assertEquals(phone, playerOrientation("Main", "FullScreenVideo", phone))
+        for (request in listOf(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED, ActivityInfo.SCREEN_ORIENTATION_LOCKED,
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, ActivityInfo.SCREEN_ORIENTATION_PORTRAIT)) {
+            assertEquals(request, playerOrientation("Main", "Main", request))
+        }
+    }
+
     @Test fun previousUsesStrictThresholdAndASecondTapIgnoresStaleBrowserTime() {
         assertTrue(previousRestarts(3_001, canSkip = true, canSeek = true))
         assertFalse(previousRestarts(3_000, canSkip = true, canSeek = true))

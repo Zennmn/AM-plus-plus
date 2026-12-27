@@ -33,7 +33,7 @@ class PlayerStatusBarInsetsTest {
         }
         fixture.decor.addView(unrelated, 0)
         val freezer = PlayerStatusBarInsets()
-        checkNotNull(freezer.freeze(fixture.window, wasVisible = true) {})
+        checkNotNull(freezer.freeze(fixture.window, statusBars) {})
         val original = raw(visible = false)
 
         unrelated.dispatchApplyWindowInsets(original)
@@ -61,12 +61,47 @@ class PlayerStatusBarInsetsTest {
         assertEquals(Insets.NONE, original.getInsets(statusBars))
     }
 
+    @Test fun phoneLandscapeHoldsNavigationAndStatusInsetsSeparatelyThroughAQuickReopen() {
+        val fixture = ContentWindow()
+        val freezer = PlayerStatusBarInsets()
+        val nav = WindowInsets.Type.navigationBars()
+        val both = statusBars or nav
+        val bottom = Insets.of(0, 0, 0, 27)
+        val restored = mutableListOf<Int>()
+        val first = checkNotNull(freezer.freeze(fixture.window, statusBars) { restored += it })
+        first.close()
+        val phone = checkNotNull(freezer.freeze(fixture.window, nav) { error("superseded") })
+        val hidden = WindowInsets.Builder(raw(false))
+            .setInsetsIgnoringVisibility(nav, bottom).setInsets(nav, Insets.NONE).setVisible(nav, false).build()
+        fixture.root.dispatchApplyWindowInsets(hidden)
+        val frozen = fixture.layout.last()
+        assertEquals(status, frozen.getInsets(statusBars))
+        assertEquals(bottom, frozen.getInsets(nav))
+        assertFalse(frozen.isVisible(nav))
+        assertEquals(hidden.getInsets(WindowInsets.Type.ime()), frozen.getInsets(WindowInsets.Type.ime()))
+        phone.close()
+        assertEquals(listOf(statusBars, both), restored)
+        val showing = WindowInsets.Builder(raw(true)).setInsetsIgnoringVisibility(nav, bottom).build()
+        val topAnimation = statusAnimation()
+        val bottomAnimation = WindowInsetsAnimation(nav, null, 80)
+        fixture.root.dispatchWindowInsetsAnimationPrepare(topAnimation)
+        fixture.root.dispatchWindowInsetsAnimationPrepare(bottomAnimation)
+        fixture.root.dispatchWindowInsetsAnimationEnd(bottomAnimation)
+        fixture.root.dispatchApplyWindowInsets(showing)
+        fixture.root.dispatchWindowInsetsAnimationProgress(hidden, listOf(topAnimation))
+        assertEquals(status, fixture.progress.last().getInsets(statusBars))
+        fixture.root.dispatchWindowInsetsAnimationEnd(topAnimation)
+        fixture.root.dispatchApplyWindowInsets(showing)
+        fixture.root.dispatchApplyWindowInsets(hidden)
+        assertEquals(Insets.NONE, fixture.layout.last().getInsets(both))
+    }
+
     @Test fun nativeCallbacksStayInstalledUntilTheFinalShownLayoutAfterAnimation() {
         val fixture = ContentWindow()
         val freezer = PlayerStatusBarInsets()
         val root = fixture.root
         var showRequests = 0
-        val freeze = checkNotNull(freezer.freeze(fixture.window, wasVisible = true) { showRequests++ })
+        val freeze = checkNotNull(freezer.freeze(fixture.window, statusBars) { showRequests++ })
         val hideAnimation = statusAnimation()
         val showAnimation = statusAnimation()
         root.dispatchWindowInsetsAnimationPrepare(hideAnimation)
@@ -114,7 +149,7 @@ class PlayerStatusBarInsetsTest {
             }
         })
         val freezer = PlayerStatusBarInsets()
-        val freeze = checkNotNull(freezer.freeze(fixture.window, wasVisible = true) {})
+        val freeze = checkNotNull(freezer.freeze(fixture.window, statusBars) {})
         val animation = statusAnimation()
         val hidden = raw(visible = false)
 
@@ -143,13 +178,13 @@ class PlayerStatusBarInsetsTest {
         val freezer = PlayerStatusBarInsets()
         val restore = mutableListOf<String>()
         val hidden = raw(visible = false)
-        assertNull(freezer.freeze(fixture.window, wasVisible = false) { error("already hidden") })
+        assertNull(freezer.freeze(fixture.window, 0) { error("already hidden") })
         root.dispatchApplyWindowInsets(hidden)
         assertEquals(Insets.NONE, fixture.layout.last().getInsets(statusBars))
 
-        val first = checkNotNull(freezer.freeze(fixture.window, wasVisible = true) { restore += "original" })
+        val first = checkNotNull(freezer.freeze(fixture.window, statusBars) { restore += "original" })
         first.close()
-        val second = checkNotNull(freezer.freeze(fixture.window, wasVisible = false) { error("superseded state") })
+        val second = checkNotNull(freezer.freeze(fixture.window, 0) { error("superseded state") })
         first.close()
         assertEquals(listOf("original"), restore)
         root.dispatchApplyWindowInsets(raw(visible = true))

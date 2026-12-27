@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.os.Build
 import android.os.Bundle
 import android.os.Trace
@@ -13,6 +14,10 @@ import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.host.FragmentViewSessions
 import java.util.IdentityHashMap
+
+internal fun playerOrientation(mainActivity: String, receiver: String?, requested: Int): Int =
+    if (requested == ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT && receiver == mainActivity)
+        ActivityInfo.SCREEN_ORIENTATION_USER else requested
 
 /** Standalone install seam for the parent composition factory. Legacy chrome is independent. */
 object FragmentChromeFactory {
@@ -43,7 +48,8 @@ object FragmentChromeFactory {
         val chrome = if (glass) FragmentChromeContract(loader, names) else null
         val contract = chrome ?: FragmentContentContract.resolve(loader, names)
         val scope = HookRegistrationScope()
-        val statusBarInsets = if (profile.supportsPlayer && playback != null && Build.VERSION.SDK_INT >= 30) {
+        val standalone = profile.supportsPlayer && playback != null
+        val statusBarInsets = if (standalone && Build.VERSION.SDK_INT >= 30) {
             PlayerStatusBarInsets()
         } else null
         val bindings = FragmentViewSessions<Any, ViewGroup, FragmentSurfaceBinding> { binding ->
@@ -146,6 +152,17 @@ object FragmentChromeFactory {
             check(ModernXposedRuntime.hookMethod(method, callback, scope)) { "Fragment chrome hook failed: $method" }
         }
         try {
+            if (standalone) runCatching {
+                // MainActivity.onCreate requests SENSOR_PORTRAIT on phones. Replace it before
+                // Android schedules a rotation, leaving temporary locks and video activities alone.
+                val mainActivity = names.getString("activityClass")
+                hook(Activity::class.java.getDeclaredMethod("setRequestedOrientation", Integer.TYPE),
+                    object : ModernMethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            param.args[0] = playerOrientation(mainActivity, param.thisObject?.javaClass?.name, param.args[0] as Int)
+                        }
+                    })
+            }.onFailure { ModernXposedRuntime.log("Main activity rotation unavailable", it) }
             hook(contract.createView, object : ModernMethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     if (param.throwable != null) return

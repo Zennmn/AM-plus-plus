@@ -272,6 +272,8 @@ internal fun AutoMixVisualSample.blocksRestart(queueId: Long): Boolean =
     appliesTo(queueId) && (queueId == followId || handoffMs != null ||
         durationMs > 0 && (progress - .5f) * durationMs >= minOf(150f, durationMs * .25f))
 
+internal const val PlaybackConfirmDelayMs = 120L
+
 /** Keeps an optimistic play/pause flip until the async host browser confirms or times out. */
 internal class PendingPlaybackToggle {
     private var target: Boolean? = null
@@ -1457,7 +1459,6 @@ internal class StandalonePlayback(
             val extras = call("extras", browser) as? Bundle
             val time = SystemClock.uptimeMillis()
             if (restart?.expired(time) == true) restart = null
-            localPosition?.sync(browser, now.track.queueId, extras, time) { browserPosition(browser) }
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
@@ -1468,7 +1469,10 @@ internal class StandalonePlayback(
                 canLike && favorite.available(like, SystemClock.uptimeMillis())
             } == true
             val buffering = call("getPlaybackState", browser) == 2 && call("playWhenReady", browser) == true
-            val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, SystemClock.uptimeMillis())
+            val playing = playToggle.resolve(call("isPlaying", browser) == true, buffering, time)
+            if (!buffering && !playToggle.awaitingConfirmation(time)) {
+                localPosition?.sync(browser, now.track.queueId, extras, time) { browserPosition(browser) }
+            } else localPosition?.invalidateSupplier()
             val nativePlayer = player
             val lyrics = receiver.snapshot(nativePlayer, cached, now.track.queueId, extras)
             val vocalState = sing?.let { bridge ->
@@ -1741,11 +1745,15 @@ internal class StandalonePlayback(
                 if (!posted) return unavailable()
                 queueTicks = 0
             }
-            if (resume) playToggle.expect(true, SystemClock.uptimeMillis(), lastSnapshot)?.let {
-                lastSnapshot = it
-                update(it)
+            if (resume) {
+                val time = SystemClock.uptimeMillis()
+                localPosition?.playbackChanging(time)
+                playToggle.expect(true, time, lastSnapshot)?.let {
+                    lastSnapshot = it
+                    update(it)
+                }
             }
-            scheduleTick(120)
+            scheduleTick(PlaybackConfirmDelayMs)
         }
 
         override fun perform(action: PlaybackAction, value: Long) {
@@ -1764,11 +1772,19 @@ internal class StandalonePlayback(
                     if (!modes.command(browser, 1)) return refresh()
                     val buffering = call("getPlaybackState", browser) == 2
                     val actual = call(if (buffering) "playWhenReady" else "isPlaying", browser) == true
-                    val optimistic = playToggle.submit(actual, buffering && actual, SystemClock.uptimeMillis(), lastSnapshot) {
-                        call(if (it) "resume" else "pause", browser)
+                    val time = SystemClock.uptimeMillis()
+                    val optimistic = playToggle.submit(actual, buffering && actual, time, lastSnapshot) { play ->
+                        val command = if (play) "resume" else "pause"
+                        if (LyricsJankProbe.enabled) runCatching { LyricsJankProbe.start(coordinator, command) }
+                            .onFailure { ModernXposedRuntime.log("Playback frame probe unavailable", it) }
+                        localPosition?.playbackChanging(time)
+                        LyricsJankProbe.measure("browser-$command") { call(command, browser) }
                     }
-                    scheduleTick(120)
-                    optimistic?.let(update)
+                    scheduleTick(PlaybackConfirmDelayMs)
+                    if (optimistic != null) {
+                        lastSnapshot = optimistic
+                        LyricsJankProbe.measure("player-toggle") { update(optimistic) }
+                    }
                     return
                 }
                 val now = state ?: return

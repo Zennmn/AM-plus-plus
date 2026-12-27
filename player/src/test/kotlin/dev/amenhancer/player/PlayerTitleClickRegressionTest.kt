@@ -65,6 +65,16 @@ class PlayerTitleClickRegressionTest {
         checkTitleNavigation(selectAlbum = true)
 
     @Test
+    @Config(qualifiers = "w932dp-h430dp-land-mdpi")
+    fun phoneLandscapePlayPauseKeepsTheTitleAndThreeTransportControls() =
+        checkTitleNavigation(selectAlbum = false, exerciseTransport = true)
+
+    @Test
+    @Config(qualifiers = "w792dp-h360dp-land-mdpi")
+    fun shortLandscapeKeepsHeaderTargetsInsideTheWindow() =
+        checkTitleNavigation(selectAlbum = false, exerciseTransport = true)
+
+    @Test
     @Config(qualifiers = "w1024dp-h700dp-land-mdpi")
     fun tabletTitleNavigatesBeforeTheNextLayoutAfterHostMetadataArrives() =
         checkTitleNavigation(selectAlbum = false)
@@ -83,8 +93,13 @@ class PlayerTitleClickRegressionTest {
     fun wideMiniKeepsItsSlotAndFliesFromTheFittedPicture() = checkTitleNavigation(false, miniSide = 46)
 
     @OptIn(ExperimentalComposeUiApi::class)
-    private fun checkTitleNavigation(selectAlbum: Boolean, exerciseArtwork: Boolean = false, miniSide: Int? = null) {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup()
+    private fun checkTitleNavigation(
+        selectAlbum: Boolean, exerciseArtwork: Boolean = false, miniSide: Int? = null, exerciseTransport: Boolean = false,
+    ) {
+        val activity = Robolectric.buildActivity(Activity::class.java)
+        // Match the expanded phone player. The default test activity reserves 48dp for system chrome.
+        if (exerciseTransport) activity.get().setTheme(android.R.style.Theme_Material_NoActionBar_Fullscreen)
+        activity.setup()
         val owner = ComposeOwner()
         val host = ComposeView(activity.get()).apply {
             setViewTreeLifecycleOwner(owner)
@@ -121,6 +136,8 @@ class PlayerTitleClickRegressionTest {
 
             var state by mutableStateOf(StandalonePlayerState(title = "Test track", artist = "Test artist",
                 queue = PlayerQueueSnapshot(currentQueueId = 7),
+                capabilities = PlayerCapabilities(canPlayPause = exerciseTransport, canFavorite = exerciseTransport,
+                    canShowMore = exerciseTransport),
                 artwork = PlayerArtworkState(pending = true),
                 page = PlayerPageState(tabletDetailOpen = false)))
             val opened = mutableListOf<Long>()
@@ -130,6 +147,10 @@ class PlayerTitleClickRegressionTest {
                 when (method.name) {
                     "equals" -> proxy === args[0]
                     "hashCode" -> System.identityHashCode(proxy)
+                    "togglePlayPause" -> {
+                        state = state.copy(isPlaying = !state.isPlaying)
+                        null
+                    }
                     "openTitleNavigation" -> {
                         opened.add(args[0] as Long)
                         state = state.copy(page = state.page.copy(overlay = PlayerOverlay.TitleNavigation), titleActions = listOf(
@@ -174,6 +195,35 @@ class PlayerTitleClickRegressionTest {
             repeat(10) { frame() }
             val root = host.getChildAt(0) as ViewRootForTest
             root.measureAndLayoutForTest()
+
+            if (exerciseTransport) {
+                assertEquals(PlayerLayout.Narrow, sheet.geometry.playerLayout())
+                assertEquals(activity.get().resources.configuration.screenHeightDp.toFloat(), height, 1f)
+                val nodes = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true)
+                fun action(label: String) = nodes.single {
+                    label in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                }.boundsInRoot
+                val star = action("Favorite")
+                val more = action("More")
+                assertTrue(star.right < more.left && more.right <= width)
+                assertTrue(star.width >= 34f && more.width >= 34f)
+                assertEquals(.919f * width, more.center.x, 1f)
+                assertEquals(.245f * height, more.center.y, 1f)
+                for (play in listOf(true, false, true)) {
+                    val button = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = true).single {
+                        (if (play) "Play" else "Pause") in
+                            it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty()
+                    }
+                    assertTrue(checkNotNull(button.config[SemanticsActions.OnClick].action).invoke())
+                    assertEquals(play, state.isPlaying)
+                    repeat(4) { frame(); root.measureAndLayoutForTest() }
+                    val controls = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false)
+                        .flatMap { it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() }
+                    assertTrue(controls.toString(), controls.containsAll(listOf("Previous track", "Next track", "Media volume",
+                        if (play) "Pause" else "Play")))
+                    assertTrue(controls.none { it == "Repeat" || it == "Shuffle" || it == if (play) "Play" else "Pause" })
+                }
+            }
 
             val blackBar = Color.rgb(4, 0, 0)
             fun deliverPadded(color: Int) {

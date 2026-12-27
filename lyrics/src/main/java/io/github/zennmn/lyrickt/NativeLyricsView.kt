@@ -1121,7 +1121,8 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun focusTop(view: View): Float = focusTop(view.height)
 
-    private fun focusTop(rowHeight: Int): Float = focusCenter
+    /** Shared by the initial layout, reflow, seeks and overlap measurement. */
+    protected open fun focusTop(rowHeight: Int): Float = focusCenter
         ?.let { it.coerceIn(0f, height.toFloat()) - rowHeight * .5f }
         ?: paddingTop.toFloat()
 

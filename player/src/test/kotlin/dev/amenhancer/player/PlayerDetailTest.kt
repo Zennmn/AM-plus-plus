@@ -1,6 +1,8 @@
 package dev.amenhancer.player
 
+import android.app.Activity
 import android.view.MotionEvent
+import android.view.View.MeasureSpec
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerId
@@ -15,14 +17,18 @@ import io.github.zennmn.lyrickt.InlinePronunciationLayout
 import io.github.zennmn.lyrickt.DefaultLyricInkTheme
 import io.github.zennmn.lyrickt.LyricLine
 import io.github.zennmn.lyrickt.LyricSong
+import io.github.zennmn.lyrickt.LyricToken
+import io.github.zennmn.lyrickt.LyricTypography
 import io.github.zennmn.lyrickt.LyricVoice
 import io.github.zennmn.lyrickt.NativeLyricsView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 class PlayerDetailTest {
     @Test fun tabletLyricsFadeUsesMirroredLinearStopsAtBothEdges() {
@@ -328,6 +334,49 @@ class PlayerDetailTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class LyricHostLifecycleTest {
+    @Test @Config(qualifiers = "w792dp-h360dp-land-mdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun narrowLyricsKeepTheFirstLineOfTallGroupsAndCenterShortOnes() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
+            val clearance = with(Density(activity.get())) { NarrowLyricsFocusClearance.toPx() }
+            val view = LyricHost(activity.get(), DefaultLyricInkTheme, focusClearancePx = clearance)
+            activity.get().setContentView(view)
+            view.setLightweightMode(true)
+            view.setMotionPaused(true)
+            view.setViewport(72f, LyricTypography(leftContentInsetDp = 28f, rightContentInsetDp = 28f))
+            view.showAnnotations(true, true)
+            val tokens = List(10) { i ->
+                LyricToken(2_000L + 200 * i, 2_200L + 200 * i, "文字", pronunciation = "mo ji")
+            }
+            val tall = LyricVoice(tokens.joinToString("") { it.text }, tokens, translation = "translation")
+            view.setSong(LyricSong(timing = "Word", lines = listOf(
+                LyricLine(0, 2_000, LyricVoice("first")),
+                LyricLine(2_000, 4_000, tall),
+                LyricLine(4_000, 6_000, LyricVoice("last")),
+            )), positionMs = 2_500, playing = false)
+            fun row(index: Int, height: Int = 252): android.view.View {
+                val width = 390
+                view.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+                view.layout(0, 0, width, height)
+                return checkNotNull(view.findViewHolderForAdapterPosition(index)).itemView
+            }
+            val group = row(1)
+            assertTrue("Expected a wrapped group taller than 144px, got ${group.height}", group.height > 144)
+            assertEquals((view.height - group.height).coerceIn(0, 8), group.top)
+            assertEquals(group.top.toFloat(), view.focusTopPx, 1f)
+            assertEquals(group.bottom.toFloat(), view.focusBottomPx, 1f)
+            assertEquals(8, row(1, height = group.height + 20).top)
+            assertEquals(4, row(1, height = group.height + 4).top)
+            assertEquals(0, row(1, height = 120).top)
+            assertEquals(0f, view.focusTopPx, 0f)
+            view.syncPlayback(4_500, playing = false, discontinuity = true)
+            val short = row(2)
+            assertEquals(72f, short.top + short.height * .5f, 1f)
+            assertEquals(short.bottom.toFloat(), view.focusBottomPx, 1f)
+        }
+    }
+
     @Test fun preloadedPortraitLyricsInstallWithoutReadingPlaybackOrEnablingInput() {
         val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
         val song = NativeLyricsView.prepareSong(LyricSong(timing = "Line",

@@ -250,8 +250,8 @@ internal class FragmentSurfaceBinding(
         }
     }
 
-    override fun freezeStatusBarInsets(wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? =
-        if (Build.VERSION.SDK_INT >= 30) statusBarInsets?.freeze(activity.window, wasVisible, restoreWindow) else null
+    override fun freezePlayerBarInsets(visibleTypes: Int, restoreWindow: (Int) -> Unit): AutoCloseable? =
+        if (Build.VERSION.SDK_INT >= 30) statusBarInsets?.freeze(activity.window, visibleTypes, restoreWindow) else null
 
     override fun ownPlayer(back: (() -> Boolean)?) {
         this.back = back

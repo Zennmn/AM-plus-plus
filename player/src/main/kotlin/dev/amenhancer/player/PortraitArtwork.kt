@@ -34,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private const val PortraitArtworkRatio = .75f
+internal const val PortraitArtworkRatio = .75f
 
 internal data class PortraitArtworkBand(val videoHeight: Float, val blurTop: Float, val opaqueTop: Float, val blurEnd: Float)
 
@@ -232,9 +232,14 @@ private fun Modifier.portraitImage() =
 
 @Composable
 internal fun PortraitArtwork(
-    preview: Bitmap?, artwork: SheetArtwork, progress: State<Float>, opacity: () -> Float,
-    titleTop: Float, color: Int?, content: Rect = WholeArtwork,
+    preview: Bitmap?, artwork: SheetArtwork, progress: State<Float>?, opacity: () -> Float,
+    titleTop: Float, color: Int?, content: Rect = WholeArtwork, surround: LandscapeSurround? = null,
 ) {
+    if (progress == null) {
+        ArtworkImage(preview, Modifier.fillMaxSize().graphicsLayer { alpha = opacity() }
+            .landscapeImage(surround, color), content)
+        return
+    }
     Box(Modifier.fillMaxSize().graphicsLayer {
         portraitFrame(artwork, progress.value)
         alpha *= opacity()
@@ -250,11 +255,14 @@ internal fun portraitVideoBlurVisible(fullActive: Boolean, progress: Float, need
 @Composable
 internal fun EditorialOverlay(
     player: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, artwork: SheetArtwork,
-    titleTop: Float, color: Int?, progress: State<Float>?, fade: State<Float>,
+    titleTop: Float, color: Int?, progress: State<Float>?, fade: State<Float>, surround: LandscapeSurround? = null,
 ) {
     val portrait = source?.portrait == true
     val slot = Modifier.zIndex(if (portrait || source == null) -1f else 1f).fillMaxSize()
-    val modifier = if (portrait) {
+    val modifier = if (portrait && progress == null) {
+        slot.graphicsLayer { alpha = editorialTextureAlpha(player.needsSurface, fade.value) }
+            .landscapeImage(surround, color, video = true)
+    } else if (portrait) {
         // Blur in viewport coordinates. Only the inner TextureView is measured at 3:4.
         slot.graphicsLayer {
             portraitFrame(artwork, progress?.value ?: 0f)

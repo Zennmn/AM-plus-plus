@@ -1,7 +1,9 @@
 package dev.amenhancer.player
 
 import android.app.Activity
+import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.SurfaceTexture
 import android.os.Looper
 import android.view.View
@@ -11,6 +13,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.player.contract.PlayerDetail
@@ -37,8 +42,25 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 class EditorialArtworkTest {
+    @Test fun landscapeKeepsTheTopOfTheTallVideoAndLeavesRoomForBothEdges() {
+        assertEquals(IntRect(58, 0, 418, 480), landscapeArtworkBounds(IntSize(932, 430)))
+        for (size in listOf(IntSize(2376, 1080), IntSize(2622, 1206), IntSize(2796, 1290),
+            IntSize(1920, 1080), IntSize(1100, 1000), IntSize(2560, 1080))) {
+            val frame = landscapeArtworkBounds(size)
+            assertEquals(0, frame.top)
+            assertTrue(frame.bottom >= size.height)
+            assertTrue(frame.left > 0 && frame.right < size.width * .47f)
+            assertEquals(size.width * .255f, frame.left + frame.width / 2f, .51f)
+            if (size.width >= size.height * 2) {
+                assertEquals(.75f, frame.width.toFloat() / frame.height, .001f)
+                assertTrue(frame.height <= size.height * 1.121f)
+            }
+        }
+    }
+
     @Test fun staleFramesCannotRevealTheNextMediaItemOrReboundOutput() {
         val output = Any()
         assertTrue(acceptsEditorialFrame("1", "1", output, output))
@@ -105,14 +127,17 @@ class EditorialArtworkTest {
         assertEquals(released, target(PlayerSheetStatus.COLLAPSED, video = true))
     }
 
-    @Test fun wideLayoutsKeepTheSquarePlayingBesideBothDetailPages() {
+    @Test fun landscapeKeepsThePhoneTallOrTabletSquarePlayingBesideBothDetailPages() {
         val host = Rect(0f, 0f, 2400f, 1350f)
         val geometry = StandalonePlayerChromeGeometry(host, Rect(0f, 1000f, 800f, 1100f), 1000f, 0f, density = 2f)
         val artwork = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/square.m3u8")
         for ((viewport, layout) in listOf(geometry to PlayerLayout.Tablet,
             geometry.copy(hostBounds = Rect(0f, 0f, 2400f, 1000f)) to PlayerLayout.Narrow)) {
             assertEquals(layout, viewport.playerLayout())
-            assertEquals(artwork.squareUrl, artwork.source(24, layout == PlayerLayout.Portrait)?.url)
+            val phone = layout == PlayerLayout.Narrow
+            val source = artwork.source(24, layout.prefersTallArtwork)
+            assertEquals(if (phone) artwork.tallUrl else artwork.squareUrl, source?.url)
+            assertEquals(phone, source?.portrait)
             for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
                 assertEquals(EditorialArtworkTarget.Playing, editorialArtworkTarget(PlayerSheetStatus.EXPANDED,
                     transitioning = false, visible = true, focused = true, isVideo = false, layout, detail))
@@ -241,6 +266,68 @@ class EditorialArtworkTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class EditorialOverlayTest {
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun movingCoverFadesIntoThePanelWithoutVerticalBands() {
+        val size = IntSize(2376, 1080)
+        val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val overlay = landscapeSurround(image, WholeArtwork, size, rtl = false).moving.asAndroidBitmap()
+        val panel = Bitmap.createBitmap(overlay.width, overlay.height, Bitmap.Config.ARGB_8888)
+        panel.eraseColor(Color.WHITE)
+        Canvas(panel).drawBitmap(overlay, 0f, 0f, null)
+
+        // Average out subpixel rounding and check the slope on both sides of the video edge.
+        val edge = landscapeArtworkBounds(size).right * panel.width / size.width
+        val levels = (edge - panel.width / 10..edge + panel.width / 5).map { x ->
+            (0 until panel.height).sumOf { y -> Color.red(panel.getPixel(x, y)) }.toFloat() / panel.height
+        }
+        assertTrue(levels.first() > 240f && levels.last() < 100f)
+        val drops = levels.zipWithNext { a, b -> a - b }
+        assertTrue(drops.all { it >= -.15f })
+        assertTrue(drops.zipWithNext().all { (a, b) -> kotlin.math.abs(a - b) < .6f })
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun brightPostersShadeEarlierWithoutVeilingDarkArtwork() {
+        val size = IntSize(2376, 1080)
+        val frame = landscapeArtworkBounds(size)
+        val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888)
+        fun shoulder(color: Int): Int {
+            image.eraseColor(color)
+            val overlay = landscapeSurround(image, WholeArtwork, size, rtl = false).still.asAndroidBitmap()
+            val x = (frame.right - frame.width / 8) * overlay.width / size.width
+            return Color.alpha(overlay.getPixel(x, overlay.height / 2))
+        }
+        assertEquals(0, shoulder(Color.BLACK))
+        assertTrue(shoulder(Color.WHITE) in 1..64)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun landscapeSurroundLeavesVideoClearAndDarkensOnlyTheControlSide() {
+        val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(image)
+        val paint = android.graphics.Paint()
+        image.eraseColor(Color.rgb(80, 150, 220))
+        paint.color = Color.rgb(210, 140, 60)
+        canvas.drawRect(0f, 50f, 72f, 96f, paint)
+        val size = IntSize(2376, 1080)
+        val frame = landscapeArtworkBounds(size)
+        for (rtl in listOf(false, true)) {
+            val result = landscapeSurround(image, WholeArtwork, size, rtl).still.asAndroidBitmap()
+            fun at(x: Int, y: Float): Int {
+                val index = x * result.width / size.width
+                return result.getPixel(if (rtl) result.width - 1 - index else index, (y * result.height).toInt())
+            }
+            assertEquals(0, Color.alpha(at(frame.left + frame.width / 2, .5f)))
+            assertEquals(255, Color.alpha(at(frame.left, .5f)))
+            assertEquals(255, Color.alpha(at(frame.right, .5f)))
+            assertTrue(Color.alpha(at(frame.right - frame.width / 25, .5f)) in 1..254)
+            val panel = size.width * 3 / 4
+            assertTrue(Color.blue(at(panel, .1f)) > Color.red(at(panel, .1f)))
+            assertTrue(Color.red(at(panel, .9f)) > Color.blue(at(panel, .9f)))
+            assertTrue(Color.blue(at(panel, .1f)) < Color.blue(at(0, .1f)))
+        }
+    }
+
     @Test fun portraitSquareAndStaticTracksShareOneMountedTexture() {
         val controller = Robolectric.buildActivity(Activity::class.java).setup()
         val activity = controller.get()
@@ -253,6 +340,7 @@ class EditorialOverlayTest {
         val tall = EditorialArtworkSource(1, "tall", true)
         val source = mutableStateOf<EditorialArtworkSource?>(tall)
         val progress = mutableStateOf(0f)
+        val landscape = mutableStateOf(false)
         val fade = mutableStateOf(0f)
         fun findTexture(view: View): EditorialTextureView? {
             if (view is EditorialTextureView) return view
@@ -273,7 +361,7 @@ class EditorialOverlayTest {
         try {
             host.content {
                 val item = source.value
-                EditorialOverlay(player, item, false, artwork, 300f, null, progress, fade)
+                EditorialOverlay(player, item, false, artwork, 300f, null, progress.takeUnless { landscape.value }, fade)
                 SideEffect { composed = item }
             }
             activity.setContentView(host, ViewGroup.LayoutParams(300, 600))
@@ -285,6 +373,15 @@ class EditorialOverlayTest {
             texture.showPlayback(false)
             fade.value = 1f
             assertSame(texture, render())
+            landscape.value = true
+            host.layoutParams = host.layoutParams.apply { width = 600; height = 300 }
+            assertSame(texture, render())
+            assertEquals(232, texture.width)
+            assertEquals(309, texture.height)
+            landscape.value = false
+            host.layoutParams = host.layoutParams.apply { width = 300; height = 600 }
+            assertSame(texture, render())
+            assertEquals(400, texture.height)
             progress.value = 1f
             assertSame(texture, render())
             progress.value = 0f

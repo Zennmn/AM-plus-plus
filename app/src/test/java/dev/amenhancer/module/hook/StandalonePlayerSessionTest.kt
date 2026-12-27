@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntOffset
+import androidx.core.view.WindowInsetsCompat
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.host.GlassFirstFrame
@@ -308,14 +309,15 @@ class StandalonePlayerSessionTest {
         var visible = true
         var behavior = 1
         val changes = mutableListOf<String>()
-        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, {
-            changes += if (it) "show" else "hide"
-        }, freezeInsets = { wasVisible, restore ->
-            assertTrue(wasVisible)
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { types, show ->
+            assertEquals(WindowInsetsCompat.Type.statusBars(), types)
+            changes += if (show) "show" else "hide"
+        }, freezeInsets = { types, restore ->
+            assertEquals(WindowInsetsCompat.Type.statusBars(), types)
             changes += "freeze"
             AutoCloseable {
                 changes += "restore"
-                restore()
+                restore(types)
             }
         })
         fun update(status: PlayerSheetStatus, shown: Boolean = true) =
@@ -344,9 +346,9 @@ class StandalonePlayerSessionTest {
         var behavior = 1
         var pendingRestore: (() -> Unit)? = null
         val requests = mutableListOf<Boolean>()
-        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { requests += it },
-            freezeInsets = { wasVisible, restore ->
-                if (wasVisible) pendingRestore = restore
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { _, show -> requests += show },
+            freezeInsets = { types, restore ->
+                if (types != 0) pendingRestore = { restore(types) }
                 val original = checkNotNull(pendingRestore)
                 AutoCloseable(original)
             })
@@ -365,7 +367,7 @@ class StandalonePlayerSessionTest {
 
     @Test fun thePlayerLeavesTheStatusBarVisibleIfTheHostInsetsCannotBeFrozen() {
         val statusBar = PlayerStatusBar({ true }, { 1 },
-            { fail("behavior changed") }, { fail("visibility changed") }, freezeInsets = { _, _ -> null })
+            { fail("behavior changed") }, { _, _ -> fail("visibility changed") }, freezeInsets = { _, _ -> null })
         statusBar.update(true, PlayerLayout.Tablet, PlayerSheetStatus.EXPANDED, true, false)
     }
 
@@ -373,16 +375,16 @@ class StandalonePlayerSessionTest {
         var visible = true
         var behavior = 1
         var releases = 0
-        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { visible = it },
-            freezeInsets = { wasVisible, restore ->
-                if (!wasVisible) null else AutoCloseable {
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { _, show -> visible = show },
+            freezeInsets = { types, restore ->
+                if (types == 0) null else AutoCloseable {
                     releases++
-                    restore()
+                    restore(types)
                 }
             })
         fun update(
             enabled: Boolean = true,
-            layout: PlayerLayout = PlayerLayout.Tablet,
+            layout: PlayerLayout? = PlayerLayout.Tablet,
             status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED,
             shown: Boolean = true,
             fullScreen: Boolean = false,
@@ -400,7 +402,7 @@ class StandalonePlayerSessionTest {
         update(layout = PlayerLayout.Portrait)
         assertTrue(visible)
         update()
-        update(layout = PlayerLayout.Narrow)
+        update(layout = null)
         assertTrue(visible)
         update()
         update(fullScreen = true)
@@ -428,14 +430,50 @@ class StandalonePlayerSessionTest {
         assertEquals(8, releases)
     }
 
+    @Test fun phoneLandscapeHidesBothBarsIndependentlyOfTabletSettingsAndRestoresOnlyVisibleOnes() {
+        val status = WindowInsetsCompat.Type.statusBars()
+        val nav = WindowInsetsCompat.Type.navigationBars()
+        val both = status or nav
+        for (initial in listOf(both, status, nav, 0)) {
+            var visible = initial
+            var behavior = 1
+            val bars = PlayerStatusBar({ visible and it != 0 }, { behavior }, { behavior = it }, { types, show ->
+                visible = if (show) visible or types else visible and types.inv()
+            })
+            fun frame(layout: PlayerLayout = PlayerLayout.Narrow, state: PlayerSheetStatus = PlayerSheetStatus.EXPANDED,
+                      fullScreen: Boolean = false, enabled: Boolean = false) =
+                bars.update(enabled, layout, state, shown = true, fullScreen)
+
+            frame(state = PlayerSheetStatus.SETTLING)
+            assertEquals(initial, visible)
+            frame()
+            frame(state = PlayerSheetStatus.DRAGGING)
+            assertEquals(0, visible)
+            assertEquals(2, behavior)
+            frame(state = PlayerSheetStatus.COLLAPSED)
+            assertEquals(initial, visible)
+            frame()
+            frame(fullScreen = true)
+            assertEquals(initial, visible)
+            frame()
+            frame(PlayerLayout.Tablet, enabled = true)
+            assertEquals(initial and nav, visible)
+            frame()
+            assertEquals(0, visible)
+            frame(PlayerLayout.Portrait)
+            assertEquals(initial, visible)
+            assertEquals(1, behavior)
+        }
+    }
+
     @Test fun failedTakeoverRestoresTheStatusBarBeforeRelinquishingTheSession() {
         val changes = mutableListOf<Boolean>()
         var visible = true
         var behavior = 1
-        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, {
-            changes += it
-            visible = it
-        }, freezeInsets = { _, restore -> AutoCloseable(restore) })
+        val statusBar = PlayerStatusBar({ visible }, { behavior }, { behavior = it }, { _, show ->
+            changes += show
+            visible = show
+        }, freezeInsets = { types, restore -> AutoCloseable { restore(types) } })
         val ownership = PlayerOwnership { statusBar.close() }
         val failure = runCatching {
             ownership.acquire(PlayerSheetStatus.EXPANDED) {

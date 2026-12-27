@@ -53,10 +53,10 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 @Composable
-private fun PlayerUi.Handle(modifier: Modifier, width: Dp = 60.dp, height: Dp = 4.dp) {
+private fun PlayerUi.Handle(modifier: Modifier, width: Dp = 60.dp, height: Dp = 4.dp, alpha: Float = .6f) {
     Box(modifier.semantics { contentDescription = text(PLAYER_COLLAPSE) }
         .playerClick(onClick = actions::requestCollapse), contentAlignment = Alignment.Center) {
-        Spacer(Modifier.size(width, height).background(Color.White.copy(alpha = .6f), CircleShape))
+        Spacer(Modifier.size(width, height).background(Color.White.copy(alpha = alpha), CircleShape))
     }
 }
 
@@ -415,56 +415,79 @@ private fun PlayerUi.NarrowCover(modifier: Modifier, side: Dp, video: Boolean) {
 }
 
 @Composable
-internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+internal fun PlayerUi.NarrowLandscapePlayer(topInset: Dp, bottom: Dp, left: Dp, right: Dp) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(top = topInset)) {
         val entry by detailProgress(detail)
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val start = maxOf(64.dp, if (rtl) right else left)
+        val safeEnd = if (rtl) left else right
+        val end = maxOf(64.dp, safeEnd)
+        val screenHeight = maxHeight + topInset
         val available = (maxHeight - bottom).coerceAtLeast(1.dp)
-        val side = minOf(available, (maxWidth - 32.dp).coerceAtLeast(0.dp) * .46f)
-        val short = available < 228.dp
-        val target = if (short) 40.dp else 48.dp
-        val titleHeight = with(LocalDensity.current) { maxOf(42.sp.toDp(), 34.dp) }
-        val top = if (short) 0.dp else lerp(32.dp, 8.dp, entry)
-        val bodyTop = top + titleHeight + if (short) 0.dp else 16.dp
-        val bodyHeight = (available - bodyTop - target).coerceAtLeast(0.dp)
+        val side = minOf(available, (maxWidth - start - end - 32.dp).coerceAtLeast(0.dp) * .46f)
+        val target = if (available < 228.dp) 40.dp else 48.dp
+        val controls = available - target
+        // Scale the two metadata lines and symbols together, independently of the lyric typography.
+        val headerScale = (screenHeight / 430.dp).coerceIn(.8f, 1f)
+        val font = 20f * headerScale
+        val density = LocalDensity.current
+        // Preserve two 48dp touch rows before allowing large text to fill a short window.
+        val line = with(density) { (24f * headerScale).sp.toDp() }
+            .coerceAtMost(((controls - 96.dp) / 2).coerceAtLeast(17.dp))
+        val titleHeight = maxOf(line * 2, 34.dp)
+        val textSize = with(density) { minOf(font.sp.toDp(), line * .86f).toSp() }
+        // The resting rail is 12dp into Progress. Reserve 16dp below the volume rail
+        // and space the three centers equally without overlapping the time / quality row.
+        val pitch = minOf(maxOf(58.dp, controls * .212f), (controls - titleHeight - 28.dp) / 2)
+        val volume = pitch >= 54.dp
+        val progressTop = maxOf(titleHeight, if (volume) minOf(controls * .375f - 2.dp, controls - pitch * 2 - 28.dp)
+            else (controls - 112.dp + titleHeight) / 2)
+        val albumTop = (screenHeight * .245f - topInset - titleHeight / 2).coerceIn(0.dp, progressTop - titleHeight)
+        val detailTop = (screenHeight * .174f - topInset - titleHeight / 2).coerceIn(0.dp, albumTop)
+        val top = lerp(albumTop, detailTop, entry)
+        val bodyHeight = (controls - top - titleHeight - 16.dp).coerceAtLeast(0.dp)
         val pages = trackSwipe.captured
         val video = if (pages == null) state.isVideo else remember(pages) { state.isVideo }
         val coverTop = if (video) (available - side) / 2 else 0.dp
-        NarrowCover(Modifier.offset(y = coverTop).size(side), side, video)
-        Handle(Modifier.align(Alignment.TopCenter).offset(y = (-36).dp).size(96.dp, 32.dp))
+        NarrowCover(Modifier.offset(start, coverTop).size(side), side, video)
+        Handle(Modifier.align(Alignment.TopCenter).offset((start - end) / 2, (-39).dp).size(96.dp, 32.dp), alpha = .32f)
         var titleMenuPane by remember { mutableStateOf<LayoutCoordinates?>(null) }
-        BoxWithConstraints(Modifier.fillMaxSize().padding(start = side + 32.dp)
+        val paneStart = start + side + 32.dp
+        val paneWidth = (maxWidth - paneStart - end).coerceAtLeast(0.dp)
+        val contentInset = minOf(10.dp, paneWidth * .03f)
+        val queue = rememberQueuePosition(entry == 0f)
+        Box(Modifier.fillMaxSize().padding(start = paneStart, end = end)
             .onGloballyPositioned { titleMenuPane = it }) {
-            val queue = rememberQueuePosition(entry == 0f)
             val shown = detail != PlayerDetail.Lyrics || state.page.controlsVisible
             val visibility = animateFloatAsState(if (shown) 1f else 0f, controlsSpring(shown))
-            val body = Modifier.offset(y = bodyTop).height(bodyHeight).fillMaxWidth()
             if (entry < .9f) {
-                val width = maxWidth
-                Column(body.graphicsLayer { alpha = 1f - detailAlpha(entry) },
-                    verticalArrangement = Arrangement.SpaceEvenly) {
+                val button = minOf(64.dp, (paneWidth - contentInset) / 3)
+                val height = (controls - progressTop).coerceAtLeast(0.dp)
+                Box(Modifier.offset(y = progressTop).fillMaxWidth().height(height).padding(start = contentInset)
+                    .graphicsLayer { alpha = 1f - detailAlpha(entry) }) {
                     Progress(Modifier.fillMaxWidth().height(48.dp))
-                    val modes = width >= 290.dp
-                    Transport(Modifier.fillMaxWidth().heightIn(max = 64.dp), minOf(64.dp, width / if (modes) 5 else 3),
-                        44.dp, 44.dp, modes)
+                    val playHeight = if (volume) minOf(button, (pitch - 36.dp) * 2)
+                        else (height - 48.dp).coerceIn(0.dp, button)
+                    val playTop = if (volume) 12.dp + pitch - playHeight / 2 else 48.dp
+                    Transport(Modifier.align(Alignment.TopCenter).offset(y = playTop)
+                        .width(214.dp + button).height(playHeight), button, 45.dp, 42.dp,
+                        modes = false, equalSlots = false)
+                    if (volume) {
+                        val center = 12.dp + pitch * 2
+                        val half = minOf(24.dp, height - center)
+                        PlayerVolumeSlider(Modifier.offset(y = center - half).fillMaxWidth().height(half * 2))
+                    }
                 }
             }
-            DetailPages(Modifier.fillMaxSize().padding(top = top).layout { measurable, constraints ->
+            DetailPages(Modifier.fillMaxSize().padding(start = contentInset, top = top).layout { measurable, constraints ->
                 val inset = 28.dp.roundToPx()
                 val child = measurable.measure(constraints.offset(horizontal = inset * 2))
                 layout(constraints.maxWidth, child.height) { child.placeRelative(-inset, 0) }
             }, { entry }, PlayerLayout.Narrow, titleHeight,
                 { available - top - target }, { .6f * (1f - visibility.value) }, { bodyHeight * (1f - entry) },
                 queuePosition = queue, controlsHeight = target + bottom,
-                lyricInset = (coverTop + side / 2 - 8.dp - titleHeight - 16.dp).coerceAtLeast(0.dp),
+                lyricInset = (available / 2 - detailTop - titleHeight - 16.dp).coerceAtLeast(0.dp),
                 queueControlsTop = available - top - target)
-            if (queue.opacity > 0f || entry < 1f) {
-                Box(Modifier.matchParentSize().queueHeaderClip(queue, top) { entry }) {
-                    TitleRow(Modifier.offset(y = top).heightIn(min = titleHeight).fillMaxWidth()
-                        .graphicsLayer { translationY = queue.offset * entry }
-                        .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) }, 18, 34.dp,
-                        titleMenuPane = { titleMenuPane })
-                }
-            }
             if (visibility.value > 0f) Toolbar(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(target)
                 .graphicsLayer {
                     alpha = visibility.value
@@ -477,6 +500,18 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                     .fillMaxWidth()
                     .absoluteOffset(y = -(bottom + target + 8.dp))
                     .onGloballyPositioned { lyricsMenu.place(it, visibility = visibility) })
+            }
+        }
+        if (queue.opacity > 0f || entry < 1f) {
+            // Only the header reaches into the trailing margin. Keep its entire hit area inside the safe bounds.
+            val headerEnd = maxOf(safeEnd, (maxWidth * .081f - 17.dp).coerceIn(40.dp, 64.dp))
+            Box(Modifier.matchParentSize().padding(start = paneStart, end = headerEnd).queueHeaderClip(queue, top) { entry }) {
+                TitleRow(Modifier.offset(y = top).heightIn(min = titleHeight).fillMaxWidth().padding(start = contentInset)
+                    .graphicsLayer { translationY = queue.offset * entry }
+                    .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) },
+                    font.roundToInt(), 34.dp, actionGap = 48.dp * headerScale - 34.dp, textSize = textSize,
+                    lineHeight = with(density) { line.toSp() }, titleMenuPane = { titleMenuPane },
+                    symbolScale = headerScale)
             }
         }
     }

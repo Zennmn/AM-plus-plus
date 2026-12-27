@@ -161,12 +161,15 @@ private fun Modifier.layoutMarqueeInset(edge: Dp) = layout { measurable, constra
 }
 
 @Composable
-internal fun RowScope.ExplicitBadge(titleSize: Int, color: Color, label: String) {
+internal fun RowScope.ExplicitBadge(titleSize: Int, color: Color, label: String, inverted: Boolean = false) {
     val font = (titleSize / 2).coerceIn(9, 11)
-    BasicText("E", Modifier.alignByBaseline().padding(start = 5.dp)
-        .background(color.copy(alpha = .18f), RoundedCornerShape(2.dp))
-        .padding(horizontal = 3.dp).clearAndSetSemantics { contentDescription = label },
-        style = TextStyle(color.copy(alpha = .86f), font.sp, FontWeight.Bold, lineHeight = (font + 2).sp),
+    val alignment = if (inverted) Modifier.align(Alignment.CenterVertically) else Modifier.alignByBaseline()
+    BasicText("E", alignment.padding(start = if (inverted) 6.dp else 5.dp)
+        .background(color.copy(alpha = if (inverted) .62f else .18f), RoundedCornerShape(2.dp))
+        .padding(horizontal = 3.dp, vertical = if (inverted) 1.dp else 0.dp)
+        .clearAndSetSemantics { contentDescription = label },
+        style = TextStyle((if (inverted) Color.Black else color).copy(alpha = .86f),
+            font.sp, FontWeight.Bold, lineHeight = (font + 2).sp),
         maxLines = 1, softWrap = false)
 }
 
@@ -175,7 +178,7 @@ internal fun Metadata(
     title: String, artist: String, modifier: Modifier, font: Int, secondary: Int = font - 1,
     marquee: Boolean = false, mini: Boolean = false,
     explicitLabel: String? = null,
-    textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
+    textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp, narrow: Boolean = false,
 ) {
     val foreground = LocalPlayerForeground.current
     val weight = when {
@@ -193,11 +196,11 @@ internal fun Metadata(
             Row(Modifier.fillMaxWidth()) {
                 MarqueeLine(title, titleStyle, mini, marquee,
                     Modifier.weight(1f, fill = false).alignByBaseline(), edge = marqueeEdge)
-                ExplicitBadge(font, foreground, explicitLabel)
+                ExplicitBadge(font, foreground, explicitLabel, inverted = narrow)
             }
         }
         MarqueeLine(artist, TextStyle(foreground.copy(alpha = if (mini) .74f else .4f),
-            (textSize.value + secondary - font).sp, FontWeight.Normal,
+            if (narrow) textSize else (textSize.value + secondary - font).sp, FontWeight.Normal,
             lineHeight = lineHeight ?: (if (mini) secondary + 2 else if (font == 16) 19 else height).sp,
             platformStyle = platformStyle), mini, marquee,
             edge = marqueeEdge)
@@ -249,7 +252,7 @@ internal fun PlayerUi.TitleRow(
     textSize: TextUnit = font.sp, lineHeight: TextUnit? = null, marqueeEdge: Dp = 28.dp,
     portraitEntry: State<Float>? = null, widthDelta: Dp = 0.dp, heightDelta: Dp = 0.dp,
     inlineHeaderVisible: Boolean = false, onAlbumSize: ((IntSize) -> Unit)? = null, onHeaderSize: ((IntSize) -> Unit)? = null,
-    titleMenuPane: (() -> LayoutCoordinates?)? = null,
+    titleMenuPane: (() -> LayoutCoordinates?)? = null, symbolScale: Float = 1f,
 ) {
     val mix = state.autoMix
     val incoming by remember(mix) { derivedStateOf { mix != null && mix.sample.metadataProgress() >= .5f } }
@@ -295,11 +298,11 @@ internal fun PlayerUi.TitleRow(
         }
         Row(buttons) {
             if (caps.canFavorite) {
-                FavoriteButton(actionsEnabled && controlsActive && caps.canToggleFavorite, target, foreground)
+                FavoriteButton(actionsEnabled && controlsActive && caps.canToggleFavorite, target, foreground, symbolScale)
                 Spacer(Modifier.width(actionGap))
             }
             Button(PLAYER_MORE, actionsEnabled && controlsActive && caps.canShowMore, target, actions::showMore) {
-                Icon(Glyph.More, Modifier.size(target * (22f / 34f)), foreground.copy(alpha = .8f))
+                Icon(Glyph.More, Modifier.size(target * (22f / 34f) * symbolScale), foreground.copy(alpha = .8f))
             }
         }
     }
@@ -311,6 +314,7 @@ private fun PlayerUi.TitleMetadata(
     interactive: Boolean, incoming: Boolean, titleMenuPane: (() -> LayoutCoordinates?)?,
 ) {
     val pages = trackSwipe.captured
+    val narrow = artwork.sheet.geometry.playerLayout() == PlayerLayout.Narrow
     val inset = with(LocalDensity.current) { edge.roundToPx() }
     val swipe = if (interactive) {
         modifier.trackSwipeGesture(this, coverGesturesEnabled) { size, _ -> size.width + inset }
@@ -318,7 +322,7 @@ private fun PlayerUi.TitleMetadata(
     Box(swipe, propagateMinConstraints = true) {
         // The live title keeps its measurement, marquee and AutoMix layers throughout the drag.
         val live = if (pages == null) Modifier else Modifier.alpha(0f).clearAndSetSemantics { }
-        LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming, titleMenuPane)
+        LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming, titleMenuPane, narrow)
         if (pages != null) {
             val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
             Box(Modifier.matchParentSize().wrapContentHeight(unbounded = true).layoutMarqueeInset(edge)
@@ -338,7 +342,7 @@ private fun PlayerUi.TitleMetadata(
                     if (track != null) Metadata(track.title, track.artist,
                         Modifier.fillMaxWidth().graphicsLayer { translationX = trackSwipe.offset(page, size.width) }
                             .padding(start = edge), font, explicitLabel = explicitLabel.takeIf { track.explicit },
-                        textSize = textSize, lineHeight = lineHeight, marqueeEdge = 0.dp)
+                        textSize = textSize, lineHeight = lineHeight, marqueeEdge = 0.dp, narrow = narrow)
                 }
             }
         }
@@ -348,7 +352,7 @@ private fun PlayerUi.TitleMetadata(
 @Composable
 private fun PlayerUi.LiveTitleMetadata(
     modifier: Modifier, font: Int, textSize: TextUnit, lineHeight: TextUnit?, edge: Dp,
-    interactive: Boolean, incoming: Boolean, titleMenuPane: (() -> LayoutCoordinates?)?,
+    interactive: Boolean, incoming: Boolean, titleMenuPane: (() -> LayoutCoordinates?)?, narrow: Boolean,
 ) {
     var coordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
@@ -393,7 +397,7 @@ private fun PlayerUi.LiveTitleMetadata(
             if (crossfading) outgoing?.artist ?: state.artist else state.artist,
             primaryModifier, font, marquee = interactive && !(crossfading && incoming),
             explicitLabel = explicitLabel.takeIf { if (crossfading) outgoing?.explicit ?: state.explicit else state.explicit },
-            textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge,
+            textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge, narrow = narrow,
         )
         if (crossfading) {
             Metadata(
@@ -402,7 +406,7 @@ private fun PlayerUi.LiveTitleMetadata(
                     alpha = mix!!.sample.metadataProgress()
                     compositingStrategy = CompositingStrategy.ModulateAlpha
                 }.then(if (incoming) Modifier else hide),
-                font, marquee = false, explicitLabel = explicitLabel.takeIf { next.explicit },
+                font, marquee = false, explicitLabel = explicitLabel.takeIf { next.explicit }, narrow = narrow,
                 textSize = textSize, lineHeight = lineHeight, marqueeEdge = edge,
             )
         }
@@ -410,7 +414,7 @@ private fun PlayerUi.LiveTitleMetadata(
 }
 
 @Composable
-private fun PlayerUi.FavoriteButton(enabled: Boolean, target: Dp, foreground: Color) {
+private fun PlayerUi.FavoriteButton(enabled: Boolean, target: Dp, foreground: Color, symbolScale: Float) {
     val selected = state.isFavorite == true
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
@@ -429,7 +433,7 @@ private fun PlayerUi.FavoriteButton(enabled: Boolean, target: Dp, foreground: Co
         }
         actions.toggleFavorite()
     }, selected = state.isFavorite) {
-        Box(Modifier.size(target * (24f / 34f)).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
+        Box(Modifier.size(target * (24f / 34f) * symbolScale).graphicsLayer { scaleX = scale.value; scaleY = scaleX }) {
             if (selected) Icon(Glyph.StarFill,
                 Modifier.fillMaxSize().blur(2.dp, BlurredEdgeTreatment.Unbounded), foreground.copy(alpha = .28f))
             Icon(if (selected) Glyph.StarFill else Glyph.Star, Modifier.fillMaxSize(), foreground.copy(alpha = .8f))
@@ -454,18 +458,18 @@ private fun SymbolBadge(glyph: Glyph, icon: Dp, selected: Boolean, badge: Dp = 3
 internal fun PlayerUi.Transport(
     modifier: Modifier, target: Dp, play: Dp, skip: Dp, modes: Boolean, mini: Boolean = false,
     previous: Boolean = true, modeSize: Dp = 32.dp, nextVisibility: Float = 1f,
+    equalSlots: Boolean = !mini && !modes,
 ) {
-    val portrait = !mini && !modes
     Row(modifier, horizontalArrangement = if (mini) Arrangement.Center else Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically) {
         @Composable fun Slot(content: @Composable () -> Unit) {
-            Box(if (portrait) Modifier.weight(1f) else Modifier, contentAlignment = Alignment.Center) { content() }
+            Box(if (equalSlots) Modifier.weight(1f) else Modifier, contentAlignment = Alignment.Center) { content() }
         }
         @Composable fun Mode(glyph: Glyph, selected: Boolean) {
             if (mini) Icon(glyph, Modifier.size(20.dp).alpha(if (selected) 1f else .6f))
             else SymbolBadge(glyph, modeSize * .62f, selected, modeSize * .90f, mode = true)
         }
-        if (portrait) Spacer(Modifier.weight(.4f))
+        if (equalSlots) Spacer(Modifier.weight(.4f))
         if (modes && (!mini || caps.canShuffle)) {
             Button(PLAYER_SHUFFLE, caps.canShuffle, target, actions::toggleShuffle, state.shuffleEnabled) {
                 Mode(if (mini) Glyph.ShuffleSemi else Glyph.Shuffle, state.shuffleEnabled)
@@ -494,7 +498,7 @@ internal fun PlayerUi.Transport(
                 Mode(if (mini) (if (one) Glyph.OneSemi else Glyph.RepeatSemi) else (if (one) Glyph.One else Glyph.Repeat), enabled)
             }
         }
-        if (portrait) Spacer(Modifier.weight(.4f))
+        if (equalSlots) Spacer(Modifier.weight(.4f))
     }
 }
 

@@ -14,10 +14,11 @@ import java.util.IdentityHashMap
 @RequiresApi(30)
 internal class PlayerStatusBarInsets {
     private val statusBars = WindowInsets.Type.statusBars()
+    private val navigationBars = WindowInsets.Type.navigationBars()
     private val roots = IdentityHashMap<ViewGroup, Freeze>()
     private val callbacks by lazy { runCatching { CallbackFields() }.getOrNull() }
 
-    fun freeze(window: Window, wasVisible: Boolean, restoreWindow: () -> Unit): AutoCloseable? {
+    fun freeze(window: Window, visibleTypes: Int, restoreWindow: (Int) -> Unit): AutoCloseable? {
         val decor = window.peekDecorView() as? ViewGroup ?: return null
         var content = decor.findViewById<ViewGroup>(android.R.id.content) ?: return null
         var contentFrame: ViewGroup? = null
@@ -26,8 +27,8 @@ internal class PlayerStatusBarInsets {
             content = content.parent as? ViewGroup ?: return null
         }
         if (!content.isAttachedToWindow) return null
-        roots[content]?.let { return it.acquire() }
-        if (!wasVisible) return null
+        roots[content]?.let { return it.acquire(visibleTypes) }
+        if (visibleTypes == 0) return null
 
         val fields = callbacks
         // AppCompat installs its listeners inside the framework's no-title content frame.
@@ -37,28 +38,38 @@ internal class PlayerStatusBarInsets {
         return Freeze(content, fields, restoreWindow).also {
             roots[content] = it
             it.attach()
-        }.acquire()
-    }
-
-    private fun freezeStatusBar(insets: WindowInsets): WindowInsets {
-        val shownInsets = insets.getInsetsIgnoringVisibility(statusBars)
-        return if (insets.getInsets(statusBars) == shownInsets) insets
-        else WindowInsets.Builder(insets).setInsets(statusBars, shownInsets).build()
+        }.acquire(visibleTypes)
     }
 
     private inner class Freeze(
-        private val content: ViewGroup, private val fields: CallbackFields?, private val restoreWindow: () -> Unit,
+        private val content: ViewGroup, private val fields: CallbackFields?, private val restoreWindow: (Int) -> Unit,
     ) : View.OnAttachStateChangeListener {
         private val hostListener = fields?.listener(content)
         private val hostAnimation = fields?.animation(content)
         private var restoring = false
         private var generation = 0
-        private var statusAnimation: WindowInsetsAnimation? = null
+        private var types = 0
+        private val barAnimations = mutableSetOf<WindowInsetsAnimation>()
+
+        private fun freezeBars(insets: WindowInsets): WindowInsets {
+            // Apply each type separately. A combined mask would copy the top inset into navigation.
+            var builder: WindowInsets.Builder? = null
+            fun hold(type: Int) {
+                if (types and type == 0) return
+                val shown = insets.getInsetsIgnoringVisibility(type)
+                if (shown != insets.getInsets(type)) {
+                    builder = (builder ?: WindowInsets.Builder(insets)).setInsets(type, shown)
+                }
+            }
+            hold(statusBars)
+            hold(navigationBars)
+            return builder?.build() ?: insets
+        }
 
         private val listener = View.OnApplyWindowInsetsListener { view, insets ->
-            val frozen = freezeStatusBar(insets)
+            val frozen = freezeBars(insets)
             val result = hostListener?.onApplyWindowInsets(view, frozen) ?: view.onApplyWindowInsets(frozen)
-            if (restoring && statusAnimation == null && frozen === insets && insets.isVisible(statusBars)) {
+            if (restoring && barAnimations.isEmpty() && frozen === insets && insets.isVisible(types)) {
                 remove()
             }
             result
@@ -68,7 +79,7 @@ internal class PlayerStatusBarInsets {
             hostAnimation?.dispatchMode ?: DISPATCH_MODE_CONTINUE_ON_SUBTREE,
         ) {
             override fun onPrepare(animation: WindowInsetsAnimation) {
-                if (animation.typeMask and statusBars != 0) statusAnimation = animation
+                if (animation.typeMask and types != 0) barAnimations.add(animation)
                 hostAnimation?.onPrepare(animation)
             }
 
@@ -76,17 +87,14 @@ internal class PlayerStatusBarInsets {
                 hostAnimation?.onStart(animation, bounds) ?: bounds
 
             override fun onProgress(insets: WindowInsets, runningAnimations: List<WindowInsetsAnimation>): WindowInsets {
-                val frozen = freezeStatusBar(insets)
+                val frozen = freezeBars(insets)
                 return hostAnimation?.onProgress(frozen, runningAnimations) ?: frozen
             }
 
             override fun onEnd(animation: WindowInsetsAnimation) {
                 hostAnimation?.onEnd(animation)
-                if (statusAnimation === animation) {
-                    statusAnimation = null
-                    // The final layout inset may have been dispatched at animation start.
-                    if (restoring) content.requestApplyInsets()
-                }
+                // Navigation and status bars can finish on different frames.
+                if (barAnimations.remove(animation) && barAnimations.isEmpty() && restoring) content.requestApplyInsets()
             }
         }
 
@@ -96,7 +104,9 @@ internal class PlayerStatusBarInsets {
             content.addOnAttachStateChangeListener(this)
         }
 
-        fun acquire(): AutoCloseable {
+        fun acquire(visibleTypes: Int): AutoCloseable {
+            // A reopen can precede the previous show animation's first visible inset.
+            types = types or visibleTypes
             restoring = false
             val owner = ++generation
             return AutoCloseable { if (roots[content] === this && owner == generation) restore() }
@@ -105,7 +115,7 @@ internal class PlayerStatusBarInsets {
         private fun restore() {
             if (restoring) return
             restoring = true
-            try { restoreWindow() } finally { content.requestApplyInsets() }
+            try { restoreWindow(types) } finally { content.requestApplyInsets() }
         }
 
         private fun remove() {

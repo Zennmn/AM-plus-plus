@@ -61,13 +61,22 @@ internal class StandaloneLyricsClock(
     @Volatile private var verified: Verified? = null
     private var handedOffLead: Long? = null
     private var seek: PendingLyricSeek? = null
+    private var resumeExactAtMs = 0L
 
     fun reset() {
         invalidateSupplier()
         seek = null
+        resumeExactAtMs = 0L
     }
 
     fun invalidateSupplier() { verified = null }
+
+    // getCurrentPositionExact reaches AudioTrack.getPlayState(), which shares the lock
+    // held across native_start/native_pause. Keep UI frames on the browser clock meanwhile.
+    fun playbackChanging(now: Long) {
+        invalidateSupplier()
+        resumeExactAtMs = now + PlaybackConfirmDelayMs
+    }
 
     fun handoff(leadId: Long?): Boolean {
         if (handedOffLead == leadId) return false
@@ -82,7 +91,7 @@ internal class StandaloneLyricsClock(
     }
 
     fun sync(browser: Any, queueId: Long, extras: Bundle?, now: Long, browserPosition: () -> Long?) {
-        if (queueId == handedOffLead || !AppleMusicLyricsLocalClock.isLocalRoute(extras)) {
+        if (now < resumeExactAtMs || queueId == handedOffLead || !AppleMusicLyricsLocalClock.isLocalRoute(extras)) {
             invalidateSupplier()
             return
         }
@@ -93,7 +102,7 @@ internal class StandaloneLyricsClock(
         verified = null
         if (supplier == null) return
         val reference = browserPosition() ?: return
-        val position = clock.positionMs(supplier) ?: return
+        val position = LyricsJankProbe.measure("clock-verify") { clock.positionMs(supplier) } ?: return
         if (abs(position - reference) > AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS) {
             val follow = handoffPositionMs(queueId) ?: return
             if (abs(position - follow) > AppleMusicLyricsLocalClock.MAX_LOCAL_CLOCK_SKEW_MS) return

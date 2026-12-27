@@ -14,7 +14,11 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PlayerLayout { Portrait, Narrow, Tablet }
+enum class PlayerLayout {
+    Portrait, Narrow, Tablet;
+
+    val prefersTallArtwork get() = this != Tablet
+}
 
 fun StandalonePlayerChromeGeometry.playerLayout(): PlayerLayout? =
     playerLayout(hostBounds.width / density, hostBounds.height / density)

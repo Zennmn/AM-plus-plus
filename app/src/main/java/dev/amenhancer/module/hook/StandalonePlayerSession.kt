@@ -328,7 +328,7 @@ internal class StandalonePlayerSession(
         if (!windowVisible) statusBar.close()
     }
     private val ownership = PlayerOwnership(::handBackEditorialArtwork, ::releaseNativePlayer)
-    private val statusBar = PlayerStatusBar(activity.window, surface::freezeStatusBarInsets)
+    private val statusBar = PlayerStatusBar(activity.window, surface::freezePlayerBarInsets)
 
     private var settings by mutableStateOf(config.settings())
     private var lastPublishedSettings: ModuleSettings? = null
@@ -975,7 +975,7 @@ internal class StandalonePlayerSession(
         val artwork = state.editorialPlaybackArtwork
         val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
         if (ownership.owned && !isVideo) playback.ownEditorialArtwork(true)
-        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout == PlayerLayout.Portrait)
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout?.prefersTallArtwork == true)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
@@ -1000,6 +1000,20 @@ internal class StandalonePlayerSession(
         if (closed || failing) return
         if (restore?.canRestore(playback.serviceGeneration, snapshot = next,
                 supportsMusicVideo = playback.supportsMusicVideo) == false) discardRestore()
+        if (sheet.geometry.miniRecording != null &&
+            (state.currentQueueId != next.queue.currentId || state.mediaId != next.mediaId ||
+                state.title != next.title || state.artist != next.artist || state.isPlaying != next.playing)) {
+            sheet.updateGeometry(sheet.geometry.copy(miniRecording = null))
+        }
+        // A transport tap does not need to rebuild lyrics, artwork or the queue.
+        val previous = last
+        if (previous != null && !next.isVideo && sheet.status == PlayerSheetStatus.EXPANDED && ownership.owned &&
+            (previous.playing != next.playing || previous.buffering != next.buffering) &&
+            settings == lastPublishedSettings && previous.copy(playing = next.playing, buffering = next.buffering) == next) {
+            last = next
+            state = state.copy(isPlaying = next.playing, isBuffering = next.buffering)
+            return
+        }
         val settings = config.settings()
         if (next == last && settings == lastPublishedSettings) return
         lastPublishedSettings = settings
@@ -1036,11 +1050,6 @@ internal class StandalonePlayerSession(
             )
         } ?: PlayerLyricsState()
         val hadTrack = state.currentQueueId != null
-        if (sheet.geometry.miniRecording != null &&
-            (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId ||
-                state.title != next.title || state.artist != next.artist || state.isPlaying != next.playing)) {
-            sheet.updateGeometry(sheet.geometry.copy(miniRecording = null))
-        }
         state = StandalonePlayerState(next.mediaId, next.title, next.artist, next.album, queue,
             next.playing, next.buffering, next.shuffle == true,
             when (next.repeat) { 1 -> RepeatMode.One; 2 -> RepeatMode.All; else -> RepeatMode.Off },

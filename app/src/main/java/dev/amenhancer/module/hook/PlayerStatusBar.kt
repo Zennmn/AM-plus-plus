@@ -9,56 +9,69 @@ import androidx.core.view.WindowInsetsControllerCompat
 import dev.amenhancer.player.PlayerLayout
 import dev.amenhancer.player.contract.PlayerSheetStatus
 
-/** Hides the status bar at the expanded endpoint and restores it after the return motion. */
+/** Owns the requested system bars only between the expanded and collapsed endpoints. */
 internal class PlayerStatusBar(
-    private val visible: () -> Boolean?,
+    private val visible: (Int) -> Boolean?,
     private val behavior: () -> Int,
     private val setBehavior: (Int) -> Unit,
-    private val setVisible: (Boolean) -> Unit,
-    private val freezeInsets: ((Boolean, () -> Unit) -> AutoCloseable?)? = null,
+    private val setVisible: (Int, Boolean) -> Unit,
+    private val freezeInsets: ((Int, (Int) -> Unit) -> AutoCloseable?)? = null,
 ) : AutoCloseable {
-    constructor(window: Window, freezeInsets: (Boolean, () -> Unit) -> AutoCloseable?) :
+    constructor(window: Window, freezeInsets: (Int, (Int) -> Unit) -> AutoCloseable?) :
         this(window, WindowCompat.getInsetsController(window, window.decorView), freezeInsets)
 
     private constructor(
         window: Window,
         controller: WindowInsetsControllerCompat,
-        freezeInsets: (Boolean, () -> Unit) -> AutoCloseable?,
+        freezeInsets: (Int, (Int) -> Unit) -> AutoCloseable?,
     ) : this(
-        { ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(WindowInsetsCompat.Type.statusBars()) },
+        { type -> ViewCompat.getRootWindowInsets(window.decorView)?.isVisible(type) },
         { controller.systemBarsBehavior },
         { controller.systemBarsBehavior = it },
-        { if (it) controller.show(WindowInsetsCompat.Type.statusBars()) else controller.hide(WindowInsetsCompat.Type.statusBars()) },
+        { types, show -> if (show) controller.show(types) else controller.hide(types) },
         freezeInsets.takeIf { Build.VERSION.SDK_INT >= 30 },
     )
 
+    private val statusBars = WindowInsetsCompat.Type.statusBars()
+    private val navigationBars = WindowInsetsCompat.Type.navigationBars()
+    private var hiddenTypes = 0
     private var restore: AutoCloseable? = null
 
     fun update(
         enabled: Boolean, layout: PlayerLayout?, status: PlayerSheetStatus, shown: Boolean, fullScreen: Boolean,
     ) {
-        if (!enabled || layout != PlayerLayout.Tablet || !shown || fullScreen ||
-            status == PlayerSheetStatus.HIDDEN || status == PlayerSheetStatus.COLLAPSED) {
+        val requested = when {
+            layout == PlayerLayout.Narrow -> statusBars or navigationBars
+            layout == PlayerLayout.Tablet && enabled -> statusBars
+            else -> 0
+        }
+        if (requested == 0 || !shown || fullScreen || status == PlayerSheetStatus.HIDDEN ||
+            status == PlayerSheetStatus.COLLAPSED) {
             close()
             return
         }
+        if (hiddenTypes != 0 && hiddenTypes != requested) close()
         if (restore != null || status != PlayerSheetStatus.EXPANDED) return
-        val wasVisible = visible() ?: return
+        var visibleTypes = if (visible(statusBars) ?: return) statusBars else 0
+        if (layout == PlayerLayout.Narrow && (visible(navigationBars) ?: return)) {
+            visibleTypes = visibleTypes or navigationBars
+        }
         val previousBehavior = behavior()
-        val frozen = freezeInsets?.invoke(wasVisible) { restoreWindow(true, previousBehavior) }
-        if (wasVisible && freezeInsets != null && frozen == null) return
-        restore = frozen ?: AutoCloseable { restoreWindow(wasVisible, previousBehavior) }
+        fun restoreWindow(types: Int) {
+            try { if (types != 0) setVisible(types, true) } finally { setBehavior(previousBehavior) }
+        }
+        val frozen = freezeInsets?.invoke(visibleTypes, ::restoreWindow)
+        if (layout == PlayerLayout.Tablet && visibleTypes != 0 && freezeInsets != null && frozen == null) return
+        restore = frozen ?: AutoCloseable { restoreWindow(visibleTypes) }
+        hiddenTypes = requested
         setBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE)
-        setVisible(false)
-    }
-
-    private fun restoreWindow(wasVisible: Boolean, previousBehavior: Int) {
-        try { setVisible(wasVisible) } finally { setBehavior(previousBehavior) }
+        setVisible(requested, false)
     }
 
     override fun close() {
         val action = restore
         restore = null
+        hiddenTypes = 0
         action?.close()
     }
 }
