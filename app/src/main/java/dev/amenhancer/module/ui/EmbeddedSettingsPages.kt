@@ -766,6 +766,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
         localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontLabel)
     } else localizedText(ModuleText.LYRICS_COMPONENT_UNAVAILABLE)
     val interfaceSummary = buildList {
+        if (settings.trimArtworkBlackBarsEnabled) add(localizedText(ModuleText.TRIM_ARTWORK_BLACK_BARS))
         if (settings.dualPaneHideStatusBarEnabled) add(localizedText(ModuleText.TABLET_HIDE_STATUS_BAR))
         if (settings.phoneLiquidGlassEnabled) add(localizedText(ModuleText.SUMMARY_GLASS_BAR))
     }.ifEmpty { listOf(localizedText(ModuleText.STATE_OFF)) }.joinToString(" · ")
@@ -942,6 +943,12 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             EmbeddedSettingsSection(title = localizedText(ModuleText.PLAYER)) {
                 EmbeddedSettingsGroup {
                     Setting(
+                        ModuleText.TRIM_ARTWORK_BLACK_BARS,
+                        ModuleText.TRIM_ARTWORK_BLACK_BARS_SUMMARY,
+                        settings.trimArtworkBlackBarsEnabled,
+                    ) { value -> onEdit { it.copy(trimArtworkBlackBarsEnabled = value) } }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Setting(
                         ModuleText.TABLET_HIDE_STATUS_BAR,
                         ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY,
                         settings.dualPaneHideStatusBarEnabled,
@@ -1100,6 +1107,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             add(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS to ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY)
             add(ModuleText.GLASS_APPEARANCE to ModuleText.GLASS_APPEARANCE_SUMMARY)
             add(ModuleText.TABLET_HIDE_STATUS_BAR to ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY)
+            add(ModuleText.TRIM_ARTWORK_BLACK_BARS to ModuleText.TRIM_ARTWORK_BLACK_BARS_SUMMARY)
         }
         EmbeddedSettingsPage.TITLE_REGION -> listOf(
             ModuleText.TITLE_CORRECTION to ModuleText.TITLE_CORRECTION_SUMMARY,

@@ -45,6 +45,7 @@ object ModuleSettingsSchema {
 
     private fun decode(values: Map<String, *>, customLyricsManifest: CustomLyricsManifest): ModuleSettings = ModuleSettings(
         dualPaneHideStatusBarEnabled = values.boolean(KEY_DUAL_PANE_HIDE_STATUS_BAR, default = false),
+        trimArtworkBlackBarsEnabled = values.boolean(KEY_TRIM_ARTWORK_BLACK_BARS, default = false),
         phoneLiquidGlassEnabled = values.boolean(
             KEY_PHONE_LIQUID_GLASS,
             default = false,
@@ -147,6 +148,7 @@ object ModuleSettingsSchema {
     fun encodeOrdinarySettings(settings: ModuleSettings): Map<String, Any> {
         val values = linkedMapOf<String, Any>(
             KEY_DUAL_PANE_HIDE_STATUS_BAR to settings.dualPaneHideStatusBarEnabled,
+            KEY_TRIM_ARTWORK_BLACK_BARS to settings.trimArtworkBlackBarsEnabled,
             KEY_PHONE_LIQUID_GLASS to settings.phoneLiquidGlassEnabled,
             KEY_GLASS_ADAPTIVE_FOREGROUND to settings.glassAdaptiveForegroundEnabled,
             KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP to
@@ -475,6 +477,7 @@ object ModuleSettingsSchema {
 
     private val settingKeys = setOf(
         KEY_DUAL_PANE_HIDE_STATUS_BAR,
+        KEY_TRIM_ARTWORK_BLACK_BARS,
         KEY_PHONE_LIQUID_GLASS,
         KEY_GLASS_ADAPTIVE_FOREGROUND,
         KEY_PHONE_LIQUID_GLASS_BOTTOM_GAP_DP,
@@ -534,6 +537,7 @@ object ModuleSettingsSchema {
 
     private const val KEY_DUAL_PANE = "dual_pane_enabled"
     private const val KEY_DUAL_PANE_HIDE_STATUS_BAR = "dual_pane_hide_status_bar_enabled"
+    private const val KEY_TRIM_ARTWORK_BLACK_BARS = "trim_artwork_black_bars_enabled"
     private const val KEY_DISABLE_EDITORIAL_VIDEO_ON_TABLET =
         "disable_editorial_video_on_tablet"
     private const val KEY_STANDALONE_PLAYER = "standalone_player_enabled"

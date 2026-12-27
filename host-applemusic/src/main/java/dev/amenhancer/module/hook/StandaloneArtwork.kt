@@ -30,18 +30,33 @@ internal fun sizedArtwork(url: String, pixels: Int): String {
         .replace("{w}", size).replace("{h}", size).replace("{c}", "bb") + url.substring(path.length)
 }
 
+internal fun artworkEdge(width: Int, height: Int, isVideo: Boolean = false): Int {
+    val short = minOf(width, height)
+    return if (isVideo || short <= 2) short else maxOf(width, height)
+}
+
 /** Only the local wait belongs to us. Never cancel a host Future or recycle borrowed pixels. */
 internal class ArtworkRequest<T : Any>(private val edge: (T) -> Int) {
     private var job: Job? = null
     private var target = 0
     private var retryAt = 0L
     private var best: T? = null
+    private var preview: T? = null
     val pending get() = job?.isActive == true && cover == null
     val loading get() = job?.isActive == true
-    val cover get() = best?.takeIf { edge(it) > 2 }
+    private val decoded get() = best?.takeIf { edge(it) > 2 }
+    val cover get(): T? {
+        val native = preview?.takeIf { edge(it) > 2 } ?: return decoded
+        return decoded?.takeIf { edge(it) >= minOf(target, edge(native)) } ?: native
+    }
+
+    // A native square can already fill the viewport while hiding the album's actual aspect.
+    fun offerPreview(image: T) {
+        if (edge(image) > (preview?.let(edge) ?: 2)) preview = image
+    }
 
     fun offer(image: T) {
-        if (edge(image) > (cover?.let(edge) ?: 2)) best = image
+        if (edge(image) > (decoded?.let(edge) ?: 2)) best = image
     }
 
     fun offerCached(image: T, pixels: Int, clock: () -> Long = SystemClock::uptimeMillis) {
@@ -54,7 +69,7 @@ internal class ArtworkRequest<T : Any>(private val edge: (T) -> Int) {
 
     fun load(scope: CoroutineScope, pixels: Int, fetch: suspend () -> T?, changed: () -> Unit,
              failed: (Throwable) -> Unit, clock: () -> Long = SystemClock::uptimeMillis) {
-        if ((cover?.let(edge) ?: 0) >= pixels) return
+        if ((decoded?.let(edge) ?: 0) >= pixels) return
         if (target >= pixels && (job?.isActive == true || clock() < retryAt)) return
         detach()
         target = pixels

@@ -139,6 +139,7 @@ internal class PlayerUi(
     val trackSwipe: PlayerTrackSwipeState,
     val onTitleNavigation: (Long, PlayerTitleMenuAnchor) -> Unit,
     val hostVisible: Boolean = foreground,
+    val editorialReady: Boolean = false,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -176,6 +177,8 @@ fun StandalonePlayerRoot(
     lyricsGlassEnabled: Boolean = false,
     hostResourceContext: Context = LocalContext.current,
     loadEditorialPreview: suspend (String) -> Bitmap? = { null },
+    trimBlackBars: Boolean = false,
+    nativeMiniAspect: Float? = null,
 ) {
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -225,7 +228,9 @@ fun StandalonePlayerRoot(
     val menuVisible by remember(menuState, menuActive) { derivedStateOf { menuActive && menuState.visible } }
     var childTouchActive by remember(sheet) { mutableStateOf(false) }
     var progressPressed by remember(sheet) { mutableStateOf(false) }
-    val artwork = remember(sheet) { SheetArtwork(sheet) }
+    val trim = rememberUpdatedState(trimBlackBars && !state.isVideo)
+    val miniAspect = rememberUpdatedState(if (state.isVideo || state.artwork.editorialArtwork != null) 1f else nativeMiniAspect)
+    val artwork = remember(sheet) { SheetArtwork(sheet, trim, miniAspect) }
     var prepared by remember(sheet) { mutableStateOf(false) }
     LaunchedEffect(sheet, foreground) {
         if (!foreground || prepared) return@LaunchedEffect
@@ -274,15 +279,18 @@ fun StandalonePlayerRoot(
     val art = state.artwork
     val pixels = minOf(host.width, host.height).toInt()
     val awaitingHandoff by remember(state) { derivedStateOf { state.awaitingArtworkHandoff } }
-    LaunchedEffect(art, pixels, artwork, track, awaitingHandoff) {
+    LaunchedEffect(art, pixels, artwork, track, awaitingHandoff, trim.value, layout) {
         if (awaitingHandoff || art.queueId != track.first) return@LaunchedEffect
         if (track.first != null && artwork.requiredArtworkQueueId == track.first && artwork.track != track) {
-            artwork.bitmap = art.bitmap
+            artwork.bitmap = null
             artwork.track = track
         }
-        val image = art.readBitmap(pixels)
+        val image = art.readBitmap(pixels) ?: if (!state.isVideo && layout == PlayerLayout.Narrow && art.pending) {
+            state.queue.current?.artwork?.peek?.invoke()?.takeUnless { it.isRecycled }
+        } else null
         // Keep the previous image while the host resolves the next track. Animate only on delivery.
         if (image != null || !art.pending) {
+            artwork.content = artworkContent(image, trim.value)
             artwork.bitmap = image
             artwork.track = track
         }
@@ -335,7 +343,7 @@ fun StandalonePlayerRoot(
                 titleAnchor = anchor
                 actions.openTitleNavigation(queueId)
             }
-        }, hostVisible = visible)
+        }, hostVisible = visible, editorialReady = editorialPlayer?.ready == true)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     var dismissTitle by remember(titleOpen) { mutableStateOf(false) }
@@ -404,6 +412,7 @@ fun StandalonePlayerRoot(
         },
         background = { opacity ->
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
+                trimBlackBars = trim.value,
                 active = backgroundActive, autoMix = mix,
                 pauseMotion = playerBackgroundPauseMotion(sheet.transitioning, focused, portraitSource != null,
                     expanded, detail, detailSettled), opacity = opacity, motion = backgroundMotion)
@@ -415,13 +424,15 @@ fun StandalonePlayerRoot(
                     PortraitArtwork(poster, artwork, portraitProgress, opacity = {
                         // Both layers share portraitFrame, so a fully faded-in video replaces the poster.
                         if (editorialFade.value == 1f && playerContentAlpha(sheet.morphProgress) == 1f) 0f else opacity()
-                    }, titleTop = titleTop, color = portraitColor)
+                    }, titleTop = titleTop, color = portraitColor,
+                        content = if (poster === artwork.bitmap) artwork.region else WholeArtwork)
                 }
                 val outgoing = mixArtwork?.outgoing
                 if (outgoing?.portrait == true) {
                     PortraitArtwork(outgoing.image, artwork, portraitProgress,
                         opacity = { opacity() * (1f - mixArtwork.progress.value) },
-                        titleTop = titleTop, color = outgoing.color)
+                        titleTop = titleTop, color = outgoing.color,
+                        content = outgoing.content)
                 }
             }
         },

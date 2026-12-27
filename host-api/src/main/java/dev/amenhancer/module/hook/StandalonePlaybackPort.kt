@@ -45,6 +45,8 @@ interface StandalonePlaybackPort : AutoCloseable {
     suspend fun editorialPreviewArtwork(uri: String): Bitmap? = null
     val miniArtworkRadius: Float
     fun miniArtwork(content: View): View?
+    /** Whole thumbnail slot, including its clipping and decoration, in the native Mini. */
+    fun miniArtworkSlot(content: View): View?
     fun onExpand(request: (lyrics: Boolean) -> Boolean)
     fun restoreNativeOpen() = Unit
     fun positionMs(): Long

@@ -9,7 +9,6 @@ import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -27,7 +26,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import com.kyant.shapes.RoundedRectangle
+import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
 import java.util.concurrent.atomic.AtomicReference
@@ -232,13 +231,13 @@ private fun Modifier.portraitImage() =
 @Composable
 internal fun PortraitArtwork(
     preview: Bitmap?, artwork: SheetArtwork, progress: State<Float>, opacity: () -> Float,
-    titleTop: Float, color: Int?,
+    titleTop: Float, color: Int?, content: Rect = WholeArtwork,
 ) {
     Box(Modifier.fillMaxSize().graphicsLayer {
         portraitFrame(artwork, progress.value)
         alpha *= opacity()
     }.portraitBlur(titleTop, color) { opacity() > 0f && progress.value < 1f }) {
-        ArtworkImage(preview, Modifier.portraitImage())
+        ArtworkImage(preview, Modifier.portraitImage(), content)
     }
 }
 
@@ -262,23 +261,18 @@ internal fun EditorialOverlay(
             portraitVideoBlurVisible(artwork.fullActive, progress?.value ?: 0f, player.needsSurface, fade.value)
         }.portraitImage()
     } else {
-        val card = artwork.full.baseSize?.minDimension ?: artwork.sheet.geometry.hostBounds.minDimension
-        slot.wrapContentSize(AbsoluteAlignment.TopLeft, unbounded = true)
+        // Keep one stable square TextureView. Crop its uniformly scaled output to the moving card.
+        val card = artwork.full.baseSize?.maxDimension ?: artwork.sheet.geometry.hostBounds.minDimension
+        slot.artworkFrame { _ ->
+            artwork.full.frame?.takeUnless { source == null || artwork.sharing }?.let {
+                it.copy(shadow = 0f, opacity = it.opacity * editorialTextureAlpha(player.needsSurface, fade.value))
+            } ?: ArtworkFrame(Rect(Offset.Zero, Size(card, card)), 0f, opacity = 0f)
+        }.wrapContentSize(Alignment.Center, unbounded = true)
             .requiredSize(with(LocalDensity.current) { card.toDp() })
             .graphicsLayer {
-                val frame = artwork.full.frame
-                if (frame == null || frame.bounds.isEmpty || artwork.sharing || source == null) {
-                    alpha = 0f
-                    return@graphicsLayer
-                }
-                transformOrigin = TransformOrigin(0f, 0f)
-                translationX = frame.bounds.left
-                translationY = frame.bounds.top
-                scaleX = frame.bounds.width / size.width
-                scaleY = frame.bounds.height / size.height
-                alpha = frame.opacity * editorialTextureAlpha(player.needsSurface, fade.value)
-                shape = RoundedRectangle((frame.radius / scaleX).toDp())
-                clip = true
+                val bounds = artwork.full.frame?.bounds ?: return@graphicsLayer
+                scaleX = bounds.size.maxDimension / size.width
+                scaleY = scaleX
             }
     }
     EditorialArtworkTexture(player, source, play, modifier)

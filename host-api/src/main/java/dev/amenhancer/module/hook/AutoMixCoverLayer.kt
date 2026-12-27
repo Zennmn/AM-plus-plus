@@ -17,6 +17,7 @@ import kotlin.math.roundToInt
 /** Outgoing pixels only. The native card and the shared Compose cover supply their own clip. */
 class AutoMixCoverLayer {
     private val area = RectF()
+    private val content = RectF(0f, 0f, 1f, 1f)
     private val matrix = Matrix()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val oldSamples = IntArray(16 * 16)
@@ -33,7 +34,11 @@ class AutoMixCoverLayer {
         private set
 
     /** False retires this layer for the rest of the mix, including equal artwork and timeout. */
-    fun update(current: Bitmap?, handoffMs: Long?, nowMs: Long): Boolean {
+    fun update(current: Bitmap?, handoffMs: Long?, nowMs: Long, region: RectF? = null): Boolean {
+        if (region != null && region != content) {
+            content.set(region)
+            area.setEmpty()
+        }
         if (handoffMs == null) {
             if (current != null && !isSource(current)) capture(current)
             return true
@@ -71,8 +76,13 @@ class AutoMixCoverLayer {
 
     private fun isSource(bitmap: Bitmap) = source === bitmap && generation == bitmap.generationId
 
-    private fun readable(bitmap: Bitmap) =
-        if (bitmap.config == Bitmap.Config.HARDWARE) bitmap.copy(Bitmap.Config.ARGB_8888, false) else bitmap
+    private fun readable(bitmap: Bitmap): Bitmap? {
+        if (bitmap.config != Bitmap.Config.HARDWARE) return bitmap
+        val scale = minOf(1f, 768f / maxOf(bitmap.width, bitmap.height))
+        val small = Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1),
+            (bitmap.height * scale).roundToInt().coerceAtLeast(1), true)
+        return if (small.config == Bitmap.Config.HARDWARE) small.copy(Bitmap.Config.ARGB_8888, false) else small
+    }
 
     private fun sameImage(bitmap: Bitmap): Boolean {
         var difference = 0
@@ -100,18 +110,20 @@ class AutoMixCoverLayer {
 
     fun draw(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float, radius: Float) {
         val old = oldLayer ?: return
-        if (area.left != left || area.top != top || area.right != right || area.bottom != bottom) {
+        val resized = area.left != left || area.top != top || area.right != right || area.bottom != bottom
+        if (resized) {
             area.set(left, top, right, bottom)
             val bitmap = checkNotNull(paintBitmap)
-            val scale = maxOf(area.width() / bitmap.width, area.height() / bitmap.height)
+            val scale = maxOf(area.width() / (bitmap.width * content.width()),
+                area.height() / (bitmap.height * content.height()))
             matrix.setScale(scale, scale)
-            matrix.postTranslate(area.centerX() - bitmap.width * scale / 2f,
-                area.centerY() - bitmap.height * scale / 2f)
+            matrix.postTranslate(area.centerX() - bitmap.width * scale * content.centerX(),
+                area.centerY() - bitmap.height * scale * content.centerY())
             old.setLocalMatrix(matrix)
-            gpu = null
         }
         if (Build.VERSION.SDK_INT >= 33 && mayUseShader && canvas.isHardwareAccelerated) {
             try {
+                if (resized) gpu?.bind(old)
                 val shader = gpu ?: CoverShader(old).also { gpu = it }
                 shader.draw(canvas, area, radius, progress)
                 return
@@ -137,7 +149,9 @@ private class CoverShader(old: BitmapShader) {
     """.trimIndent())
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = this@CoverShader.shader }
 
-    init { shader.setInputShader("oldCover", old) }
+    init { bind(old) }
+
+    fun bind(old: BitmapShader) { shader.setInputShader("oldCover", old) }
 
     fun draw(canvas: Canvas, area: RectF, radius: Float, progress: Float) {
         shader.setFloatUniform("curve", AutoMixCoverDissolve.threshold(progress), AutoMixCoverDissolve.feather / 2f,

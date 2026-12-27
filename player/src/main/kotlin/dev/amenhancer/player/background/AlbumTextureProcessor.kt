@@ -3,16 +3,19 @@ package dev.amenhancer.player.background
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.core.graphics.ColorUtils
+import androidx.compose.ui.geometry.Rect
+import dev.amenhancer.player.WholeArtwork
+import kotlin.math.roundToInt
 
 internal object AlbumTextureProcessor {
     const val Side = 32
     private const val MAX_RED_SATURATION = 0.6f
     private const val MAX_RED_LUMINANCE = 0.16
 
-    fun processVariants(bitmap: Bitmap): Pair<Bitmap, Bitmap>? {
+    fun processVariants(bitmap: Bitmap, content: Rect = WholeArtwork): Pair<Bitmap, Bitmap>? {
         // Keep a little more spatial detail behind lyrics. Both endpoints come from
         // the same color treatment and can be interpolated in the source texture.
-        val lyricsTexture = soften(prepareTexture(bitmap) ?: return null, passes = 2)
+        val lyricsTexture = soften(prepareTexture(bitmap, content) ?: return null, passes = 2)
         val artworkTexture = soften(
             checkNotNull(lyricsTexture.copy(Bitmap.Config.ARGB_8888, false)),
             passes = 2,
@@ -26,10 +29,19 @@ internal object AlbumTextureProcessor {
         return texture
     }
 
-    private fun prepareTexture(bitmap: Bitmap): Bitmap? {
+    private fun prepareTexture(bitmap: Bitmap, content: Rect): Bitmap? {
         val w = Side
         val h = Side
-        val scaled = Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val scaled = if (content == WholeArtwork) Bitmap.createScaledBitmap(bitmap, w, h, true) else {
+            val crop = android.graphics.Rect(
+                (content.left * bitmap.width).roundToInt(), (content.top * bitmap.height).roundToInt(),
+                (content.right * bitmap.width).roundToInt(), (content.bottom * bitmap.height).roundToInt(),
+            )
+            Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+                android.graphics.Canvas(it).drawBitmap(bitmap, crop, android.graphics.Rect(0, 0, w, h),
+                    android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            }
+        }
         // Scaling a hardware bitmap can still return hardware storage (or the input itself).
         val readable = if (scaled.config == Bitmap.Config.HARDWARE) {
             checkNotNull(scaled.copy(Bitmap.Config.ARGB_8888, false))

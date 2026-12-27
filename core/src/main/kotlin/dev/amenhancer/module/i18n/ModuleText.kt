@@ -231,6 +231,11 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     ),
     TABLET_HIDE_STATUS_BAR("Hide status bar on tablets", "平板隐藏状态栏"),
     TABLET_HIDE_STATUS_BAR_SUMMARY("Hidden while the two-column player is open", "双栏播放页展开时隐藏，收起后恢复"),
+    TRIM_ARTWORK_BLACK_BARS("Trim artwork black bars (Experimental)", "裁切封面黑边（实验性）"),
+    TRIM_ARTWORK_BLACK_BARS_SUMMARY(
+        "Detect and trim matching black bars on opposite edges of square artwork",
+        "自动识别并裁去正方形封面两侧对称的纯黑边",
+    ),
     CELLULAR_SETTINGS("Show cellular data settings", "显示蜂窝数据设置"),
     CELLULAR_SETTINGS_SUMMARY("Restore native cellular data settings", "恢复原生蜂窝数据设置"),
     LIQUID_GLASS_NAVIGATION("Liquid Glass", "液态玻璃"),

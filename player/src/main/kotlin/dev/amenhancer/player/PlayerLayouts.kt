@@ -38,12 +38,14 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.*
+import dev.amenhancer.module.automix.AutoMixCoverDissolve
 import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
 import dev.amenhancer.module.i18n.ModuleText.COMPACT_LYRICS
 import dev.amenhancer.module.i18n.ModuleText.PLAYER_COLLAPSE
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
 import kotlin.math.PI
 import kotlin.math.cos
@@ -156,10 +158,20 @@ private fun PlayerUi.DetailPages(
     }
 }
 
+internal fun SheetArtwork.coverTargetAspect(
+    portrait: Boolean, outgoing: OutgoingArtwork?, cardVideoReady: Boolean,
+): Float = when {
+    portrait && outgoing?.portrait == false -> outgoing.image.cardAspect(outgoing.content)
+    // The tall video and its poster both shrink towards the square detail header.
+    portrait -> 1f
+    else -> heldAspect ?: if (cardVideoReady) 1f else displayedBitmap.cardAspect(region)
+}
+
 @Composable
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
+    captured: Boolean = false,
 ) {
     if (state.isVideo) {
         MusicVideoCover(modifier, entry, shiftX, shiftY, header, queue)
@@ -169,16 +181,25 @@ private fun PlayerUi.Cover(
     val visible = foreground && artwork.sheet.status != PlayerSheetStatus.COLLAPSED
     val target = if (state.isPlaying) 0f else 1f
     val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)) else null
-    val staticSwap = visible && !artwork.sharing && state.autoMix == null && mixArtwork == null &&
+    val staticSwap = visible && !captured && !artwork.sharing && state.autoMix == null && mixArtwork == null &&
         artwork.cover == null && editorialSource == null
     val portrait = portraitArtworkVisible
     val outgoing = mixArtwork?.outgoing
+    val region = artwork.region
+    val targetAspect = artwork.coverTargetAspect(portrait, outgoing, editorialSource != null && editorialReady)
+    val duration = when {
+        mixArtwork != null -> AutoMixCoverDissolve.dissolveMs.toInt()
+        editorialSource != null && editorialReady -> 300
+        else -> 400
+    }
+    val aspect = if (captured) rememberUpdatedState(targetAspect)
+        else animateFloatAsState(targetAspect, tween(duration), label = "Album aspect")
     artwork.full.Image(modifier, artwork,
         content = when {
             outgoing != null && !outgoing.portrait && portrait -> {
-                { ArtworkImage(outgoing.image, Modifier.fillMaxSize()) }
+                { ArtworkImage(outgoing.image, Modifier.fillMaxSize(), outgoing.content) }
             }
-            staticSwap -> { { StaticCoverDissolve(artwork.track, artwork.displayedBitmap) } }
+            staticSwap -> { { StaticCoverDissolve(artwork.track, artwork.displayedBitmap, region) } }
             else -> null
         },
     ) { base ->
@@ -189,7 +210,8 @@ private fun PlayerUi.Cover(
             val scale = mix(playback, 1f, p)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
-            val bounds = Rect(center - Offset(side / 2, side / 2), Size(side, side))
+            val card = artworkCardSize(side, aspect.value)
+            val bounds = Rect(center - Offset(card.width / 2, card.height / 2), card)
             val cardAlpha = if (outgoing != null) mixArtwork.cardAlpha(portrait)
                 else if (portrait) portraitCardAlpha(p) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
@@ -200,14 +222,14 @@ private fun PlayerUi.Cover(
 }
 
 @Composable
-private fun StaticCoverDissolve(track: Pair<Long?, String?>?, bitmap: android.graphics.Bitmap?) {
-    AnimatedContent(track to bitmap, Modifier.fillMaxSize(), transitionSpec = {
+private fun StaticCoverDissolve(track: Pair<Long?, String?>?, bitmap: android.graphics.Bitmap?, region: Rect) {
+    AnimatedContent(Triple(track, bitmap, region), Modifier.fillMaxSize(), transitionSpec = {
         val exit = if (initialState.second?.isRecycled == false) fadeOut(tween(400)) else ExitTransition.None
         (fadeIn(tween(400)) + scaleIn(initialScale = .92f, animationSpec = tween(400)) togetherWith exit).using(null)
-    }, contentKey = { it.first }, label = "Album artwork") { (_, image) ->
+    }, contentKey = { it.first }, label = "Album artwork") { (_, image, content) ->
         ArtworkImage(image, Modifier.fillMaxSize().drawWithContent {
             if (image?.isRecycled != true) drawContent()
-        })
+        }, content)
     }
 }
 
@@ -365,7 +387,7 @@ private fun PlayerUi.NarrowCover(modifier: Modifier, side: Dp, video: Boolean) {
     Box(swipe) {
         // Keep the native video and the sheet's artwork anchor mounted while the captured pages move.
         val live = if (pages == null) Modifier else Modifier.graphicsLayer { alpha = 0f }.clearAndSetSemantics { }
-        Cover(Modifier.matchParentSize().then(live), pausedScale = .95f)
+        Cover(Modifier.matchParentSize().then(live), pausedScale = .95f, captured = pages != null)
         if (pages != null) {
             val density = LocalDensity.current
             val sidePx = with(density) { side.roundToPx().toFloat() }
@@ -376,7 +398,7 @@ private fun PlayerUi.NarrowCover(modifier: Modifier, side: Dp, video: Boolean) {
             val scale = remember(pages) {
                 val frame = artwork.full.frame?.bounds
                 val baseWidth = artwork.full.baseSize?.width
-                if (video || frame == null || baseWidth == null) 1f else frame.width / baseWidth
+                if (video || frame == null || baseWidth == null) 1f else frame.size.maxDimension / baseWidth
             }
             Box(Modifier.align(Alignment.Center).size(width, height).clipToBounds()) {
                 pages.forEachIndexed { page, track ->
@@ -384,7 +406,7 @@ private fun PlayerUi.NarrowCover(modifier: Modifier, side: Dp, video: Boolean) {
                         translationX = trackSwipe.offset(page, size.width)
                         scaleX = scale
                         scaleY = scale
-                    }, 12.dp, width, 18.dp)
+                    }, 12.dp, width, 18.dp, trimBlackBars = artwork.trimBlackBars, fit = !video)
                 }
             }
         }

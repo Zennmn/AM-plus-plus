@@ -37,6 +37,7 @@ import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.host.GlassFirstFrame
 import dev.amenhancer.module.model.ModuleSettings
 import dev.amenhancer.player.EditorialArtworkPlayer
+import dev.amenhancer.player.NativeMiniArtwork
 import dev.amenhancer.player.PlayerLayout
 import dev.amenhancer.player.StandalonePlayerRoot
 import dev.amenhancer.player.contract.*
@@ -260,6 +261,19 @@ internal fun PlayerSheetState.dropGlass() {
     updateGeometry(geometry.copy(backdrop = null, glassEnabled = false))
 }
 
+internal fun recordMiniWithoutArtwork(content: View, artwork: View): Picture {
+    val visibility = artwork.visibility
+    artwork.visibility = View.INVISIBLE
+    return try {
+        Picture().apply {
+            val canvas = beginRecording(content.width, content.height)
+            try { content.draw(canvas) } finally { endRecording() }
+        }
+    } finally {
+        artwork.visibility = visibility
+    }
+}
+
 internal class StandalonePlayerSession(
     private val surface: FragmentPlayerSurfacePort,
     private val playback: StandalonePlaybackPort,
@@ -339,8 +353,19 @@ internal class StandalonePlayerSession(
     private var cancelling = false
     private var motionPending = false
     private var lastMini: View? = null
+    private val nativeMini = NativeMiniArtwork(scope)
+    private val staticMini get() = !state.isVideo && state.artwork.editorialArtwork == null
     private var lastBlur: View? = null
     private var lastInsets: WindowInsets? = null
+
+    private fun miniArtwork(content: View): View? =
+        if (staticMini) playback.miniArtworkSlot(content) else playback.miniArtwork(content)
+
+    private fun syncNativeMini() {
+        if (!started || !staticMini || state.currentQueueId == null) return nativeMini.close()
+        val slot = lastMini?.let(playback::miniArtworkSlot) ?: return nativeMini.close()
+        nativeMini.update(slot, state.artwork.bitmap, playback.miniArtworkRadius, settings.trimArtworkBlackBarsEnabled)
+    }
 
     fun syncFrame(anchors: FragmentPlayerSurfaceSnapshot): Boolean {
         if (closed || failing) return false
@@ -354,6 +379,9 @@ internal class StandalonePlayerSession(
             navigationBlur = anchors.navigationBlur
             geometryDirty = true
         }
+        // The native thumbnail can be replaced or laid out after the first snapshot,
+        // including while the full Compose layer is invisible.
+        syncNativeMini()
         if (motionPending) {
             motionPending = false
             syncMotion(sheet.p, sheet.status)
@@ -618,6 +646,8 @@ internal class StandalonePlayerSession(
                         lyrics = lyrics, foreground = active,
                         visible = started, onBackHandlerChanged = { back = it },
                         editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork,
+                        trimBlackBars = settings.trimArtworkBlackBarsEnabled,
+                        nativeMiniAspect = nativeMini.displayedAspect,
                         lyricsGlassEnabled = settings.phoneLiquidGlassEnabled && !plainMaterial,
                         hostResourceContext = activity)
                     // The Compose Mini fallback and native recording share the first-frame handoff.
@@ -652,31 +682,21 @@ internal class StandalonePlayerSession(
     }
 
     private fun captureMini(
-        content: View?, returning: Boolean = false, findArtwork: () -> View? = { content?.let(playback::miniArtwork) },
+        content: View?, returning: Boolean = false, findArtwork: () -> View? = { content?.let(::miniArtwork) },
     ) {
         if (content == null) return
         if (!returning && (!content.isShown || content.alpha <= 0f)) return
         if (!content.isLaidOut || content.width <= 0 || content.height <= 0) return
         if (sheet.geometry.nativeArtwork == null) return
         val artworkView = findArtwork() ?: return
-        val visibility = artworkView.visibility
-        val recording = runCatching {
-            artworkView.visibility = View.INVISIBLE
-            try {
-                Picture().apply {
-                    val canvas = beginRecording(content.width, content.height)
-                    try { content.draw(canvas) } finally { endRecording() }
-                }
-            } finally {
-                artworkView.visibility = visibility
-            }
-        }.onFailure { ModernXposedRuntime.log("Native mini capture unavailable", it) }.getOrNull()
+        val recording = runCatching { recordMiniWithoutArtwork(content, artworkView) }
+            .onFailure { ModernXposedRuntime.log("Native mini capture unavailable", it) }.getOrNull()
         sheet.updateGeometry(sheet.geometry.copy(miniRecording = recording))
     }
 
     private fun takeOver(snapshot: FragmentPlayerSurfaceSnapshot) {
         if (!isVideo) playback.ownEditorialArtwork(true)
-        val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(playback::miniArtwork) }
+        val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(::miniArtwork) }
         if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
         val pressed = sheet.geometry
         if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
@@ -793,7 +813,7 @@ internal class StandalonePlayerSession(
     @Suppress("DEPRECATION")
     private fun updateGeometry(
         snapshot: FragmentPlayerSurfaceSnapshot, returning: Boolean = false,
-        findArtwork: () -> View? = { snapshot.miniContent?.let(playback::miniArtwork) },
+        findArtwork: () -> View? = { snapshot.miniContent?.let(::miniArtwork) },
     ): IntOffset? {
         geometryDirty = false
         if (layer.width <= 0 || layer.height <= 0) {
@@ -1035,6 +1055,7 @@ internal class StandalonePlayerSession(
             isVideo = next.isVideo,
             videoAspectRatio = next.videoAspectRatio, lyricsMenu = next.lyricsMenu, moreActions = state.moreActions,
             explicit = next.explicit, vocalAttenuation = next.vocalAttenuation, titleActions = state.titleActions)
+        syncNativeMini()
         if (usesNativeVideoPlayer) releaseTouch()
         if (sheet.status == PlayerSheetStatus.EXPANDED) ownMusicVideoCard()
         when (videoTransition(wasVideo, next.isVideo, ownership.owned,
@@ -1173,6 +1194,7 @@ internal class StandalonePlayerSession(
         val latest = config.settings()
         if (settings != latest) geometryDirty = true
         settings = latest
+        syncNativeMini()
         playback.refresh()
         root.invalidate()
     }
@@ -1206,6 +1228,7 @@ internal class StandalonePlayerSession(
 
     fun visible(started: Boolean) {
         this.started = started
+        syncNativeMini()
         if (started) {
             geometryDirty = true
             root.invalidate()
@@ -1267,6 +1290,7 @@ internal class StandalonePlayerSession(
     override fun close() {
         if (closed) return
         closed = true
+        nativeMini.close()
         finishRestore()
         root.viewTreeObserver.takeIf { it.isAlive }?.let {
             it.removeOnGlobalLayoutListener(layout)

@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.player.backgroundProgress
+import dev.amenhancer.player.artworkContent
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerAutoMix
 import kotlinx.coroutines.CancellationException
@@ -242,10 +243,10 @@ internal fun emitLyricsPinch(now: Long, last: Long, finished: Boolean) =
     finished || last == Long.MIN_VALUE || now - last >= 15_000_000L
 
 private suspend fun prepareBackground(
-    source: Bitmap?, tier: BackgroundTier, warm: Boolean, motion: PlayerBackgroundMotion,
+    source: Bitmap?, tier: BackgroundTier, warm: Boolean, motion: PlayerBackgroundMotion, trimBlackBars: Boolean,
 ): BackgroundRenderer? = withContext(Dispatchers.Default) {
     val texture = try {
-        source?.takeUnless { it.isRecycled }?.let(AlbumTextureProcessor::processVariants)
+        source?.takeUnless { it.isRecycled }?.let { AlbumTextureProcessor.processVariants(it, artworkContent(it, trimBlackBars)) }
     } catch (error: RuntimeException) {
         android.util.Log.w("PlayerBackground", "Artwork processing failed", error)
         null
@@ -284,6 +285,7 @@ internal fun PlayerFluidBackground(
     pauseMotion: Boolean = false,
     opacity: (() -> Float)? = null,
     motion: PlayerBackgroundMotion,
+    trimBlackBars: Boolean = false,
 ) {
     val tier = backgroundTier(Build.VERSION.SDK_INT)
     val latest by rememberUpdatedState(artwork)
@@ -318,21 +320,21 @@ internal fun PlayerFluidBackground(
         }
     }
     val sameArt = incoming != null && incoming.artworkKey == pair.outgoing?.artwork?.artworkKey
-    LaunchedEffect(pair?.serial, incoming?.artworkKey, sameArt, fullIncoming) {
+    LaunchedEffect(pair?.serial, incoming?.artworkKey, sameArt, fullIncoming, trimBlackBars) {
         if (pair == null || fullIncoming) return@LaunchedEffect
         if (sameArt || incoming == null) {
             frames.stage(null)
             return@LaunchedEffect
         }
         val source = incoming.readBitmap(256) ?: return@LaunchedEffect
-        frames.stage(prepareBackground(source, tier, false, motion))
+        frames.stage(prepareBackground(source, tier, false, motion, trimBlackBars))
     }
-    LaunchedEffect(artwork) {
+    LaunchedEffect(artwork, trimBlackBars) {
         // The controller can switch to B well before the envelope ends. Preserve A until promotion.
         val source = artwork.readBitmap(256)
         // Only a settled miss replaces the previous album with a neutral texture.
         if (source == null && artwork.pending && (frames.current != null || !visible)) return@LaunchedEffect
-        val prepared = prepareBackground(source, tier, !visible, motion)
+        val prepared = prepareBackground(source, tier, !visible, motion, trimBlackBars)
         if (prepared == null) return@LaunchedEffect
         if (latest.matches(artwork)) {
             frames.applyArtwork(prepared, artwork.queueId, source != null, latestMix?.followId, visible)

@@ -14,6 +14,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
@@ -23,6 +24,11 @@ import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.module.automix.AutoMixCoverDissolve
 import dev.amenhancer.module.hook.AutoMixCoverLayer
 import dev.amenhancer.player.ArtworkImage
+import dev.amenhancer.player.OutgoingArtwork
+import dev.amenhancer.player.WholeArtwork
+import dev.amenhancer.player.artworkFrame
+import dev.amenhancer.player.cardAspect
+import dev.amenhancer.player.fitMiniArtwork
 import dev.amenhancer.player.contract.PlayerAutoMix
 import kotlinx.coroutines.delay
 
@@ -41,6 +47,7 @@ internal class ArtworkAnchor {
     fun Image(
         modifier: Modifier, artwork: SheetArtwork,
         content: (@Composable () -> Unit)? = null,
+        musicVideo: Boolean = false,
         placement: (Rect) -> ArtworkFrame,
     ) {
         SideEffect { transform = placement }
@@ -54,23 +61,36 @@ internal class ArtworkAnchor {
             // Measure before the endpoint transform, relative to the settled slot. Shell scale cancels.
             local = slot?.takeIf { it.isAttached }?.localBoundingBoxOf(image, clipBounds = false) ?: Rect.Zero
         }) {
-            ArtworkLayer(artwork, Modifier.fillMaxSize(), content = content) { size ->
+            val pose: (Size) -> ArtworkFrame? = { size ->
                 if (artwork.sharing) null else placement(Rect(Offset.Zero, size))
             }
+            val picture: @Composable () -> Unit = content ?: { CoverImage(artwork) }
+            if (musicVideo) VideoArtworkLayer(Modifier.fillMaxSize(), frame = pose, content = picture)
+            else Box(Modifier.fillMaxSize().artworkFrame(pose)) { picture() }
         }
     }
 }
 
-internal class SheetArtwork(val sheet: PlayerSheetState) {
+internal class SheetArtwork(
+    val sheet: PlayerSheetState,
+    private val trim: State<Boolean> = mutableStateOf(false),
+    private val nativeMiniAspect: State<Float?> = mutableStateOf(null),
+) {
+    val trimBlackBars get() = trim.value
+    var content by mutableStateOf(WholeArtwork)
+    val region get() = if (trimBlackBars && displayedBitmap != null) content else WholeArtwork
     val mini = ArtworkAnchor()
     val full = ArtworkAnchor()
     var cover by mutableStateOf<AutoMixCoverLayer?>(null, neverEqualPolicy())
+    var heldAspect by mutableStateOf<Float?>(null)
     var bitmap by mutableStateOf<Bitmap?>(null)
     var track by mutableStateOf<Pair<Long?, String?>?>(null)
     var requiredArtworkQueueId by mutableStateOf<Long?>(null)
     val displayedBitmap get() = bitmap.takeIf { requiredArtworkQueueId == null || track?.first == requiredArtworkQueueId }
     val fullActive by derivedStateOf { playerFullContentActive(sheet.morphProgress) }
-    val startFrame get() = sheet.miniArtwork ?: mini.frame?.let {
+    val miniAspect get() = nativeMiniAspect.value ?: displayedBitmap.cardAspect(region)
+    // The native measurement is the whole slot. Compose already fitted its local anchor.
+    val startFrame get() = sheet.miniArtwork?.fitMiniArtwork(miniAspect) ?: mini.frame?.let {
         it.copy(bounds = it.bounds.translate(sheet.miniContent.topLeft))
     }
     val sharing by derivedStateOf {
@@ -81,13 +101,14 @@ internal class SheetArtwork(val sheet: PlayerSheetState) {
 
 /** One capture and one clock for the sheet, including the shared artwork flight. */
 @Composable
-internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?, handoff: Long?): Boolean {
+internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?, handoff: Long?, outgoing: OutgoingArtwork?): Boolean {
     if (mix == null) return false
     val layer = remember(mix.serial) { AutoMixCoverLayer() }
     var finished by remember(layer) { mutableStateOf(false) }
     DisposableEffect(layer) {
         onDispose {
             cover = null
+            heldAspect = null
             layer.close()
         }
     }
@@ -97,22 +118,29 @@ internal fun SheetArtwork.MixCover(mix: PlayerAutoMix?, handoff: Long?): Boolean
     val generation by remember(mix, image) { derivedStateOf {
         if (mix.sample.handoffMs == null) image?.generationId else null
     } }
-    LaunchedEffect(layer, handoff, image, queueId, generation) {
+    val crop = if (handoff == null) region else outgoing?.content ?: WholeArtwork
+    LaunchedEffect(layer, handoff, image, queueId, generation, crop) {
         if (finished) return@LaunchedEffect
         val start = handoff
         if (start == null) {
-            if (queueId == mix.leadId) layer.update(image, null, SystemClock.uptimeMillis())
+            if (queueId == mix.leadId) {
+                layer.update(image, null, SystemClock.uptimeMillis(), crop.toAndroidRectF())
+            }
             return@LaunchedEffect
         }
         // Metadata and the full-resolution image may arrive on different host ticks.
         val incoming = image.takeIf { queueId == mix.followId }
-        while (layer.update(incoming, start, SystemClock.uptimeMillis())) {
+        val leadAspect = outgoing?.image.cardAspect(crop)
+        val source = crop.toAndroidRectF()
+        while (layer.update(incoming, start, SystemClock.uptimeMillis(), source)) {
             cover = layer
             val wait = start + AutoMixCoverDissolve.holdMs +
                 (if (layer.ready) 0L else AutoMixCoverDissolve.dissolveMs) - SystemClock.uptimeMillis()
+            heldAspect = leadAspect.takeIf { !layer.ready || wait > 0L }
             if (wait > 0) delay(wait) else withFrameNanos { }
         }
         cover = null
+        heldAspect = null
         layer.close()
         finished = true
     }
@@ -130,35 +158,35 @@ internal fun playerArtworkContinuousCornerRadiusPx(end: ArtworkFrame?, overlaySi
 @Composable
 internal fun PlayerSheetArtworkOverlay(artwork: SheetArtwork, portraitHandoff: Boolean, musicVideo: Boolean) {
     val sheet = artwork.sheet
-    val chrome = sheet.geometry
-    val host = chrome.hostBounds
-    val density = LocalDensity.current
-    val sidePx = playerArtworkOverlaySidePx(artwork.full.baseSize, host)
-    val side = with(density) { sidePx.toDp() }
-    val continuousRadiusPx = playerArtworkContinuousCornerRadiusPx(artwork.full.frame, sidePx)
-    val staticContinuousShape = remember(continuousRadiusPx, density) {
-        continuousRadiusPx?.let { RoundedRectangle(with(density) { it.toDp() }) }
-    }
+    val host = sheet.geometry.hostBounds
     val pose: (Size) -> ArtworkFrame? = {
         val start = artwork.startFrame
         if (!artwork.sharing || start == null) null
         else playerSharedArtworkFrame(start, artwork.full.frame, sheet.miniMaterial, host, sheet.frame, portraitHandoff)
     }
-    Box(Modifier.fillMaxSize().clearAndSetSemantics { }, contentAlignment = AbsoluteAlignment.TopLeft) {
-        ArtworkLayer(artwork, Modifier.size(side), nativeClip = true,
-            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx,
-            content = if (musicVideo) {
-                {
-                    ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().graphicsLayer {
-                        // Compensate for the shared layer morphing between a square Mini and the MV rectangle.
-                        val bounds = pose(size)?.bounds ?: return@graphicsLayer
-                        if (!bounds.isUsable() || size.isEmpty()) return@graphicsLayer
-                        val aspectScale = (bounds.width / bounds.height) / (size.width / size.height)
-                        scaleX = maxOf(1f, 1f / aspectScale)
-                        scaleY = maxOf(1f, aspectScale)
-                    })
-                }
-            } else null, frame = pose)
+    val overlay = Modifier.fillMaxSize().clearAndSetSemantics { }
+    if (!musicVideo) {
+        Box(overlay.artworkFrame(pose)) { CoverImage(artwork) }
+        return
+    }
+    val density = LocalDensity.current
+    val sidePx = playerArtworkOverlaySidePx(artwork.full.baseSize, host)
+    val continuousRadiusPx = playerArtworkContinuousCornerRadiusPx(artwork.full.frame, sidePx)
+    val staticContinuousShape = remember(continuousRadiusPx, density) {
+        continuousRadiusPx?.let { RoundedRectangle(with(density) { it.toDp() }) }
+    }
+    Box(overlay, contentAlignment = AbsoluteAlignment.TopLeft) {
+        VideoArtworkLayer(Modifier.size(with(density) { sidePx.toDp() }), nativeClip = true,
+            staticContinuousShape = staticContinuousShape, staticContinuousRadiusPx = continuousRadiusPx, frame = pose) {
+            ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().graphicsLayer {
+                // Compensate for the shared layer morphing between a square Mini and the MV rectangle.
+                val bounds = pose(size)?.bounds ?: return@graphicsLayer
+                if (!bounds.isUsable() || size.isEmpty()) return@graphicsLayer
+                val aspectScale = (bounds.width / bounds.height) / (size.width / size.height)
+                scaleX = maxOf(1f, 1f / aspectScale)
+                scaleY = maxOf(1f, aspectScale)
+            })
+        }
     }
 }
 
@@ -180,16 +208,15 @@ internal fun playerSharedArtworkFrame(
     return ArtworkFrame(bounds, mix(start.radius, end.radius, p), mix(start.shadow, end.shadow, p), opacity)
 }
 
-/** Keep the analytic shadow outside the continuous image clip on both sides of the handoff. */
+/** Keep the video surface at its measured size throughout the handoff. */
 @Composable
-private fun ArtworkLayer(
-    artwork: SheetArtwork,
+private fun VideoArtworkLayer(
     modifier: Modifier,
     nativeClip: Boolean = false,
     staticContinuousShape: RoundedRectangle? = null,
     staticContinuousRadiusPx: Float? = null,
-    content: (@Composable () -> Unit)? = null,
     frame: (Size) -> ArtworkFrame?,
+    content: @Composable () -> Unit,
 ) {
     Box(modifier.graphicsLayer {
         val pose = frame(size)
@@ -228,16 +255,15 @@ private fun ArtworkLayer(
                 }
             }
         }
-        Box(Modifier.fillMaxSize().then(continuousClip)) {
-            if (content != null) {
-                content()
-            } else {
-                ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().drawWithContent {
-                    drawContent()
-                    artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
-                        0f, 0f, size.width, size.height, 0f)
-                })
-            }
-        }
+        Box(Modifier.fillMaxSize().then(continuousClip)) { content() }
     }
+}
+
+@Composable
+private fun CoverImage(artwork: SheetArtwork) {
+    ArtworkImage(artwork.displayedBitmap, Modifier.fillMaxSize().drawWithContent {
+        drawContent()
+        artwork.cover?.takeIf { it.showing }?.draw(drawContext.canvas.nativeCanvas,
+            0f, 0f, size.width, size.height, 0f)
+    }, artwork.region)
 }

@@ -99,6 +99,7 @@ data class ModuleSettings(
     val fontManifest: LyricsFontManifest = LyricsFontManifest.disabled(),
     val customLyricsManifest: CustomLyricsManifest = CustomLyricsManifest.empty(),
     val schemaVersion: Int = ModuleConstants.CONFIG_SCHEMA_VERSION,
+    val trimArtworkBlackBarsEnabled: Boolean = false,
 ) {
     val glassDiffusion: Float get() = normalizePhoneLiquidGlassDiffusionPercent(phoneLiquidGlassDiffusionPercent) / 100f
     val clearGlass: Boolean get() = phoneLiquidGlassMaterialStyle == GlassMaterialStyle.CLEAR

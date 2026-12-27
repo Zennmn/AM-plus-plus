@@ -5,6 +5,7 @@ import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Rect
 import dev.amenhancer.module.automix.AutoMixCoverDissolve
 import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
 import dev.amenhancer.player.contract.PlayerAutoMix
@@ -70,7 +71,9 @@ internal fun SheetArtwork.rememberArtworkMix(
     return artwork
 }
 
-internal data class OutgoingArtwork(val portrait: Boolean, val image: Bitmap?, val color: Int?)
+internal data class OutgoingArtwork(
+    val portrait: Boolean, val image: Bitmap?, val color: Int?, val content: Rect = WholeArtwork,
+)
 
 internal class AutoMixArtworkPresentation(
     val outgoing: OutgoingArtwork?,
@@ -100,7 +103,8 @@ internal fun SheetArtwork.autoMixArtwork(
     val start = handoff
     if (!promoted && !retired) {
         val image = preview.takeIf { portrait } ?: bitmap.takeIf { track?.first == mix.leadId }
-        SideEffect { lead = OutgoingArtwork(portrait, image, color) }
+        val crop = if (image === bitmap) region else WholeArtwork
+        SideEffect { lead = OutgoingArtwork(portrait, image, color, crop) }
     }
     // This deadline also runs if Complete precedes the queue update or there is no follow bitmap.
     LaunchedEffect(mix.serial, start) {
@@ -111,10 +115,15 @@ internal fun SheetArtwork.autoMixArtwork(
         }
     }
     val outgoing = lead
-    val squarePair = !portrait && outgoing?.portrait != true
-    val dissolve = MixCover(mix.takeIf { !retired && squarePair }, start.takeIf { promoted })
+    if (promoted && outgoing != null && !outgoing.portrait) {
+        LaunchedEffect(mix.serial, trimBlackBars) {
+            lead = outgoing.copy(content = artworkContent(outgoing.image, trimBlackBars))
+        }
+    }
+    val cardPair = !portrait && outgoing?.portrait != true
+    val dissolve = MixCover(mix.takeIf { !retired && cardPair }, start.takeIf { promoted }, outgoing)
     if (!promoted && !retired) return AutoMixArtworkPresentation(null, fade.asState(), false)
-    if (!retired && !squarePair) {
+    if (!retired && !cardPair) {
         LaunchedEffect(mix.serial) {
             fade.animateTo(1f, tween(400))
             retired = true
@@ -126,5 +135,5 @@ internal fun SheetArtwork.autoMixArtwork(
             lead = null
         }
     }
-    return AutoMixArtworkPresentation(outgoing.takeUnless { squarePair }, fade.asState(), retired)
+    return AutoMixArtworkPresentation(outgoing.takeUnless { cardPair }, fade.asState(), retired)
 }

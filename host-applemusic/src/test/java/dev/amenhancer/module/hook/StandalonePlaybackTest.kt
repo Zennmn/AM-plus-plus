@@ -958,6 +958,33 @@ class StandalonePlaybackTest {
         assertEquals(1080, request.cover)
     }
 
+    @Test fun staticHdWinsOverNativeSquareInEitherOrderAndStopsRefetches() = runBlocking {
+        val hd = 754 to 1080
+        val square = 1080 to 1080
+        assertEquals(754, artworkEdge(754, 1080, isVideo = true))
+        assertEquals(1080, artworkEdge(754, 1080))
+        assertEquals(1080, artworkEdge(1080, 754))
+        assertEquals(1080, artworkEdge(1080, 75))
+        assertEquals(2, artworkEdge(2, 1080))
+        val request = ArtworkRequest<Pair<Int, Int>> { artworkEdge(it.first, it.second) }
+        request.offerPreview(square)
+        assertEquals(square, request.cover)
+        var loads = 0
+        suspend fun load(now: Long) {
+            request.load(this, 1080, { loads++; hd }, {}, { throw it }) { now }
+            yield()
+        }
+        load(0)
+        request.offerPreview(square)
+        load(65_000)
+        assertEquals(hd, request.cover)
+        assertEquals(1, loads)
+        val cached = ArtworkRequest<Pair<Int, Int>> { artworkEdge(it.first, it.second) }
+        cached.offerCached(hd, 1080) { 0 }
+        cached.offerPreview(square)
+        assertEquals(hd, cached.cover)
+    }
+
     @Test fun loaderBackoffAllowsRetryAndHigherResolution() = runBlocking {
         val request = ArtworkRequest<Int> { it }
         var count = 0

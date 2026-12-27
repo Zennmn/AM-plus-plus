@@ -13,6 +13,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.clipRect
@@ -41,6 +43,8 @@ import dev.amenhancer.player.background.readBitmap
 import dev.amenhancer.player.contract.PlayerArtworkState
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.RepeatMode
+import dev.amenhancer.player.sheet.ArtworkFrame
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -48,26 +52,80 @@ import kotlinx.coroutines.launch
 internal val LocalPlayerForeground = compositionLocalOf { Color.White }
 
 @Composable
-internal fun Artwork(art: PlayerArtworkState?, modifier: Modifier, radius: Dp, requestSize: Dp, elevation: Dp = 0.dp) {
+internal fun Artwork(
+    art: PlayerArtworkState?, modifier: Modifier, radius: Dp, requestSize: Dp, elevation: Dp = 0.dp,
+    trimBlackBars: Boolean = false, fit: Boolean = false,
+) {
     val pixels = with(LocalDensity.current) { requestSize.roundToPx() }
     val initial = art?.bitmap?.takeUnless { it.isRecycled } ?: art?.peek?.invoke()?.takeUnless { it.isRecycled }
-    val bitmap = key(art, pixels) {
-        produceState(initial) {
-            if (value == null && pixels > 0) value = art?.readBitmap(pixels)
+    val (bitmap, region) = key(art, pixels, trimBlackBars) {
+        val cached = if (trimBlackBars) initial?.cachedArtworkContent() else null
+        val ready = initial?.takeUnless { trimBlackBars && it.needsArtworkAnalysis() && cached == null }
+        produceState(ready to (cached ?: WholeArtwork)) {
+            val image = initial ?: if (pixels > 0) art?.readBitmap(pixels) else null
+            value = image to artworkContent(image, trimBlackBars)
         }.value
     }
+    if (fit) {
+        val aspect = key(art?.queueId) { animateFloatAsState(bitmap.cardAspect(region), tween(400)) }
+        val density = LocalDensity.current
+        ArtworkImage(bitmap, modifier.artworkFrame({ size ->
+            val card = artworkCardSize(size.minDimension, aspect.value)
+            val origin = Offset((size.width - card.width) / 2f, (size.height - card.height) / 2f)
+            with(density) { ArtworkFrame(Rect(origin, card), radius.toPx(), elevation.toPx()) }
+        }), region)
+        return
+    }
     val shape = RoundedRectangle(radius)
-    ArtworkImage(bitmap, modifier.shadow(elevation, shape, clip = false).clip(shape))
+    ArtworkImage(bitmap, modifier.shadow(elevation, shape, clip = false).clip(shape), region)
 }
 
+// Keep the anchor's measured slot stable. Lay out only the picture at the actual clip size,
+// so its centre crop, continuous corners and shadow all use the same physical pixels.
+internal fun Modifier.artworkFrame(frame: (Size) -> ArtworkFrame?) =
+    layout { measurable, constraints ->
+        val w = constraints.maxWidth
+        val h = constraints.maxHeight
+        val pose = frame(Size(w.toFloat(), h.toFloat()))
+        val bounds = pose?.bounds ?: Rect.Zero
+        val width = bounds.width.roundToInt().coerceAtLeast(0)
+        val height = bounds.height.roundToInt().coerceAtLeast(0)
+        val child = measurable.measure(Constraints.fixed(width, height))
+        layout(w, h) {
+            if (pose != null && width > 0 && height > 0) {
+                child.placeWithLayer(0, 0) {
+                    translationX = bounds.left
+                    translationY = bounds.top
+                    alpha = pose.opacity
+                    shape = RoundedRectangle(pose.cornerRadius().toDp())
+                    clip = true
+                    shadowElevation = pose.shadow
+                }
+            }
+        }
+    }
+
+internal fun ArtworkFrame.cornerRadius() = radius.coerceAtMost(bounds.size.minDimension / 2f)
+
 @Composable
-internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier) {
+internal fun ArtworkImage(bitmap: android.graphics.Bitmap?, modifier: Modifier, region: Rect = WholeArtwork) {
     val foreground = LocalPlayerForeground.current
     val placeholder = if (foreground.luminance() > .5f) Color(0xFF48484D) else Color(0xFFD8D8DE)
     Box(modifier.background(placeholder),
         contentAlignment = Alignment.Center) {
         if (bitmap == null || bitmap.isRecycled) {
             Icon(Glyph.Note, Modifier.fillMaxSize(.52f).alpha(.55f))
+        } else if (region != WholeArtwork) {
+            Spacer(Modifier.fillMaxSize().drawWithCache {
+                val source = Size(bitmap.width.toFloat(), bitmap.height.toFloat())
+                val destination = artworkDestination(source, region, size).toAndroidRectF()
+                val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                onDrawBehind {
+                    if (!bitmap.isRecycled) clipRect {
+                        drawContext.canvas.nativeCanvas.drawBitmap(bitmap, null, destination, paint)
+                    }
+                }
+            })
         } else {
             Image(bitmap.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }

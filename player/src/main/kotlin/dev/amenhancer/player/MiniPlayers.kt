@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
@@ -18,6 +20,13 @@ import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.miniPlayerTrackSwipe
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal fun ArtworkFrame.fitMiniArtwork(aspect: Float): ArtworkFrame {
+    if (aspect == 1f) return this
+    val card = artworkCardSize(bounds.size.minDimension, aspect)
+    val origin = bounds.center - Offset(card.width / 2f, card.height / 2f)
+    return copy(bounds = Rect(origin, card), radius = minOf(radius, card.minDimension / 2f))
+}
 
 internal data class PortraitMiniLayout(
     val startPaddingDp: Float,
@@ -95,7 +104,7 @@ private fun PlayerUi.Track(modifier: Modifier, wide: Boolean, textPadding: Dp, f
     )) {
         Row(Modifier.fillMaxSize().graphicsLayer { translationX = offset },
             verticalAlignment = Alignment.CenterVertically) {
-            artwork.mini.Image(Modifier.size(size), artwork) { ArtworkFrame(it, radius) }
+            artwork.mini.Image(Modifier.size(size), artwork) { ArtworkFrame(it, radius).fitMiniArtwork(artwork.miniAspect) }
             Metadata(state.title, state.artist, Modifier.weight(1f).padding(start = textPadding, end = if (wide) 8.dp else 6.dp),
                 fontSize, if (wide) 14 else 11, mini = true)
         }

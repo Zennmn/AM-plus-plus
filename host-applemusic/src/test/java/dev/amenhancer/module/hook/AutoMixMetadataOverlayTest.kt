@@ -82,6 +82,30 @@ class AutoMixMetadataOverlayTest {
         assertFalse(layer.update(next, 100, 701))
     }
 
+    @Test fun dissolveUsesTheOutgoingContentRectAtEveryCardSize() {
+        val source = bitmap(Color.BLACK)
+        Canvas(source).drawRect(8f, 0f, 56f, 64f, android.graphics.Paint().apply { color = Color.RED })
+        val layer = AutoMixCoverLayer()
+        layer.update(source, null, 0, android.graphics.RectF(.125f, 0f, .875f, 1f))
+        assertTrue(layer.update(bitmap(Color.BLUE), 10, 20))
+        for (width in listOf(48, 56, 64)) {
+            val target = bitmap(Color.BLUE)
+            layer.draw(Canvas(target), 0f, 0f, width.toFloat(), 64f, 0f)
+            assertEquals(Color.RED, target.getPixel(1, 32))
+            assertEquals(Color.RED, target.getPixel(width - 2, 32))
+        }
+        // Toggle the crop while the outgoing picture is held at a constant card size.
+        val target = bitmap(Color.BLUE)
+        val incoming = bitmap(Color.BLUE)
+        for (trim in listOf(false, true)) {
+            val inset = if (trim) .125f else 0f
+            assertTrue(layer.update(incoming, 10, 30, android.graphics.RectF(inset, 0f, 1f - inset, 1f)))
+            layer.draw(Canvas(target), 0f, 0f, 64f, 64f, 0f)
+            assertEquals(if (trim) Color.RED else Color.BLACK, target.getPixel(1, 32))
+        }
+        layer.close()
+    }
+
     @Test fun scaledSameArtAndTimedOutIncomingRetireWithoutRecycling() {
         val old = bitmap(Color.RED)
         val similar = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.rgb(254, 1, 0)) }

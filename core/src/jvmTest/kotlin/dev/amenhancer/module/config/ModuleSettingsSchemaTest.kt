@@ -65,6 +65,17 @@ class ModuleSettingsSchemaTest {
     }
 
     @Test
+    fun trimmingArtworkBlackBarsIsOptInAndRoundTrips() {
+        assertFalse(ModuleSettings().trimArtworkBlackBarsEnabled)
+        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).trimArtworkBlackBarsEnabled)
+        for (enabled in listOf(false, true)) {
+            val values = ModuleSettingsSchema.encodeOrdinarySettings(ModuleSettings(trimArtworkBlackBarsEnabled = enabled))
+            assertEquals(enabled, values["trim_artwork_black_bars_enabled"])
+            assertEquals(enabled, ModuleSettingsSchema.decodeOrdinarySettings(values).trimArtworkBlackBarsEnabled)
+        }
+    }
+
+    @Test
     fun `dual pane status bar hiding defaults off and round trips`() {
         assertFalse(ModuleSettings().dualPaneHideStatusBarEnabled)
         assertFalse(ModuleSettingsSchema.decode(emptyMap<String, Any>()).dualPaneHideStatusBarEnabled)
@@ -146,6 +157,7 @@ class ModuleSettingsSchemaTest {
         assertEquals(
             mapOf(
                 "dual_pane_hide_status_bar_enabled" to true,
+                "trim_artwork_black_bars_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
@@ -211,6 +223,7 @@ class ModuleSettingsSchemaTest {
         assertEquals(
             mapOf(
                 "dual_pane_hide_status_bar_enabled" to true,
+                "trim_artwork_black_bars_enabled" to false,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,

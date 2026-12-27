@@ -104,7 +104,8 @@ private fun PlayerUi.QueueSongRow(
                 select(requireNotNull(track.queueId))
             } else Modifier
             Row(Modifier.weight(1f).then(click), verticalAlignment = Alignment.CenterVertically) {
-                Artwork(track.artwork.takeIf { placed }, Modifier.size(cover).then(normal), 5.dp, cover)
+                Artwork(track.artwork.takeIf { placed }, Modifier.size(cover).then(normal), 5.dp, cover,
+                    trimBlackBars = artwork.trimBlackBars)
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = if (tablet) 0.dp else 12.dp).then(additive)) {
                     Row {
                         BasicText(track.title, Modifier.weight(1f, fill = false).alignByBaseline(),

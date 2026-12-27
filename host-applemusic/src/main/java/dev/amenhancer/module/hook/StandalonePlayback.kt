@@ -419,7 +419,10 @@ internal class StandalonePlayback(
                 main.post {
                     if (scope.isActive && bitmap.edge() > 2 && cache.current()?.details?.appleMusicId == id) {
                         val old = nativeCovers[model]
-                        if (old?.id == id && old.queueId == queueId && (old.image.get()?.edge() ?: 0) >= bitmap.edge()) return@post
+                        if (old?.id == id && old.queueId == queueId) {
+                            val video = hasVideoItem(song.item)
+                            if ((old.image.get()?.edge(video) ?: 0) >= bitmap.edge(video)) return@post
+                        }
                         nativeCovers[model] = NativeCover(id, queueId, WeakReference(bitmap))
                         sessions.toList().forEach(Session::refresh)
                     }
@@ -596,8 +599,9 @@ internal class StandalonePlayback(
         private val radiusId = activity.resources.getIdentifier(resources.getString("artworkRadius"), "dimen", activity.packageName)
             .also { check(it != 0) { "Missing mini artwork radius" } }
         override val miniArtworkRadius get() = activity.resources.getDimension(radiusId)
+        override fun miniArtworkSlot(content: View): View? = content.findViewById(artworkId)
         override fun miniArtwork(content: View): View? =
-            if (isVideo && supportsMusicVideo) content.findViewById(artworkId)
+            if (isVideo && supportsMusicVideo) miniArtworkSlot(content)
             else miniArtworkChild(content, members.method("artworkView"))
 
         private fun miniArtworkChild(content: View, method: Method): View? {
@@ -836,7 +840,7 @@ internal class StandalonePlayback(
         val isVideo: Boolean get() = state?.isVideo == true
         private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val thumbnails = QueueArtworkCache<Bitmap>(artScope, Bitmap::getAllocationByteCount)
-        private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge() })
+        private val fullCovers = FullArtworkPrefetch<Bitmap>(artScope, { it.edge(isVideo) })
         private var preloadedQueue: PlaybackQueue? = null
         private val favorite = FavoriteState(main, ::refresh)
         private val playToggle = PendingPlaybackToggle()
@@ -1160,7 +1164,8 @@ internal class StandalonePlayback(
             if (changed || state?.url != next.url || wasVideo != next.isVideo) {
                 generation++
                 artwork.detach()
-                artwork = ArtworkRequest { it.edge() }
+                val video = next.isVideo
+                artwork = ArtworkRequest { it.edge(video) }
                 if (!next.isVideo || supportsMusicVideo) {
                     val size = pixels
                     next.url?.let { fullCovers.peek(it, size) }?.takeUnless { it.isRecycled }
@@ -1383,7 +1388,11 @@ internal class StandalonePlayback(
             val native = if (now.isVideo && !supportsMusicVideo) null
                 else player?.let { field("coverModel", it) }?.let(nativeCovers::get)
             if (item != null && native != null && native.id == cached?.details?.appleMusicId &&
-                native.queueId == now.track.queueId) native.image.get()?.let(artwork::offer)
+                native.queueId == now.track.queueId) {
+                native.image.get()?.let {
+                    if (!now.isVideo && now.url != null) artwork.offerPreview(it) else artwork.offer(it)
+                }
+            }
             val mode = modes.state(browser)
             val extras = call("extras", browser) as? Bundle
             localPosition?.sync(browser, now.track.queueId, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
@@ -1700,7 +1709,8 @@ internal class StandalonePlayback(
 
         private const val QUEUE_ID = "com.apple.android.music.playback.metadata.ITEM_QUEUE_ID"
         private const val ARTIST_ID = "com.apple.android.music.playback.metadata.ARTIST_ID"
-        private fun Bitmap.edge() = if (isRecycled) 0 else minOf(width, height)
+        private fun Bitmap.edge(isVideo: Boolean = false) =
+            if (isRecycled) 0 else artworkEdge(width, height, isVideo)
 
         val inventory = FragmentMemberRequirements(
             methods = setOf(

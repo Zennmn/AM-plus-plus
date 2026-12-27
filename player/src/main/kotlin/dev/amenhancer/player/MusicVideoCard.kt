@@ -82,7 +82,7 @@ internal fun PlayerUi.MusicVideoCover(
     BoxWithConstraints(modifier) {
         val card = musicVideoCardSize(Size(maxWidth.value, maxHeight.value), ratio)
         artwork.full.Image(Modifier.align(Alignment.Center).size(card.width.dp, card.height.dp),
-            artwork, content = { MusicVideoPicture(entry) }) { base ->
+            artwork, content = { MusicVideoPicture(entry) }, musicVideo = true) { base ->
             val progress = (entry?.value ?: 0f).coerceIn(0f, 1f)
             with(density) {
                 val bounds = musicVideoCardBounds(base, header.toPx(), Offset(shiftX.toPx(),
