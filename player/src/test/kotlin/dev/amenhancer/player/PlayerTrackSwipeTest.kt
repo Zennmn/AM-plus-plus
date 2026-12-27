@@ -18,6 +18,17 @@ class PlayerTrackSwipeTest {
     private val next = PlayerQueueItem(8, "next", "Next", "Other artist")
     private val queue = PlayerQueueSnapshot(currentQueueId = current.queueId, current = current, next = next)
 
+    @Test fun miniSwipesAlwaysAddressTheNeighborWithoutUsingTheButtonOrClock() {
+        val requests = mutableListOf<Triple<Long, Long, Boolean>>()
+        val live = queue.copy(canSkipToQueueItem = true, previous = current.copy(queueId = 6))
+        for (forward in listOf(false, true)) {
+            live.miniSkip(forward) { from, to, direction -> requests.add(Triple(from, to, direction)) }!!.invoke()
+        }
+        assertEquals(listOf(Triple(7L, 6L, false), Triple(7L, 8L, true)), requests)
+        assertNull(live.copy(previous = null).miniSkip(false) { _, _, _ -> fail() })
+        assertNull(live.copy(canSkipToQueueItem = false).miniSkip(true) { _, _, _ -> fail() })
+    }
+
     @Test fun halfWidthAndPhysicalVelocityChooseADirectionWithVelocityTakingPriority() {
         assertEquals(0, miniPlayerSwipeDirection(-99f, 200, -499f))
         assertEquals(1, miniPlayerSwipeDirection(-100f, 200, 0f))

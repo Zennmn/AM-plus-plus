@@ -84,30 +84,35 @@ internal class StandaloneLyricsContract(loader: ClassLoader, private val vm: Cla
     ))
     val createLoad = members.method("createLoad")
     val resumeLoad = members.method("resumeLoad")
-    private val model = members.method("model")
-    private val kotlinClass = members.method("kClass").let {
-        val reflection = if (java.lang.reflect.Modifier.isStatic(it.modifiers)) null
-            else members.field("reflectionFactory").get(null)
-        it.invoke(reflection, vm)
-    }
+    private val lookup = members.activityModel(vm)
 
     init {
         check(key == "androidx.lifecycle.ViewModelProvider.DefaultKey:" + vm.name)
-        check(model.parameterTypes.toSet() == setOf(String::class.java, members.method("kClass").returnType))
     }
 
     fun activityOf(player: Any) = members.method("activity").invoke(player) as? android.app.Activity
     fun language() = members.method("language").invoke(null) as String
-    fun model(activity: android.app.Activity): Any {
-        val provider = members.constructor("provider").newInstance(members.method("store").invoke(activity),
-            members.method("factory").invoke(activity), members.method("extras").invoke(activity))
-        val result = if (model.parameterTypes.first() == String::class.java) model.invoke(provider, key, kotlinClass)
-            else model.invoke(provider, kotlinClass, key)
-        return checkNotNull(vm.cast(result))
-    }
+    fun model(activity: android.app.Activity): Any = lookup(activity)
 
     fun updateLanguage(instance: Any, language: String) {
         if (members.method("modelLanguage").invoke(instance) != language)
             members.method("setLanguage").invoke(instance, language)
+    }
+}
+
+internal fun FragmentProfileMembers.activityModel(vm: Class<*>): (android.app.Activity) -> Any {
+    val key = "androidx.lifecycle.ViewModelProvider.DefaultKey:" + vm.name
+    val model = method("model")
+    val kClass = method("kClass")
+    check(model.parameterTypes.toSet() == setOf(String::class.java, kClass.returnType))
+    val reflection = if (java.lang.reflect.Modifier.isStatic(kClass.modifiers)) null
+        else field("reflectionFactory").get(null)
+    val kotlinClass = kClass.invoke(reflection, vm)
+    return { activity ->
+        val provider = constructor("provider").newInstance(method("store").invoke(activity),
+            method("factory").invoke(activity), method("extras").invoke(activity))
+        val result = if (model.parameterTypes.first() == String::class.java) model.invoke(provider, key, kotlinClass)
+            else model.invoke(provider, kotlinClass, key)
+        checkNotNull(vm.cast(result))
     }
 }

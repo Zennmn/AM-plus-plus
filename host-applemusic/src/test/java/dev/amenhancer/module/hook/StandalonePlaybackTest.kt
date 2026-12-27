@@ -8,6 +8,8 @@ import android.widget.FrameLayout
 import dev.amenhancer.host.applemusic.AppleMusicHostProfile
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
 import dev.amenhancer.module.hook.PlaybackTitleDestination.*
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
@@ -24,6 +26,38 @@ import kotlinx.coroutines.*
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class StandaloneLyricsClockTest {
+    private class Route(var connected: Boolean) {
+        fun getSharePlayConnected() = connected
+        var removed: Long? = null
+        fun removeQueueItemWithId(id: Long) { removed = id }
+    }
+
+    @Test fun optionalRemovalRequiresAResolvedLocalRouteOutsideSharePlay() {
+        val names = JSONObject(AppleMusicHostProfiles.all.first().document.getJSONObject("standalonePlayer").toString())
+        val methods = names.getJSONObject("queueRemoval").getJSONObject("methods")
+        for (name in listOf("removeQueueItemWithId", "getSharePlayConnected")) {
+            methods.getJSONObject(name).put("owner", Route::class.java.name)
+        }
+        val loader = Route::class.java.classLoader!!
+        val contract = checkNotNull(resolveQueueRemoval(loader, names) { throw it })
+        val route = Route(false)
+        val extras = Bundle()
+        assertTrue(contract.allowsRemoval(extras, route))
+        contract.method("removeQueueItemWithId").invoke(route, Long.MAX_VALUE)
+        assertEquals(Long.MAX_VALUE, route.removed)
+        route.connected = true
+        assertFalse(contract.allowsRemoval(extras, route))
+        route.connected = false
+        assertFalse(contract.allowsRemoval(null, route))
+        assertFalse(contract.allowsRemoval(extras, null))
+        extras.putBoolean("com.apple.android.music.IS_REMOTE_PLAYBACK", true)
+        assertFalse(contract.allowsRemoval(extras, route))
+        methods.getJSONObject("removeQueueItemWithId").put("name", "missing")
+        val unresolved = resolveQueueRemoval(loader, names) {}
+        assertNull(unresolved)
+        assertFalse(unresolved.allowsRemoval(Bundle(), route))
+    }
+
     private class Browser {
         var extras = Bundle()
         var matchesTrack = true
@@ -182,6 +216,24 @@ class StandaloneLyricsClockTest {
         assertNull(clock.positionMs())
         clock.sync(browser, 1L, browser.extras, 3_000) { 10_200 }
         assertEquals(10_200L, clock.positionMs())
+    }
+
+    @Test fun restartRejectsStaleClocksThenHandsBackToTheAdvancingSupplier() {
+        val browser = Browser()
+        val clock = clock()
+        val supplier = Supplier(30_000_000).also { Supplier.current = it }
+        clock.sync(browser, 7, browser.extras, 0) { 30_000 }
+        assertTrue(previousRestarts(clock.positionMs()!!, true, true))
+        val restart = PendingLyricSeek(0, 30_000, 100)
+        clock.seekTo(0, restart.originMs, restart.requestedAt)
+        clock.sync(browser, 7, browser.extras, 200) { 30_000 }
+        assertNull(clock.positionMs())
+        assertFalse(previousRestarts(restart.restartPosition(30_000, 200), true, true))
+        supplier.positionUs = 180_000
+        clock.sync(browser, 7, browser.extras, 280) { 180 }
+        assertEquals(180L, clock.positionMs())
+        supplier.positionUs = 940_000
+        assertEquals(940L, clock.positionMs())
     }
 }
 
@@ -359,6 +411,69 @@ class StandaloneTitleNavigationTest {
 }
 
 class StandalonePlaybackTest {
+    @Test fun previousUsesStrictThresholdAndASecondTapIgnoresStaleBrowserTime() {
+        assertTrue(previousRestarts(3_001, canSkip = true, canSeek = true))
+        assertFalse(previousRestarts(3_000, canSkip = true, canSeek = true))
+        assertTrue(previousRestarts(0, canSkip = false, canSeek = true))
+        assertFalse(previousRestarts(30_000, canSkip = false, canSeek = false))
+        val pending = PendingLyricSeek(0, 30_000, 100)
+        assertTrue(previousRestarts(pending.originMs, true, true))
+        assertEquals(0L, pending.restartPosition(30_000, 100))
+        assertEquals(400L, pending.restartPosition(30_400, 500))
+        assertFalse(previousRestarts(pending.restartPosition(30_400, 500), true, true))
+        assertEquals(489L, pending.restartPosition(489, 600))
+        assertEquals(3_100L, pending.restartPosition(3_100, 3_200))
+    }
+
+    @Test fun pausedTransportPlaysAfterSkippingAndSupersedesAPendingPause() {
+        fun commands(previous: Boolean, resume: Boolean, allowed: Boolean = true): List<String> = buildList {
+            skipAndResume(previous, resume, allowed) { add(it) }
+        }
+        assertEquals(listOf("skipToPreviousItem", "play"), commands(true, true))
+        assertEquals(listOf("skipToNextItem", "play"), commands(false, true))
+        assertEquals(listOf("skipToNextItem"), commands(false, false))
+        assertTrue(commands(true, true, false).isEmpty())
+        val toggle = PendingPlaybackToggle()
+        toggle.submit(true, false, 100, null) {}
+        assertTrue(toggle.pausing)
+        toggle.expect(true, 150, null)
+        assertFalse(toggle.pausing)
+        assertTrue(toggle.resolve(false, false, 500))
+        assertTrue(toggle.resolve(true, false, 600))
+        assertFalse(toggle.awaitingConfirmation(610))
+    }
+
+    @Test fun removalChecksTheQueueInstanceAndProtectsMixPartnersAndTheIncomingClock() {
+        val song = PlaybackTrack(11, "same", "song", "artist", false, false)
+        val queue = PlaybackQueue(1, 5, 11, listOf(song.copy(queueId = 12, queued = true), song.copy(queueId = 13),
+            song.copy(queueId = 14, continuous = true)), true, false, listOf(song.copy(queueId = 10)), canRemove = true)
+        assertFalse(queue.canRemoveUpcoming(10, null))
+        assertFalse(queue.canRemoveUpcoming(11, null))
+        for (id in 12L..14L) assertTrue(queue.canRemoveUpcoming(id, null))
+        assertFalse(queue.copy(canRemove = false).canRemoveUpcoming(12, null))
+        val mix = AutoMixVisualSample(Stamp(1, Phase.Active, 0), leadId = 11, followId = 12,
+            progress = .6f, durationMs = 6_000)
+        assertFalse(queue.canRemoveUpcoming(12, mix))
+        assertFalse(queue.canRemoveUpcoming(12, mix.copy(leadId = 12, followId = 11)))
+        assertTrue(queue.canRemoveUpcoming(13, mix))
+        assertTrue(mix.blocksRestart(11))
+        assertTrue(mix.blocksRestart(12))
+        assertFalse(mix.copy(progress = .3f).blocksRestart(11))
+    }
+
+    @Test fun missingOrBrokenRemovalDoesNotJoinTheMainPlayerInventory() {
+        val loader = javaClass.classLoader!!
+        val player = JSONObject()
+        assertNull(resolveQueueRemoval(loader, player) { fail(it.message) })
+        val methods = JSONObject()
+        player.put("queueRemoval", JSONObject().put("methods", methods))
+        var failed = false
+        assertNull(resolveQueueRemoval(loader, player) { failed = true })
+        assertTrue(failed)
+        assertFalse("removeQueueItemWithId" in StandalonePlayback.inventory.methods)
+        assertTrue(StandalonePlayback.inventory.methods.containsAll(listOf("play", "moveQueueItemWithId")))
+    }
+
     @Test fun titleDestinationsFollowNativeIdsAndSourceContainerType() {
         assertEquals(emptyList<PlaybackTitleDestination>(), titleNavigationDestinations(1, "0", "0", false, null))
         assertEquals(listOf(Album), titleNavigationDestinations(1, null, "25", false, null))
@@ -725,6 +840,17 @@ class StandalonePlaybackTest {
             assertEquals(spec.pendingAction, pending.getString("name"))
             assertEquals("java.lang.Runnable", pending.getString("type"))
             val controller = "$music.playback.controller.MediaPlayerController"
+            val removal = player.getJSONObject("queueRemoval").getJSONObject("methods")
+            val remove = removal.getJSONObject("removeQueueItemWithId")
+            assertEquals(controller, remove.getString("owner"))
+            assertEquals("removeQueueItemWithId", remove.getString("name"))
+            assertEquals(listOf("long"), remove.getJSONArray("parameters").let { args ->
+                (0 until args.length()).map(args::getString)
+            })
+            assertEquals("void", remove.getString("returns"))
+            assertFalse(remove.getBoolean("static"))
+            assertTrue(remove.getBoolean("invocationOnly"))
+            assertEquals("$music.viewmodel.PlayerActivityViewModel", removal.getJSONObject("getSharePlayConnected").getString("owner"))
             signature("getAllQueueItems", controller, "getAllQueueItems", "", "java.util.List", false)
             signature("canEditPlaybackQueue", controller, "canEditPlaybackQueue", "", "boolean", false)
             signature("moveQueueItemWithId", controller, "moveQueueItemWithId", "long,long,int", "void", false)

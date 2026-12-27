@@ -59,6 +59,7 @@ internal class AppleMusicAutoMixTarget(
     }
 
     val installed get() = session != null
+    val currentVisual get() = session?.visual?.latest
 
     fun handoffPositionMs(queueId: Long) = session?.handoffPositionMs(queueId)
 

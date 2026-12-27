@@ -52,6 +52,7 @@ import kotlinx.coroutines.cancel
 
 internal fun PlaybackQueue.playerQueue(
     generation: Long,
+    serviceGeneration: Long? = null,
     cached: (String) -> android.graphics.Bitmap? = { null },
     load: suspend (String) -> android.graphics.Bitmap? = { null },
 ): PlayerQueueSnapshot {
@@ -76,7 +77,8 @@ internal fun PlaybackQueue.playerQueue(
     return PlayerQueueSnapshot(generation, currentId, index.takeIf { it >= 0 }, count.takeIf { it >= 0 },
         history = history.map(::item), queued = queued, upNext = upNext, autoplay = autoplay,
         canSkipToQueueItem = canSkip, isTruncated = truncated, canMove = canMove,
-        current = current?.let(::item), previous = previous?.let(::item), next = next?.let(::item))
+        current = current?.let(::item), previous = previous?.let(::item), next = next?.let(::item),
+        canRemove = canRemove, serviceGeneration = serviceGeneration)
 }
 
 internal fun PlayerQueueSnapshot.resolveMix(
@@ -1003,8 +1005,9 @@ internal class StandalonePlayerSession(
         lastPublishedSettings = settings
         if (this.settings != settings) geometryDirty = true
         this.settings = settings
-        val queue = if (last?.queue == next.queue) state.queue else next.queue.playerQueue(
-            state.queue.generation + 1, playback::cachedQueueArtwork, playback::queueArtwork)
+        val queue = if (last?.queue == next.queue && state.queue.serviceGeneration == next.serviceGeneration) state.queue
+        else next.queue.playerQueue(state.queue.generation + 1, next.serviceGeneration,
+            playback::cachedQueueArtwork, playback::queueArtwork)
         val wasVideo = isVideo
         if (state.currentQueueId != queue.currentQueueId || state.mediaId != next.mediaId || wasVideo != next.isVideo) {
             closePlaybackMenu()
@@ -1139,6 +1142,7 @@ internal class StandalonePlayerSession(
     }
     override fun selectOutput() = playback.perform(PlaybackAction.OUTPUT)
     override fun moveQueueItem(id: Long, target: Long) = playback.moveQueueItem(id, target)
+    override fun removeQueueItem(queueId: Long) = playback.removeQueueItem(queueId)
     override fun playQueueItem(queueId: Long) = playback.perform(PlaybackAction.PLAY_QUEUE, queueId)
     override fun requestExpand() = sheet.expand()
     override fun requestCollapse() = sheet.collapse()

@@ -556,6 +556,10 @@ Android 11 起，`PlayerStatusBarInsets` 从 `android.R.id.content` 向上定位
 
 待播队列在源头与当前项分离，按当前队列 ID 之后切片并去重，避免把当前播放项重新混入待播列表。标题栏与窄横屏封面共享滑动切歌状态：本机控制器通过 `com.apple.android.music.playback.controller.LocalMediaPlayerController.player` 读取 `getPreviousItemIndex()`、`getNextItemIndex()`、`getRepeatMode()` 与 `getQueueItemAtIndex(int)`（返回类型需与 `getCurrentItem()` 一致），在未打开队列页且不调用 `getAllQueueItems()` 的前提下解析上一首与下一首。手动滑动在 `RepeatMode.Off` 与 `RepeatMode.One` 首尾停止、在 `RepeatMode.All` 下可环回且单曲队列不翻向自身；发送 `skipToQueueItemWithId` 前须在控制器线程复核当前项与目标项。命名接口缺失或远程控制器场景下记录诊断日志并回弹，不影响原有切歌按钮。
 
+上一首按钮使用当前曲目的播放时钟。进度严格超过 3000 ms 或没有上一项时，允许定位的当前曲回到开头。回零尚未得到时钟确认时，连点按已提交的位置判断。AutoMix 入场曲占主导或已交接时禁止向旧曲回零。暂停时切歌或回零后恢复播放。Mini 横滑与展开页一样按相邻队列 ID 直切。
+
+队列移除使用独立可选组 `standalonePlayer.queueRemoval`。沿原生歌曲行的 `ITEM_QUEUE_ID`、`REMOVE_QUEUE_ITEM` 和服务接收端核对 `MediaPlayerController.removeQueueItemWithId(long): void`（实例调用，`invocationOnly`）及 Activity 级 `PlayerActivityViewModel.getSharePlayConnected()`。缺少契约或无法判定路由时只关闭移除。仅本机可编辑队列支持移除手动加入、普通待播和 AutoPlay 项。排除 SharePlay、当前曲、历史和正在交接的混音双曲。控制器线程须复核当前项、编辑资格和目标分区。按队列实例 ID 等待宿主快照确认，超时或上下文变化后恢复真实队列。
+
 #### 独立播放器更多操作
 
 从原生播放页的更多按钮开始，追踪曲目和来源容器进入操作控制器、资料库异步刷新、成功与失败回调，直到 `ActionSheetDialogFragment` 的 `show`。同时检查刷新后继续查询来源容器的分支。`standalonePlayer.actionSheet` 登记实际订阅方法和回调类型、展示入口以及 Fragment 生命周期和模型的完整描述符。订阅回调继承本次独立播放器请求，`show` 按请求和控制器身份匹配。兼容组缺失或解析失败时记录诊断，沿原生更多按钮入口展示原弹窗。

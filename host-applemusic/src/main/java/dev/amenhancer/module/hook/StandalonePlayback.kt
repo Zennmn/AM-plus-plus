@@ -86,9 +86,27 @@ internal inline fun <T : Any> adjacentQueueItem(
     return itemAt(candidate)?.takeUnless { queueId(it) == currentId }
 }
 
+private const val LocalController = "com.apple.android.music.playback.controller.LocalMediaPlayerController"
+
+internal fun resolveQueueRemoval(loader: ClassLoader, names: JSONObject, failure: (Throwable) -> Unit) =
+    names.optJSONObject("queueRemoval")?.let { section ->
+        runCatching {
+            FragmentProfileMembers(loader, section, "standalonePlayer.queueRemoval",
+                FragmentMemberRequirements(methods = setOf("removeQueueItemWithId", "getSharePlayConnected")))
+        }.onFailure(failure).getOrNull()
+    }
+
+internal fun PlaybackQueue.canRemoveUpcoming(id: Long, mix: AutoMixVisualSample?): Boolean =
+    canRemove && currentId != null && currentId != id && tracks.any { it.queueId == id } &&
+        mix?.appliesTo(id) != true
+
+internal fun FragmentProfileMembers?.allowsRemoval(extras: Bundle?, routeModel: Any?): Boolean =
+    this != null && routeModel != null && AppleMusicLyricsLocalClock.isLocalRoute(extras) &&
+        runCatching { method("getSharePlayConnected").invoke(routeModel) == false }.getOrDefault(false)
+
 /** These named playback interfaces are shared across the standalone player profiles. */
 private class StandaloneSwipeQueue(loader: ClassLoader, itemType: Class<*>) {
-    private val player = loader.loadClass("com.apple.android.music.playback.controller.LocalMediaPlayerController")
+    private val player = loader.loadClass(LocalController)
         .getDeclaredField("player").apply { isAccessible = true }
     private val previous = player.type.getMethod("getPreviousItemIndex").apply { check(returnType == Int::class.javaPrimitiveType) }
     private val next = player.type.getMethod("getNextItemIndex").apply { check(returnType == Int::class.javaPrimitiveType) }
@@ -236,6 +254,24 @@ internal class PlaybackRefresh {
     }
 }
 
+internal fun previousRestarts(positionMs: Long, canSkip: Boolean, canSeek: Boolean) =
+    canSeek && (!canSkip || positionMs > 3_000L)
+
+internal inline fun skipAndResume(previous: Boolean, resume: Boolean, allowed: Boolean, command: (String) -> Unit) {
+    if (!allowed) return
+    command(if (previous) "skipToPreviousItem" else "skipToNextItem")
+    if (resume) command("play")
+}
+
+// A second press can precede both the browser's seek acknowledgement and the first clock tick.
+internal fun PendingLyricSeek.restartPosition(reportedMs: Long, now: Long): Long =
+    if (expired(now) || reportedMs <= 3_000L) reportedMs else now - requestedAt
+
+// Midpoint of the same 300 ms metadata transition used by the progress rail.
+internal fun AutoMixVisualSample.blocksRestart(queueId: Long): Boolean =
+    appliesTo(queueId) && (queueId == followId || handoffMs != null ||
+        durationMs > 0 && (progress - .5f) * durationMs >= minOf(150f, durationMs * .25f))
+
 /** Keeps an optimistic play/pause flip until the async host browser confirms or times out. */
 internal class PendingPlaybackToggle {
     private var target: Boolean? = null
@@ -247,6 +283,10 @@ internal class PendingPlaybackToggle {
     ): PlaybackSnapshot? {
         val desired = !resolve(actual, buffering, nowMs)
         dispatch(desired)
+        return expect(desired, nowMs, snapshot)
+    }
+
+    fun expect(desired: Boolean, nowMs: Long, snapshot: PlaybackSnapshot?): PlaybackSnapshot? {
         target = desired
         expiresAtMs = nowMs + 1_200L
         return snapshot?.copy(playing = desired, buffering = false)
@@ -304,6 +344,9 @@ internal class StandalonePlayback(
     private val names = profile.document.getJSONObject("standalonePlayer")
     val resources: JSONObject = names.getJSONObject("resources")
     private val members = FragmentProfileMembers(loader, names, "standalonePlayer", inventory)
+    private val removal = resolveQueueRemoval(loader, names) {
+        ModernXposedRuntime.log("Standalone queue removal unavailable", it)
+    }
     private val swipeQueue = runCatching { StandaloneSwipeQueue(loader, members.method("getCurrentItem").returnType) }
         .onFailure { ModernXposedRuntime.log("Standalone track swipe queue unavailable", it) }.getOrNull()
     private val vocalAttenuation = StandaloneVocalAttenuation.resolve(loader, names, members.method("extras").declaringClass)
@@ -560,7 +603,8 @@ internal class StandalonePlayback(
         fun adjacent(forward: Boolean) = if (canSkip) {
             swipeQueue?.adjacent(controller, index, count, now.queueId, forward, ::queueId)?.let { track(it) }
         } else null
-        val refreshed = queue.copy(current = now, previous = adjacent(false), next = adjacent(true), canSkip = canSkip)
+        val refreshed = queue.copy(current = now, previous = adjacent(false), next = adjacent(true), canSkip = canSkip,
+            canRemove = removal != null && queue.canMove && controller.javaClass.name == LocalController)
         val isVideo = isVideoItem(item)
         val video = musicVideo.takeIf { isVideo }
         return QueueState(refreshed, now, call("getPersistentId", item) as Long,
@@ -836,6 +880,16 @@ internal class StandalonePlayback(
         }
 
         private val modes = TabletPlaybackModes(loader, profile) { player }
+        private val routeModel by lazy {
+            runCatching {
+                val vm = checkNotNull(removal).method("getSharePlayConnected").declaringClass
+                FragmentProfileMembers(loader, names.getJSONObject("lyrics"), "standalonePlayer.lyrics",
+                    FragmentMemberRequirements()).activityModel(vm)(activity)
+            }.onFailure { ModernXposedRuntime.log("Queue route unavailable", it) }.getOrNull()
+        }
+
+        private fun removableRoute(extras: Bundle?) = queueVisible && removal.allowsRemoval(extras, routeModel)
+
         private var state: QueueState? = null
         val isVideo: Boolean get() = state?.isVideo == true
         private val artScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -844,6 +898,7 @@ internal class StandalonePlayback(
         private var preloadedQueue: PlaybackQueue? = null
         private val favorite = FavoriteState(main, ::refresh)
         private val playToggle = PendingPlaybackToggle()
+        private var restart: PendingLyricSeek? = null
         private val pixels get() = minOf(coordinator.width, coordinator.height).coerceAtLeast(1024)
         private fun decoder(limit: Int? = null): Any {
             val builder = members.constructor("artworkBuilder").newInstance(activity.applicationContext)
@@ -946,6 +1001,7 @@ internal class StandalonePlayback(
         private fun connectedBrowser() = modes.connectedBrowser().also { localPosition?.observeBrowser(it) }
 
         fun serviceChanged() {
+            restart = null
             localPosition?.reset()
             if (active) main.post(tick)
         }
@@ -989,6 +1045,7 @@ internal class StandalonePlayback(
                 identity = null
                 publishedItem = null
                 publishedArtwork = null
+                restart = null
                 localPosition?.reset()
                 closeMoreActions()
                 if (videoSurface?.launchPending == true) releaseMusicVideoCard()
@@ -1045,8 +1102,9 @@ internal class StandalonePlayback(
 
         override fun positionMs(): Long {
             if (!active) return 0L
-            if (!metadataLag) localPosition?.positionMs()?.let { return it }
-            return clock("getCurrentPosition") ?: 0L
+            val local = if (metadataLag) null else localPosition?.positionMs()
+            val reported = local ?: clock("getCurrentPosition") ?: 0L
+            return restart?.restartPosition(reported, SystemClock.uptimeMillis()) ?: reported
         }
         override fun durationMs() = clock("getDuration")?.takeIf { it > 0 }
 
@@ -1105,6 +1163,7 @@ internal class StandalonePlayback(
 
         private fun unavailable() {
             pendingTitleNavigation = null
+            restart = null
             favorite.reset()
             localPosition?.reset()
             if (refreshes.pending) {
@@ -1157,6 +1216,7 @@ internal class StandalonePlayback(
                 state?.persistent != next.persistent
             if (changed) {
                 pendingTitleNavigation = null
+                restart = null
                 localPosition?.reset()
                 favorite.reset()
             }
@@ -1395,7 +1455,9 @@ internal class StandalonePlayback(
             }
             val mode = modes.state(browser)
             val extras = call("extras", browser) as? Bundle
-            localPosition?.sync(browser, now.track.queueId, extras, SystemClock.uptimeMillis()) { browserPosition(browser) }
+            val time = SystemClock.uptimeMillis()
+            if (restart?.expired(time) == true) restart = null
+            localPosition?.sync(browser, now.track.queueId, extras, time) { browserPosition(browser) }
             val variant = playbackVariant(extras?.getInt(VARIANT) ?: 0, dolbyAudio)
             val format = extras?.let { call("readPlaybackFormat", null, it) }
             val actions = item != null && player?.let { field("actions", it) } != null
@@ -1424,12 +1486,14 @@ internal class StandalonePlayback(
                 titleNavigation.canOpen(now.track.queueId, field("actions", nativePlayer), field("song", nativePlayer),
                     field("container", nativePlayer))
             }.onFailure { ModernXposedRuntime.log("Standalone title navigation target unavailable", it) }.getOrDefault(false)
-            val snapshot = PlaybackSnapshot(now.queue.withAliases(current, aliases), current.title, current.artist,
+            val canSeek = modes.command(browser, 5)
+            val queue = now.queue.withAliases(current, aliases).copy(canRemove = now.queue.canRemove && removableRoute(extras))
+            val snapshot = PlaybackSnapshot(queue, current.title, current.artist,
                 currentAlias.albumOr(item?.let { call("album", it) as? String } ?: now.album), now.track.mediaId,
                 playing, buffering && !playToggle.pausing,
                 mode.shuffle.takeIf { mode.canShuffle }, mode.repeat.takeIf { mode.canRepeat },
                 favorite.confirmed, actions,
-                modes.command(browser, 1), modes.command(browser, 5), now.previous, now.next,
+                modes.command(browser, 1), canSeek, now.previous || canSeek, now.next,
                 variant, format?.let { call("getBitDepth", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getSampleRate", it) as Int }?.takeIf { it > 0 },
                 format?.let { call("getCodecMimeType", it) as? String },
@@ -1498,6 +1562,29 @@ internal class StandalonePlayback(
                     call("moveQueueItemWithId", native, id, target, 1)
                     main.post { queueTicks = 0; refresh() }
                 }
+            }
+        }
+
+        override fun removeQueueItem(queueId: Long) {
+            val contract = removal ?: return
+            val snapshot = lastSnapshot ?: return
+            val queue = snapshot.queue
+            if (!active || metadataLag || snapshot.serviceGeneration != serviceGeneration ||
+                !queue.canRemoveUpcoming(queueId, autoMix.currentVisual)) return
+            val browser = connectedBrowser() ?: return
+            if (!removableRoute(call("extras", browser) as? Bundle)) return
+            controller(onError = { ModernXposedRuntime.log("Queue removal failed", it) }) { native ->
+                if (!queueVisible || native.javaClass.name != LocalController || call("canEditPlaybackQueue", native) != true)
+                    return@controller
+                val current = call("getCurrentItem", native) ?: return@controller
+                if (queueId(current) != queue.currentId) return@controller
+                // Recheck the actual section after any intervening playback or external queue edit.
+                val items = call("getAllQueueItems", native) as? List<*> ?: return@controller
+                val cursor = items.indexOfFirst { it != null && queueId(it) == queue.currentId }
+                if (cursor < 0 || items.subList(cursor + 1, items.size).none { it != null && queueId(it) == queueId } ||
+                    autoMix.currentVisual?.appliesTo(queueId) == true) return@controller
+                contract.method("removeQueueItemWithId").invoke(native, queueId)
+                main.post { queueTicks = 0; refresh() }
             }
         }
 
@@ -1623,6 +1710,44 @@ internal class StandalonePlayback(
             runCatching(request::close).onFailure { ModernXposedRuntime.log("Standalone ActionSheet cleanup failed", it) }
         }
 
+        private fun seek(browser: Any, target: Long, restarting: Boolean = false) {
+            val origin = browserPosition(browser)
+            val time = SystemClock.uptimeMillis()
+            localPosition?.seekTo(target, origin, time)
+            call("seekTo", browser, target)
+            restart = if (restarting) PendingLyricSeek(0, origin ?: 0, time) else null
+        }
+
+        private fun transport(browser: Any, now: QueueState, previous: Boolean) {
+            val id = now.track.queueId
+            val resume = playToggle.pausing || call("playWhenReady", browser) != true
+            if (previous && previousRestarts(positionMs(), now.previous, modes.command(browser, 5)) &&
+                autoMix.currentVisual?.blocksRestart(id) != true) {
+                if (metadataForQueue(browser, id) == null) return refresh()
+                seek(browser, 0, restarting = true)
+                if (resume) {
+                    if (!modes.command(browser, 1)) return refresh()
+                    call("resume", browser)
+                }
+            } else {
+                val canSkip = if (previous) now.previous else now.next
+                if (!canSkip) return
+                localPosition?.invalidateSupplier()
+                val posted = controller { native ->
+                    val allowed = call(if (previous) "canSkipToPreviousItem" else "canSkipToNextItem", native) == true
+                    skipAndResume(previous, resume, allowed) { call(it, native) }
+                    main.post(tick)
+                }
+                if (!posted) return unavailable()
+                queueTicks = 0
+            }
+            if (resume) playToggle.expect(true, SystemClock.uptimeMillis(), lastSnapshot)?.let {
+                lastSnapshot = it
+                update(it)
+            }
+            scheduleTick(120)
+        }
+
         override fun perform(action: PlaybackAction, value: Long) {
             if (!active) return
             if (action == PlaybackAction.AUDIO_QUALITY_SETTINGS) {
@@ -1649,11 +1774,9 @@ internal class StandalonePlayback(
                 val now = state ?: return
                 if (metadataLag) return
                 when (action) {
-                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) {
-                        val target = value.coerceAtLeast(0)
-                        localPosition?.seekTo(target, browserPosition(browser), SystemClock.uptimeMillis())
-                        call("seekTo", browser, target)
-                    }
+                    PlaybackAction.PREVIOUS, PlaybackAction.NEXT ->
+                        return transport(browser, now, action == PlaybackAction.PREVIOUS)
+                    PlaybackAction.SEEK -> if (modes.command(browser, 5)) seek(browser, value.coerceAtLeast(0))
                     PlaybackAction.SHUFFLE -> modes.toggleShuffle()
                     PlaybackAction.REPEAT -> modes.cycleRepeat()
                     PlaybackAction.OUTPUT -> {
@@ -1679,8 +1802,6 @@ internal class StandalonePlayback(
                         val posted = controller { target ->
                             when (action) {
                                 PlaybackAction.AUTOPLAY -> autoplay(target)?.let { call("setContinuousPlaybackState", target, !it) }
-                                PlaybackAction.PREVIOUS -> if (call("canSkipToPreviousItem", target) == true) call("skipToPreviousItem", target)
-                                PlaybackAction.NEXT -> if (call("canSkipToNextItem", target) == true) call("skipToNextItem", target)
                                 PlaybackAction.PLAY_QUEUE -> if (call("canSkipToQueueItem", target) == true &&
                                     (now.queue.tracks.any { it.queueId == value } || now.queue.history.any { it.queueId == value })) {
                                     call("skipToQueueItemWithId", target, value)
@@ -1696,8 +1817,7 @@ internal class StandalonePlayback(
                     action != PlaybackAction.FAVORITE) {
                     queueTicks = 0
                 }
-                if (action != PlaybackAction.PREVIOUS && action != PlaybackAction.NEXT &&
-                    action != PlaybackAction.PLAY_QUEUE) refresh()
+                if (action != PlaybackAction.PLAY_QUEUE) refresh()
             }.onFailure(failure)
         }
     }

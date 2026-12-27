@@ -17,12 +17,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getAllSemanticsNodes
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Velocity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Phase
+import dev.amenhancer.module.automix.AutoMixProgressMorph.Stamp
+import dev.amenhancer.module.hook.AutoMixVisualSample
 import dev.amenhancer.player.contract.*
 import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
@@ -52,6 +56,9 @@ class PlayerQueueDragTest {
         val view: ComposeView,
         queueState: MutableState<PlayerQueueSnapshot>,
         val moves: List<Pair<Long, Long>>,
+        val removals: List<Long>,
+        val plays: List<Long>,
+        val ownership: List<Boolean>,
         val advance: (Int) -> Unit,
     ) {
         var queue by queueState
@@ -64,19 +71,36 @@ class PlayerQueueDragTest {
             .map { it.boundsInRoot }.filterNot { it.isEmpty }.sortedBy { it.top }
         private var down = 0L
         private val x by lazy { handles().first().center.x }
-        fun touch(action: Int, y: Float) {
+        fun touch(action: Int, y: Float, atX: Float = x) {
             if (action == MotionEvent.ACTION_DOWN) down = SystemClock.uptimeMillis()
-            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0)
+            val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, atX, y, 0)
             try {
                 val handled = view.dispatchTouchEvent(event)
                 if (action != MotionEvent.ACTION_CANCEL) assertTrue(handled)
             } finally { event.recycle() }
         }
+        fun swipe(id: Int, end: Float = 60f, reverse: Boolean = false) {
+            val y = titleY(id)
+            touch(MotionEvent.ACTION_DOWN, y, 320f)
+            advance(2)
+            touch(MotionEvent.ACTION_MOVE, y, end)
+            advance(8)
+            if (reverse) {
+                touch(MotionEvent.ACTION_MOVE, y, 318f)
+                advance(2)
+            }
+            touch(MotionEvent.ACTION_UP, y, if (reverse) 318f else end)
+            advance(36)
+        }
+        fun visible(id: Int) = nodes().any {
+            it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == "Song $id"
+        }
     }
 
     @OptIn(ExperimentalComposeUiApi::class)
     private fun withQueue(
-        initial: PlayerQueueSnapshot, fade: ClosedFloatingPointRange<Float>? = null, test: QueueScreen.() -> Unit,
+        initial: PlayerQueueSnapshot, fade: ClosedFloatingPointRange<Float>? = null, mix: PlayerAutoMix? = null,
+        test: QueueScreen.() -> Unit,
     ) {
         val activity = Robolectric.buildActivity(Activity::class.java).setup()
         val owner = object : SavedStateRegistryOwner {
@@ -106,10 +130,15 @@ class PlayerQueueDragTest {
             override fun durationMs() = null
         }
         val moves = mutableListOf<Pair<Long, Long>>()
+        val removals = mutableListOf<Long>()
+        val plays = mutableListOf<Long>()
+        val ownership = mutableListOf<Boolean>()
         val actions = Proxy.newProxyInstance(javaClass.classLoader, arrayOf(StandalonePlayerActions::class.java)) { proxy, method, args ->
             when (method.name) {
                 "equals" -> proxy === args[0]
                 "moveQueueItem" -> moves.add((args[0] as Long) to (args[1] as Long))
+                "removeQueueItem" -> removals.add(args[0] as Long)
+                "playQueueItem" -> plays.add(args[0] as Long)
                 else -> error(method.name)
             }
         } as StandalonePlayerActions
@@ -128,19 +157,134 @@ class PlayerQueueDragTest {
             view.setParentCompositionContext(recomposer)
             view.setContent {
                 PlayerUi(StandalonePlayerState(queue = queue.value, autoplay = true, shuffleEnabled = true,
-                    autoMixEnabled = true), actions, clock, seek, Locale.ENGLISH, PlayerLyricsState(),
-                    false, true, PlayerDetail.Queue, artwork, true, {}, {}, null, null, null, swipe, { _, _ -> })
+                    autoMixEnabled = true, autoMix = mix), actions, clock, seek, Locale.ENGLISH, PlayerLyricsState(),
+                    false, true, PlayerDetail.Queue, artwork, true, { ownership.add(it) }, {}, null, null, null, swipe, { _, _ -> })
                     .PlayerQueuePage(Modifier.fillMaxSize(), PlayerLayout.Portrait, 60.dp, null, false, fade, true)
             }
             activity.get().setContentView(view)
             advance(10)
-            QueueScreen(view, queue, moves, ::advance).test()
+            QueueScreen(view, queue, moves, removals, plays, ownership, ::advance).test()
         } finally {
             activity.pause().stop().destroy()
             owner.lifecycle.currentState = Lifecycle.State.DESTROYED
             recomposer.cancel()
             scope.cancel()
             looper.idle()
+        }
+    }
+
+    @Test fun onlyLeftSwipesPastHalfOrWithDominantLeftVelocityCommit() {
+        fun commit(dx: Float, vx: Float = 0f, vy: Float = 0f) =
+            commitQueueSwipe(dx, 400, Velocity(vx, vy), 120f)
+        assertFalse(commit(-200f))
+        assertTrue(commit(-201f))
+        assertTrue(commit(-35f, -220f))
+        assertFalse(commit(-35f, -220f, 250f))
+        assertFalse(commit(-260f, 220f))
+        assertFalse(commit(35f, 220f))
+    }
+
+    @Test fun swipeHidesOnlyTheSelectedInstanceUntilAcknowledgedOrTimedOut() {
+        val rows = tracks.take(6).map { it.copy(mediaId = "same") }
+        withQueue(PlayerQueueSnapshot(currentQueueId = 0, queued = rows.take(1), upNext = rows.subList(1, 3),
+            autoplay = rows.drop(3), canMove = true, canRemove = true, canSkipToQueueItem = true)) {
+            val before = titleY(2)
+            swipe(2)
+            assertEquals(listOf(2L), removals)
+            assertEquals(listOf(true, false), ownership)
+            assertTrue(plays.isEmpty())
+            queue = queue.copy(generation = 1, upNext = queue.upNext.map { it.copy(artist = "Updated") })
+            advance(20)
+            assertFalse(visible(2))
+            assertEquals(before, titleY(3), 1f)
+            queue = queue.copy(upNext = queue.upNext.drop(1))
+            advance(4)
+            swipe(4)
+            assertEquals(listOf(2L, 4L), removals)
+            assertFalse(visible(4))
+            advance(170)
+            assertTrue(visible(4))
+            assertFalse(visible(2))
+            swipe(1)
+            assertFalse(visible(1))
+            queue = queue.copy(serviceGeneration = 2L)
+            advance(20)
+            assertTrue(visible(1))
+        }
+    }
+
+    @Test fun cancelledSwipeTapVerticalScrollAndHandleKeepTheirOwners() {
+        withQueue(PlayerQueueSnapshot(currentQueueId = 0, upNext = tracks, canMove = true, canRemove = true,
+            canSkipToQueueItem = true)) {
+            swipe(2, 250f)
+            swipe(2, reverse = true)
+            assertEquals(listOf(true, false, true, false), ownership)
+            val y = titleY(3)
+            touch(MotionEvent.ACTION_DOWN, y, 180f)
+            touch(MotionEvent.ACTION_UP, y, 180f)
+            advance(2)
+            assertEquals(listOf(3L), plays)
+            touch(MotionEvent.ACTION_DOWN, y)
+            touch(MotionEvent.ACTION_MOVE, y, 60f)
+            touch(MotionEvent.ACTION_UP, y, 60f)
+            advance(3)
+            touch(MotionEvent.ACTION_DOWN, y, 210f)
+            touch(MotionEvent.ACTION_MOVE, y - 60f, 200f)
+            advance(2)
+            touch(MotionEvent.ACTION_MOVE, y - 120f, 175f)
+            advance(2)
+            touch(MotionEvent.ACTION_UP, y - 120f, 175f)
+            assertTrue(titleY(3) < y)
+            assertTrue(removals.isEmpty() && moves.isEmpty())
+            assertEquals(4, ownership.size)
+        }
+    }
+
+    @Test fun systemCancelReleasesTheSheetAndOnlyAFastLeftFlingCommitsAShortSwipe() {
+        withQueue(PlayerQueueSnapshot(currentQueueId = 0, upNext = tracks, canRemove = true,
+            canSkipToQueueItem = true)) {
+            val y = titleY(2)
+            touch(MotionEvent.ACTION_DOWN, y, 320f)
+            touch(MotionEvent.ACTION_MOVE, y, 50f)
+            advance(2)
+            touch(MotionEvent.ACTION_CANCEL, y, 50f)
+            advance(38)
+            assertEquals(listOf(true, false), ownership)
+            assertTrue(removals.isEmpty())
+            touch(MotionEvent.ACTION_DOWN, y, 320f)
+            for (x in listOf(300f, 280f, 260f)) {
+                advance(1)
+                touch(MotionEvent.ACTION_MOVE, y, x)
+            }
+            advance(1)
+            touch(MotionEvent.ACTION_UP, y, 240f)
+            advance(25)
+            assertEquals(listOf(2L), removals)
+            assertTrue(plays.isEmpty())
+            assertEquals(listOf(true, false, true, false), ownership)
+        }
+    }
+
+    @Test fun activeMixAndUnavailableRoutesNeverClaimAndPromotionCancelsTheDrag() {
+        val sample = AutoMixVisualSample(Stamp(1, Phase.Active, 10), leadId = 0, followId = 1)
+        withQueue(PlayerQueueSnapshot(currentQueueId = 0, upNext = tracks, canMove = true),
+            mix = PlayerAutoMix(sample, null, tracks.first())) {
+            swipe(2)
+            queue = queue.copy(canRemove = true)
+            advance(2)
+            swipe(1)
+            assertTrue(ownership.isEmpty())
+            val y = titleY(2)
+            touch(MotionEvent.ACTION_DOWN, y, 320f)
+            touch(MotionEvent.ACTION_MOVE, y, 50f)
+            advance(2)
+            assertEquals(listOf(true), ownership)
+            queue = queue.copy(currentQueueId = 2)
+            advance(4)
+            touch(MotionEvent.ACTION_CANCEL, y, 50f)
+            advance(24)
+            assertEquals(listOf(true, false), ownership)
+            assertTrue(removals.isEmpty())
         }
     }
 
@@ -172,7 +316,7 @@ class PlayerQueueDragTest {
     }
 
     @Test fun dragUsesNewQueueAndAutoplayBoundaryEvenWhenHistoryChangesDuringTheGesture() {
-        withQueue(PlayerQueueSnapshot(currentQueueId = 0, canMove = true), fade = 550f..660f) {
+        withQueue(PlayerQueueSnapshot(currentQueueId = 0, canMove = true, canRemove = true), fade = 550f..660f) {
             queue = queue.copy(generation = 1, queued = tracks.take(4), autoplay = tracks.drop(4), isTruncated = true)
             advance(36)
             val source = handles()[2].center.y

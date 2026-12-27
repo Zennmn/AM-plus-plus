@@ -52,6 +52,7 @@ interface StandalonePlaybackPort : AutoCloseable {
     fun positionMs(): Long
     fun durationMs(): Long?
     fun moveQueueItem(id: Long, target: Long)
+    fun removeQueueItem(queueId: Long) {}
     fun perform(action: PlaybackAction, value: Long = 0)
     fun swipeTrack(currentId: Long, targetId: Long, forward: Boolean)
     /** Returns popup rows when the host has multiple destinations. Single and native actions are handled here. */
@@ -118,6 +119,7 @@ data class PlaybackQueue(
     val current: PlaybackTrack? = null,
     val previous: PlaybackTrack? = null,
     val next: PlaybackTrack? = null,
+    val canRemove: Boolean = false,
 )
 
 /** Keep the tap preview until the host acknowledges the latest lyric seek. */

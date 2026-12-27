@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.glass.GlassPolicy
+import dev.amenhancer.player.contract.PlayerQueueSnapshot
 import dev.amenhancer.player.sheet.ArtworkFrame
 import dev.amenhancer.player.sheet.miniPlayerTrackSwipe
 import kotlinx.coroutines.Job
@@ -82,6 +83,14 @@ internal fun PlayerUi.LandscapeMiniPlayer() {
     }
 }
 
+internal fun PlayerQueueSnapshot.miniSkip(
+    forward: Boolean, skip: (Long, Long, Boolean) -> Unit,
+): (() -> Unit)? {
+    val from = currentQueueId ?: return null
+    val to = (if (forward) next else previous)?.queueId ?: return null
+    return if (canSkipToQueueItem && to != from) ({ skip(from, to, forward) }) else null
+}
+
 @Composable
 private fun PlayerUi.Track(modifier: Modifier, wide: Boolean, textPadding: Dp, fontSize: Int) {
     var offset by remember { mutableFloatStateOf(0f) }
@@ -91,8 +100,8 @@ private fun PlayerUi.Track(modifier: Modifier, wide: Boolean, textPadding: Dp, f
     var returning by remember { mutableStateOf<Job?>(null) }
     val haptics = LocalHapticFeedback.current
     Box(modifier.clipToBounds().miniPlayerTrackSwipe(
-        previous = if (caps.canPrevious) actions::previous else null,
-        next = if (caps.canNext) actions::next else null,
+        previous = state.queue.miniSkip(false, actions::swipeTrack),
+        next = state.queue.miniSkip(true, actions::swipeTrack),
         onThreshold = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) },
         onOffset = {
             returning?.cancel()

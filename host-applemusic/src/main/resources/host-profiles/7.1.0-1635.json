@@ -1221,6 +1221,27 @@
   },
   "ambiguityPolicy": "reject-ambiguous",
   "standalonePlayer": {
+    "queueRemoval": {
+      "methods": {
+        "removeQueueItemWithId": {
+          "owner": "com.apple.android.music.playback.controller.MediaPlayerController",
+          "name": "removeQueueItemWithId",
+          "parameters": [
+            "long"
+          ],
+          "returns": "void",
+          "static": false,
+          "invocationOnly": true
+        },
+        "getSharePlayConnected": {
+          "owner": "com.apple.android.music.viewmodel.PlayerActivityViewModel",
+          "name": "getSharePlayConnected",
+          "parameters": [],
+          "returns": "boolean",
+          "static": false
+        }
+      }
+    },
     "vocalAttenuation": {
       "constructors": {
         "customCommand": {

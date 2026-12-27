@@ -164,6 +164,8 @@ data class PlayerQueueSnapshot(
     val current: PlayerQueueItem? = null,
     val previous: PlayerQueueItem? = null,
     val next: PlayerQueueItem? = null,
+    val canRemove: Boolean = false,
+    val serviceGeneration: Long? = null,
 ) {
     fun canPlay(item: PlayerQueueItem) = canSkipToQueueItem && item.queueId != null
 }
@@ -196,6 +198,7 @@ interface StandalonePlayerActions {
     fun showQualityDetails()
     fun openAudioQualitySettings() {}
     fun moveQueueItem(id: Long, target: Long)
+    fun removeQueueItem(queueId: Long) {}
     fun playQueueItem(queueId: Long)
     fun selectDetail(detail: PlayerDetail?)
     fun setControlsVisible(visible: Boolean)

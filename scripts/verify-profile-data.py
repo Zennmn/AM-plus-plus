@@ -29,6 +29,7 @@ PLAYER_ROLES = {
         'manager handler controller song container actions coverModel backOwner pane backProgressValue '
         'dragHelper dragScroller settleHelper settleRunning settleRunnable artworkLimit'),
     'standalonePlayer.constructors': 'artworkBuilder artworkDecoder',
+    'standalonePlayer.queueRemoval.methods': 'removeQueueItemWithId getSharePlayConnected',
     'standalonePlayer.vocalAttenuation.methods': 'sendCustomCommand',
     'standalonePlayer.vocalAttenuation.constructors': 'customCommand',
     'standalonePlayer.actionSheet.methods': (
@@ -141,6 +142,8 @@ def verify_player(profile):
     sections = {}
     title_navigation = profile['standalonePlayer']['titleNavigation']
     for path, names in PLAYER_ROLES.items():
+        if path == 'standalonePlayer.queueRemoval.methods' and 'queueRemoval' not in profile['standalonePlayer']:
+            continue
         if path.startswith('retiredFragmentPane.') and 'retiredFragmentPane' not in profile:
             continue
         if path.startswith('standalonePlayer.titleNavigation.direct.') and 'direct' not in title_navigation:
@@ -172,6 +175,16 @@ def verify_player(profile):
                     assert member.get('name') and member.get('returns') and isinstance(member.get('static'), bool), label
         if parent.startswith('standalonePlayer') or parent == 'retiredFragmentPane':
             sections[parent] = section
+    if 'standalonePlayer.queueRemoval' in sections:
+        removal = sections['standalonePlayer.queueRemoval']['methods']
+        assert removal['removeQueueItemWithId'] == dict(
+            owner='com.apple.android.music.playback.controller.MediaPlayerController',
+            name='removeQueueItemWithId', parameters=['long'], returns='void', static=False, invocationOnly=True
+        ), 'standalonePlayer.queueRemoval: invalid removal descriptor'
+        assert removal['getSharePlayConnected'] == dict(
+            owner='com.apple.android.music.viewmodel.PlayerActivityViewModel',
+            name='getSharePlayConnected', parameters=[], returns='boolean', static=False
+        ), 'standalonePlayer.queueRemoval: invalid SharePlay descriptor'
     if 'direct' in title_navigation:
         direct = title_navigation['direct']
         route = direct['methods']['route']

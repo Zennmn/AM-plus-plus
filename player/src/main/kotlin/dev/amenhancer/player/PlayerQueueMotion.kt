@@ -2,6 +2,8 @@ package dev.amenhancer.player
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.lazy.LazyListState
@@ -22,6 +24,8 @@ import androidx.compose.ui.node.*
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.nestedscroll.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.*
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerQueueItem
@@ -157,6 +161,69 @@ internal fun queueSectionTop(
     precedingSectionHeight: (Int) -> Float = { 0f },
 ): Float? = visible.firstNotNullOfOrNull { row ->
     indices[row.key]?.let { index -> row.offset - index * rowHeight - precedingSectionHeight(index) }
+}
+
+internal fun commitQueueSwipe(offset: Float, width: Int, velocity: Velocity, fling: Float): Boolean =
+    offset < 0f && velocity.x < fling && (offset < -width / 2f ||
+        (velocity.x <= -fling && -velocity.x > abs(velocity.y)))
+
+internal class QueueSwipe {
+    var offset by mutableFloatStateOf(0f)
+    var release by mutableStateOf<Boolean?>(null)
+    var width = 0
+
+    suspend fun settle(remove: () -> Unit) {
+        val commit = release ?: return
+        animate(offset, if (commit) -width.toFloat() else 0f,
+            animationSpec = if (commit) tween(160) else spring(1f, 500f)) { x, _ -> offset = x }
+        if (commit) remove() else release = null
+    }
+}
+
+internal fun Modifier.queueSwipe(
+    swipe: QueueSwipe, childTouch: (Boolean) -> Unit, threshold: () -> Unit,
+) = pointerInput(swipe) {
+    val fling = 120.dp.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown(requireUnconsumed = false)
+        if (swipe.release != null) return@awaitEachGesture
+        val tracker = VelocityTracker().apply { addPosition(down.uptimeMillis, down.position) }
+        var claimed = false
+        var notified = false
+        try {
+            while (true) {
+                val change = awaitPointerEvent().changes.singleOrNull() ?: break
+                if (change.id != down.id || change.isConsumed) break
+                tracker.addPosition(change.uptimeMillis, change.position)
+                val delta = change.position - down.position
+                if (!claimed) {
+                    if (!change.pressed) break
+                    when (sliderAxis(delta, viewConfiguration.touchSlop)) {
+                        SliderAxis.Waiting -> continue
+                        SliderAxis.Vertical -> break
+                        SliderAxis.Horizontal -> if (delta.x >= 0f) break
+                    }
+                    claimed = true
+                    childTouch(true)
+                }
+                change.consume()
+                swipe.offset = delta.x.coerceIn(-swipe.width.toFloat(), 0f)
+                if (!notified && swipe.offset < -swipe.width / 2f) {
+                    notified = true
+                    threshold()
+                }
+                if (!change.pressed) {
+                    swipe.release = commitQueueSwipe(swipe.offset, swipe.width, tracker.calculateVelocity(), fling)
+                    break
+                }
+            }
+        } finally {
+            if (claimed) {
+                childTouch(false)
+                if (swipe.release == null) swipe.release = false
+            }
+        }
+    }
 }
 
 /** One move in host slot coordinates. A refreshed snapshot supplies the latest row metadata. */

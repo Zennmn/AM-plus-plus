@@ -15,7 +15,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
@@ -44,6 +50,27 @@ private const val Controls = "queue_upcoming_controls"
 private const val History = "queue_history_section"
 private val heading = TextStyle(Color.White.copy(alpha = .92f), 17.sp, FontWeight.SemiBold)
 private val rowEasing = CubicBezierEasing(.34f, .52f, .07f, 1f)
+
+@Composable
+private fun QueueDeleteBackground(modifier: Modifier, swipe: QueueSwipe) {
+    Canvas(modifier) {
+        if (swipe.offset >= 0f) return@Canvas
+        clipRect(left = size.width + swipe.offset) {
+            drawRect(Color(0xE6DB3648))
+            translate(size.width - 26.dp.toPx(), center.y) {
+                val stroke = 1.7.dp.toPx()
+                fun line(x: Int, y: Int, endX: Int, endY: Int) = drawLine(Color.White,
+                    Offset(x.dp.toPx(), y.dp.toPx()), Offset(endX.dp.toPx(), endY.dp.toPx()), stroke, StrokeCap.Round)
+                drawRoundRect(Color.White, Offset(-7.dp.toPx(), -6.dp.toPx()), Size(14.dp.toPx(), 16.dp.toPx()),
+                    CornerRadius(2.dp.toPx()), style = Stroke(stroke))
+                line(-9, -6, 9, -6)
+                line(-3, -9, 3, -9)
+                line(-2, -2, -2, 6)
+                line(2, -2, 2, 6)
+            }
+        }
+    }
+}
 
 @Composable
 private fun PlayerUi.QueueMode(
@@ -94,16 +121,35 @@ private fun PlayerUi.QueueHeading(tablet: Boolean, active: Boolean) {
 private fun PlayerUi.QueueSongRow(
     track: PlayerQueueItem, tablet: Boolean, divider: Boolean, modifier: Modifier,
     normal: Modifier, additive: Modifier, handle: Modifier?, interactive: Boolean, placed: Boolean, select: (Long) -> Unit,
+    remove: (() -> Unit)? = null,
 ) {
     val cover = if (tablet) 48.dp else 46.dp
-    Box(modifier) {
-        Row(Modifier.fillMaxWidth().height(56.dp)
+    val swipe = if (remove != null) remember(track.queueId, state.currentQueueId, state.queue.serviceGeneration, state.shuffleEnabled) {
+        QueueSwipe()
+    } else null
+    val gesture = if (swipe != null && remove != null) {
+        val haptics = LocalHapticFeedback.current
+        val label = text(DELETE)
+        val submit by rememberUpdatedState(remove)
+        if (swipe.release != null) LaunchedEffect(swipe) { swipe.settle { submit() } }
+        Modifier.queueSwipe(swipe, onChildTouch) {
+            haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+        }.semantics { customActions = listOf(CustomAccessibilityAction(label) { submit(); true }) }
+    } else Modifier
+    val travel = if (swipe == null) Modifier else Modifier.drawWithContent {
+        translate(swipe.offset) { this@drawWithContent.drawContent() }
+    }
+    val clip = if (swipe == null) Modifier else Modifier.clipToBounds().onSizeChanged { swipe.width = it.width }
+    Box(modifier.then(clip)) {
+        if (swipe != null) QueueDeleteBackground(Modifier.matchParentSize().then(normal), swipe)
+        Row(Modifier.fillMaxWidth().height(56.dp).then(travel)
             .padding(horizontal = 5.dp, vertical = if (tablet) 4.dp else 5.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            val click = if (interactive) Modifier.playerClick(state.queue.canPlay(track)) {
+            val click = if (interactive) Modifier.playerClick(state.queue.canPlay(track) && swipe?.release != true) {
                 select(requireNotNull(track.queueId))
             } else Modifier
-            Row(Modifier.weight(1f).then(click), verticalAlignment = Alignment.CenterVertically) {
+            // The handle is a sibling. Its long press must survive enabling/disabling the swipe.
+            Row(Modifier.weight(1f).then(gesture).then(click), verticalAlignment = Alignment.CenterVertically) {
                 Artwork(track.artwork.takeIf { placed }, Modifier.size(cover).then(normal), 5.dp, cover,
                     trimBlackBars = artwork.trimBlackBars)
                 Column(Modifier.weight(1f).padding(start = 12.dp, end = if (tablet) 0.dp else 12.dp).then(additive)) {
@@ -123,7 +169,7 @@ private fun PlayerUi.QueueSongRow(
                     Color.White.copy(alpha = .3f))
             }
         }
-        if (tablet && divider) Spacer(Modifier.align(Alignment.BottomEnd)
+        if (tablet && divider) Spacer(Modifier.align(Alignment.BottomEnd).then(travel)
             .padding(start = 5.dp + cover + 12.dp).fillMaxWidth().height(.5.dp).then(normal)
             .background(Color.White.copy(alpha = .22f)))
     }
@@ -149,7 +195,20 @@ internal fun PlayerUi.PlayerQueuePage(
 ) {
     val tablet = layout == PlayerLayout.Tablet
     val queue = state.queue
-    val host = remember(queue) { queue.upcoming() }
+    val pending = remember(queue.currentQueueId, queue.serviceGeneration, queue.canRemove, active, state.shuffleEnabled) {
+        mutableStateListOf<Long>()
+    }
+    val raw = remember(queue) { queue.upcoming() }
+    val latestRaw by rememberUpdatedState(raw)
+    for (id in pending) key(id) {
+        LaunchedEffect(pending, id) {
+            withTimeoutOrNull(2500L) { snapshotFlow { latestRaw.none { it.queueId == id } }.first { it } }
+            pending.remove(id)
+        }
+    }
+    val host = remember(raw, pending.toList()) {
+        if (pending.isEmpty()) raw else raw.filterNot { it.queueId in pending }
+    }
     val movable = remember(host) { host.mapNotNull { it.queueId }.toSet() }
     var reorder by remember(queue.currentQueueId, active, queue.canMove) { mutableStateOf<QueueReorder?>(null) }
     val move = reorder
@@ -198,8 +257,9 @@ internal fun PlayerUi.PlayerQueuePage(
     var autoHeight by remember { mutableIntStateOf(0) }
     var noticeHeight by remember { mutableIntStateOf(0) }
     var viewport by remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val auto = state.autoplay == true || queue.autoplay.any { it.queueId != queue.currentQueueId }
-    val autoIndex = upcoming.size - queue.autoplay.count { it.queueId == null || it.queueId != queue.currentQueueId }
+    val autoCount = queue.autoplay.count { it.queueId == null || it.queueId != queue.currentQueueId && it.queueId !in pending }
+    val auto = state.autoplay == true || autoCount > 0
+    val autoIndex = upcoming.size - autoCount
     val notice = queue.isTruncated || upcoming.isEmpty() && !auto
     val inset = when (layout) {
         PlayerLayout.Portrait -> 28.5.dp
@@ -405,7 +465,7 @@ internal fun PlayerUi.PlayerQueuePage(
                         val pin = LocalPinnableContainer.current
                         val handle = when {
                             !queue.canMove || id == null -> null
-                            !active || move?.released == true -> Modifier
+                            !active || move?.released == true || pending.isNotEmpty() -> Modifier
                             else -> Modifier.pointerInput(id, queue.currentQueueId) {
                                 var pinned: PinnableContainer.PinnedHandle? = null
                                 fun finishDrag(commit: Boolean = false) {
@@ -466,8 +526,18 @@ internal fun PlayerUi.PlayerQueuePage(
                             moving.remaining.value
                             drawContent()
                         } else Modifier
+                        val mix = state.autoMix
+                        val remove: (() -> Unit)? = if (active && placed && move == null && queue.canRemove && id != null &&
+                            id != mix?.leadId && id != mix?.followId) {
+                            {
+                                if (id !in pending) {
+                                    pending.add(id)
+                                    latestActions.removeQueueItem(id)
+                                }
+                            }
+                        } else null
                         QueueSongRow(track, tablet, index < end - 1, placement,
-                            normal.then(redraw), additive.then(redraw), handle, active, placed, ::select)
+                            normal.then(redraw), additive.then(redraw), handle, active, placed, ::select, remove)
                     }
                 }
                 songs(0, autoIndex)

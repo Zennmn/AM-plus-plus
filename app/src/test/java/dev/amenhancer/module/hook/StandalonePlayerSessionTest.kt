@@ -536,9 +536,20 @@ class StandalonePlayerSessionTest {
         assertEquals(2L, queue.previous?.queueId)
         assertTrue(queue.history.single().explicit)
         assertTrue(queue.canMove && queue.canPlay(queue.history.single()))
+        assertFalse(queue.canRemove)
         assertTrue(requests.isEmpty())
         assertNull(queue.history.single().artwork!!.load!!(128))
         assertEquals(listOf("prior"), requests)
+    }
+
+    @Test fun queueRemovalCapabilityAndServiceIdentityAreIndependentOfReordering() {
+        val song = PlaybackTrack(7, "id", "song", "artist", true, false)
+        val queue = PlaybackQueue(0, 2, 1, listOf(song), true, false, canRemove = true)
+        val ui = queue.playerQueue(3, serviceGeneration = 8)
+        assertTrue(ui.canRemove)
+        assertFalse(ui.canMove)
+        assertEquals(8L, ui.serviceGeneration)
+        assertEquals(7L, ui.queued.single().queueId)
     }
 
     @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {
