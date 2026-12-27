@@ -15,9 +15,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 enum class PlayerLayout {
-    Portrait, Narrow, Tablet;
-
-    val prefersTallArtwork get() = this != Tablet
+    Portrait, Narrow, Tablet
 }
 
 fun StandalonePlayerChromeGeometry.playerLayout(): PlayerLayout? =

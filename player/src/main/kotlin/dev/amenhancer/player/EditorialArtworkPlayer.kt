@@ -42,11 +42,8 @@ import dev.amenhancer.player.contract.PlayerSheetStatus
 
 internal data class EditorialArtworkSource(val queueId: Long, val url: String, val portrait: Boolean)
 
-internal fun PlaybackEditorialArtwork.source(queueId: Long, portraitLayout: Boolean): EditorialArtworkSource? {
-    val tall = tallUrl
-    if (portraitLayout && tall != null) return EditorialArtworkSource(queueId, tall, portrait = true)
-    return (squareUrl ?: tall)?.let { EditorialArtworkSource(queueId, it, portrait = false) }
-}
+internal fun PlaybackEditorialArtwork.source(queueId: Long): EditorialArtworkSource? =
+    (tallUrl ?: squareUrl)?.let { EditorialArtworkSource(queueId, it, portrait = tallUrl != null) }
 
 internal enum class EditorialArtworkTarget { Released, Paused, Playing }
 
@@ -72,7 +69,7 @@ internal fun acceptsEditorialFrame(expected: String?, actual: String?, surface: 
     expected != null && expected == actual && surface === output
 
 /** Only a changed URL or a new entry resets an exhausted source. Policy and surface waits are free. */
-internal class EditorialSelection(val preferred: EditorialArtworkSource, private val portraitLayout: Boolean) {
+internal class EditorialSelection(val preferred: EditorialArtworkSource) {
     var current = preferred
         private set
     var exhausted = false
@@ -83,9 +80,8 @@ internal class EditorialSelection(val preferred: EditorialArtworkSource, private
     private var rejectedAlternate: String? = null
 
     fun refresh(art: PlaybackEditorialArtwork): Boolean {
-        val preferredTall = preferred.portrait || art.squareUrl == null
-        val replacement = if (preferredTall) art.updatedTallUrl else art.updatedSquareUrl
-        val other = if (preferredTall) art.updatedSquareUrl else art.updatedTallUrl
+        val replacement = if (preferred.portrait) art.updatedTallUrl else art.updatedSquareUrl
+        val other = art.updatedSquareUrl
         when {
             rejectedPreferred != null && replacement != null && replacement != rejectedPreferred -> {
                 current = preferred.copy(url = replacement)
@@ -111,11 +107,10 @@ internal class EditorialSelection(val preferred: EditorialArtworkSource, private
             if (refresh(art)) return 0
             if (retries < 2) return 500L shl retries++
         }
-        if (!usedAlternate && art.tallUrl != null && art.squareUrl != null && art.tallUrl != art.squareUrl) {
+        val square = art.squareUrl
+        if (!usedAlternate && preferred.portrait && square != null && art.tallUrl != square) {
             usedAlternate = true
-            val tall = preferred.url != art.tallUrl
-            val url = if (tall) art.updatedTallUrl ?: art.tallUrl else art.updatedSquareUrl ?: art.squareUrl
-            current = EditorialArtworkSource(preferred.queueId, checkNotNull(url), tall && portraitLayout)
+            current = EditorialArtworkSource(preferred.queueId, art.updatedSquareUrl ?: square, false)
             retries = 0
             return 0
         }
@@ -157,14 +152,22 @@ class EditorialArtworkPlayer(
         if (phase == EditorialPhase.Loading) phase = EditorialPhase.TimedOut
     }
 
-    fun warm(queueId: Long?, artwork: PlaybackEditorialArtwork?, portrait: Boolean) {
-        val preferred = queueId?.let { artwork?.source(it, portrait) }
+    fun warm(queueId: Long?, artwork: PlaybackEditorialArtwork?, layout: PlayerLayout?) {
+        val preferred = queueId?.let { artwork?.source(it) }
         this.artwork = artwork
         val selected = selection?.current?.url
         if (selection?.preferred != preferred || selected != null && artwork != null && !artwork.containsUrl(selected)) {
-            selection = preferred?.let { EditorialSelection(it, portrait) }
-            upstreamOnly = false
-            resetItem()
+            selection = preferred?.let(::EditorialSelection)
+            // Same album on a tablet: revalidate ownership for the new queue entry, but
+            // keep the running media item, surface and first frame for the identical stream.
+            if (layout == PlayerLayout.Tablet && preferred != null && ready &&
+                source?.portrait == preferred.portrait && selected == preferred.url && canPlay() &&
+                beforePrepare(preferred.queueId, preferred.url)) {
+                source = preferred
+            } else {
+                upstreamOnly = false
+                resetItem()
+            }
         } else if (artwork != null && selection?.refresh(artwork) == true) {
             resetItem()
         }

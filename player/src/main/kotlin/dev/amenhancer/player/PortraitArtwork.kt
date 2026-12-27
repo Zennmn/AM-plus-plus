@@ -234,10 +234,11 @@ private fun Modifier.portraitImage() =
 internal fun PortraitArtwork(
     preview: Bitmap?, artwork: SheetArtwork, progress: State<Float>?, opacity: () -> Float,
     titleTop: Float, color: Int?, content: Rect = WholeArtwork, surround: LandscapeSurround? = null,
+    tablet: TabletArtwork? = null,
 ) {
     if (progress == null) {
-        ArtworkImage(preview, Modifier.fillMaxSize().graphicsLayer { alpha = opacity() }
-            .landscapeImage(surround, color), content)
+        val slot = Modifier.fillMaxSize().graphicsLayer { alpha = opacity() }
+        ArtworkImage(preview, if (tablet != null) slot.then(tablet.imageModifier) else slot.landscapeImage(surround, color), content)
         return
     }
     Box(Modifier.fillMaxSize().graphicsLayer {
@@ -256,12 +257,13 @@ internal fun portraitVideoBlurVisible(fullActive: Boolean, progress: Float, need
 internal fun EditorialOverlay(
     player: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, artwork: SheetArtwork,
     titleTop: Float, color: Int?, progress: State<Float>?, fade: State<Float>, surround: LandscapeSurround? = null,
+    tablet: TabletArtwork? = null,
 ) {
-    val portrait = source?.portrait == true
+    val portrait = source?.portrait == true || tablet != null
     val slot = Modifier.zIndex(if (portrait || source == null) -1f else 1f).fillMaxSize()
     val modifier = if (portrait && progress == null) {
-        slot.graphicsLayer { alpha = editorialTextureAlpha(player.needsSurface, fade.value) }
-            .landscapeImage(surround, color, video = true)
+        val layer = slot.graphicsLayer { alpha = editorialTextureAlpha(player.needsSurface, fade.value) }
+        if (tablet != null) layer.then(tablet.imageModifier) else layer.landscapeImage(surround, color, video = true)
     } else if (portrait) {
         // Blur in viewport coordinates. Only the inner TextureView is measured at 3:4.
         slot.graphicsLayer {

@@ -975,7 +975,7 @@ internal class StandalonePlayerSession(
         val artwork = state.editorialPlaybackArtwork
         val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
         if (ownership.owned && !isVideo) playback.ownEditorialArtwork(true)
-        editorialPlayer.warm(queueId, artwork?.editorialArtwork, portrait = layout?.prefersTallArtwork == true)
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, layout)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =

@@ -45,6 +45,7 @@ import dev.amenhancer.module.i18n.ModuleText.PLAYER_COLLAPSE
 import dev.amenhancer.player.contract.PlayerDetail
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.sheet.ArtworkFrame
+import dev.amenhancer.player.sheet.PlayerSheetState
 import dev.amenhancer.player.sheet.SheetArtwork
 import dev.amenhancer.player.sheet.mix
 import kotlin.math.PI
@@ -171,7 +172,7 @@ internal fun SheetArtwork.coverTargetAspect(
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
-    captured: Boolean = false,
+    captured: Boolean = false, immersive: Boolean = portraitArtworkVisible,
 ) {
     if (state.isVideo) {
         MusicVideoCover(modifier, entry, shiftX, shiftY, header, queue)
@@ -183,10 +184,9 @@ private fun PlayerUi.Cover(
     val paused = if (visible) animateFloatAsState(target, playerPlaybackSpec(state.isPlaying)) else null
     val staticSwap = visible && !captured && !artwork.sharing && state.autoMix == null && mixArtwork == null &&
         artwork.cover == null && editorialSource == null
-    val portrait = portraitArtworkVisible
     val outgoing = mixArtwork?.outgoing
     val region = artwork.region
-    val targetAspect = artwork.coverTargetAspect(portrait, outgoing, editorialSource != null && editorialReady)
+    val targetAspect = artwork.coverTargetAspect(immersive, outgoing, editorialSource != null && editorialReady)
     val duration = when {
         mixArtwork != null -> AutoMixCoverDissolve.dissolveMs.toInt()
         editorialSource != null && editorialReady -> 300
@@ -196,7 +196,7 @@ private fun PlayerUi.Cover(
         else animateFloatAsState(targetAspect, tween(duration), label = "Album aspect")
     artwork.full.Image(modifier, artwork,
         content = when {
-            outgoing != null && !outgoing.portrait && portrait -> {
+            outgoing != null && !outgoing.portrait && immersive -> {
                 { ArtworkImage(outgoing.image, Modifier.fillMaxSize(), outgoing.content) }
             }
             staticSwap -> { { StaticCoverDissolve(artwork.track, artwork.displayedBitmap, region) } }
@@ -207,14 +207,14 @@ private fun PlayerUi.Cover(
         with(density) {
             val p = entry?.value ?: 0f
             val normalPlayback = 1f - (1f - pausedScale) * (paused?.value ?: target)
-            val playback = if (portrait) 1f else normalPlayback
+            val playback = if (immersive) 1f else normalPlayback
             val scale = mix(playback, 1f, p)
             val side = mix(base.width, header.toPx(), p) * scale
             val center = base.center + Offset(shiftX.toPx(), shiftY.toPx() + (queue?.offset ?: 0f)) * p
             val card = artworkCardSize(side, aspect.value)
             val bounds = Rect(center - Offset(card.width / 2, card.height / 2), card)
-            val cardAlpha = if (outgoing != null) mixArtwork.cardAlpha(portrait)
-                else if (portrait) portraitCardAlpha(p) else 1f
+            val cardAlpha = if (outgoing != null) mixArtwork.cardAlpha(immersive)
+                else if (immersive) portraitCardAlpha(p) else 1f
             ArtworkFrame(bounds, mix(12.dp.toPx(), 10.dp.toPx(), p) * scale,
                 18.dp.toPx() * (1f - p) * scale,
                 cardAlpha * if (artwork.sheet.transitioning) mix(1f, queue?.opacity ?: 1f, p) else 1f)
@@ -520,18 +520,23 @@ internal fun PlayerUi.NarrowLandscapePlayer(topInset: Dp, bottom: Dp, left: Dp, 
 internal val tabletPaneEasing = Easing { ((1 - cos(PI * it)) / 2).toFloat() }
 
 @Composable
-internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
+internal fun rememberTabletPane(sheet: PlayerSheetState, detail: PlayerDetail?): State<Float> {
     val targetPane = if (detail == null) 0f else 1f
     val pane = remember { Animatable(targetPane) }
-    val status = artwork.sheet.status
-    LaunchedEffect(targetPane, status, artwork.sheet.transitioning) {
+    val status = sheet.status
+    LaunchedEffect(targetPane, status, sheet.transitioning) {
         when {
-            status == PlayerSheetStatus.COLLAPSED || (artwork.sheet.transitioning && targetPane == 1f && pane.value == 0f) ->
+            status == PlayerSheetStatus.COLLAPSED || (sheet.transitioning && targetPane == 1f && pane.value == 0f) ->
                 pane.snapTo(targetPane)
-            status == PlayerSheetStatus.EXPANDED && !artwork.sheet.transitioning ->
+            status == PlayerSheetStatus.EXPANDED && !sheet.transitioning ->
                 pane.animateTo(targetPane, tween(280, easing = tabletPaneEasing))
         }
     }
+    return pane.asState()
+}
+
+@Composable
+internal fun PlayerUi.TabletPlayerLayout(pane: State<Float>) = with(LocalDensity.current) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val labelHeight = 24.dp.roundToPx()
@@ -562,7 +567,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
             Handle(Modifier.align(Alignment.TopCenter)
                 .offset(y = g.thumbCenterY.toDp() - handleTarget / 2).size(104.dp, handleTarget),
                 g.thumbWidth.toDp(), g.thumbHeight.toDp())
-            Cover(Modifier.offset(y = g.coverTop.toDp()).size(cover))
+            Cover(Modifier.offset(y = g.coverTop.toDp()).size(cover), immersive = editorialSource != null)
             TitleRow(Modifier.offset(y = g.metadataTop.toDp()).fillMaxWidth().heightIn(min = title)
                 .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) },
                 g.metadataFontPx.toDp().toSp().value.roundToInt(), minOf(g.menuSize.toDp(), title),
@@ -584,7 +589,7 @@ internal fun PlayerUi.TabletPlayerLayout() = with(LocalDensity.current) {
             DisposableEffect(lyricsMenu) { onDispose { lyricsMenu.place(null) } }
             Spacer(Modifier.align(Alignment.TopEnd)
                 .offset(x = -TabletLyricsMenuEndInset, y = TabletLyricsMenuTopInset)
-                .onGloballyPositioned { lyricsMenu.place(it, visibility = pane.asState()) })
+                .onGloballyPositioned { lyricsMenu.place(it, visibility = pane) })
         }
         val outputSize = maxOf(g.outputSize, g.modeIconSize).toDp()
         val offset = (g.outputSize.toDp() - outputSize) / 2

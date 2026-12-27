@@ -175,6 +175,7 @@ internal class FragmentSurfaceBinding(
     private var chromeRevision = 0L
     private var rebindPending = false
     private var restoreMini = false
+    private var tabletMiniAtRest = false
     private var phoneSource: View? = null
     override val tabletChrome: FragmentTabletChromeBinding? by lazy {
         if (!hasTabletChrome || chrome == null) null else FragmentTabletChromeBinding(root, { region ->
@@ -228,6 +229,9 @@ internal class FragmentSurfaceBinding(
 
     internal fun nativeEndpoint(endpoint: Float, state: Int?) {
         restoreMini = endpoint == 0f && state == 4
+        tabletMiniAtRest = restoreMini && hasTabletChrome && root.resources.configuration.run {
+            screenWidthDp > screenHeightDp && screenHeightDp >= 600
+        }
         if (restoreMini) {
             chromeRevision++
             progress.slide(0f)
@@ -241,12 +245,17 @@ internal class FragmentSurfaceBinding(
         if (!restoreMini || expansion != 0f || back != null) return
         val panel = nativeMini ?: miniTouch ?: return
         val content = mini ?: return
-        restoreMini = false
-        if (panel.visibility != View.VISIBLE) return
+        // A tablet can reattach the panel one layout after the endpoint.
+        val visible = panel.visibility == View.VISIBLE
+        restoreMini = tabletMiniAtRest && !visible
+        if (!visible) return
         write {
             val child = record(content)
             if (child.hostVisibility == View.INVISIBLE) child.revealContent()
             record(panel).restoreOpacity()
+            // The same skipped native slide also leaves the blur anchor at zero,
+            // preventing tablet glass from ever qualifying for replacement.
+            if (tabletMiniAtRest) miniBlur?.let { record(it).restoreOpacity() }
         }
     }
 
@@ -306,13 +315,14 @@ internal class FragmentSurfaceBinding(
     private fun resolveMini() {
         if (coordinator != null) nativeMini = sheet.findViewById(id("nativeMini"))
         val blur = find("miniBlur")
+        val next = sheet.findViewById<View>(id("miniContent"))
+        if (tabletMiniAtRest && (blur !== miniBlur || next !== mini)) restoreMini = true
         if (blur !== miniBlur) {
             miniStartup?.close()
             miniBlur = blur
             miniStartup = if (chrome == null || blur == null) null else
                 FragmentMiniStartup(owner, root, blur, chrome).also { it.start() }
         }
-        val next = sheet.findViewById<View>(id("miniContent"))
         mini = next
         playerIdentity = contract.playerOf.invoke(owner)
         // Android <include android:id="mini_player"> replaces the inflated touch-panel ID.
@@ -351,7 +361,10 @@ internal class FragmentSurfaceBinding(
     fun replacesBlur(view: View): Boolean = !closed && (view === replacedNav || view === replacedMini)
     fun slide(value: Float) {
         if (closed || !progress.slide(value)) return
-        if (expansion != 0f) restoreMini = false
+        if (expansion != 0f) {
+            restoreMini = false
+            tabletMiniAtRest = false
+        }
         root.invalidate()
     }
     fun isMiniTouchPanel(view: View): Boolean = miniTouch === view
@@ -428,9 +441,13 @@ internal class FragmentSurfaceBinding(
         mini?.let { record(it).transparent = state.miniReady || playerOwned }
         val miniRoot = nativeMini ?: miniTouch
         miniRoot?.let { record(it) }
+        // At collapse the host can write INVISIBLE over our own INVISIBLE and skip
+        // resetting the background alpha while the cover is unmeasured. Keep the
+        // full-size siblings hidden even on frames without a ready Mini backdrop.
         // The host's 42 ms task checks the switcher's own visibility.
-        playerBackground?.let { record(it).hidden = playerOwned }
-        playerMotion?.let { record(it).hidden = playerOwned }
+        val hideFullArt = playerOwned || tabletMiniAtRest
+        playerBackground?.let { record(it).hidden = hideFullArt }
+        playerMotion?.let { record(it).hidden = hideFullArt }
         val phone = this.phone
         if (navReady) phone?.find(ChromeResource.NAVIGATION_TABS_DIVIDER)?.let { record(it).gone = true }
         fun overflow(start: View?) {

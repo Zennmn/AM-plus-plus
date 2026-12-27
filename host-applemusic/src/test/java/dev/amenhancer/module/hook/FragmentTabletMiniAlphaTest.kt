@@ -10,6 +10,7 @@ import android.view.View
 import android.widget.FrameLayout
 import java.util.IdentityHashMap
 import org.json.JSONObject
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -24,6 +25,12 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class FragmentTabletMiniAlphaTest {
+    private val window = Robolectric.buildActivity(Activity::class.java).setup()
+
+    @After fun releaseWindow() {
+        window.pause().stop().destroy()
+    }
+
     private val ids = listOf("topNavigation", "bottomNavigation", "topNavigationBlur", "bottomNavigationBlur",
         "miniContent", "miniTouchPanel", "miniBlur", "playerSheet", "playerContent", "playerRoot",
         "playerBackground", "playerMotion", "backdropSource")
@@ -47,7 +54,7 @@ class FragmentTabletMiniAlphaTest {
     }
 
     private inner class Fixture(tablet: Boolean = true) {
-        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val activity = window.get()
         val root = CountingRoot(activity)
         fun id(key: String) = 100 + ids.indexOf(key)
         fun child(key: String, parent: FrameLayout = root) = FrameLayout(activity).apply {
@@ -184,6 +191,37 @@ class FragmentTabletMiniAlphaTest {
         }
     }
 
+    @Test @Config(qualifiers = "w1280dp-h800dp-land")
+    fun tabletHandoffKeepsBothFullScreenLayersHiddenWhileTheMiniRemounts() = with(Fixture()) {
+        val background = child("playerBackground", player)
+        binding.syncAnchors()
+        binding.ownPlayer { true }
+        binding.commitChrome(FragmentChromeState())
+        // The host writes INVISIBLE over our own INVISIBLE, then exits early on an unmeasured cover.
+        motion.visibility = View.INVISIBLE
+        background.alpha = 1f
+        binding.nativeAlphaWrite(blur, 0f)
+        binding.nativeEndpoint(0f, 4)
+        binding.ownPlayer(null)
+        for (ready in listOf(false, true, false, true)) {
+            binding.syncAnchors()
+            binding.commitChrome(FragmentChromeState(miniReady = ready, nativeSlide = 0f.takeIf { ready }))
+            assertFalse(motion.isShown)
+            assertFalse(background.isShown)
+            assertTrue(content.isShown)
+            assertEquals(1f, binding.nativeOpacity(blur), 0f)
+            assertEquals(if (ready) 0f else 1f, blur.alpha, 0f)
+            assertEquals(1f, panel.alpha, 0f)
+            // A late host rebind can also write visibility after the endpoint.
+            motion.visibility = View.VISIBLE
+            background.visibility = View.VISIBLE
+        }
+        binding.slide(.5f)
+        binding.commitChrome(FragmentChromeState())
+        assertTrue(motion.isShown)
+        assertTrue(background.isShown)
+    }
+
     @Test fun expandedHiddenAndMovingSheetsKeepNativeVisibility() = with(Fixture()) {
         panel.alpha = 0f
         content.visibility = View.INVISIBLE
@@ -198,5 +236,34 @@ class FragmentTabletMiniAlphaTest {
         binding.syncAnchors()
         assertEquals(View.INVISIBLE, content.visibility)
         assertEquals(0f, panel.alpha, 0f)
+    }
+
+    @Test @Config(qualifiers = "w1280dp-h800dp-land")
+    fun tabletWaitsForTheVisiblePanelAndReconcilesAReplacementBlur() = with(Fixture()) {
+        panel.visibility = View.GONE
+        panel.alpha = 0f
+        binding.nativeEndpoint(0f, 4)
+        binding.syncAnchors()
+        assertEquals(View.GONE, panel.visibility)
+        assertEquals(0f, panel.alpha, 0f)
+        panel.visibility = View.VISIBLE
+        binding.syncAnchors()
+        assertEquals(1f, panel.alpha, 0f)
+
+        root.removeView(blur)
+        val next = child("miniBlur").apply { alpha = 0f }
+        binding.syncAnchors()
+        assertEquals(1f, next.alpha, 0f)
+        binding.nativeEndpoint(1f, 3)
+        binding.commitChrome(FragmentChromeState())
+        assertTrue(motion.isShown)
+    }
+
+    @Test @Config(qualifiers = "w840dp-h390dp-land")
+    fun topNavigationOnALandscapePhoneDoesNotChangeTheHostArtwork() = with(Fixture()) {
+        binding.nativeEndpoint(0f, 4)
+        binding.syncAnchors()
+        binding.commitChrome(FragmentChromeState())
+        assertTrue(motion.isShown)
     }
 }

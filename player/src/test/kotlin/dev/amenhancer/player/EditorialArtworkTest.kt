@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
+import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
 import dev.amenhancer.player.contract.PlayerDetail
+import dev.amenhancer.player.contract.PlayerInsets
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.sheet.ArtworkFrame
@@ -45,6 +47,40 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 class EditorialArtworkTest {
+    @Test fun tabletArtworkTracksTheExistingColumnWithoutResizing() {
+        for ((w, h) in listOf(2560 to 1600, 2400 to 1800, 1920 to 1080, 1600 to 1500)) {
+            val chrome = StandalonePlayerChromeGeometry(Rect(0f, 0f, w.toFloat(), h.toFloat()), Rect.Zero, h - 90f, 0f,
+                systemBars = PlayerInsets(top = 40, bottom = 32), cutout = PlayerInsets(left = 66, right = 16))
+            val column = TabletArtworkLayoutPolicy.songColumn(w - 82, h - 72, nativeProgressLabelHeightPx = 48)!!
+            for (rtl in listOf(false, true)) for (portrait in listOf(false, true)) {
+                val frame = tabletArtFrame(chrome, portrait, rtl)!!
+                if (!portrait) assertEquals(column.contentWidth, frame.width)
+                assertEquals(if (portrait) .75f else 1f, frame.width.toFloat() / frame.height, .001f)
+                assertTrue(frame.top + frame.visibleHeight <= 40 + column.metadataTop)
+                assertTrue(frame.top >= 0 && frame.visibleHeight in 1 until frame.height)
+                assertEquals((w + 50) / 2f, frame.left(0f) + frame.width / 2f, .51f)
+                assertEquals(column.contentLeft,
+                    if (rtl) w - 16 - frame.left(1f) - frame.width else frame.left(1f) - 66)
+                for (step in 0..10) {
+                    val offset = frame.left(step / 10f) - frame.anchor
+                    assertTrue(offset <= 0 && offset + frame.extent.width >= w)
+                }
+            }
+        }
+    }
+
+    @Test fun tallTabletArtIncludesTheStatusBarAndKeepsItsLetteringBelowTheHandle() {
+        val chrome = StandalonePlayerChromeGeometry(Rect(0f, 0f, 3392f, 2400f), Rect.Zero, 2190f, 0f,
+            density = 2.625f, systemBars = PlayerInsets(top = 106, bottom = 42))
+        val frame = tabletArtFrame(chrome, portrait = true, rtl = false)!!
+        val column = TabletArtworkLayoutPolicy.songColumn(3392, 2252)!!
+        assertEquals(1367, frame.width)
+        assertEquals(111, frame.split)
+        assertTrue(frame.top in 79..155)
+        assertTrue(frame.top + frame.width * .08f > 106 + column.thumbCenterY + column.thumbHeight / 2f)
+        assertTrue(frame.top + frame.visibleHeight in 1620..1740)
+    }
+
     @Test fun landscapeKeepsTheTopOfTheTallVideoAndLeavesRoomForBothEdges() {
         assertEquals(IntRect(58, 0, 418, 480), landscapeArtworkBounds(IntSize(932, 430)))
         for (size in listOf(IntSize(2376, 1080), IntSize(2622, 1206), IntSize(2796, 1290),
@@ -71,7 +107,7 @@ class EditorialArtworkTest {
 
     @Test fun temporaryErrorsBackOffAndRefilledUrlsRecoverExhaustedPlayback() {
         val art = PlaybackEditorialArtwork("old", null)
-        val choice = EditorialSelection(art.source(42, true)!!, true)
+        val choice = EditorialSelection(art.source(42)!!)
         val newer = art.copy(updatedTallUrl = "new")
         assertFalse(choice.refresh(newer))
         assertEquals(500L, choice.retry(art, false))
@@ -87,7 +123,7 @@ class EditorialArtworkTest {
 
     @Test fun freshPreferredUrlCanRecoverAfterTheAlternateAlsoFailed() {
         val art = PlaybackEditorialArtwork("old", "square")
-        val choice = EditorialSelection(art.source(42, true)!!, true)
+        val choice = EditorialSelection(art.source(42)!!)
         assertEquals(0L, choice.retry(art, true))
         assertNull(choice.retry(art, true))
         val update = art.copy(updatedTallUrl = "new")
@@ -97,15 +133,12 @@ class EditorialArtworkTest {
         assertFalse(choice.refresh(update))
     }
 
-    @Test fun orientationChoosesTheAvailableVariantAndKeepsQueueIdentity() {
+    @Test fun allLayoutsPreferTallAndKeepQueueIdentity() {
         val covers = PlaybackEditorialArtwork("tall.m3u8", "square.mp4")
-        assertEquals(EditorialArtworkSource(4, "tall.m3u8", true), covers.source(4, portraitLayout = true))
-        assertEquals(EditorialArtworkSource(4, "square.mp4", false), covers.source(4, portraitLayout = false))
-        assertEquals(EditorialArtworkSource(4, "tall.m3u8", false),
-            covers.copy(squareUrl = null).source(4, portraitLayout = false))
-        assertEquals(EditorialArtworkSource(4, "square.mp4", false),
-            covers.copy(tallUrl = null).source(4, portraitLayout = true))
-        assertNotEquals(covers.source(4, true), covers.source(5, true))
+        assertEquals(EditorialArtworkSource(4, "tall.m3u8", true), covers.source(4))
+        assertEquals(covers.source(4), covers.copy(squareUrl = null).source(4))
+        assertEquals(EditorialArtworkSource(4, "square.mp4", false), covers.copy(tallUrl = null).source(4))
+        assertNotEquals(covers.source(4), covers.source(5))
     }
 
     @Test fun collapsedAndMovingSheetsWarmWhileBackgroundAndMusicVideoRelease() {
@@ -127,17 +160,12 @@ class EditorialArtworkTest {
         assertEquals(released, target(PlayerSheetStatus.COLLAPSED, video = true))
     }
 
-    @Test fun landscapeKeepsThePhoneTallOrTabletSquarePlayingBesideBothDetailPages() {
+    @Test fun bothLandscapeLayoutsKeepArtworkPlayingBesideBothDetailPages() {
         val host = Rect(0f, 0f, 2400f, 1350f)
         val geometry = StandalonePlayerChromeGeometry(host, Rect(0f, 1000f, 800f, 1100f), 1000f, 0f, density = 2f)
-        val artwork = PlaybackEditorialArtwork("https://example.test/tall.m3u8", "https://example.test/square.m3u8")
         for ((viewport, layout) in listOf(geometry to PlayerLayout.Tablet,
             geometry.copy(hostBounds = Rect(0f, 0f, 2400f, 1000f)) to PlayerLayout.Narrow)) {
             assertEquals(layout, viewport.playerLayout())
-            val phone = layout == PlayerLayout.Narrow
-            val source = artwork.source(24, layout.prefersTallArtwork)
-            assertEquals(if (phone) artwork.tallUrl else artwork.squareUrl, source?.url)
-            assertEquals(phone, source?.portrait)
             for (detail in listOf(null, PlayerDetail.Lyrics, PlayerDetail.Queue)) {
                 assertEquals(EditorialArtworkTarget.Playing, editorialArtworkTarget(PlayerSheetStatus.EXPANDED,
                     transitioning = false, visible = true, focused = true, isVideo = false, layout, detail))
@@ -147,14 +175,11 @@ class EditorialArtworkTest {
 
     @Test fun incompatibleVideoOnlyTriesOneOtherFlavor() {
         val art = PlaybackEditorialArtwork("tall", "square")
-        for (phone in listOf(true, false)) {
-            val choice = EditorialSelection(art.source(42, phone)!!, phone)
-            assertEquals(0L, choice.retry(art, true))
-            assertEquals(if (phone) "square" else "tall", choice.current.url)
-            assertFalse(choice.current.portrait)
-            assertNull(choice.retry(art, true))
-            assertTrue(choice.exhausted)
-        }
+        val choice = EditorialSelection(art.source(42)!!)
+        assertEquals(0L, choice.retry(art, true))
+        assertEquals(EditorialArtworkSource(42, "square", false), choice.current)
+        assertNull(choice.retry(art, true))
+        assertTrue(choice.exhausted)
     }
 
     @Test fun portraitSharedCoverFollowsTheOriginalFlightAndComplementsTheBackground() {
@@ -267,6 +292,76 @@ class EditorialArtworkTest {
 @Config(sdk = [33], manifest = Config.NONE)
 class EditorialOverlayTest {
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun tabletLightUsesBothSidesAndTheBottomOfTheWholePoster() {
+        val chrome = StandalonePlayerChromeGeometry(Rect(0f, 0f, 2560f, 1600f), Rect.Zero, 1500f, 0f)
+        val frame = tabletArtFrame(chrome, portrait = true, rtl = false)!!
+        val image = Bitmap.createBitmap(288, 384, Bitmap.Config.ARGB_8888)
+        val paint = android.graphics.Paint()
+        Canvas(image).apply {
+            drawColor(Color.BLUE)
+            drawRect(0f, 230f, 144f, 384f, paint.apply { color = Color.GREEN })
+            drawRect(144f, 230f, 288f, 384f, paint.apply { color = Color.RED })
+        }
+        for (live in listOf(false, true)) for (preview in listOf(true, false)) {
+            val light = tabletLight(frame, image, WholeArtwork, Color.DKGRAY, live, preview)
+            for (panel in listOf(light.centered, light.split)) {
+                val bitmap = panel.asAndroidBitmap()
+                fun at(x: Float, y: Float) = bitmap.getPixel(
+                    ((frame.anchor + x * frame.width) * bitmap.width / frame.extent.width).toInt(),
+                    (y * bitmap.height).toInt())
+                val sky = at(1.4f, .12f)
+                val left = at(-.45f, .95f)
+                val right = at(1.45f, .95f)
+                assertTrue(Color.blue(sky) > Color.red(sky) * 2)
+                assertTrue(Color.green(left) > Color.blue(left) * 2)
+                assertTrue(Color.red(right) > Color.blue(right) * 2)
+                assertEquals(255, Color.alpha(left))
+                assertEquals(255, Color.alpha(right))
+                assertTrue(Color.alpha(at(.5f, .35f)) < 24)
+            }
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun tabletPastelArtPreservesTheWarmSkyAndCoolFootInTheReadingArea() {
+        val frame = TabletArtFrame(IntSize(1040, 720), 311, 40, 24, 419, 559, 466)
+        val image = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888)
+        Canvas(image).apply {
+            drawColor(Color.rgb(226, 192, 208))
+            drawRect(0f, 88f, 96f, 128f, android.graphics.Paint().apply { color = Color.rgb(174, 176, 192) })
+        }
+        for (preview in listOf(true, false)) {
+            val light = tabletLight(frame, image, WholeArtwork, Color.DKGRAY, live = true, preview)
+            val split = light.split.asAndroidBitmap()
+            val x = split.width * 9 / 10
+            val sky = split.getPixel(x, split.height / 8)
+            val foot = split.getPixel(x, split.height * 9 / 10)
+            assertTrue(Color.green(sky) in 78..98)
+            assertTrue(Color.red(sky) > Color.blue(sky))
+            assertTrue(Color.green(foot) in 70..88)
+            assertTrue(Color.blue(foot) > Color.red(foot))
+            assertTrue(Color.green(light.centered.asAndroidBitmap().getPixel(x, split.height / 8)) > Color.green(sky))
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun tabletWhitePosterKeepsTheCenterClearAndProtectsTheTitleAndReadingArea() {
+        val frame = TabletArtFrame(IntSize(1040, 720), 311, 40, 24, 419, 559, 466)
+        val image = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val light = tabletLight(frame, image, WholeArtwork, Color.WHITE, live = true)
+        fun brightness(panel: Bitmap, x: Int, y: Int): Int {
+            val pixel = panel.getPixel(x * panel.width / frame.extent.width, y * panel.height / frame.extent.height)
+            return 255 - (255 - Color.red(pixel)) * Color.alpha(pixel) / 255
+        }
+        val center = light.centered.asAndroidBitmap()
+        val split = light.split.asAndroidBitmap()
+        assertEquals(255, brightness(center, 520, 250))
+        assertTrue(brightness(center, 520, 490) in 80..120)
+        assertTrue(brightness(split, 500 + frame.anchor - frame.split, 260) < 120)
+        assertTrue(brightness(split, 520, 640) < brightness(center, 520, 640))
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun movingCoverFadesIntoThePanelWithoutVerticalBands() {
         val size = IntSize(2376, 1080)
         val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
@@ -341,6 +436,7 @@ class EditorialOverlayTest {
         val source = mutableStateOf<EditorialArtworkSource?>(tall)
         val progress = mutableStateOf(0f)
         val landscape = mutableStateOf(false)
+        val tablet = mutableStateOf<TabletArtwork?>(null)
         val fade = mutableStateOf(0f)
         fun findTexture(view: View): EditorialTextureView? {
             if (view is EditorialTextureView) return view
@@ -361,7 +457,8 @@ class EditorialOverlayTest {
         try {
             host.content {
                 val item = source.value
-                EditorialOverlay(player, item, false, artwork, 300f, null, progress.takeUnless { landscape.value }, fade)
+                EditorialOverlay(player, item, false, artwork, 300f, null, progress.takeUnless { landscape.value }, fade,
+                    tablet = tablet.value)
                 SideEffect { composed = item }
             }
             activity.setContentView(host, ViewGroup.LayoutParams(300, 600))
@@ -378,6 +475,18 @@ class EditorialOverlayTest {
             assertSame(texture, render())
             assertEquals(232, texture.width)
             assertEquals(309, texture.height)
+            val frame = TabletArtFrame(IntSize(1040, 720), 311, 40, 24, 419, 559, 466)
+            val pane = mutableStateOf(0f)
+            tablet.value = TabletArtwork(frame, pane, tabletLight(frame, null, WholeArtwork, Color.DKGRAY, false, true))
+            host.layoutParams = host.layoutParams.apply { width = 1040; height = 720 }
+            for (fraction in listOf(0f, .5f, 1f, .25f, 0f)) {
+                pane.value = fraction
+                assertSame(texture, render())
+                assertEquals(frame.width, texture.width)
+                assertEquals(frame.height, texture.height)
+                assertSame(surface, texture.surfaceTexture)
+            }
+            tablet.value = null
             landscape.value = false
             host.layoutParams = host.layoutParams.apply { width = 300; height = 600 }
             assertSame(texture, render())

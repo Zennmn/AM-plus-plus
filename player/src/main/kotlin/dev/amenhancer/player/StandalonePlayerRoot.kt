@@ -213,6 +213,7 @@ fun StandalonePlayerRoot(
     layout ?: return
     val tablet = layout == PlayerLayout.Tablet
     val detail = state.page.visibleDetail(tablet, lyricsEnabled, queueEnabled)
+    val tabletPane = if (tablet) rememberTabletPane(sheet, detail) else null
     val bars = chrome.systemBars
     val cutout = chrome.cutout
     val sheetShown = sheet.status != PlayerSheetStatus.COLLAPSED && sheet.status != PlayerSheetStatus.HIDDEN
@@ -303,10 +304,10 @@ fun StandalonePlayerRoot(
     val editorialSource = editorialPlayer?.source?.takeIf {
         editorialTarget != EditorialArtworkTarget.Released && it.queueId == editorialArt?.queueId
     }
-    val portraitSource = editorialSource?.takeIf { it.portrait }
+    val immersiveSource = editorialSource?.takeIf { it.portrait || tablet }
     val portraitProgress = if (layout == PlayerLayout.Portrait) detailProgress(detail) else null
-    val previewUrl = editorialArt?.editorialArtwork?.tallPreviewUrl.takeIf { portraitSource != null }
-    val preview by key(portraitSource) {
+    val previewUrl = editorialArt?.editorialArtwork?.tallPreviewUrl.takeIf { editorialSource?.portrait == true }
+    val preview by key(if (tablet) immersiveSource?.url else immersiveSource) {
         produceState<Bitmap?>(null, previewUrl) {
             if (previewUrl != null) loadEditorialPreview(previewUrl)?.let { value = it }
         }
@@ -317,17 +318,20 @@ fun StandalonePlayerRoot(
     } }
     val scene = artworkMixScene(layout, detail, sheet.status, sheet.transitioning || !detailSettled, visible, focused, state.isVideo)
     val narrow = layout == PlayerLayout.Narrow
-    val fullPortrait = portraitSource != null && (narrow || detail == null)
-    val poster = portraitSource?.let { source ->
+    val fullArtwork = immersiveSource != null && (layout != PlayerLayout.Portrait || detail == null)
+    val poster = immersiveSource?.let { source ->
         preview ?: editorialArt?.bitmap ?: artwork.bitmap.takeIf { artwork.track?.first == source.queueId }
     }
     val posterContent = if (poster != null && poster === artwork.bitmap) artwork.region else WholeArtwork
-    val surround = if (narrow && portraitSource != null) {
-        rememberLandscapeSurround(portraitSource, poster, posterContent, host.size)
+    val surround = if (narrow && immersiveSource != null) {
+        rememberLandscapeSurround(immersiveSource, poster, posterContent, host.size)
+    } else null
+    val tabletArt = if (tabletPane != null && immersiveSource != null) {
+        rememberTabletArtwork(chrome, tabletPane, immersiveSource, poster, posterContent, portraitColor)
     } else null
     val mixArtwork = artwork.rememberArtworkMix(state.autoMix, state.currentQueueId, scene) { artworkMix ->
-        artwork.autoMixArtwork(artworkMix, state.currentQueueId, fullPortrait,
-            if (narrow) poster else preview, portraitColor, surround)
+        artwork.autoMixArtwork(artworkMix, state.currentQueueId, fullArtwork,
+            if (narrow || tablet) poster else preview, portraitColor, surround, tabletArt)
     }
     val lyricsAvailable = state.page.lyrics == LyricsAvailability.Available
     var lastLyrics by remember(sheet, state.lyricsPlaybackId) { mutableStateOf(lyrics) }
@@ -407,7 +411,7 @@ fun StandalonePlayerRoot(
         state = sheet,
         artwork = artwork,
         musicVideo = state.isVideo,
-        portraitHandoff = fullPortrait,
+        portraitHandoff = fullArtwork,
         keepPrepared = prepared && foreground,
         // The phone's detail pages and controls overlap. Fade their composite as a group.
         fullContentCompositing = if (tablet) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto,
@@ -423,27 +427,27 @@ fun StandalonePlayerRoot(
         },
         background = { opacity ->
             // Retain the prepared mesh for swipes and handoffs without drawing under opaque artwork.
-            val covered = narrow && fullPortrait && expanded && !sheet.transitioning && !narrowSwipe
+            val covered = (narrow || tablet) && fullArtwork && expanded && !sheet.transitioning && !narrowSwipe
             PlayerFluidBackground(state.artwork, state.isPlaying, detail == PlayerDetail.Lyrics,
                 trimBlackBars = trim.value,
                 active = backgroundActive, autoMix = mix,
-                pauseMotion = covered || playerBackgroundPauseMotion(sheet.transitioning, focused, portraitSource != null,
+                pauseMotion = covered || playerBackgroundPauseMotion(sheet.transitioning, focused, immersiveSource != null,
                     expanded, detail, detailSettled),
                 opacity = if (covered) ({ 0f }) else opacity, motion = backgroundMotion)
-            if (portraitProgress != null || narrow && !narrowSwipe) {
-                if (portraitSource != null) {
+            if (!narrowSwipe) {
+                if (immersiveSource != null) {
                     PortraitArtwork(poster, artwork, portraitProgress, opacity = {
                         // The poster and video share the same frame.
                         if (editorialFade.value == 1f && playerContentAlpha(sheet.morphProgress) == 1f) 0f else opacity()
                     }, titleTop = titleTop, color = portraitColor,
-                        content = posterContent, surround = surround)
+                        content = posterContent, surround = surround, tablet = tabletArt)
                 }
                 val outgoing = mixArtwork?.outgoing
                 if (outgoing?.portrait == true) {
                     PortraitArtwork(outgoing.image, artwork, portraitProgress,
                         opacity = { opacity() * (1f - mixArtwork.progress.value) },
                         titleTop = titleTop, color = outgoing.color,
-                        content = outgoing.content, surround = outgoing.surround)
+                        content = outgoing.content, surround = outgoing.surround, tablet = outgoing.tablet)
                 }
             }
         },
@@ -452,7 +456,7 @@ fun StandalonePlayerRoot(
                 EditorialOverlay(editorialPlayer, editorialSource,
                     editorialTarget == EditorialArtworkTarget.Playing && detailSettled && !narrowSwipe, artwork,
                     titleTop, portraitColor, portraitProgress, if (narrowSwipe) rememberUpdatedState(0f) else editorialFade,
-                    surround = surround)
+                    surround = surround, tablet = tabletArt)
             }
             Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                 when (layout) {
@@ -460,7 +464,7 @@ fun StandalonePlayerRoot(
                         checkNotNull(portraitProgress), top, left, right)
                     PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, top), maxOf(40.dp, bottom), left, right)
                     PlayerLayout.Tablet -> Box(Modifier.fillMaxSize().absolutePadding(left, top, right, bottom)) {
-                        ui.TabletPlayerLayout()
+                        ui.TabletPlayerLayout(checkNotNull(tabletPane))
                     }
                 }
             }

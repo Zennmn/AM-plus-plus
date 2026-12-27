@@ -73,7 +73,7 @@ internal fun SheetArtwork.rememberArtworkMix(
 
 internal data class OutgoingArtwork(
     val portrait: Boolean, val image: Bitmap?, val color: Int?, val content: Rect = WholeArtwork,
-    val surround: LandscapeSurround? = null,
+    val surround: LandscapeSurround? = null, val tablet: TabletArtwork? = null,
 )
 
 internal class AutoMixArtworkPresentation(
@@ -94,7 +94,7 @@ internal const val ArtworkDeadlineMs = AutoMixCoverDissolve.holdMs + AutoMixCove
 @Composable
 internal fun SheetArtwork.autoMixArtwork(
     mix: PlayerAutoMix?, queueId: Long?, portrait: Boolean, preview: Bitmap?, color: Int?,
-    surround: LandscapeSurround? = null,
+    surround: LandscapeSurround? = null, tablet: TabletArtwork? = null,
 ): AutoMixArtworkPresentation? {
     if (mix == null) return null
     val handoff by remember(mix) { derivedStateOf { mix.sample.handoffMs } }
@@ -106,7 +106,7 @@ internal fun SheetArtwork.autoMixArtwork(
     if (!promoted && !retired) {
         val image = preview.takeIf { portrait } ?: bitmap.takeIf { track?.first == mix.leadId }
         val crop = if (image === bitmap) region else WholeArtwork
-        SideEffect { lead = OutgoingArtwork(portrait, image, color, crop, surround) }
+        SideEffect { lead = OutgoingArtwork(portrait, image, color, crop, surround, tablet) }
     }
     // This deadline also runs if Complete precedes the queue update or there is no follow bitmap.
     LaunchedEffect(mix.serial, start) {
