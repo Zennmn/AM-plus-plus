@@ -154,14 +154,14 @@ private fun optionalTime(value: String): Long? = if (value.isEmpty()) null else 
     }
 }
 
-private fun languageParts(value: String): List<String> =
+internal fun languageParts(value: String): List<String> =
     value.trimLyricSpace().replace('_', '-').lowercase().split('-').filter(String::isNotEmpty)
 
 private fun List<String>.languageSubtags(): List<String> = drop(1).takeWhile { it.length > 1 }
 
 private fun List<String>.languageRegion(): String? = languageSubtags().firstOrNull(region::matches)
 
-private fun List<String>.languageScript(): String? {
+internal fun List<String>.languageScript(): String? {
     val explicit = languageSubtags().firstOrNull(script::matches)
     if (explicit != null || firstOrNull() != "zh") return explicit
     return when (languageRegion()) {

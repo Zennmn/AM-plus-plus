@@ -290,6 +290,34 @@ class ContiguousReadingSweepTest {
     }
 
     @Test
+    fun wrappingAtAPausePreservesBothSweepTracksAndTheNextLift() {
+        fun line(gap: Long) = LyricLine(1_000L, 2_800L + gap, LyricVoice(tokens = List(6) { i ->
+            val begin = 1_000L + i * 300L + if (i < 2) 0L else gap
+            LyricToken(begin, begin + 300L, "天", spaceAfter = i < 5, pronunciation = "tian")
+        }))
+        val row = inlineRow(line(500L)).apply { reduceMotion = false }
+        val cells = row.lyricRows(false).single()
+        val advance = cells[1].bounds.left - cells[0].bounds.left
+        val width = (row.contentInset * 2 + advance * 4).toInt()
+        val continuous = inlineRow(line(0L), width = width)
+        assertEquals(listOf(3, 3), continuous.lyricRows(false).map { it.size })
+
+        val body = row.sweepTrack()
+        val reading = row.sweepTrack(pronunciation = true)
+        row.measureAndLayout(width)
+        for (annotation in listOf(false, true)) {
+            assertEquals(listOf(2, 4), row.lyricRows(annotation).map { it.size })
+            val track = row.sweepTrack(annotation)
+            val wide = if (annotation) reading else body
+            for (time in 1_000L..3_300L step 50L) assertEquals(wide.sample(time), track.sample(time))
+            assertEquals(track.sample(1_600L), track.sample(2_099L))
+        }
+        val next = row.blocks().filter { field(it, "pronunciation") == false }[2]
+        val glyph = checkNotNull((field(next.singleBand(), "glyphs") as List<*>).single())
+        assertEquals(2_100.0, field(glyph, "liftStart") as Double, .01)
+    }
+
+    @Test
     fun inlineCjkAfterSilentGapDoesNotLiftBeforeItsOwnStart() {
         val line = LyricLine(1_000L, 8_600L, LyricVoice(tokens = listOf(
             LyricToken(1_000L, 2_000L, "天地", pronunciation = "tiandi"),

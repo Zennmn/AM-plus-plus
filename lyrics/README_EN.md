@@ -37,7 +37,9 @@ Dependency versions match [lyrics/build.gradle.kts](build.gradle.kts).
 
 ## Line wrapping
 
-ICU identifies line breaks and BudouX analyzes Chinese, Japanese and Thai phrases offline. Among layouts with the fewest rows, main lyrics favor balanced widths, translations favor intact phrases and readings favor spaces. Timed lyrics wrap between eligible columns. Oversized text and Ruby annotations can also wrap within a column while retaining their original timing.
+ICU identifies line breaks and BudouX analyzes Chinese, Japanese and Thai phrases offline. For runs of Han characters without kana, `LyricSong.language` helps select the Japanese, Simplified Chinese or Traditional Chinese model. Translations are analyzed independently.
+
+Wrapping preserves explicit breaks and minimizes the row count. Among those layouts, main lyrics favor balanced widths, translations favor intact phrases and readings favor spaces. Punctuation carries less weight beside a very short row. Timed lyrics can wrap at a different pause on each repeat. Oversized text and Ruby annotations can also wrap within a column while retaining their original timing.
 
 Call `NativeLyricsView.prepareSong(song)` on a worker thread to prepare breaks before display. Songs set on the UI thread initially use cached breaks or ICU. Once attached, the view finishes phrase analysis in the background and refreshes the layout. If a model is unavailable, the remaining models or ICU handle that language.
 

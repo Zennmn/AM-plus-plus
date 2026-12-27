@@ -2,12 +2,14 @@ package io.github.zennmn.lyrickt
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -50,10 +52,29 @@ class LyricWrappingTest {
         val prepared = java.util.concurrent.FutureTask { NativeLyricsView.prepareSong(song) }
         Thread(prepared).start()
         val breaks = checkNotNull(prepared.get().breaks)
-        for (text in listOf("春天", "chun tian", "chuntian", "spring", "season", "和声")) {
-            assertTrue(text, breaks.containsKey(text))
-            assertSame(breaks[text], LyricWordBreaks.forLayout(text))
+        for (text in listOf("春天", "chun tian", "chuntian", "和声")) {
+            assertSame(breaks.vocals.getValue(text), LyricWordBreaks.forLayout(text))
         }
+        for (text in listOf("spring", "season")) {
+            assertSame(breaks.translations.getValue(text), LyricWordBreaks.forLayout(text))
+        }
+    }
+
+    @Test
+    fun songLanguageDisambiguatesHanWithoutLeakingIntoTranslationOrAnotherSong() {
+        val text = "東京夜景"
+        val line = LyricLine(1, 20, LyricVoice(text = text, translation = "one\n$text"))
+        val generic = LyricWordBreaks.of(text)
+        for ((tag, locale) in listOf("ja-JP" to Locale.JAPANESE, "zh_CN" to Locale.SIMPLIFIED_CHINESE,
+            "zh-Hant-CN" to Locale.TRADITIONAL_CHINESE, "zh-TW" to Locale.TRADITIONAL_CHINESE)) {
+            val breaks = LyricWordBreaks.prepare(LyricSong(language = tag, lines = listOf(line)))
+            assertSame(tag, LyricWordBreaks.of(text, locale), breaks.vocals.getValue(text))
+            assertNotSame(tag, generic, breaks.vocals.getValue(text))
+            assertSame(tag, generic, breaks.translations.getValue(text))
+        }
+        assertSame(generic, LyricWordBreaks.forLayout(text))
+        assertEquals(Locale.ROOT, PhraseModels.hanLocale("zh"))
+        assertEquals(Locale.ROOT, PhraseModels.hanLocale("en-US"))
     }
 
     @Test
@@ -63,6 +84,22 @@ class LyricWrappingTest {
         val mixed = PhraseModels.interiors("$zh English $ja")
         assertTrue(PhraseModels.interiors(zh).contentEquals(mixed.copyOfRange(0, zh.length + 1)))
         assertTrue(PhraseModels.interiors(ja).contentEquals(mixed.copyOfRange(mixed.size - ja.length - 1, mixed.size)))
+        val kanaAndThai = "$ja ภาษาไทยเป็นภาษาที่สวยงาม"
+        assertTrue(PhraseModels.interiors(kanaAndThai).contentEquals(
+            PhraseModels.interiors(kanaAndThai, Locale.SIMPLIFIED_CHINESE)))
+        assertFalse(PhraseModels.interiors("春夏秋冬", Locale.SIMPLIFIED_CHINESE)[2])
+        assertTrue(PhraseModels.interiors("春夏秋冬", Locale.JAPANESE)[2])
+    }
+
+    @Test
+    fun keepsAdjacentSingleWordsTogetherWithoutSplittingACompound() {
+        for ((text, cut) in listOf("今天我和你一起看海" to 5, "我还记得昨天那场突如其来的雨" to 6)) {
+            val rules = LyricWordBreaks.of(text, Locale.SIMPLIFIED_CHINESE)
+            val ends = rules.plainEnds { _, _ -> false }
+            val rows = rules.plan(ends, FloatArray(ends.size) { 1f }, FloatArray(ends.size),
+                (text.length - cut).coerceAtLeast(cut).toFloat(), LyricFlow.MAIN, emptySet())
+            assertEquals(text, listOf(cut, text.length), rows)
+        }
     }
 
     @Test
@@ -132,13 +169,55 @@ class LyricWrappingTest {
     }
 
     @Test
-    fun translationFavorsThePauseMoreThanMainLyrics() {
+    fun onlyAGenuinePauseCanMoveTheBreakOnARepeatedLine() {
+        val words = listOf("aa", "bb", "cc", "dd", "ee", "ff")
+        val rules = LyricWordBreaks.of(words.joinToString(" "))
+        val ends = rules.plainEnds { _, _ -> false }
+        fun plan(after: Int, gap: Long, phrases: Set<String> = emptySet(), missing: Int = -1) = rules.plan(
+            ends, FloatArray(6) { 2f }, FloatArray(6) { 1f }, 11f, LyricFlow.MAIN, phrases,
+        ) { i ->
+            val begin = i * 200L + if (i >= after) gap else 0L
+            if (i == missing) LyricToken(0, 0, words[i]) else LyricToken(begin, begin + 200, words[i])
+        }
+        assertEquals(listOf(3, 6), plan(2, 0))
+        assertEquals(listOf(2, 6), plan(2, 400))
+        assertEquals(listOf(4, 6), plan(4, 400))
+        assertEquals(listOf(3, 6), plan(2, 80))
+        assertEquals(listOf(3, 6), plan(2, -50))
+        assertEquals(listOf(3, 6), plan(2, 400, missing = 1))
+        assertEquals(listOf(3, 6), plan(2, 5_000, setOf("bb cc")))
+    }
+
+    @Test
+    fun punctuationDoesNotStrandShortRowsAtEitherEdgeOrInTheMiddle() {
+        for (text in listOf("好，明天我们一起去看海吧", "今天我们一起出发吧，走吧")) {
+            val rules = LyricWordBreaks.of(text)
+            val ends = rules.plainEnds { _, _ -> false }
+            val widths = FloatArray(ends.size) { (ends[it] - (ends.getOrNull(it - 1) ?: 0)).toFloat() }
+            for (flow in listOf(LyricFlow.MAIN, LyricFlow.TRANSLATION)) {
+                val rows = rules.plan(ends, widths, FloatArray(ends.size), 10f, flow, emptySet())
+                assertEquals(text, 2, rows.size)
+                assertTrue(text, ends[rows.first() - 1] in 4..8)
+            }
+        }
+        val rows = balanceLyricRows(
+            floatArrayOf(7f, 2f, 2f, 3f, 7f), FloatArray(5), BooleanArray(5) { true }, 10f,
+        ) { doubleArrayOf(0.0, -.60, -.60, 0.0, 0.0) }
+        assertEquals(listOf(2, 4, 5), rows)
+    }
+
+    @Test
+    fun translationFavorsThePauseMoreThanMainLyricsUnlessTheFirstRowIsTiny() {
         val rules = LyricWordBreaks.of("a, b c d")
         val ends = rules.plainEnds { _, _ -> false }
-        fun plan(flow: LyricFlow) = rules.plan(
-            ends, floatArrayOf(1f, 4f, 2f, 2f), FloatArray(4), 8f, flow, emptySet(),
+        fun plan(flow: LyricFlow, widths: FloatArray, available: Float) = rules.plan(
+            ends, widths, FloatArray(4), available, flow, emptySet(),
         )
-        assertEquals(listOf(2, 4), plan(LyricFlow.MAIN))
-        assertEquals(listOf(1, 4), plan(LyricFlow.TRANSLATION))
+        val regular = floatArrayOf(4f, 4f, 3f, 3f)
+        assertEquals(listOf(2, 4), plan(LyricFlow.MAIN, regular, 10f))
+        assertEquals(listOf(1, 4), plan(LyricFlow.TRANSLATION, regular, 10f))
+        val tiny = floatArrayOf(1f, 4f, 2f, 2f)
+        assertEquals(listOf(2, 4), plan(LyricFlow.MAIN, tiny, 8f))
+        assertEquals(listOf(2, 4), plan(LyricFlow.TRANSLATION, tiny, 8f))
     }
 }

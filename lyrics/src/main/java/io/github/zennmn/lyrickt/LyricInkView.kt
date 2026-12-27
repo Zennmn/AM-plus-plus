@@ -341,14 +341,17 @@ internal class LyricInkView(
     private var showTranslation = false
     private var showPronunciation = false
     private var lyricFontWeight = 0
-    var preparedBreaks: Map<String, LyricWordBreaks> = emptyMap()
+    var preparedBreaks: LyricWordBreaks.Prepared? = null
         set(value) {
             if (field === value) return
             field = value
             invalidateLayout()
         }
 
-    private fun breaksFor(text: String) = preparedBreaks[text] ?: LyricWordBreaks.forLayout(text)
+    private fun breaksFor(text: String, flow: LyricFlow = LyricFlow.MAIN): LyricWordBreaks {
+        val prepared = if (flow == LyricFlow.TRANSLATION) preparedBreaks?.translations else preparedBreaks?.vocals
+        return prepared?.get(text) ?: LyricWordBreaks.forLayout(text)
+    }
 
     var protectedPhrases: Set<String> = emptySet()
         set(value) {
@@ -961,7 +964,7 @@ internal class LyricInkView(
         val fullWidth = Layout.getDesiredWidth(layoutText, paint)
         if (fullWidth <= available) return layoutText
 
-        val words = breaksFor(text)
+        val words = breaksFor(text, flow)
         fun visibleEnd(start: Int, end: Int): Int {
             var offset = end
             while (offset > start && text[offset - 1] == ' ') offset--
@@ -1294,6 +1297,7 @@ internal class LyricInkView(
             BooleanArray(columns.size) { !columns[it].grouped || !columns[it].wrapped },
             hardBreaksAfter,
             IntArray(columns.size) { columns[it].main.lineCount },
+            timedTokenAt = if (timed) ({ columns[it].token }) else null,
         )
         val leadingBreaks = if (hardBreaksAfter == null) 0 else rawSource.takeWhile(::isSpace).count { it == '\n' }
         var y = top + leadingBreaks * mainPaint.fontSpacing
