@@ -343,7 +343,7 @@ private fun PlayerUi.TitleMetadata(
         LiveTitleMetadata(live, font, textSize, lineHeight, edge, interactive, incoming, titleMenuPane)
         if (pages != null) {
             val explicitLabel = text(PLAYER_EXPLICIT_CONTENT)
-            Box(Modifier.matchParentSize().layoutMarqueeInset(edge)
+            Box(Modifier.matchParentSize().wrapContentHeight(unbounded = true).layoutMarqueeInset(edge)
                 .graphicsLayer { clip = true; compositingStrategy = CompositingStrategy.Offscreen }
                 .drawWithCache {
                     val fade = (edge.toPx() / size.width.coerceAtLeast(1f)).coerceAtMost(.5f)
@@ -355,10 +355,10 @@ private fun PlayerUi.TitleMetadata(
                         drawContent()
                         if (fade > 0f) drawRect(mask, blendMode = BlendMode.DstIn)
                     }
-                }.clearAndSetSemantics { }) {
+                }.clearAndSetSemantics { }, contentAlignment = Alignment.CenterStart) {
                 pages.forEachIndexed { page, track ->
                     if (track != null) Metadata(track.title, track.artist,
-                        Modifier.matchParentSize().graphicsLayer { translationX = trackSwipe.offset(page, size.width) }
+                        Modifier.fillMaxWidth().graphicsLayer { translationX = trackSwipe.offset(page, size.width) }
                             .padding(start = edge), font, explicitLabel = explicitLabel.takeIf { track.explicit },
                         textSize = textSize, lineHeight = lineHeight, marqueeEdge = 0.dp)
                 }

@@ -458,7 +458,7 @@ internal fun PlayerUi.NarrowLandscapePlayer(bottom: Dp) {
                 queueControlsTop = available - top - target)
             if (queue.opacity > 0f || entry < 1f) {
                 Box(Modifier.matchParentSize().queueHeaderClip(queue, top) { entry }) {
-                    TitleRow(Modifier.offset(y = top).height(titleHeight).fillMaxWidth()
+                    TitleRow(Modifier.offset(y = top).heightIn(min = titleHeight).fillMaxWidth()
                         .graphicsLayer { translationY = queue.offset * entry }
                         .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) }, 18, 34.dp,
                         titleMenuPane = { titleMenuPane })
