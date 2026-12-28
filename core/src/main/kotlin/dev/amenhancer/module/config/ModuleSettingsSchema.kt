@@ -9,6 +9,7 @@ import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.LyricsDeviceOffset
@@ -127,7 +128,11 @@ object ModuleSettingsSchema {
         llmLyricsCustomHeaders = ModuleSettings.normalizeLlmLyricsCustomHeaders(values.string(KEY_LLM_LYRICS_CUSTOM_HEADERS)),
         llmLyricsThinkingEnabled = values.boolean(KEY_LLM_LYRICS_THINKING_ENABLED, default = false),
         llmLyricsThinkingFormat = values.llmLyricsThinkingFormat(),
-        llmLyricsThinkingEffort = LlmLyricsThinkingEffort.decode(values.string(KEY_LLM_LYRICS_THINKING_EFFORT)),
+        llmLyricsThinkingEffort = LlmLyricsThinkingEffort.decode(values.string(KEY_LLM_LYRICS_THINKING_EFFORT))
+            .takeIf { it.supportsApiFormat(LlmLyricsApiFormat.OPENAI_COMPATIBLE) } ?: LlmLyricsThinkingEffort.DEFAULT,
+        llmLyricsApiFormat = LlmLyricsApiFormat.decode(values.string(KEY_LLM_LYRICS_API_FORMAT)),
+        llmLyricsGeminiThinkingEffort = LlmLyricsThinkingEffort.decode(values.string(KEY_LLM_LYRICS_GEMINI_THINKING_EFFORT))
+            .takeIf { it.supportsApiFormat(LlmLyricsApiFormat.GEMINI) } ?: LlmLyricsThinkingEffort.DEFAULT,
         fontManifest = values.fontManifest(),
         customLyricsManifest = customLyricsManifest,
         schemaVersion = values.number(KEY_SCHEMA_VERSION)
@@ -206,6 +211,8 @@ object ModuleSettingsSchema {
             KEY_LLM_LYRICS_THINKING_ENABLED to settings.llmLyricsThinkingEnabled,
             KEY_LLM_LYRICS_THINKING_FORMAT to settings.llmLyricsThinkingFormat.storageValue,
             KEY_LLM_LYRICS_THINKING_EFFORT to settings.llmLyricsThinkingEffort.storageValue,
+            KEY_LLM_LYRICS_API_FORMAT to settings.llmLyricsApiFormat.storageValue,
+            KEY_LLM_LYRICS_GEMINI_THINKING_EFFORT to settings.llmLyricsGeminiThinkingEffort.storageValue,
         )
         values.putAll(encodeGlobalLyricsOffset(settings.globalLyricsOffsetMs))
         values.putAll(encodeDeviceLyricsOffsets(settings.deviceLyricsOffsets))
@@ -519,6 +526,8 @@ object ModuleSettingsSchema {
         KEY_LLM_LYRICS_THINKING_ENABLED,
         KEY_LLM_LYRICS_THINKING_FORMAT,
         KEY_LLM_LYRICS_THINKING_EFFORT,
+        KEY_LLM_LYRICS_API_FORMAT,
+        KEY_LLM_LYRICS_GEMINI_THINKING_EFFORT,
         KEY_LEGACY_ONLINE_LYRIC_REPLACEMENT,
         KEY_FONT_ENABLED,
         KEY_FONT_FILE_ID,
@@ -607,6 +616,8 @@ object ModuleSettingsSchema {
     private const val KEY_LLM_LYRICS_THINKING_ENABLED = "llm_lyrics_thinking_enabled"
     private const val KEY_LLM_LYRICS_THINKING_FORMAT = "llm_lyrics_thinking_format"
     private const val KEY_LLM_LYRICS_THINKING_EFFORT = "llm_lyrics_thinking_effort"
+    private const val KEY_LLM_LYRICS_API_FORMAT = "llm_lyrics_api_format"
+    private const val KEY_LLM_LYRICS_GEMINI_THINKING_EFFORT = "llm_lyrics_gemini_thinking_effort"
     private const val LLM_LYRICS_THINKING_FORMAT_SCHEMA_VERSION = 20
     private const val KEY_LEGACY_ONLINE_LYRIC_REPLACEMENT = "online_lyric_replacement_enabled"
     private const val KEY_FONT_ENABLED = "lyrics_font_enabled"

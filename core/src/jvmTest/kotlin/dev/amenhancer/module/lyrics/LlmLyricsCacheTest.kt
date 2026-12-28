@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import java.io.File
@@ -47,6 +48,47 @@ class LlmLyricsCacheTest {
             assertTrue(slot.getBoolean("thinkingEnabled"))
             assertEquals(pair.second, slot.getString("thinkingEffort"))
         }
+    }
+
+    @Test
+    fun `Gemini slots coexist with legacy OpenAI version five slots and invalidate independently`() {
+        val openAi = config(effort = LlmLyricsThinkingEffort.MAX).copy(apiKey = "openai-test-key")
+        val gemini = openAi.copy(
+            apiFormat = LlmLyricsApiFormat.GEMINI,
+            model = "models/lyrics-model",
+            thinkingEffort = LlmLyricsThinkingEffort.MEDIUM,
+            apiKey = "gemini-test-key",
+        )
+        val geminiTranslation = checkNotNull(LlmLyricsDocument.prepare(original)
+            ?.withTranslations(mapOf("L1" to LlmLyricsLine("您好"))))
+
+        assertTrue(cache.write(1, original, openAi, translated))
+        val legacy = JSONObject(entryFile(1).readText())
+        assertEquals(5, legacy.getInt("version"))
+        assertFalse(translationSlot(legacy).has("apiFormat"))
+        val reopened = FileLlmLyricsCache(directory)
+        assertNull(reopened.read(1, original, gemini))
+        assertEquals(translated, reopened.read(1, original, openAi))
+        assertTrue(reopened.write(1, original, gemini, geminiTranslation))
+        assertTrue(reopened.writeNonCantoneseSkip(1, original, gemini))
+
+        val persisted = FileLlmLyricsCache(directory)
+        assertEquals(translated, persisted.read(1, original, openAi))
+        assertEquals(geminiTranslation, persisted.read(1, original, gemini.copy(
+            model = "lyrics-model", thinkingFormat = LlmLyricsThinkingFormat.NONE, thinkingEnabled = false,
+        )))
+        assertTrue(persisted.hasNonCantoneseSkip(1, original, gemini))
+        assertFalse(persisted.hasNonCantoneseSkip(1, original, openAi))
+        val raw = JSONObject(entryFile(1).readText())
+        assertEquals("gemini", raw.getJSONObject("slots").getJSONObject("gemini-translation").getString("apiFormat"))
+        assertFalse(raw.toString().contains("test-key"))
+
+        val high = gemini.copy(thinkingEffort = LlmLyricsThinkingEffort.XHIGH)
+        assertNull(persisted.read(1, original, high))
+        assertEquals(translated, persisted.read(1, original, openAi))
+        assertTrue(persisted.hasNonCantoneseSkip(1, original, gemini))
+        assertTrue(persisted.write(1, original, high, geminiTranslation))
+        assertEquals(geminiTranslation, persisted.read(1, original, high))
     }
 
     @Test
@@ -117,14 +159,17 @@ class LlmLyricsCacheTest {
     }
 
     @Test
-    fun `legacy version one without effort is only reusable by default effort`() {
+    fun `legacy version one without effort is only reusable by effective default effort`() {
         for ((index, effort) in LlmLyricsThinkingEffort.values().withIndex()) {
             val id = index + 1L
             assertTrue(cache.write(id, original, config(), translated))
             rewriteLegacy(id, 1) { remove("thinkingEffort") }
             val actual = FileLlmLyricsCache(directory).read(id, original, config(effort = effort))
-            if (effort == LlmLyricsThinkingEffort.DEFAULT) assertEquals(translated, actual)
-            else assertNull(actual)
+            when (effort) {
+                LlmLyricsThinkingEffort.LOW, LlmLyricsThinkingEffort.HIGH, LlmLyricsThinkingEffort.MAX -> assertNull(actual)
+                LlmLyricsThinkingEffort.DEFAULT, LlmLyricsThinkingEffort.MINIMAL,
+                LlmLyricsThinkingEffort.MEDIUM, LlmLyricsThinkingEffort.XHIGH -> assertEquals(translated, actual)
+            }
         }
     }
 

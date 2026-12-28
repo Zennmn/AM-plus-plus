@@ -3,6 +3,7 @@ package dev.amenhancer.module.config
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.GlassMaterialStyle
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.LyricsDeviceOffset
@@ -197,6 +198,8 @@ class ModuleSettingsSchemaTest {
                 "llm_lyrics_thinking_enabled" to false,
                 "llm_lyrics_thinking_format" to "none",
                 "llm_lyrics_thinking_effort" to "default",
+                "llm_lyrics_api_format" to "openai_compatible",
+                "llm_lyrics_gemini_thinking_effort" to "default",
                 "lyrics_font_enabled" to false,
                 "lyrics_font_file_id" to "",
                 "lyrics_font_display_name" to "",
@@ -263,6 +266,8 @@ class ModuleSettingsSchemaTest {
                 "llm_lyrics_thinking_enabled" to false,
                 "llm_lyrics_thinking_format" to "none",
                 "llm_lyrics_thinking_effort" to "default",
+                "llm_lyrics_api_format" to "openai_compatible",
+                "llm_lyrics_gemini_thinking_effort" to "default",
                 "lyrics_font_enabled" to false,
                 "lyrics_font_file_id" to "",
                 "lyrics_font_display_name" to "",
@@ -668,6 +673,43 @@ class ModuleSettingsSchemaTest {
             false,
             ModuleSettingsSchema.decode(encoded).automaticLyricsEnabled,
         )
+    }
+
+    @Test
+    fun `Gemini format and thinking choices round trip independently of OpenAI settings`() {
+        val openAi = ModuleSettings(
+            llmLyricsThinkingFormat = LlmLyricsThinkingFormat.THINKING_TYPE,
+            llmLyricsThinkingEnabled = true,
+            llmLyricsThinkingEffort = LlmLyricsThinkingEffort.MAX,
+        )
+        val choices = listOf(
+            LlmLyricsThinkingEffort.DEFAULT to "default",
+            LlmLyricsThinkingEffort.MINIMAL to "minimal",
+            LlmLyricsThinkingEffort.LOW to "low",
+            LlmLyricsThinkingEffort.MEDIUM to "medium",
+            LlmLyricsThinkingEffort.HIGH to "high",
+            LlmLyricsThinkingEffort.XHIGH to "xhigh",
+        )
+        for ((level, stored) in choices) {
+            val settings = openAi.copy(llmLyricsApiFormat = LlmLyricsApiFormat.GEMINI, llmLyricsGeminiThinkingEffort = level)
+            val values = ModuleSettingsSchema.encodeOrdinarySettings(settings)
+            assertEquals("gemini", values["llm_lyrics_api_format"])
+            assertEquals(stored, values["llm_lyrics_gemini_thinking_effort"])
+            val decoded = ModuleSettingsSchema.decodeOrdinarySettings(values)
+            assertEquals(settings, decoded)
+        }
+    }
+
+    @Test
+    fun `missing or invalid Gemini options use the legacy format and default effort`() {
+        val defaults = ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>())
+        assertEquals(LlmLyricsApiFormat.OPENAI_COMPATIBLE, defaults.llmLyricsApiFormat)
+        assertEquals(LlmLyricsThinkingEffort.DEFAULT, defaults.llmLyricsGeminiThinkingEffort)
+        val invalid = ModuleSettingsSchema.decodeOrdinarySettings(
+            mapOf("llm_lyrics_api_format" to "other", "llm_lyrics_gemini_thinking_effort" to "max"),
+        )
+        assertEquals(LlmLyricsApiFormat.OPENAI_COMPATIBLE, invalid.llmLyricsApiFormat)
+        assertEquals(LlmLyricsThinkingEffort.DEFAULT, invalid.llmLyricsGeminiThinkingEffort)
     }
 
     @Test

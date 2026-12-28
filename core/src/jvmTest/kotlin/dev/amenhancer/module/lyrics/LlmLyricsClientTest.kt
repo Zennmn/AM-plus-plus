@@ -1,6 +1,8 @@
 package dev.amenhancer.module.lyrics
 
+import com.sun.net.httpserver.Headers
 import com.sun.net.httpserver.HttpServer
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import java.net.InetSocketAddress
@@ -24,8 +26,11 @@ class LlmLyricsClientTest {
     private lateinit var baseUrl: String
     private val requests = LinkedBlockingQueue<JSONObject>()
     private val paths = LinkedBlockingQueue<String>()
+    private val requestHeaders = LinkedBlockingQueue<Headers>()
     @Volatile private var status = 200
     @Volatile private var content = translatedLines("你好")
+    @Volatile private var responseOverride: String? = null
+    @Volatile private var redirectLocation: String? = null
     @Volatile private var reasoningContent = "Internal reasoning must not appear in the translation"
     @Volatile private var requestArrived: CountDownLatch? = null
     @Volatile private var responseGate: CountDownLatch? = null
@@ -36,14 +41,16 @@ class LlmLyricsClientTest {
         server.createContext("/") { exchange ->
             try {
                 requests.add(JSONObject(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }))
-                paths.add("${exchange.requestMethod} ${exchange.requestURI.path}")
+                paths.add("${exchange.requestMethod} ${exchange.requestURI}")
+                requestHeaders.add(exchange.requestHeaders)
                 requestArrived?.countDown()
                 responseGate?.await(10, TimeUnit.SECONDS)
-                val response = JSONObject().put("choices", JSONArray().put(
+                val response = (responseOverride ?: JSONObject().put("choices", JSONArray().put(
                     JSONObject().put("message", JSONObject()
                         .put("reasoning_content", reasoningContent)
                         .put("content", content)),
-                )).toString().toByteArray(Charsets.UTF_8)
+                )).toString()).toByteArray(Charsets.UTF_8)
+                redirectLocation?.let { exchange.responseHeaders.set("Location", it) }
                 exchange.sendResponseHeaders(status, response.size.toLong())
                 exchange.responseBody.use { it.write(response) }
             } finally {
@@ -91,6 +98,9 @@ class LlmLyricsClientTest {
             Triple(config(), "enabled", null),
             Triple(config(effort = LlmLyricsThinkingEffort.MAX), "enabled", "max"),
             Triple(config(thinking = false, effort = LlmLyricsThinkingEffort.MAX), "disabled", null),
+            Triple(config(effort = LlmLyricsThinkingEffort.MINIMAL), "enabled", null),
+            Triple(config(effort = LlmLyricsThinkingEffort.MEDIUM), "enabled", null),
+            Triple(config(effort = LlmLyricsThinkingEffort.XHIGH), "enabled", null),
             Triple(config(effort = LlmLyricsThinkingEffort.HIGH, format = LlmLyricsThinkingFormat.NONE), null, null),
             Triple(config(format = LlmLyricsThinkingFormat.REASONING_EFFORT), null, null),
             Triple(
@@ -254,6 +264,172 @@ class LlmLyricsClientTest {
         assertNull(client.translate(config(effort = LlmLyricsThinkingEffort.MAX), lines("Hello")))
         assertEquals("response_limit", client.testConnection(config()).failureReason)
     }
+
+    @Test
+    fun `Gemini POST targets preserve supplied version and model paths`() {
+        val host = "https://example.test"
+        val paths = mapOf(
+            "" to "/v1beta/models/gemini-3.5-flash:generateContent",
+            "/v1/" to "/v1/models/gemini-3.5-flash:generateContent",
+            "/v1beta" to "/v1beta/models/gemini-3.5-flash:generateContent",
+            "/proxy/v1alpha" to "/proxy/v1alpha/models/gemini-3.5-flash:generateContent",
+            "/models" to "/models/gemini-3.5-flash:generateContent",
+            "/v1beta/models/" to "/v1beta/models/gemini-3.5-flash:generateContent",
+            "/proxy" to "/proxy/v1beta/models/gemini-3.5-flash:generateContent",
+            "/proxy/v1/models/model-in-url" to "/proxy/v1/models/model-in-url:generateContent",
+            "/proxy/v1/models/model-in-url:generateContent" to "/proxy/v1/models/model-in-url:generateContent",
+            "/proxy/lyrics:generateContent" to "/proxy/lyrics:generateContent",
+        )
+        for ((base, target) in paths) {
+            val config = geminiConfig().copy(baseUrl = host + base, model = "models/gemini-3.5-flash")
+            assertEquals(base, host + target, config.endpoint)
+            assertEquals("gemini-3.5-flash", config.normalizedModel)
+            assertTrue(config.isConfigured)
+        }
+    }
+
+    @Test
+    fun `unsafe Gemini model names and URLs never reach the server`() {
+        val invalidModels = listOf("a/b", "../x", "a..b", ".", "a?b", "a#b", "a b", " a", "a\t", "a\\b", "a%2Fb", "a:b", "models/")
+        val invalidUrls = listOf(
+            "http://user:key@127.0.0.1:${server.address.port}",
+            "$baseUrl?key=test-key", "$baseUrl#fragment", "$baseUrl?", "$baseUrl#",
+            "$baseUrl/v1beta/models/a%2Fb:generateContent",
+        )
+        val client = LlmLyricsClient()
+        for (config in invalidModels.map { geminiConfig().copy(model = it) } +
+            invalidUrls.map { geminiConfig().copy(baseUrl = it) }
+        ) {
+            assertNull(config.endpoint)
+            assertFalse(config.isConfigured)
+            assertFalse(client.testConnection(config).isSuccess)
+            assertNull(client.translate(config, lines("Hello")))
+        }
+        assertTrue(requests.isEmpty())
+    }
+
+    @Test
+    fun `Gemini connection translation and transliteration use native request and final text parts`() {
+        val client = LlmLyricsClient()
+        val document = checkNotNull(LlmTransliterationDocument.prepare(
+            """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal"
+                itunes:timing="Word" xml:lang="ja">
+              <body><div><p itunes:key="verse" begin="1.000" end="2.000"><span begin="1.000" end="2.000">春</span></p></div></body>
+            </tt>
+            """.trimIndent(),
+        ))
+        val transliteration = """{"lang":"ja-Latn","lines":[{"id":"L1","groups":[["haru"]]}]}"""
+        val levels = listOf(
+            LlmLyricsThinkingEffort.DEFAULT to null,
+            LlmLyricsThinkingEffort.MINIMAL to "MINIMAL",
+            LlmLyricsThinkingEffort.LOW to "LOW",
+            LlmLyricsThinkingEffort.MEDIUM to "MEDIUM",
+            LlmLyricsThinkingEffort.HIGH to "HIGH",
+            LlmLyricsThinkingEffort.XHIGH to "XHIGH",
+            LlmLyricsThinkingEffort.MAX to null,
+        )
+        for ((effort, wireLevel) in levels) {
+            val config = geminiConfig().copy(thinkingEffort = effort, apiKey = " test-gemini-key ")
+            replyWithGeminiText("OK")
+            assertTrue(client.testConnection(config).isSuccess)
+            assertEquals("Reply briefly.", requests.element().getJSONObject("systemInstruction").geminiText())
+            assertEquals("Reply with OK only.", requests.element().getJSONArray("contents").getJSONObject(0).geminiText())
+
+            replyWithGeminiText(translatedLines("你好"))
+            assertEquals(lines("你好"), client.translate(config, lines("Hello")))
+            replyWithGeminiText(transliteration)
+            val result = checkNotNull(client.transliterate(config, document))
+            assertTrue(result.contains("<transliteration xml:lang=\"ja-Latn\">"))
+            assertTrue(result.contains(">haru</span>"))
+
+            repeat(3) {
+                val request = requests.remove()
+                val keys = setOf("systemInstruction", "contents")
+                assertEquals(if (wireLevel == null) keys else keys + "generationConfig", request.keySet())
+                assertTrue(request.getJSONObject("systemInstruction").geminiText().isNotBlank())
+                val user = request.getJSONArray("contents").getJSONObject(0)
+                assertEquals("user", user.getString("role"))
+                assertTrue(user.geminiText().isNotBlank())
+                assertEquals(wireLevel, request.optJSONObject("generationConfig")
+                    ?.getJSONObject("thinkingConfig")?.getString("thinkingLevel"))
+                assertEquals("POST /v1beta/models/gemini-3.5-flash:generateContent", paths.remove())
+                val headers = requestHeaders.remove()
+                assertEquals("test-gemini-key", headers.getFirst("x-goog-api-key"))
+                assertNull(headers.getFirst("Authorization"))
+            }
+        }
+    }
+
+    @Test
+    fun `Gemini key header is optional and custom headers can override it`() {
+        val client = LlmLyricsClient()
+        replyWithGeminiText("OK")
+        assertTrue(client.testConnection(geminiConfig()).isSuccess)
+        assertNull(requestHeaders.remove().getFirst("x-goog-api-key"))
+        assertTrue(client.testConnection(geminiConfig().copy(
+            apiKey = "default-key", customHeaders = "X-Goog-Api-Key: override-key",
+        )).isSuccess)
+        val headers = requestHeaders.remove()
+        assertEquals(listOf("override-key"), headers["x-goog-api-key"])
+        assertNull(headers.getFirst("Authorization"))
+
+        responseOverride = null
+        assertTrue(client.testConnection(config().copy(apiKey = "openai-key")).isSuccess)
+        val openAiHeaders = requestHeaders.remove()
+        assertEquals("Bearer openai-key", openAiHeaders.getFirst("Authorization"))
+        assertNull(openAiHeaders.getFirst("x-goog-api-key"))
+    }
+
+    @Test
+    fun `Gemini responses require final text from the first candidate`() {
+        val client = LlmLyricsClient()
+        for (response in listOf(
+            """{"candidates":[]}""",
+            """{"candidates":[{"content":{"parts":[{"thought":true,"text":"OK"}]}},{"content":{"parts":[{"text":"OK"}]}}]}""",
+            """{"candidates":[{"content":{"parts":[{"text":3},{"text":" "}]}}]}""",
+        )) {
+            responseOverride = response
+            assertEquals("invalid_response", client.testConnection(geminiConfig()).failureReason)
+            val failures = mutableListOf<String>()
+            assertNull(client.translate(geminiConfig(), lines("Hello"), onFailure = { reason, _ -> failures.add(reason) }))
+            assertEquals(listOf("invalid_response"), failures)
+        }
+    }
+
+    @Test
+    fun `Gemini uses the shared redirect cancellation and response limits`() {
+        val config = geminiConfig()
+        val client = LlmLyricsClient(maxResponseBytes = 256)
+        replyWithGeminiText("OK")
+        assertEquals("cancelled", client.testConnection(config, isCancelled = { true }).failureReason)
+        assertTrue(requests.isEmpty())
+
+        status = 307
+        redirectLocation = "$baseUrl/redirected"
+        assertEquals(LlmLyricsClient.ConnectionResult("http_status", 307), client.testConnection(config))
+        assertEquals(1, requests.size)
+
+        status = 200
+        redirectLocation = null
+        replyWithGeminiText("OK", thought = "x".repeat(1024))
+        assertEquals("response_limit", client.testConnection(config).failureReason)
+    }
+
+    private fun geminiConfig() = config().copy(apiFormat = LlmLyricsApiFormat.GEMINI, model = "models/gemini-3.5-flash")
+
+    private fun replyWithGeminiText(text: String, thought: String = "draft reasoning") {
+        val midpoint = text.length / 2
+        val parts = JSONArray()
+            .put(JSONObject().put("text", text.substring(0, midpoint)))
+            .put(JSONObject().put("text", thought).put("thought", true))
+            .put(JSONObject().put("thoughtSignature", "opaque"))
+            .put(JSONObject().put("text", text.substring(midpoint)).put("thought", false))
+        val candidate = JSONObject().put("content", JSONObject().put("parts", parts))
+        responseOverride = JSONObject().put("candidates", JSONArray().put(candidate)).toString()
+    }
+
+    private fun JSONObject.geminiText(): String = getJSONArray("parts").getJSONObject(0).getString("text")
 
     private fun config(
         thinking: Boolean = true,

@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.ModuleSettings
@@ -15,7 +16,7 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /**
- * User-provided OpenAI-compatible endpoint. The key is optional because local
+ * User-provided API endpoint. The key is optional because local
  * gateways usually run without one, and it is never handed to the cache.
  */
 data class LlmLyricsConfig(
@@ -26,21 +27,35 @@ data class LlmLyricsConfig(
     val thinkingEffort: LlmLyricsThinkingEffort = LlmLyricsThinkingEffort.DEFAULT,
     val thinkingFormat: LlmLyricsThinkingFormat = LlmLyricsThinkingFormat.NONE,
     val customHeaders: String = "",
+    val apiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
 ) {
-    /** Normalized `.../chat/completions` target, or null when the address is unusable. */
-    val endpoint: String? get() = LlmLyricsEndpoint.normalize(baseUrl)
+    /** Normalized POST target, or null when the address or Gemini model is unusable. */
+    val endpoint: String? get() = when (apiFormat) {
+        LlmLyricsApiFormat.OPENAI_COMPATIBLE -> LlmLyricsEndpoint.normalize(baseUrl)
+        LlmLyricsApiFormat.GEMINI -> LlmLyricsEndpoint.normalizeGemini(baseUrl, model)
+    }
 
-    val normalizedModel: String get() = model.trim()
+    val normalizedModel: String get() = when (apiFormat) {
+        LlmLyricsApiFormat.OPENAI_COMPATIBLE -> model.trim()
+        LlmLyricsApiFormat.GEMINI -> LlmLyricsEndpoint.normalizeGeminiModel(model).orEmpty()
+    }
+
+    internal val effectiveThinkingFormat: LlmLyricsThinkingFormat
+        get() = if (apiFormat == LlmLyricsApiFormat.GEMINI) LlmLyricsThinkingFormat.NONE else thinkingFormat
 
     /** Only the format that sends `thinking.type` uses the switch. */
     val effectiveThinkingEnabled: Boolean
-        get() = thinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE && thinkingEnabled
+        get() = effectiveThinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE && thinkingEnabled
 
     /** The strength sent on the wire; unsupported or inactive saved choices stay in settings. */
     val effectiveThinkingEffort: LlmLyricsThinkingEffort
         get() = thinkingEffort.takeIf {
-            thinkingFormat.supportsEffort(it) &&
-                (thinkingFormat != LlmLyricsThinkingFormat.THINKING_TYPE || effectiveThinkingEnabled)
+            if (apiFormat == LlmLyricsApiFormat.GEMINI) {
+                it.supportsApiFormat(apiFormat)
+            } else {
+                thinkingFormat.supportsEffort(it) &&
+                    (thinkingFormat != LlmLyricsThinkingFormat.THINKING_TYPE || effectiveThinkingEnabled)
+            }
         } ?: LlmLyricsThinkingEffort.DEFAULT
 
     /** Parsed once per request snapshot; invalid saved input never reaches the transport. */
@@ -52,18 +67,25 @@ data class LlmLyricsConfig(
     companion object {
         /** Keep request snapshots equal when only an inactive thinking setting changes. */
         fun fromSettings(settings: ModuleSettings): LlmLyricsConfig {
+            val apiFormat = settings.llmLyricsApiFormat
             val config = LlmLyricsConfig(
                 baseUrl = settings.llmLyricsBaseUrl,
                 apiKey = settings.llmLyricsApiKey,
                 model = settings.llmLyricsModel,
                 thinkingEnabled = settings.llmLyricsThinkingEnabled,
-                thinkingEffort = settings.llmLyricsThinkingEffort,
+                thinkingEffort = if (apiFormat == LlmLyricsApiFormat.GEMINI) {
+                    settings.llmLyricsGeminiThinkingEffort
+                } else {
+                    settings.llmLyricsThinkingEffort
+                },
                 thinkingFormat = settings.llmLyricsThinkingFormat,
                 customHeaders = ModuleSettings.normalizeLlmLyricsCustomHeaders(settings.llmLyricsCustomHeaders),
+                apiFormat = apiFormat,
             )
             return config.copy(
                 thinkingEnabled = config.effectiveThinkingEnabled,
                 thinkingEffort = config.effectiveThinkingEffort,
+                thinkingFormat = config.effectiveThinkingFormat,
             )
         }
 
@@ -98,10 +120,13 @@ data class LlmLyricsLine(
     val background: Map<String, String> = emptyMap(),
 )
 
-/** Address validation mirroring the upstream customLLMEndpoint helper. */
+/** Validates API addresses and fills in the selected protocol's POST path. */
 object LlmLyricsEndpoint {
     private const val CHAT_COMPLETIONS_PATH = "/chat/completions"
     private const val DEFAULT_API_PATH = "/v1"
+    private const val GEMINI_ACTION = ":generateContent"
+    private val GEMINI_API_VERSIONS = setOf("v1", "v1beta", "v1alpha")
+    private val GEMINI_MODEL_SEGMENT = Regex("[A-Za-z0-9._~-]+")
 
     /**
      * Accepts a bare host, a `/v1` base or a full `/chat/completions` URL and
@@ -109,35 +134,65 @@ object LlmLyricsEndpoint {
      * fragments are rejected. The input is parsed as a URI instead of relying on
      * lenient URL parsing, so the returned string is always the request target.
      */
-    fun normalize(value: String): String? {
+    fun normalize(value: String): String? = normalize(value, geminiModel = null)
+
+    fun normalizeGemini(value: String, model: String): String? {
+        val modelSegment = normalizeGeminiModel(model) ?: return null
+        return normalize(value, geminiModel = modelSegment)
+    }
+
+    internal fun normalizeGeminiModel(model: String): String? =
+        model.removePrefix("models/").takeIf(::isGeminiModelSegment)
+
+    private fun isGeminiModelSegment(segment: String): Boolean =
+        GEMINI_MODEL_SEGMENT.matches(segment) && segment != "." && ".." !in segment
+
+    private fun normalize(value: String, geminiModel: String?): String? {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) return null
         return runCatching {
             val uri = URI(trimmed)
             val scheme = uri.scheme?.lowercase(Locale.ROOT)
             if (scheme != "http" && scheme != "https") return@runCatching null
-            if (!uri.rawUserInfo.isNullOrEmpty()) return@runCatching null
-            if (!uri.rawQuery.isNullOrEmpty()) return@runCatching null
-            if (!uri.rawFragment.isNullOrEmpty()) return@runCatching null
+            val restrictedParts = listOf(uri.rawUserInfo, uri.rawQuery, uri.rawFragment)
+            if (restrictedParts.any { if (geminiModel == null) !it.isNullOrEmpty() else it != null }) {
+                return@runCatching null
+            }
             val host = uri.host
             if (host.isNullOrBlank()) return@runCatching null
             val port = if (uri.port >= 0) ":${uri.port}" else ""
             val path = uri.rawPath.orEmpty().trimEnd('/')
-            val endpointPath = if (path.endsWith(CHAT_COMPLETIONS_PATH)) {
-                path
-            } else {
-                path.ifEmpty { DEFAULT_API_PATH } + CHAT_COMPLETIONS_PATH
+            val endpointPath = when {
+                geminiModel != null -> geminiPath(path, geminiModel) ?: return@runCatching null
+                path.endsWith(CHAT_COMPLETIONS_PATH) -> path
+                else -> path.ifEmpty { DEFAULT_API_PATH } + CHAT_COMPLETIONS_PATH
             }
             "$scheme://$host$port$endpointPath"
         }.getOrNull()
     }
+
+    private fun geminiPath(path: String, modelSegment: String): String? {
+        val lastSegment = path.substringAfterLast('/')
+        val complete = path.endsWith(GEMINI_ACTION)
+        return when {
+            path.substringBeforeLast('/').endsWith("/models") -> {
+                val embeddedModel = lastSegment.removeSuffix(GEMINI_ACTION)
+                if (!isGeminiModelSegment(embeddedModel)) return null
+                if (complete) path else "$path$GEMINI_ACTION"
+            }
+            complete -> path
+            lastSegment == "models" -> "$path/$modelSegment$GEMINI_ACTION"
+            lastSegment in GEMINI_API_VERSIONS -> "$path/models/$modelSegment$GEMINI_ACTION"
+            else -> "$path/v1beta/models/$modelSegment$GEMINI_ACTION"
+        }
+    }
 }
 
 /**
- * Minimal OpenAI-compatible chat-completions client for lyric translation.
+ * REST client shared by lyric translation, transliteration and connection checks.
  *
- * The port keeps the upstream request shape: one non-streaming POST with a
- * system instruction plus a single user prompt, an optional `Bearer` key, and
+ * Each request is one non-streaming POST with a system instruction and a
+ * single user prompt. Authentication follows the configured API format. Lyrics use
  * a JSON-only answer whose line count must match the input. What the hook
  * context adds is a hard total timeout, cooperative cancellation that actually
  * drops the in-flight connection, bounded request and response bodies, and
@@ -180,7 +235,7 @@ class LlmLyricsClient(
         val body = requestBody(config, lines, title, artist, sourceLanguage) ?: return null
         val response = post(endpoint, config, body, isCancelled, onFailure) ?: return null
         if (isCancelled()) return null
-        val content = messageContent(response) ?: run {
+        val content = messageContent(response, config.apiFormat) ?: run {
             onFailure("invalid_response", null)
             return null
         }
@@ -218,21 +273,12 @@ class LlmLyricsClient(
         val systemPrompt = if (cantoneseOnly) CANTONESE_ONLY_SYSTEM_PROMPT else TRANSLITERATION_SYSTEM_PROMPT
         val body = encodeRequest(
             config,
-            JSONArray()
-                .put(
-                    JSONObject()
-                        .put("role", "system")
-                        .put("content", systemPrompt),
-                )
-                .put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("content", document.prompt(title, artist, cantoneseOnly)),
-                ),
+            systemPrompt,
+            document.prompt(title, artist, cantoneseOnly),
         ) ?: return null
         val response = post(endpoint, config, body, isCancelled, onFailure) ?: return null
         if (isCancelled()) return null
-        val answer = messageContent(response)?.let(::parseAnswer) ?: run {
+        val answer = messageContent(response, config.apiFormat)?.let(::parseAnswer) ?: run {
             onFailure("invalid_response", null)
             return null
         }
@@ -266,31 +312,43 @@ class LlmLyricsClient(
         config: LlmLyricsConfig,
         isCancelled: () -> Boolean = { false },
     ): ConnectionResult {
+        if (config.apiFormat == LlmLyricsApiFormat.GEMINI && config.normalizedModel.isEmpty()) {
+            return ConnectionResult(if (config.model.isBlank()) "missing_model" else "invalid_model")
+        }
         val endpoint = config.endpoint ?: return ConnectionResult("invalid_endpoint")
         val model = config.normalizedModel
         if (model.isEmpty()) return ConnectionResult("missing_model")
         if (config.requestHeaders == null) return ConnectionResult("invalid_headers")
         if (isCancelled()) return ConnectionResult("cancelled")
         val body = runCatching {
-            encodeRequest(
-                config,
-                JSONArray()
-                    .put(JSONObject().put("role", "system").put("content", "Reply briefly."))
-                    .put(JSONObject().put("role", "user").put("content", "Reply with OK only.")),
-            )
+            encodeRequest(config, "Reply briefly.", "Reply with OK only.")
         }.getOrNull() ?: return ConnectionResult("request_encoding_or_limit")
         var failure = ConnectionResult("transport")
         val response = post(endpoint, config, body, isCancelled) { reason, status ->
             failure = ConnectionResult(reason, status)
         } ?: return failure
         if (isCancelled()) return ConnectionResult("cancelled")
-        if (messageContent(response).isNullOrBlank()) return ConnectionResult("invalid_response")
+        if (messageContent(response, config.apiFormat).isNullOrBlank()) return ConnectionResult("invalid_response")
         return ConnectionResult()
     }
 
-    private fun messageContent(response: String): String? = runCatching {
-        JSONObject(response).optJSONArray("choices")?.optJSONObject(0)
-            ?.optJSONObject("message")?.opt("content") as? String
+    private fun messageContent(response: String, apiFormat: LlmLyricsApiFormat): String? = runCatching {
+        val payload = JSONObject(response)
+        when (apiFormat) {
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> payload.optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")?.opt("content") as? String
+            LlmLyricsApiFormat.GEMINI -> {
+                val parts = payload.optJSONArray("candidates")?.optJSONObject(0)
+                    ?.optJSONObject("content")?.optJSONArray("parts") ?: return@runCatching null
+                buildString {
+                    for (index in 0 until parts.length()) {
+                        val part = parts.optJSONObject(index) ?: continue
+                        if (part.opt("thought") == true) continue
+                        (part.opt("text") as? String)?.let { append(it) }
+                    }
+                }.takeIf { it.isNotBlank() }
+            }
+        }
     }.getOrNull()
 
     /**
@@ -339,7 +397,7 @@ class LlmLyricsClient(
         ).apply { isDaemon = true }
         watchdog.start()
         try {
-            val result = runCatching { exchange(connection, config.apiKey, headers, body, onFailure) }
+            val result = runCatching { exchange(connection, config, headers, body, onFailure) }
             val cancelled = runCatching(isCancelled).getOrDefault(false)
             if (cancelled || aborted.get() || System.nanoTime() >= deadlineNanos) {
                 onFailure(if (cancelled) "cancelled" else "timeout", null)
@@ -366,12 +424,12 @@ class LlmLyricsClient(
 
     private fun exchange(
         connection: HttpURLConnection,
-        apiKey: String,
+        config: LlmLyricsConfig,
         customHeaders: Map<String, String>,
         body: ByteArray,
         onFailure: (String, Int?) -> Unit,
     ): String? {
-        val key = apiKey.trim()
+        val key = config.apiKey.trim()
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.useCaches = false
@@ -381,7 +439,12 @@ class LlmLyricsClient(
         connection.setRequestProperty("User-Agent", userAgent)
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-        if (key.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $key")
+        if (key.isNotEmpty()) {
+            when (config.apiFormat) {
+                LlmLyricsApiFormat.OPENAI_COMPATIBLE -> connection.setRequestProperty("Authorization", "Bearer $key")
+                LlmLyricsApiFormat.GEMINI -> connection.setRequestProperty("x-goog-api-key", key)
+            }
+        }
         customHeaders.forEach { (name, value) -> connection.setRequestProperty(name, value) }
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { output -> output.write(body) }
@@ -419,22 +482,28 @@ class LlmLyricsClient(
         artist: String?,
         sourceLanguage: String?,
     ): ByteArray? = runCatching {
-        val messages = JSONArray()
-            .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))
-            .put(
-                JSONObject()
-                    .put("role", "user")
-                    .put("content", translationPrompt(lines, title, artist, sourceLanguage)),
-            )
-        encodeRequest(config, messages)
+        encodeRequest(config, SYSTEM_PROMPT, translationPrompt(lines, title, artist, sourceLanguage))
     }.getOrNull()
 
-    /** Translation and the manual check use the same explicitly selected request fields. */
-    private fun encodeRequest(config: LlmLyricsConfig, messages: JSONArray): ByteArray? = runCatching {
-        val bytes = JSONObject()
+    private fun encodeRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): ByteArray? = runCatching {
+        val payload = when (config.apiFormat) {
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> openAiRequest(config, systemPrompt, userPrompt)
+            LlmLyricsApiFormat.GEMINI -> geminiRequest(config, systemPrompt, userPrompt)
+        }
+        val bytes = payload.toString().toByteArray(Charsets.UTF_8)
+        bytes.takeIf { it.size <= MAX_REQUEST_BYTES }
+    }.getOrNull()
+
+    private fun openAiRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): JSONObject =
+        JSONObject()
             .put("model", config.normalizedModel)
             .put("stream", false)
-            .put("messages", messages)
+            .put(
+                "messages",
+                JSONArray()
+                    .put(JSONObject().put("role", "system").put("content", systemPrompt))
+                    .put(JSONObject().put("role", "user").put("content", userPrompt)),
+            )
             .apply {
                 if (config.thinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE) {
                     val type = if (config.effectiveThinkingEnabled) "enabled" else "disabled"
@@ -445,10 +514,22 @@ class LlmLyricsClient(
                     put("reasoning_effort", effort.storageValue)
                 }
             }
-            .toString()
-            .toByteArray(Charsets.UTF_8)
-        bytes.takeIf { it.size <= MAX_REQUEST_BYTES }
-    }.getOrNull()
+
+    private fun geminiRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): JSONObject {
+        fun textContent(text: String): JSONObject =
+            JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
+
+        return JSONObject()
+            .put("systemInstruction", textContent(systemPrompt))
+            .put("contents", JSONArray().put(textContent(userPrompt).put("role", "user")))
+            .apply {
+                val level = config.effectiveThinkingEffort
+                if (level != LlmLyricsThinkingEffort.DEFAULT) {
+                    val thinking = JSONObject().put("thinkingLevel", level.name)
+                    put("generationConfig", JSONObject().put("thinkingConfig", thinking))
+                }
+            }
+    }
 
     /** Fixed Simplified Chinese style and an ID-based main/background contract. */
     private fun translationPrompt(

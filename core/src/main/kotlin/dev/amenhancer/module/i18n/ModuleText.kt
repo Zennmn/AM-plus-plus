@@ -510,10 +510,17 @@ enum class ModuleText(internal val english: String, internal val chinese: String
         "Translation and transliteration use these settings",
         "翻译和音译共用以下配置",
     ),
+    LLM_LYRICS_API_FORMAT("API format", "API 格式"),
+    LLM_LYRICS_API_FORMAT_OPENAI("OpenAI compatible", "OpenAI 兼容"),
+    LLM_LYRICS_API_FORMAT_GEMINI("Gemini native", "Gemini 原生"),
     LLM_LYRICS_BASE_URL("API address", "API 地址"),
     LLM_LYRICS_BASE_URL_SUMMARY(
         "Use an OpenAI-compatible API",
         "使用 OpenAI Compatible 接口",
+    ),
+    LLM_LYRICS_GEMINI_BASE_URL_SUMMARY(
+        "Use a Gemini base URL or proxy address. A full generateContent URL selects its own model.",
+        "填写 Gemini 基础地址或反代地址。完整的 generateContent 地址使用其路径中的模型。",
     ),
     LLM_LYRICS_API_KEY("API Key", "API Key"),
     LLM_LYRICS_API_KEY_SUMMARY(
@@ -529,6 +536,10 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_LYRICS_CUSTOM_HEADERS_OVERRIDE_HINT(
         "Overrides matching default headers, including Authorization.",
         "同名项会覆盖默认值，包括 Authorization。",
+    ),
+    LLM_LYRICS_GEMINI_CUSTOM_HEADERS_OVERRIDE_HINT(
+        "Overrides matching default headers, including x-goog-api-key.",
+        "同名项会覆盖默认值，包括 x-goog-api-key。",
     ),
     LLM_LYRICS_INPUT_HINT_CUSTOM_HEADERS("X-Api-Key: your-key", "X-Api-Key: your-key"),
     LLM_LYRICS_CUSTOM_HEADERS_COUNT("%1\$s headers configured", "已配置 %1\$s 条"),
@@ -552,8 +563,16 @@ enum class ModuleText(internal val english: String, internal val chinese: String
         "“跟随接口”不传强度，可用档位视模型而定",
     ),
     LLM_LYRICS_THINKING_EFFORT_DEFAULT("Follow API", "跟随接口"),
+    LLM_LYRICS_GEMINI_THINKING_EFFORT_SUMMARY(
+        "Default uses the model’s own setting. Other levels depend on the model.",
+        "默认使用模型自带设置，其余档位取决于模型支持。",
+    ),
+    LLM_LYRICS_GEMINI_THINKING_EFFORT_DEFAULT("Default", "默认"),
+    LLM_LYRICS_THINKING_EFFORT_MINIMAL("Minimal", "极低"),
     LLM_LYRICS_THINKING_EFFORT_LOW("Low", "低"),
+    LLM_LYRICS_THINKING_EFFORT_MEDIUM("Medium", "中"),
     LLM_LYRICS_THINKING_EFFORT_HIGH("High", "高"),
+    LLM_LYRICS_THINKING_EFFORT_XHIGH("Extra high", "极高"),
     LLM_LYRICS_THINKING_EFFORT_MAX("Maximum", "最高"),
     LLM_LYRICS_MODEL_SUMMARY(
         "Use the model name from your API provider",
@@ -563,6 +582,10 @@ enum class ModuleText(internal val english: String, internal val chinese: String
         "https://example.com/v1",
         "https://example.com/v1",
     ),
+    LLM_LYRICS_GEMINI_INPUT_HINT_BASE_URL(
+        "https://generativelanguage.googleapis.com",
+        "https://generativelanguage.googleapis.com",
+    ),
     LLM_LYRICS_INPUT_HINT_API_KEY("API Key", "API Key"),
     LLM_LYRICS_INPUT_HINT_MODEL("Model name", "模型名称"),
     LLM_LYRICS_NOT_CONFIGURED("Not set", "未设置"),
@@ -571,6 +594,10 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_LYRICS_TEST_SUCCESS("Connected", "连接成功"),
     LLM_LYRICS_TEST_INVALID_ENDPOINT("Enter a valid HTTP or HTTPS address", "请填写有效的 HTTP 或 HTTPS 地址"),
     LLM_LYRICS_TEST_MISSING_MODEL("Enter a model name", "请先填写模型名称"),
+    LLM_LYRICS_TEST_INVALID_GEMINI_MODEL(
+        "Use a single Gemini model name, optionally prefixed with models/.",
+        "请填写单个 Gemini 模型名称，可带 models/ 前缀。",
+    ),
     LLM_LYRICS_TEST_AUTH_FAILED("Authentication failed (HTTP %1\$s). Check the API Key and address.", "认证失败（HTTP %1\$s），请检查 API Key 和地址"),
     LLM_LYRICS_TEST_NOT_FOUND("API route or model not found (404)", "接口或模型不存在（404）"),
     LLM_LYRICS_TEST_RATE_LIMITED("Request limited (429). Try again later.", "请求受限（429），请稍后重试"),

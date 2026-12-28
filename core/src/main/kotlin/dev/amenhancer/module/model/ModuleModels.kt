@@ -76,17 +76,17 @@ data class ModuleSettings(
     /** Automatic provider priority, normalized against [DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER]. */
     val automaticLyricsSourceOrder: List<String> = DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER,
     /**
-     * Translates only the selected AM native lyrics through an OpenAI-compatible endpoint.
+     * Translates only the selected AM native lyrics through the configured API.
      * Per-song eligibility gates live in the LLM lyrics runtime.
      */
     val llmLyricsEnabled: Boolean = false,
     /** Adds pronunciation where official or third-party lyrics lack it; independent of translation. */
     val llmLyricsTransliterationEnabled: Boolean = false,
-    /** OpenAI-compatible Chat Completions endpoint shared by translation and transliteration. */
+    /** API address shared by translation, transliteration and connection checks. */
     val llmLyricsBaseUrl: String = "",
-    /** Bearer token sent to [llmLyricsBaseUrl]. Never logged or echoed back to the host. */
+    /** Optional API key for [llmLyricsBaseUrl]. Never logged or echoed back to the host. */
     val llmLyricsApiKey: String = "",
-    /** Model name requested from the OpenAI-compatible endpoint. */
+    /** Model name requested from the configured API. */
     val llmLyricsModel: String = "",
     /** Optional HTTP headers shared by translation, transliteration and connection checks. */
     val llmLyricsCustomHeaders: String = "",
@@ -100,6 +100,8 @@ data class ModuleSettings(
     val customLyricsManifest: CustomLyricsManifest = CustomLyricsManifest.empty(),
     val schemaVersion: Int = ModuleConstants.CONFIG_SCHEMA_VERSION,
     val trimArtworkBlackBarsEnabled: Boolean = false,
+    val llmLyricsApiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
+    val llmLyricsGeminiThinkingEffort: LlmLyricsThinkingEffort = LlmLyricsThinkingEffort.DEFAULT,
 ) {
     val glassDiffusion: Float get() = normalizePhoneLiquidGlassDiffusionPercent(phoneLiquidGlassDiffusionPercent) / 100f
     val clearGlass: Boolean get() = phoneLiquidGlassMaterialStyle == GlassMaterialStyle.CLEAR
@@ -254,7 +256,17 @@ data class LyricsTypographyOverrides(
     }
 }
 
-/** Request shapes for endpoint-specific thinking controls; selection is never inferred from a URL. */
+enum class LlmLyricsApiFormat(val storageValue: String) {
+    OPENAI_COMPATIBLE("openai_compatible"),
+    GEMINI("gemini");
+
+    companion object {
+        fun decode(value: String?): LlmLyricsApiFormat =
+            entries.firstOrNull { it.storageValue == value } ?: OPENAI_COMPATIBLE
+    }
+}
+
+/** OpenAI-compatible request shapes for endpoint-specific thinking controls. */
 enum class LlmLyricsThinkingFormat(val storageValue: String) {
     NONE("none"),
     THINKING_TYPE("thinking_type"),
@@ -262,7 +274,7 @@ enum class LlmLyricsThinkingFormat(val storageValue: String) {
 
     fun supportsEffort(effort: LlmLyricsThinkingEffort): Boolean = when (this) {
         NONE -> effort == LlmLyricsThinkingEffort.DEFAULT
-        THINKING_TYPE -> true
+        THINKING_TYPE -> effort.supportsApiFormat(LlmLyricsApiFormat.OPENAI_COMPATIBLE)
         REASONING_EFFORT -> effort == LlmLyricsThinkingEffort.DEFAULT ||
             effort == LlmLyricsThinkingEffort.LOW ||
             effort == LlmLyricsThinkingEffort.HIGH
@@ -277,9 +289,18 @@ enum class LlmLyricsThinkingFormat(val storageValue: String) {
 /** Stable request values shared by settings, translation and its independent cache. */
 enum class LlmLyricsThinkingEffort(val storageValue: String) {
     DEFAULT("default"),
+    MINIMAL("minimal"),
     LOW("low"),
+    MEDIUM("medium"),
     HIGH("high"),
+    XHIGH("xhigh"),
     MAX("max");
+
+    fun supportsApiFormat(apiFormat: LlmLyricsApiFormat): Boolean = when (this) {
+        DEFAULT, LOW, HIGH -> true
+        MINIMAL, MEDIUM, XHIGH -> apiFormat == LlmLyricsApiFormat.GEMINI
+        MAX -> apiFormat == LlmLyricsApiFormat.OPENAI_COMPATIBLE
+    }
 
     companion object {
         fun decode(value: String?): LlmLyricsThinkingEffort =

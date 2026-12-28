@@ -3,6 +3,10 @@ package dev.amenhancer.module.config
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.font.FontImportResult
 import dev.amenhancer.module.font.FontImportTransaction
+import dev.amenhancer.module.lyrics.LlmLyricsConfig
+import dev.amenhancer.module.model.LlmLyricsApiFormat
+import dev.amenhancer.module.model.LlmLyricsThinkingEffort
+import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsManifest
@@ -71,6 +75,45 @@ class EmbeddedConfigurationSessionTest {
             dev.amenhancer.module.model.LlmLyricsThinkingFormat.THINKING_TYPE,
             session.settings().llmLyricsThinkingFormat,
         )
+    }
+
+    @Test
+    fun `switching API formats preserves each protocol's thinking settings`() {
+        val storage = InMemoryEmbeddedStorage(
+            initialValues = mapOf(
+                "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+                "llm_lyrics_base_url" to "https://example.test/v1",
+                "llm_lyrics_model" to "lyrics-model",
+                "llm_lyrics_thinking_format" to "thinking_type",
+                "llm_lyrics_thinking_enabled" to true,
+                "llm_lyrics_thinking_effort" to "max",
+            ),
+        )
+        val session = EmbeddedConfigurationSession(storage)
+        val initial = session.settings()
+        val openAi = LlmLyricsConfig.fromSettings(initial)
+        assertEquals(LlmLyricsApiFormat.OPENAI_COMPATIBLE, openAi.apiFormat)
+        assertTrue(openAi.effectiveThinkingEnabled)
+        assertEquals(LlmLyricsThinkingEffort.MAX, openAi.effectiveThinkingEffort)
+
+        assertTrue(session.saveSettings(initial.copy(
+            llmLyricsApiFormat = LlmLyricsApiFormat.GEMINI,
+            llmLyricsGeminiThinkingEffort = LlmLyricsThinkingEffort.XHIGH,
+        )))
+        val reopened = EmbeddedConfigurationSession(storage)
+        val geminiSettings = reopened.settings()
+        val gemini = LlmLyricsConfig.fromSettings(geminiSettings)
+        assertEquals(LlmLyricsApiFormat.GEMINI, gemini.apiFormat)
+        assertFalse(gemini.effectiveThinkingEnabled)
+        assertEquals(LlmLyricsThinkingEffort.XHIGH, gemini.effectiveThinkingEffort)
+        assertEquals(gemini, LlmLyricsConfig.fromSettings(geminiSettings.copy(
+            llmLyricsThinkingFormat = LlmLyricsThinkingFormat.NONE,
+        )))
+
+        assertTrue(reopened.saveSettings(geminiSettings.copy(llmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE)))
+        val switchedBack = EmbeddedConfigurationSession(storage).settings()
+        assertEquals(openAi, LlmLyricsConfig.fromSettings(switchedBack))
+        assertEquals(LlmLyricsThinkingEffort.XHIGH, switchedBack.llmLyricsGeminiThinkingEffort)
     }
 
     @Test

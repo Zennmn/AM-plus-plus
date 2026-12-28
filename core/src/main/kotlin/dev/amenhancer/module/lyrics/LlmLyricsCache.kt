@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import java.io.File
@@ -69,9 +70,10 @@ class FileLlmLyricsCache(
                 reorder(appleMusicId, dropped = true)
                 return@synchronized null
             }
-            val slot = entry.slots[kind] ?: return@synchronized null
+            val key = slotKey(kind, identity.apiFormat)
+            val slot = entry.slots[key] ?: return@synchronized null
             if (!slot.matches(identity)) {
-                removeSlot(file, appleMusicId, entry, kind)
+                removeSlot(file, appleMusicId, entry, key)
                 return@synchronized null
             }
             reorder(appleMusicId, dropped = false)
@@ -120,12 +122,13 @@ class FileLlmLyricsCache(
                 ) {
                     slots.putAll(previous.slots)
                 }
-                val current = slots[kind]
+                val key = slotKey(kind, identity.apiFormat)
+                val current = slots[key]
                 if (current?.matches(identity) == true && current.ttml == resultTtml) {
                     reorder(appleMusicId, dropped = false)
                     return@runCatching true
                 }
-                slots[kind] = identity.toSlot(resultTtml)
+                slots[key] = identity.toSlot(resultTtml)
                 val bytes = encodeEntry(Entry(identity.originalSha256, slots))
                 if (bytes.size.toLong() > MAX_ENTRY_BYTES) return@runCatching false
                 val ordered = orderedIds().toMutableList()
@@ -177,7 +180,8 @@ class FileLlmLyricsCache(
             endpoint = endpoint,
             model = model,
             headersFingerprint = headersFingerprint,
-            thinkingFormat = config.thinkingFormat,
+            apiFormat = config.apiFormat,
+            thinkingFormat = config.effectiveThinkingFormat,
             thinkingEnabled = config.effectiveThinkingEnabled,
             thinkingEffort = config.effectiveThinkingEffort,
             promptVersion = promptVersion,
@@ -187,8 +191,8 @@ class FileLlmLyricsCache(
 
     private fun encodeEntry(entry: Entry): ByteArray {
         val slots = JSONObject()
-        SLOT_KINDS.forEach { kind ->
-            entry.slots[kind]?.let { slot -> slots.put(kind, encodeSlot(slot)) }
+        SLOT_KINDS_BY_KEY.keys.forEach { key ->
+            entry.slots[key]?.let { slot -> slots.put(key, encodeSlot(slot)) }
         }
         return JSONObject()
             .put("version", ENTRY_VERSION)
@@ -208,6 +212,7 @@ class FileLlmLyricsCache(
         .put("thinkingEffort", slot.thinkingEffort.storageValue)
         .put("promptVersion", slot.promptVersion)
         .apply {
+            if (slot.apiFormat != LlmLyricsApiFormat.OPENAI_COMPATIBLE) put("apiFormat", slot.apiFormat.storageValue)
             if (slot.ttml == null) put("skip", true) else put("ttml", slot.ttml)
         }
 
@@ -258,21 +263,26 @@ class FileLlmLyricsCache(
         if (originalSha256.length != SHA256_LENGTH) return null
         val encodedSlots = raw.optJSONObject("slots") ?: return null
         val slots = LinkedHashMap<String, Slot>()
-        SLOT_KINDS.forEach { kind ->
-            encodedSlots.optJSONObject(kind)?.let { encoded ->
-                readSlot(kind, encoded)?.let { slot -> slots[kind] = slot }
-            }
+        SLOT_KINDS_BY_KEY.forEach { (key, kind) ->
+            val encoded = encodedSlots.optJSONObject(key) ?: return@forEach
+            val slot = readSlot(kind, encoded) ?: return@forEach
+            if (key == slotKey(kind, slot.apiFormat)) slots[key] = slot
         }
         return Entry(originalSha256, slots)
     }
 
     private fun readSlot(kind: String, raw: JSONObject): Slot? {
+        val apiFormat = if (raw.has("apiFormat")) {
+            LlmLyricsApiFormat.entries.firstOrNull { it.storageValue == raw.optString("apiFormat") } ?: return null
+        } else {
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE
+        }
         val ttml = if (kind == NON_CANTONESE_SKIP_KIND) {
             if (raw.opt("skip") != true) return null
             null
         } else raw.optString("ttml").takeIf(::isAcceptableTtml) ?: return null
         val thinkingFormat = decodeFormat(raw) ?: return null
-        val thinkingEffort = decodeEffort(raw) ?: return null
+        val thinkingEffort = decodeEffort(raw, apiFormat) ?: return null
         val headersFingerprint = raw.optString("headersFingerprint")
         if (headersFingerprint.isNotEmpty() &&
             (headersFingerprint.length != SHA256_LENGTH || headersFingerprint.any { it !in "0123456789abcdef" })
@@ -282,6 +292,7 @@ class FileLlmLyricsCache(
             endpoint = raw.optString("endpoint"),
             model = raw.optString("model"),
             headersFingerprint = headersFingerprint,
+            apiFormat = apiFormat,
             thinkingFormat = thinkingFormat,
             thinkingEnabled = raw.optBoolean("thinkingEnabled", false),
             thinkingEffort = thinkingEffort,
@@ -295,14 +306,17 @@ class FileLlmLyricsCache(
         return LlmLyricsThinkingFormat.values().firstOrNull { it.storageValue == stored }
     }
 
-    private fun decodeEffort(raw: JSONObject): LlmLyricsThinkingEffort? {
+    private fun decodeEffort(
+        raw: JSONObject,
+        apiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
+    ): LlmLyricsThinkingEffort? {
         val stored = raw.optString("thinkingEffort")
-        return LlmLyricsThinkingEffort.values().firstOrNull { it.storageValue == stored }
+        return LlmLyricsThinkingEffort.entries.firstOrNull { it.storageValue == stored && it.supportsApiFormat(apiFormat) }
     }
 
     /** Drops only the requested stale slot; a valid sibling remains on disk. */
-    private fun removeSlot(file: File, appleMusicId: Long, entry: Entry, kind: String) {
-        val remaining = entry.slots - kind
+    private fun removeSlot(file: File, appleMusicId: Long, entry: Entry, key: String) {
+        val remaining = entry.slots - key
         if (remaining.isEmpty()) {
             runCatching { file.delete() }
             reorder(appleMusicId, dropped = true)
@@ -446,6 +460,7 @@ class FileLlmLyricsCache(
         val endpoint: String,
         val model: String,
         val headersFingerprint: String = "",
+        val apiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
         val thinkingFormat: LlmLyricsThinkingFormat,
         val thinkingEnabled: Boolean,
         val thinkingEffort: LlmLyricsThinkingEffort,
@@ -457,6 +472,7 @@ class FileLlmLyricsCache(
                 endpoint == identity.endpoint &&
                 model == identity.model &&
                 headersFingerprint == identity.headersFingerprint &&
+                apiFormat == identity.apiFormat &&
                 thinkingFormat == identity.thinkingFormat &&
                 thinkingEnabled == identity.thinkingEnabled &&
                 thinkingEffort == identity.thinkingEffort &&
@@ -469,6 +485,7 @@ class FileLlmLyricsCache(
         val endpoint: String,
         val model: String,
         val headersFingerprint: String,
+        val apiFormat: LlmLyricsApiFormat,
         val thinkingFormat: LlmLyricsThinkingFormat,
         val thinkingEnabled: Boolean,
         val thinkingEffort: LlmLyricsThinkingEffort,
@@ -480,6 +497,7 @@ class FileLlmLyricsCache(
             endpoint = endpoint,
             model = model,
             headersFingerprint = headersFingerprint,
+            apiFormat = apiFormat,
             thinkingFormat = thinkingFormat,
             thinkingEnabled = thinkingEnabled,
             thinkingEffort = thinkingEffort,
@@ -496,7 +514,11 @@ class FileLlmLyricsCache(
         const val TRANSLITERATION_KIND = "transliteration"
         const val NON_CANTONESE_SKIP_KIND = "non-cantonese-skip"
         const val TRANSLITERATION_TARGET_LANGUAGE = "Latn"
-        val SLOT_KINDS = listOf(TRANSLATION_KIND, TRANSLITERATION_KIND, NON_CANTONESE_SKIP_KIND)
+        val SLOT_KINDS_BY_KEY = LlmLyricsApiFormat.entries.flatMap { apiFormat ->
+            listOf(TRANSLATION_KIND, TRANSLITERATION_KIND, NON_CANTONESE_SKIP_KIND).map { kind ->
+                slotKey(kind, apiFormat) to kind
+            }
+        }.toMap()
         // Old clients must not reuse results produced with custom request headers.
         const val ENTRY_VERSION = 5
         const val LEGACY_SLOT_ENTRY_VERSION = 4
@@ -507,8 +529,15 @@ class FileLlmLyricsCache(
         const val SHA256_LENGTH = 64
         const val MAX_INDEX_BYTES = 8 * 1024L
         const val MAX_SOURCE_TTML_BYTES = 4 * 1024 * 1024L
-        const val MAX_ENTRY_BYTES = TtmlInputPolicy.MAX_TTML_BYTES * 12L + 4096L
+        // Each API format can store two TTML documents with JSON escaping and one skip marker.
+        const val MAX_ENTRY_BYTES = TtmlInputPolicy.MAX_TTML_BYTES * 24L + 8192L
         const val PENDING_PREFIX = "pending_"
         const val PENDING_SUFFIX = ".tmp"
+
+        // Keep the original v5 keys for OpenAI-compatible slots.
+        fun slotKey(kind: String, apiFormat: LlmLyricsApiFormat): String = when (apiFormat) {
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> kind
+            LlmLyricsApiFormat.GEMINI -> "${apiFormat.storageValue}-$kind"
+        }
     }
 }

@@ -52,6 +52,7 @@ import dev.amenhancer.module.lyrics.LlmLyricsClient
 import dev.amenhancer.module.lyrics.LlmLyricsConfig
 import dev.amenhancer.module.lyrics.LlmLyricsPhase
 import dev.amenhancer.module.lyrics.LlmLyricsStatusSnapshot
+import dev.amenhancer.module.model.LlmLyricsApiFormat
 import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import dev.amenhancer.module.model.ModuleSettings
@@ -87,11 +88,10 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
     val currentSongAppleMusicId = remember(liveLlmStatus, active, settings) {
         runCatching { controller.currentSongDetails()?.appleMusicId ?: 0L }.getOrDefault(0L)
     }
+    val apiFormat = settings.llmLyricsApiFormat
+    val gemini = apiFormat == LlmLyricsApiFormat.GEMINI
     val thinkingFormat = settings.llmLyricsThinkingFormat
-    val hasThinkingSwitch = thinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE
-    val currentEffort = settings.llmLyricsThinkingEffort
-        .takeIf(thinkingFormat::supportsEffort)
-        ?: LlmLyricsThinkingEffort.DEFAULT
+    val hasThinkingSwitch = !gemini && thinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE
     val effortEnabled = !hasThinkingSwitch || settings.llmLyricsThinkingEnabled
     val request = remember(
         settings.llmLyricsBaseUrl,
@@ -101,6 +101,8 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
         settings.llmLyricsThinkingEnabled,
         settings.llmLyricsThinkingEffort,
         settings.llmLyricsThinkingFormat,
+        apiFormat,
+        settings.llmLyricsGeminiThinkingEffort,
     ) { LlmConnectionRequest() }
     val connectionConfig = remember(request) { LlmLyricsConfig.fromSettings(settings) }
     val scope = rememberCoroutineScope()
@@ -153,6 +155,17 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
         summary = localizedText(ModuleText.LLM_LYRICS_SHARED_API_CONFIG),
     ) {
         EmbeddedSettingsGroup {
+            val apiFormats = LlmLyricsApiFormat.entries
+            GlassDropdownPreference(
+                backdrop = LocalEmbeddedPageBackdrop.current,
+                items = apiFormats.map { host.llmApiFormatLabel(it) },
+                selectedIndex = apiFormats.indexOf(apiFormat),
+                onSelectedIndexChange = { index ->
+                    currentOnSettingsChanged(currentSettings.copy(llmLyricsApiFormat = apiFormats[index]))
+                },
+                title = localizedText(ModuleText.LLM_LYRICS_API_FORMAT),
+                insideMargin = EmbeddedPreferencePadding,
+            )
             LlmEditableField.entries.forEach { field ->
                 val value = settings.llmValue(field)
                 EmbeddedSettingLink(
@@ -175,18 +188,21 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                     },
                 )
             }
-            val thinkingFormats = LlmLyricsThinkingFormat.entries
-            GlassDropdownPreference(
-                backdrop = LocalEmbeddedPageBackdrop.current,
-                items = thinkingFormats.map { host.llmThinkingFormatLabel(it) },
-                selectedIndex = thinkingFormats.indexOf(thinkingFormat),
-                onSelectedIndexChange = { index ->
-                    currentOnSettingsChanged(currentSettings.copy(llmLyricsThinkingFormat = thinkingFormats[index]))
-                },
-                title = localizedText(ModuleText.LLM_LYRICS_THINKING_FORMAT),
-                summary = localizedText(llmThinkingFormatSummary(thinkingFormat)),
-                insideMargin = EmbeddedPreferencePadding,
-            )
+            EmbeddedSettingVisibility(visible = !gemini) {
+                val thinkingFormats = LlmLyricsThinkingFormat.entries
+                GlassDropdownPreference(
+                    backdrop = LocalEmbeddedPageBackdrop.current,
+                    items = thinkingFormats.map { host.llmThinkingFormatLabel(it) },
+                    selectedIndex = thinkingFormats.indexOf(thinkingFormat),
+                    onSelectedIndexChange = { index ->
+                        currentOnSettingsChanged(currentSettings.copy(llmLyricsThinkingFormat = thinkingFormats[index]))
+                    },
+                    title = localizedText(ModuleText.LLM_LYRICS_THINKING_FORMAT),
+                    summary = localizedText(llmThinkingFormatSummary(thinkingFormat)),
+                    insideMargin = EmbeddedPreferencePadding,
+                    enabled = !gemini,
+                )
+            }
             EmbeddedSettingVisibility(visible = hasThinkingSwitch) {
                 EmbeddedSettingSwitch(
                     title = localizedText(ModuleText.LLM_LYRICS_THINKING),
@@ -200,18 +216,25 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
                     },
                 )
             }
-            val showThinkingEffort = thinkingFormat != LlmLyricsThinkingFormat.NONE
+            val showThinkingEffort = gemini || thinkingFormat != LlmLyricsThinkingFormat.NONE
             EmbeddedSettingVisibility(visible = showThinkingEffort) {
-                val choices = LlmLyricsThinkingEffort.entries
-                    .filter(thinkingFormat::supportsEffort)
+                val choices = LlmLyricsThinkingEffort.entries.filter { effort ->
+                    if (gemini) effort.supportsApiFormat(apiFormat) else thinkingFormat.supportsEffort(effort)
+                }
+                val savedEffort = if (gemini) settings.llmLyricsGeminiThinkingEffort else settings.llmLyricsThinkingEffort
                 GlassDropdownPreference(
                     backdrop = LocalEmbeddedPageBackdrop.current,
-                    items = choices.map { host.llmThinkingEffortLabel(it) },
-                    selectedIndex = choices.indexOf(currentEffort),
+                    items = choices.map { host.llmThinkingEffortLabel(it, apiFormat) },
+                    selectedIndex = choices.indexOf(savedEffort).coerceAtLeast(0),
                     onSelectedIndexChange = { index ->
-                        currentOnSettingsChanged(currentSettings.copy(llmLyricsThinkingEffort = choices[index]))
+                        val effort = choices[index]
+                        currentOnSettingsChanged(
+                            if (gemini) currentSettings.copy(llmLyricsGeminiThinkingEffort = effort)
+                            else currentSettings.copy(llmLyricsThinkingEffort = effort),
+                        )
                     },
                     title = localizedText(ModuleText.LLM_LYRICS_THINKING_EFFORT),
+                    summary = if (gemini) localizedText(ModuleText.LLM_LYRICS_GEMINI_THINKING_EFFORT_SUMMARY) else null,
                     insideMargin = EmbeddedPreferencePadding,
                     enabled = showThinkingEffort && effortEnabled,
                 )
@@ -652,6 +675,14 @@ private fun ModuleSettings.withLlmValue(
     LlmEditableField.CustomHeaders -> copy(llmLyricsCustomHeaders = value)
 }
 
+private fun EmbeddedSettingsHost.llmApiFormatLabel(format: LlmLyricsApiFormat): String =
+    localizedText(
+        when (format) {
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> ModuleText.LLM_LYRICS_API_FORMAT_OPENAI
+            LlmLyricsApiFormat.GEMINI -> ModuleText.LLM_LYRICS_API_FORMAT_GEMINI
+        },
+    )
+
 private fun llmThinkingFormatSummary(format: LlmLyricsThinkingFormat): ModuleText =
     when (format) {
         LlmLyricsThinkingFormat.NONE -> ModuleText.LLM_LYRICS_THINKING_FORMAT_NONE
@@ -666,12 +697,22 @@ private fun EmbeddedSettingsHost.llmThinkingFormatLabel(format: LlmLyricsThinkin
         LlmLyricsThinkingFormat.REASONING_EFFORT -> "reasoning_effort"
     }
 
-private fun EmbeddedSettingsHost.llmThinkingEffortLabel(effort: LlmLyricsThinkingEffort): String =
+private fun EmbeddedSettingsHost.llmThinkingEffortLabel(
+    effort: LlmLyricsThinkingEffort,
+    apiFormat: LlmLyricsApiFormat,
+): String =
     localizedText(
         when (effort) {
-            LlmLyricsThinkingEffort.DEFAULT -> ModuleText.LLM_LYRICS_THINKING_EFFORT_DEFAULT
+            LlmLyricsThinkingEffort.DEFAULT -> if (apiFormat == LlmLyricsApiFormat.GEMINI) {
+                ModuleText.LLM_LYRICS_GEMINI_THINKING_EFFORT_DEFAULT
+            } else {
+                ModuleText.LLM_LYRICS_THINKING_EFFORT_DEFAULT
+            }
+            LlmLyricsThinkingEffort.MINIMAL -> ModuleText.LLM_LYRICS_THINKING_EFFORT_MINIMAL
             LlmLyricsThinkingEffort.LOW -> ModuleText.LLM_LYRICS_THINKING_EFFORT_LOW
+            LlmLyricsThinkingEffort.MEDIUM -> ModuleText.LLM_LYRICS_THINKING_EFFORT_MEDIUM
             LlmLyricsThinkingEffort.HIGH -> ModuleText.LLM_LYRICS_THINKING_EFFORT_HIGH
+            LlmLyricsThinkingEffort.XHIGH -> ModuleText.LLM_LYRICS_THINKING_EFFORT_XHIGH
             LlmLyricsThinkingEffort.MAX -> ModuleText.LLM_LYRICS_THINKING_EFFORT_MAX
         },
     )
@@ -691,6 +732,8 @@ private fun EmbeddedSettingsHost.showLlmFieldDialog(
         }
         var invalidHeaders by remember { mutableStateOf(false) }
         val multiline = field == LlmEditableField.CustomHeaders
+        val gemini = settings.llmLyricsApiFormat == LlmLyricsApiFormat.GEMINI
+        val geminiBaseUrl = field == LlmEditableField.BaseUrl && gemini
 
         fun save() {
             val value = if (multiline) ModuleSettings.normalizeLlmLyricsCustomHeaders(input) else input.trim()
@@ -710,7 +753,8 @@ private fun EmbeddedSettingsHost.showLlmFieldDialog(
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         } else {
-            EmbeddedDialogText(localizedText(field.summary))
+            val summary = if (geminiBaseUrl) ModuleText.LLM_LYRICS_GEMINI_BASE_URL_SUMMARY else field.summary
+            EmbeddedDialogText(localizedText(summary))
         }
         GlassTextField(
             value = input,
@@ -719,7 +763,7 @@ private fun EmbeddedSettingsHost.showLlmFieldDialog(
                 invalidHeaders = false
             },
             modifier = Modifier.fillMaxWidth(),
-            label = localizedText(field.hint),
+            label = localizedText(if (geminiBaseUrl) ModuleText.LLM_LYRICS_GEMINI_INPUT_HINT_BASE_URL else field.hint),
             useLabelAsPlaceholder = true,
             keyboardOptions = KeyboardOptions(
                 keyboardType = field.keyboardType,
@@ -744,7 +788,10 @@ private fun EmbeddedSettingsHost.showLlmFieldDialog(
             )
         } else if (multiline) {
             Text(
-                text = localizedText(ModuleText.LLM_LYRICS_CUSTOM_HEADERS_OVERRIDE_HINT),
+                text = localizedText(
+                    if (gemini) ModuleText.LLM_LYRICS_GEMINI_CUSTOM_HEADERS_OVERRIDE_HINT
+                    else ModuleText.LLM_LYRICS_CUSTOM_HEADERS_OVERRIDE_HINT,
+                ),
                 modifier = Modifier.fillMaxWidth(),
                 style = MiuixTheme.textStyles.body2.copy(fontSize = 12.sp, lineHeight = 18.sp),
                 color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
@@ -765,6 +812,7 @@ private fun EmbeddedSettingsHost.llmConnectionResultText(
     null -> localizedText(ModuleText.LLM_LYRICS_TEST_SUCCESS)
     "invalid_endpoint" -> localizedText(ModuleText.LLM_LYRICS_TEST_INVALID_ENDPOINT)
     "missing_model" -> localizedText(ModuleText.LLM_LYRICS_TEST_MISSING_MODEL)
+    "invalid_model" -> localizedText(ModuleText.LLM_LYRICS_TEST_INVALID_GEMINI_MODEL)
     "invalid_headers" -> localizedText(ModuleText.LLM_LYRICS_CUSTOM_HEADERS_INVALID)
     "http_status" -> when (result.httpStatus) {
         401, 403 -> localizedText(

@@ -142,6 +142,8 @@ class OrdinarySettingsWritePolicyTest {
                 "llm_lyrics_thinking_enabled" to false,
                 "llm_lyrics_thinking_format" to "none",
                 "llm_lyrics_thinking_effort" to "default",
+                "llm_lyrics_api_format" to "openai_compatible",
+                "llm_lyrics_gemini_thinking_effort" to "default",
                 "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
             ),
             encoded,
