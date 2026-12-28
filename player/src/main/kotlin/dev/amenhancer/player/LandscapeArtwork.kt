@@ -87,7 +87,13 @@ internal fun landscapeSurround(image: Bitmap, content: Rect, viewport: IntSize, 
     // widen the sampling kernel instead of switching between preset blur levels.
     val luminance = pixels.sumOf { brightness(it).toDouble() }.toFloat() / pixels.size
     val exposure = smooth((luminance - 78f) / 52f)
-    val gain = (50f / luminance.coerceAtLeast(1f)).coerceIn(.26f, .7f)
+    val level = luminance.coerceAtLeast(1f)
+    val gain = (50f / level).coerceIn(.26f, .7f)
+    // Keep the lighter tones of pastel posters, tapering back to the original
+    // exposure for near-white artwork so the controls still stand out.
+    val bright = smooth((luminance - 140f) / 52f)
+    val white = smooth((luminance - 217f) / 38f)
+    val lift = (80f / level - gain) * bright * (1f - white)
     // One exposure curve across the picture, live edge and cached background.
     val shadeStart = -ShadeReach * exposure
     val shadeSpan = .135f + .047f * exposure - shadeStart
@@ -109,7 +115,9 @@ internal fun landscapeSurround(image: Bitmap, content: Rect, viewport: IntSize, 
         val sweep = if (leading) 0f else smooth((d - .095f) / .47f)
         val radius = .035f + .34f * spread
         val center = maxOf(-distance / frame.width, .012f)
-        val shade = if (leading) 0f else smooth((t - shadeStart) / shadeSpan)
+        val fade = if (leading) 0f else smooth((t - shadeStart) / shadeSpan)
+        // Pull white edges away from the first letters, leaving both ends of the fade intact.
+        val highlight = .5f * bright * fade * (1f - fade)
         val feather = smooth((distance + border) / (.84f * border))
         val outside = smooth(distance / (frame.width * .133f))
 
@@ -157,8 +165,10 @@ internal fun landscapeSurround(image: Bitmap, content: Rect, viewport: IntSize, 
                 b += rows[3 * i + 2] * w
                 total += w
             }
-            val panel = gain * (.99f + .1f * exposure + (1f - exposure) * (y - .33f) * .38f * sweep)
             val intensity = (.2126f * r + .7152f * g + .0722f * b) / total
+            val shade = fade + highlight * smooth((intensity - 190f) / 65f)
+            val panelGain = gain + lift * shade * shade * shade
+            val panel = panelGain * (.99f + .1f * exposure + (1f - exposure) * (y - .33f) * .38f * sweep)
             val transmission = 1f - shade * (1f - minOf(panel, 106f / intensity.coerceAtLeast(1f)))
             // Source-over must produce transmission * mix(picture, field, amount).
             // Bake it once so there is no separate darkening pass ending at the seam.

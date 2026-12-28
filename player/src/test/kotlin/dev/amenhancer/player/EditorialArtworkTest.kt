@@ -362,20 +362,64 @@ class EditorialOverlayTest {
     }
 
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun movingCoverFadesIntoThePanelWithoutVerticalBands() {
+    fun landscapePastelsKeepTheirLightAndColourWithoutLiftingMidtones() {
         val size = IntSize(2376, 1080)
-        val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.WHITE) }
+        val image = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888)
+        image.eraseColor(Color.rgb(226, 192, 208))
+        Canvas(image).drawRect(0f, 76f, 96f, 128f, android.graphics.Paint().apply {
+            color = Color.rgb(166, 174, 196)
+        })
+        val light = landscapeSurround(image, WholeArtwork, size, rtl = false)
+        for (layer in listOf(light.still, light.moving)) {
+            val panel = layer.asAndroidBitmap()
+            val x = panel.width * 9 / 10
+            val sky = panel.getPixel(x, panel.height / 8)
+            val foot = panel.getPixel(x, panel.height * 9 / 10)
+            assertTrue(Color.green(sky) in 78..98)
+            assertTrue(Color.red(sky) > Color.blue(sky))
+            assertTrue(Color.green(foot) in 70..88)
+            assertTrue(Color.blue(foot) > Color.red(foot))
+        }
+        image.eraseColor(Color.rgb(130, 130, 130))
+        val mid = landscapeSurround(image, WholeArtwork, size, rtl = false).moving.asAndroidBitmap()
+        assertTrue(Color.green(mid.getPixel(mid.width * 9 / 10, mid.height / 2)) in 54..55)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun landscapeWhiteEdgeDoesNotWashOutTheStartOfTheTitle() {
+        val image = Bitmap.createBitmap(96, 128, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.rgb(180, 165, 182))
+            Canvas(this).drawRect(75f, 0f, 96f, 128f, android.graphics.Paint().apply { color = Color.WHITE })
+        }
+        val light = landscapeSurround(image, WholeArtwork, IntSize(1920, 1080), rtl = false)
+        val panel = light.still.asAndroidBitmap()
+        // In a 640 × 360 dp window, the first letter is just past the midpoint.
+        val title = panel.getPixel((panel.width * .506f).toInt(), panel.height / 5)
+        assertTrue(Color.green(title) < 150)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun movingCoverFadesIntoThePanelWithoutVerticalBands() {
+        checkLandscapeFade(190)
+        checkLandscapeFade(255)
+    }
+
+    private fun checkLandscapeFade(level: Int) {
+        val size = IntSize(2376, 1080)
+        val color = Color.rgb(level, level, level)
+        val image = Bitmap.createBitmap(72, 96, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
         val overlay = landscapeSurround(image, WholeArtwork, size, rtl = false).moving.asAndroidBitmap()
-        val panel = Bitmap.createBitmap(overlay.width, overlay.height, Bitmap.Config.ARGB_8888)
-        panel.eraseColor(Color.WHITE)
+        // Measure the cached 8-bit mask without rounding the composite to 8 bits again.
+        val panel = Bitmap.createBitmap(overlay.width, overlay.height, Bitmap.Config.RGBA_F16)
+        panel.eraseColor(color)
         Canvas(panel).drawBitmap(overlay, 0f, 0f, null)
 
         // Average out subpixel rounding and check the slope on both sides of the video edge.
         val edge = landscapeArtworkBounds(size).right * panel.width / size.width
         val levels = (edge - panel.width / 10..edge + panel.width / 5).map { x ->
-            (0 until panel.height).sumOf { y -> Color.red(panel.getPixel(x, y)) }.toFloat() / panel.height
+            (0 until panel.height).sumOf { y -> panel.getColor(x, y).red().toDouble() }.toFloat() * 255f / panel.height
         }
-        assertTrue(levels.first() > 240f && levels.last() < 100f)
+        assertTrue(levels.first() > level - 15f && levels.last() < 100f)
         val drops = levels.zipWithNext { a, b -> a - b }
         assertTrue(drops.all { it >= -.15f })
         assertTrue(drops.zipWithNext().all { (a, b) -> kotlin.math.abs(a - b) < .6f })
