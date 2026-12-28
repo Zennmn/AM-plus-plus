@@ -65,6 +65,10 @@ class AutoMixTimePitchEngine(
     val currentSpeed: Float get() = speed
     val isEngaged: Boolean get() = engine != null
 
+    /** Includes the last non-unity hop that may still be draining inside the overlap window. */
+    fun hasPendingRateTail(lastNonUnityEndSec: Double): Boolean =
+        isEngaged && (songSeconds(inputFramesSinceFlush) < lastNonUnityEndSec || abs(lastRate - 1.0) >= 1e-4)
+
     /** Algorithmic overlap at the output rate. Convert to song seconds with the rendered block rate. */
     val latencyFrames: Int get() = if (isEngaged) windowLength - windowLength / 8 else 0
 

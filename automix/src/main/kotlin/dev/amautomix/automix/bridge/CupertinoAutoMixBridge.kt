@@ -52,13 +52,11 @@ import dev.amautomix.automix.render.LaneProgram
 import dev.amautomix.automix.render.PureDataRenderer
 import dev.amautomix.automix.render.RenderRequest
 import dev.amautomix.automix.render.TimeRegion
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToLong
-import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
  * One side of a planned transition: the Apple server analysis the cupertino decision
@@ -443,7 +441,7 @@ object CupertinoAutoMixBridge {
 
     /**
      * Smart crossfade decision: the 25G83 styles 3/33 (overlap, optional reverb tail) and 4/44
-     * (ease-in ring-out, optional reverb tail), selected before DeadAir/Fallback. The regions are
+     * (incoming gain ramp, optional reverb tail), selected before DeadAir/Fallback. The regions are
      * built from the last outgoing section's stable tail and the first incoming section's
      * non-silent/rhythmic start; the incoming lane starts silent for 4/44 and both lanes overlap
      * at unity for 3/33, exactly like TahoeSmartCrossFade / TahoeNativeWindowBridge.
@@ -509,7 +507,20 @@ object CupertinoAutoMixBridge {
             outgoingStyleBpm,
             incomingStyleBpm,
         )
-        val gains = smartStyleGains(smart.styleId, duration)
+        val incomingGain = if (smart.styleId == 4 || smart.styleId == 44) {
+            LaneExpander.resolveRamps(
+                style = style,
+                outgoingLane = false,
+                regionStartSec = smart.regions.incomingStart,
+                regionEndSec = smart.regions.incomingEnd,
+                bpm = incomingStyleBpm,
+                dynamicBeatLengthSec = dynamicBeatLengthSec(incomingStyleBpm),
+                clampToRegion = true,
+            ).firstOrNull { it.parameterId == DspParameter.OUT_GAIN }
+        } else {
+            null
+        }
+        val gains = smartStyleGains(duration, smart.regions.incomingStart, incomingGain)
         val summary = inputSummary(outgoing, incoming)
         logger?.invoke(
             "cupertino smart plan: style=" + smart.styleId + " (" + style.name + ") score=" +
@@ -553,31 +564,27 @@ object CupertinoAutoMixBridge {
 
     /**
      * Smart gain envelope. Tahoe's Smart path keeps the outgoing lane at unity for the whole
-     * overlap (the outgoing only stops at the region end); style 3/33 also keeps incoming at unity,
-     * while style 4/44 rings the incoming in over the first 2 s with the target bridge's linear
-     * 0 -> 1 interpolation of the out_gain SmartAutomation. A style gain envelope is always
-     * supplied so AutoMixController does not fall back to its equal-power crossfade for Smart
-     * plans.
+     * overlap. Styles 4/44 use the resolved incoming out_gain automation on the song clock.
+     * Styles 3/33 also keep the incoming lane at unity.
      */
-    private fun smartStyleGains(styleId: Int, durationSeconds: Double): AutoMixStyleGains {
+    private fun smartStyleGains(
+        durationSeconds: Double,
+        incomingStartSeconds: Double,
+        incomingGain: ResolvedRamp?,
+    ): AutoMixStyleGains {
+        fun point(elapsed: Double) = DualLaneMixPoint(
+            timeSec = elapsed,
+            outgoingGain = 1.0,
+            incomingGain = incomingGain?.sample(incomingStartSeconds + elapsed)?.coerceIn(0.0, 4.0) ?: 1.0,
+        )
         val points = ArrayList<DualLaneMixPoint>()
-        val step = GAIN_SAMPLE_SECONDS
         var time = 0.0
         while (time < durationSeconds - 1e-9) {
-            points.add(DualLaneMixPoint(time, 1.0, smartIncomingGain(styleId, time)))
-            time += step
+            points.add(point(time))
+            time += GAIN_SAMPLE_SECONDS
         }
-        points.add(DualLaneMixPoint(durationSeconds, 1.0, smartIncomingGain(styleId, durationSeconds)))
+        points.add(point(durationSeconds))
         return AutoMixStyleGains(points = points, usesOutgoing = true, usesIncoming = true)
-    }
-
-    private fun smartIncomingGain(styleId: Int, elapsedSeconds: Double): Double {
-        if (styleId != 4 && styleId != 44) return 1.0
-        // Target TahoeNativeWindowBridge.gain (SMART, lane 1) interpolates the out_gain
-        // SmartAutomation linearly over its 2 s incoming window:
-        // clamp(first + (last - first) * x). The catalog curve tag 64 is not applied by the
-        // bridge; the ring-in is a linear 0 -> 1 ramp over 2 s.
-        return (elapsedSeconds / 2.0).coerceIn(0.0, 1.0)
     }
 
     /**
@@ -878,19 +885,9 @@ object CupertinoAutoMixBridge {
     }
 
     /**
-     * The lower-policy gain envelope as transition-relative [AutoMixStyleGains], following the
-     * target playback gain provider (TahoeNativeWindowBridge.gain, stage2 L97-115) rather than
-     * only the raw gapless/fallback ramp values:
-     *  - FallbackCrossfade (style 1): target returns raw equal-power cos/sin over the outgoing
-     *    region window (angle = x * pi/2, lane 0 cos, lane 1 sin), not the sqrt tags of
-     *    am_apple_fallback_gain_ramps (those remain the FallbackStyle model, used by the native
-     *    fallbackGain helper).
-     *  - FallbackDeadAir (style 0): target TahoeTransitionPlans.deadAir converts the gapless
-     *    outgoing ramp (tag 0) and the constant incoming ramp into the shared linear GainRamp
-     *    (TahoeTransitionPlans.java:29-36), so the outgoing fade is linear 1 -> 0 over the gapless
-     *    window (last 0.3 s of the region, clamped by the placement) and the incoming holds 1.
-     * Sampling at the native 0.02 s render period keeps the curves without a two-point shortcut;
-     * the final point always lands on the transition end.
+     * TahoeNativeWindowBridge.gain uses complementary square roots for Style 1 over the
+     * full outgoing window. TahoeTransitionPlans.deadAir keeps the original ramp tags.
+     * Sample both at the native 0.02 s period, including the exact transition end.
      */
     private fun lowerPolicyGains(
         styleId: Int,
@@ -899,18 +896,15 @@ object CupertinoAutoMixBridge {
         ramps: List<FallbackGainRamp>,
     ): AutoMixStyleGains {
         val durationSeconds = outgoingRegion.end - outgoingRegion.start
-        val linearOutgoing = linearGainRamp(ramps[0])
-        val linearIncoming = linearGainRamp(ramps[1])
         fun point(elapsed: Double): DualLaneMixPoint {
             if (styleId == FALLBACK_STYLE_ID) {
-                val x = if (durationSeconds > 0.0) (elapsed / durationSeconds).coerceIn(0.0, 1.0) else 1.0
-                val angle = x * (PI / 2.0)
-                return DualLaneMixPoint(elapsed, cos(angle), sin(angle))
+                val x = (elapsed / durationSeconds).coerceIn(0.0, 1.0)
+                return DualLaneMixPoint(elapsed, sqrt(1.0 - x), sqrt(x))
             }
             return DualLaneMixPoint(
                 timeSec = elapsed,
-                outgoingGain = linearOutgoing.value(outgoingRegion.start + elapsed).coerceIn(0.0, 1.0),
-                incomingGain = linearIncoming.value(incomingRegion.start + elapsed).coerceIn(0.0, 1.0),
+                outgoingGain = ramps[0].value(outgoingRegion.start + elapsed).coerceIn(0.0, 1.0),
+                incomingGain = ramps[1].value(incomingRegion.start + elapsed).coerceIn(0.0, 1.0),
             )
         }
         val points = ArrayList<DualLaneMixPoint>()
@@ -922,11 +916,6 @@ object CupertinoAutoMixBridge {
         points.add(point(durationSeconds))
         return AutoMixStyleGains(points = points, usesOutgoing = true, usesIncoming = true)
     }
-
-    /** Tag 128 is Apple's linear automation curve (the tag-0/64 curves are dropped by target
-     *  TahoeTransitionPlans.gain, which models the shared plan GainRamp as linear). */
-    private fun linearGainRamp(ramp: FallbackGainRamp): FallbackGainRamp =
-        FallbackGainRamp(ramp.startValue, ramp.endValue, ramp.startTime, ramp.endTime, 128)
 
     /**
      * Tempo-ride rates, ported from am_apple_beat_matched_rates (tempo_relationship.c:309 and

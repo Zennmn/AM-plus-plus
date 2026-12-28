@@ -11,6 +11,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppleMusicAutoMixAnalysisClientTest {
@@ -37,26 +38,108 @@ class AppleMusicAutoMixAnalysisClientTest {
             },
             clockMs = { now }, missBackoffMs = 100, logger = {},
         )
-        assertNull(client.fetchCatalog("local-id"))
-        assertNull(client.fetchCatalog("123"))
-        assertNull(client.fetchCatalog("123"))
+        assertTrue(client.fetchCatalog("local-id") is AutoMixLookup.Missing)
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
         assertEquals(1, urls.size)
         now += 101
-        val song = client.fetchCatalog("123")!!
+        val result = client.fetchCatalog("123")
+        assertTrue(result is AutoMixLookup.Resolved)
+        val song = result.value!!
         assertEquals(180000L, song.durationMs)
         assertEquals(false, song.supportsSmartTransitions)
         assertEquals(17, song.genreTree!!.mainId)
         assertEquals(setOf(34), song.genreTree.ancestorIds)
-        assertSame(song, client.fetchCatalog("123"))
-        assertNotNull(client.fetchCatalog("456")?.genreTree)
+        assertSame(song, client.fetchCatalog("123").value)
+        assertNotNull(client.fetchCatalog("456").value?.genreTree)
         val raw = "https://amp-api.music.apple.com/v1/catalog/cn/songs?ids=123&include=raw-genres&extend=supportsSmartTransitions"
         val normal = raw.replace("raw-genres", "genres")
         assertEquals(listOf(raw, raw, normal, raw.replace("123", "456"), normal.replace("123", "456")), urls)
     }
 
     @Test
+    fun `catalog token and network failures stay pending and do not poison audio analysis`() {
+        var now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM", now / 1000 + 86_400)
+        var tokenAvailable = false
+        var catalogCalls = 0
+        var analysisCalls = 0
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = AppleMusicDeveloperTokenProvider(
+                httpGet = { _, _ -> if (tokenAvailable) """var t="$token";""" else null }, clockMs = { now }, logger = {},
+            ),
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { url, _ ->
+                when {
+                    "?ids=" in url -> if (++catalogCalls == 1) null else AmpApiHttpResponse(200, SONG)
+                    "/audio-analysis?" in url -> {
+                        analysisCalls++
+                        AmpApiHttpResponse(200, FULL_AUDIO_ANALYSIS_JSON)
+                    }
+                    else -> AmpApiHttpResponse(404, null)
+                }
+            },
+            clockMs = { now }, missBackoffMs = 100, logger = {},
+        )
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
+        tokenAvailable = true
+        assertTrue(client.fetch("123") is AutoMixLookup.Resolved)
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
+        assertEquals(0, catalogCalls)
+        now += 100
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
+        assertTrue(client.fetchCatalog("123") is AutoMixLookup.Pending)
+        assertEquals(1, catalogCalls)
+        now += 100
+        assertEquals(17, client.fetchCatalog("123").value?.genreTree?.mainId)
+        assertEquals(2, catalogCalls)
+        assertEquals(1, analysisCalls)
+    }
+
+    @Test
+    fun `catalog caches confirmed missing genres and not found and retains an explicit veto`() {
+        var now = 1_700_000_000_000L
+        val token = AppleMusicDeveloperTokenProviderTest.fakeJwt("TEAM", now / 1000 + 86_400)
+        val emptyGenres = """{"data":[{"id":"123","type":"songs","attributes":{"durationInMillis":180000},
+            "relationships":{"raw-genres":{"data":[]}}}]}"""
+        val optOut = emptyGenres.replace("123", "456")
+            .replace("\"durationInMillis\":180000", "\"durationInMillis\":180000,\"supportsSmartTransitions\":false")
+        val urls = mutableListOf<String>()
+        val client = AppleMusicAutoMixAnalysisClient(
+            tokenProvider = AppleMusicDeveloperTokenProvider(
+                httpGet = { _, _ -> """var t="$token";""" }, clockMs = { now }, logger = {},
+            ),
+            storefrontProvider = AppleMusicStorefrontProvider(observedStorefront = { "us" }, logger = {}),
+            httpClient = { url, _ ->
+                urls += url
+                when {
+                    "ids=123&" in url -> AmpApiHttpResponse(200, emptyGenres)
+                    "ids=456&" in url -> AmpApiHttpResponse(200, optOut)
+                    else -> AmpApiHttpResponse(404, null)
+                }
+            },
+            clockMs = { now }, missBackoffMs = 100, logger = {},
+        )
+        val empty = client.fetchCatalog("123")
+        val missing = client.fetchCatalog("789")
+        val denied = client.fetchCatalog("456")
+        assertTrue(empty is AutoMixLookup.Missing)
+        assertEquals(180_000L, empty.value?.durationMs)
+        assertNull(empty.value?.genreTree)
+        assertTrue(missing is AutoMixLookup.Missing)
+        assertNull(missing.value)
+        assertTrue(denied is AutoMixLookup.Resolved)
+        assertEquals(false, denied.value?.supportsSmartTransitions)
+        now += 1_000
+        assertSame(empty, client.fetchCatalog("123"))
+        assertSame(missing, client.fetchCatalog("789"))
+        assertSame(denied, client.fetchCatalog("456"))
+        assertEquals(4, urls.size)
+    }
+
+    @Test
     fun `only complete ordered genre relationships qualify and invalid trees retain the opt out`() {
-        fun parse(body: String) = AppleMusicAutoMixAnalysisClient.parseCatalogSong(JSONObject(body), "123")
+        fun parse(body: String) = AppleMusicAutoMixAnalysisClient.parseCatalogSong(JSONObject(body), "123").value
         assertEquals(17, parse(SONG)!!.genreTree!!.mainId)
         assertNull(parse(SONG.replace("123", "789")))
         for (invalid in listOf(
@@ -69,6 +152,15 @@ class AppleMusicAutoMixAnalysisClientTest {
             assertNull(song.genreTree)
             assertEquals(false, song.supportsSmartTransitions)
         }
+    }
+
+    @Test
+    fun `incomplete genre relationship remains pending while keeping the observed duration`() {
+        val partial = SONG.replace("\"raw-genres\":{", "\"raw-genres\":{\"next\":\"page2\",").replace("false", "true")
+        val result = AppleMusicAutoMixAnalysisClient.parseCatalogSong(JSONObject(partial), "123")
+        assertTrue(result is AutoMixLookup.Pending)
+        assertEquals(180_000L, result.value?.durationMs)
+        assertNull(result.value?.genreTree)
     }
 
     @Test
@@ -119,7 +211,7 @@ class AppleMusicAutoMixAnalysisClientTest {
             logger = {},
         )
 
-        val analysis = client.fetch("123456789")
+        val analysis = client.fetch("123456789").value
         assertNotNull(analysis)
         analysis!!
 
@@ -173,7 +265,7 @@ class AppleMusicAutoMixAnalysisClientTest {
         )
 
         // Second fetch hits LRU cache without any network call.
-        assertSame(analysis, client.fetch("123456789"))
+        assertSame(analysis, client.fetch("123456789").value)
         assertEquals(2, requests.size)
     }
 
@@ -213,7 +305,7 @@ class AppleMusicAutoMixAnalysisClientTest {
             logger = {},
         )
 
-        val result = client.fetch("99887766")
+        val result = client.fetch("99887766").value
         assertNotNull(result)
         assertEquals(2, tokenDownloads.get())
         assertEquals(listOf("Bearer $token1", "Bearer $token2", "Bearer $token2"), seenAuth)
@@ -248,7 +340,9 @@ class AppleMusicAutoMixAnalysisClientTest {
             logger = {},
         )
 
-        assertSame(fallback, client.fetch("44556677", hostFallback = { fallback }))
+        val result = client.fetch("44556677", hostFallback = { fallback })
+        assertTrue(result is AutoMixLookup.Pending)
+        assertSame(fallback, result.value)
         assertEquals(2, httpCalls.get())
         assertEquals(2, tokenDownloads.get())
         assertNull(client.cached("44556677"))
@@ -280,7 +374,7 @@ class AppleMusicAutoMixAnalysisClientTest {
             logger = {},
         )
 
-        val result = client.fetch("55443322")
+        val result = client.fetch("55443322").value
         assertNotNull(result)
         assertEquals(124.5, result!!.bpm, 1e-9)
         assertEquals(emptyList<AppleFlexEvent>(), result.flexEvents)
@@ -321,20 +415,22 @@ class AppleMusicAutoMixAnalysisClientTest {
 
         // First call offline -> hits network once, returns fallback without polluting online cache.
         val offline1 = client.fetch("777777", hostFallback = { fallbackAnalysis })
-        assertSame(fallbackAnalysis, offline1)
+        assertTrue(offline1 is AutoMixLookup.Pending)
+        assertSame(fallbackAnalysis, offline1.value)
         assertNull(client.cached("777777"))
         assertEquals(1, httpCalls.get())
 
         // Within 15s backoff -> skips network and still serves hostFallback.
         clock.addAndGet(5_000L)
         val offline2 = client.fetch("777777", hostFallback = { fallbackAnalysis })
-        assertSame(fallbackAnalysis, offline2)
+        assertTrue(offline2 is AutoMixLookup.Pending)
+        assertSame(fallbackAnalysis, offline2.value)
         assertEquals(1, httpCalls.get())
 
         // Backoff expires and network recovers -> upgrades to full online analysis with flexEvents.
         online = true
         clock.addAndGet(11_000L)
-        val recovered = client.fetch("777777", hostFallback = { fallbackAnalysis })
+        val recovered = client.fetch("777777", hostFallback = { fallbackAnalysis }).value
         assertNotNull(recovered)
         assertEquals(4, recovered!!.flexEvents.size)
         assertSame(recovered, client.cached("777777"))
@@ -367,15 +463,15 @@ class AppleMusicAutoMixAnalysisClientTest {
             logger = {},
         )
 
-        assertNull(client.fetch("i.libraryId"))
-        assertNull(client.fetch(""))
+        assertTrue(client.fetch("i.libraryId") is AutoMixLookup.Missing)
+        assertTrue(client.fetch("") is AutoMixLookup.Missing)
         assertEquals(0, httpCalls.get())
 
-        assertNotNull(client.fetch("1001"))
-        assertNotNull(client.fetch("1002"))
+        assertNotNull(client.fetch("1001").value)
+        assertNotNull(client.fetch("1002").value)
         // Touch 1001 so 1002 becomes LRU.
-        assertNotNull(client.fetch("1001"))
-        assertNotNull(client.fetch("1003"))
+        assertNotNull(client.fetch("1001").value)
+        assertNotNull(client.fetch("1003").value)
 
         assertNotNull(client.cached("1001"))
         assertNull(client.cached("1002"))
@@ -394,7 +490,7 @@ class AppleMusicAutoMixAnalysisClientTest {
               ]}}}]}
             """.trimIndent(),
         )
-        val parsed = AppleMusicAutoMixAnalysisClient.parseCatalogSong(json, "123")
+        val parsed = AppleMusicAutoMixAnalysisClient.parseCatalogSong(json, "123").value
         assertNotNull(parsed?.genreTree)
         assertEquals(34, parsed?.genreTree?.rootId)
         assertEquals(14, parsed?.genreTree?.mainId)

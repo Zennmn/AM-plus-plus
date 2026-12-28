@@ -25,6 +25,12 @@ internal data class AutoMixCatalogSong(
     val genreTree: GenreTree?,
 )
 
+internal sealed class AutoMixLookup<out T>(val value: T?) {
+    class Pending<T>(fallback: T? = null) : AutoMixLookup<T>(fallback)
+    class Missing<T>(partial: T? = null) : AutoMixLookup<T>(partial)
+    class Resolved<T>(value: T) : AutoMixLookup<T>(value)
+}
+
 /** Catalog policy and audio analysis are independent. A miss in either must not poison the other. */
 internal class AppleMusicAutoMixAnalysisClient(
     private val tokenProvider: AppleMusicDeveloperTokenProvider,
@@ -32,12 +38,12 @@ internal class AppleMusicAutoMixAnalysisClient(
     private val httpClient: AmpApiHttpClient = AmpApiHttpClient(::defaultAmpApiGet),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
-    private val missBackoffMs: Long = DEFAULT_MISS_BACKOFF_MS,
+    val missBackoffMs: Long = DEFAULT_MISS_BACKOFF_MS,
     private val logger: (String) -> Unit = ::safeLog,
 ) {
     private val cacheLock = Any()
-    private val cache = lru<AppleAudioAnalysis>()
-    private val songs = lru<AutoMixCatalogSong>()
+    private val cache = lru<AutoMixLookup<AppleAudioAnalysis>>()
+    private val songs = lru<AutoMixLookup<AutoMixCatalogSong>>()
     private val missBackoffUntilMs = lru<Long>()
 
     private fun <T> lru() = object : LinkedHashMap<String, T>(maxCacheEntries, 0.75f, true) {
@@ -45,14 +51,17 @@ internal class AppleMusicAutoMixAnalysisClient(
             size > maxCacheEntries
     }
 
-    private inline fun <T : Any> fetchCached(key: String, entries: MutableMap<String, T>, load: () -> T?): T? {
+    private inline fun <T : Any> fetchCached(
+        key: String, entries: MutableMap<String, AutoMixLookup<T>>, load: () -> AutoMixLookup<T>,
+    ): AutoMixLookup<T> {
         synchronized(cacheLock) {
             entries[key]?.let { return it }
-            if (clockMs() < (missBackoffUntilMs[key] ?: 0L)) return null
+            if (clockMs() < (missBackoffUntilMs[key] ?: 0L)) return AutoMixLookup.Pending()
         }
         val result = load()
         synchronized(cacheLock) {
-            if (result == null) {
+            entries[key]?.let { return it }
+            if (result is AutoMixLookup.Pending) {
                 missBackoffUntilMs[key] = clockMs() + missBackoffMs
             } else {
                 missBackoffUntilMs.remove(key)
@@ -62,55 +71,71 @@ internal class AppleMusicAutoMixAnalysisClient(
         return result
     }
 
-    fun fetchCatalog(catalogId: String): AutoMixCatalogSong? {
+    fun fetchCatalog(catalogId: String): AutoMixLookup<AutoMixCatalogSong> {
         val id = catalogId.trim()
-        if (!isCatalogSongId(id)) return null
+        if (!isCatalogSongId(id)) return AutoMixLookup.Missing()
         val storefront = storefrontProvider.storefront()
         return fetchCached("$storefront/$id", songs) {
             val url = "$AMP_API_ORIGIN/v1/catalog/$storefront/songs?ids=$id"
-            var token = tokenProvider.token() ?: return@fetchCached null
-            fun get(include: String) = request("$url&include=$include&extend=supportsSmartTransitions", token)
-            var response = get("raw-genres")
-            if (response?.statusCode == HttpURLConnection.HTTP_UNAUTHORIZED) {
+            var token = tokenProvider.token() ?: return@fetchCached AutoMixLookup.Pending()
+            var refreshed = false
+            fun get(include: String): AmpApiHttpResponse? {
+                val requestUrl = "$url&include=$include&extend=supportsSmartTransitions"
+                val response = request(requestUrl, token)
+                if (response?.statusCode != HttpURLConnection.HTTP_UNAUTHORIZED || refreshed) return response
+                refreshed = true
                 tokenProvider.invalidate(token)
-                token = tokenProvider.token() ?: return@fetchCached null
-                response = get("raw-genres")
+                token = tokenProvider.token() ?: return null
+                return request(requestUrl, token)
             }
-            if (response?.statusCode == 400 || response?.statusCode == 404) response = get("genres")
-            if (response == null || response.statusCode !in 200..299) return@fetchCached null
-            response.body?.let(::parseJsonObject)?.let { parseCatalogSong(it, id) }
+            var response = get("raw-genres")
+            if (response?.statusCode == HttpURLConnection.HTTP_BAD_REQUEST ||
+                response?.statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
+                response = get("genres")
+            }
+            if (response?.statusCode == HttpURLConnection.HTTP_NOT_FOUND) return@fetchCached AutoMixLookup.Missing()
+            if (response == null || response.statusCode !in 200..299) return@fetchCached AutoMixLookup.Pending()
+            val json = response.body?.let(::parseJsonObject) ?: return@fetchCached AutoMixLookup.Pending()
+            parseCatalogSong(json, id)
         }
     }
 
     fun cached(catalogId: String): AppleAudioAnalysis? {
         val id = catalogId.trim()
         if (!isCatalogSongId(id)) return null
-        return synchronized(cacheLock) { cache[id] }
+        return synchronized(cacheLock) { cache[id]?.value }
     }
 
     /**
      * Resolves cloud analysis for [catalogId]:
      * 1. Returns cached online analysis immediately when present.
-     * 2. During short miss backoff, skips network calls and delegates to [hostFallback].
+     * 2. During miss backoff, skips network calls and uses [hostFallback] while the online result is pending.
      * 3. Fetches `audio-analysis` (with one 401 token refresh retry) and optional `flexml-analysis`.
-     * 4. On failure, records short miss backoff and returns [hostFallback] without polluting the online cache.
+     * 4. When online analysis is unavailable, uses [hostFallback] without polluting the online cache.
      */
     fun fetch(
         catalogId: String,
         hostFallback: (() -> AppleAudioAnalysis?)? = null,
-    ): AppleAudioAnalysis? {
+    ): AutoMixLookup<AppleAudioAnalysis> {
         val id = catalogId.trim()
-        if (!isCatalogSongId(id)) return null
+        if (!isCatalogSongId(id)) return AutoMixLookup.Missing()
 
-        return fetchCached(id, cache) { fetchOnline(id) } ?: hostFallback?.invoke()
+        val online = fetchCached(id, cache) { fetchOnline(id) }
+        if (online is AutoMixLookup.Resolved || hostFallback == null) return online
+        val offline = hostFallback()
+        return when {
+            online is AutoMixLookup.Pending -> AutoMixLookup.Pending(offline)
+            offline != null -> AutoMixLookup.Resolved(offline)
+            else -> online
+        }
     }
 
-    private fun fetchOnline(catalogId: String): AppleAudioAnalysis? {
+    private fun fetchOnline(catalogId: String): AutoMixLookup<AppleAudioAnalysis> {
         val storefront = storefrontProvider.storefront()
         var token = tokenProvider.token()
         if (token == null) {
             logger("$LOG_PREFIX Developer token unavailable for catalogId=$catalogId")
-            return null
+            return AutoMixLookup.Pending()
         }
 
         val audioUrl = "$AMP_API_ORIGIN/v1/catalog/$storefront/songs/$catalogId/audio-analysis?extend=loudnessCurve"
@@ -127,20 +152,22 @@ internal class AppleMusicAutoMixAnalysisClient(
 
         if (audioResponse == null) {
             logger("$LOG_PREFIX amp-api audio-analysis network failure for catalogId=$catalogId")
-            return null
+            return AutoMixLookup.Pending()
         }
         if (audioResponse.statusCode !in 200..299 || audioResponse.body.isNullOrBlank()) {
             logger("$LOG_PREFIX amp-api audio-analysis failed for catalogId=$catalogId status=${audioResponse.statusCode}")
-            return null
+            return if (audioResponse.statusCode == HttpURLConnection.HTTP_NOT_FOUND) AutoMixLookup.Missing()
+                else AutoMixLookup.Pending()
         }
 
         val audioJson = parseJsonObject(audioResponse.body) ?: run {
             logger("$LOG_PREFIX amp-api audio-analysis returned malformed JSON for catalogId=$catalogId")
-            return null
+            return AutoMixLookup.Pending()
         }
+        if (audioJson.optJSONArray("data") == null) return AutoMixLookup.Pending()
         val base = parseAudioAnalysis(audioJson) ?: run {
             logger("$LOG_PREFIX amp-api audio-analysis missing required beats/bpm for catalogId=$catalogId")
-            return null
+            return AutoMixLookup.Missing()
         }
 
         val flexUrl = "$AMP_API_ORIGIN/v1/catalog/$storefront/songs/$catalogId/flexml-analysis"
@@ -150,16 +177,16 @@ internal class AppleMusicAutoMixAnalysisClient(
                 "$LOG_PREFIX amp-api flexml-analysis unavailable for catalogId=$catalogId " +
                     "status=${flexResponse?.statusCode ?: -1}; falling back to bar grid",
             )
-            return base
+            return AutoMixLookup.Resolved(base)
         }
 
         val flexJson = parseJsonObject(flexResponse.body)
         if (flexJson == null) {
             logger("$LOG_PREFIX amp-api flexml-analysis returned malformed JSON for catalogId=$catalogId; falling back to bar grid")
-            return base
+            return AutoMixLookup.Resolved(base)
         }
         val flexEvents = parseFlexEvents(flexJson)
-        return if (flexEvents.isNotEmpty()) base.copy(flexEvents = flexEvents) else base
+        return AutoMixLookup.Resolved(if (flexEvents.isNotEmpty()) base.copy(flexEvents = flexEvents) else base)
     }
 
     private fun request(url: String, token: String): AmpApiHttpResponse? =
@@ -191,21 +218,27 @@ internal class AppleMusicAutoMixAnalysisClient(
         internal fun isCatalogSongId(value: String): Boolean =
             value.isNotEmpty() && value.length <= MAX_CATALOG_ID_LENGTH && value.all { it in '0'..'9' }
 
-        internal fun parseCatalogSong(body: JSONObject, catalogId: String): AutoMixCatalogSong? {
-            val data = body.optJSONArray("data") ?: return null
+        internal fun parseCatalogSong(body: JSONObject, catalogId: String): AutoMixLookup<AutoMixCatalogSong> {
+            val data = body.optJSONArray("data") ?: return AutoMixLookup.Pending()
             for (index in 0 until data.length()) {
                 val song = data.optJSONObject(index) ?: continue
                 if (song.text("type") != "songs" || song.optString("id") != catalogId) continue
                 val attrs = song.optJSONObject("attributes")
                 val links = song.optJSONObject("relationships")
                 val genres = links?.optJSONObject("raw-genres") ?: links?.optJSONObject("genres")
-                return AutoMixCatalogSong(
+                val metadata = AutoMixCatalogSong(
                     durationMs = attrs?.wholeNumber("durationInMillis")?.takeIf { it > 0 },
                     supportsSmartTransitions = attrs?.opt("supportsSmartTransitions") as? Boolean,
                     genreTree = genres?.let(::parseGenreTree),
                 )
+                return when {
+                    metadata.genreTree != null || metadata.supportsSmartTransitions == false -> AutoMixLookup.Resolved(metadata)
+                    genres == null || (genres.isNull("next") && genres.optJSONArray("data")?.length() == 0) ->
+                        AutoMixLookup.Missing(metadata)
+                    else -> AutoMixLookup.Pending(metadata)
+                }
             }
-            return null
+            return AutoMixLookup.Missing()
         }
 
         private fun parseGenreTree(relationship: JSONObject): GenreTree? {

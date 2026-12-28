@@ -53,6 +53,8 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     private var postDecision: CupertinoAutoMixDecision? = null
     private var outgoing = false
     private var stereoDsp: Core27StereoDsp? = null
+    @Volatile private var appliedStereoDsp: Core27StereoDsp? = null
+    @Volatile private var pitchTailEndSec = Double.NaN
     private val stereo = FloatArray(64 * 2)
     private var bypassedFrames = 0L
     private var pitchCopy = empty
@@ -104,8 +106,17 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
 
     val postPitch: Boolean get() = postDecision != null
     val multichannel: Boolean get() = channels > 2
+    val controlsOutGain: Boolean
+        get() {
+            if (!armed || !dspEntered || multichannel) return false
+            if (!postPitch) return effectEngine.appliesScheduledOutGain
+            val applied = appliedStereoDsp
+            return anchorValid && applied?.hasOutGain == true && applied === stereoDsp
+        }
+    val hasIncomingPitchTail: Boolean get() = pitchTailEndSec.isFinite()
 
     fun arm(decision: CupertinoAutoMixDecision, outgoing: Boolean) {
+        pitchTailEndSec = Double.NaN
         armed = true
         val plan = decision.plan
         val lane = if (outgoing) plan.outgoingRateLane else plan.incomingRateLane
@@ -127,6 +138,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     }
 
     private fun clearStereoDsp() {
+        appliedStereoDsp = null
         stereoDsp?.reset()
         stereoDsp = null
         postDecision = null
@@ -138,12 +150,32 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     }
 
     fun disarm(recoverOutGain: Boolean = false) {
+        clearPitchPlan()
+        disarmEffects(recoverOutGain)
+    }
+
+    fun finishIncomingTransition() {
+        val end = effectState.pitchRateLane?.steps?.lastOrNull { abs(it.rate - 1f) >= 1e-4f }?.songEndSec
+        effectState.updatePitchFallback(1f)
+        if (end != null && end.isFinite() && timePitchEngine.hasPendingRateTail(end)) {
+            pitchTailEndSec = end
+        } else {
+            clearPitchPlan()
+        }
+        disarmEffects(recoverOutGain = false)
+    }
+
+    private fun clearPitchPlan() {
+        pitchTailEndSec = Double.NaN
+        effectState.clearPitchPlan()
+    }
+
+    private fun disarmEffects(recoverOutGain: Boolean) {
         clearStereoDsp()
         armed = false
         muteUntilSongUs = AutoMixPcmEncoding.TIME_UNSET
         filterState.reset(recoverOutGain = recoverOutGain)
         effectState.reset()
-        effectState.clearPitchPlan()
         smartState.clear()
     }
 
@@ -172,6 +204,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
     }
 
     private fun flush() {
+        if (hasIncomingPitchTail) clearPitchPlan()
         output = empty
         inputEnded = false
         dspEntered = false
@@ -184,6 +217,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         preRollFadePos = PRE_ROLL_UNMUTE_FADE_FRAMES
         val formatChanged = sampleRate != pendingRate || channels != pendingChannels || encoding != pendingEncoding
         // Drop the old graph at a stream boundary, but keep an armed recipe across sink setup.
+        appliedStereoDsp = null
         stereoDsp?.reset()
         stereoDsp = null
         if (formatChanged) {
@@ -267,6 +301,8 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
             timePitchEngine.queueInput(effectEngine.getOutput())
         }
         drainPitch()
+        val tailEnd = pitchTailEndSec
+        if (tailEnd.isFinite() && !timePitchEngine.hasPendingRateTail(tailEnd)) clearPitchPlan()
     }
 
     private fun queueEndOfStream() {
@@ -278,6 +314,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
         }
         timePitchEngine.queueEndOfStream()
         drainPitch()
+        if (hasIncomingPitchTail) clearPitchPlan()
         if (smartState.active) smartEngine.queueEndOfStream()
     }
 
@@ -338,6 +375,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
                 // Keep outgoing deck silent past region end while AudioTrack drains ahead of tick().
                 val limit = buffer.position() + frames * frameBytes
                 for (i in buffer.position() until limit) buffer.put(i, 0)
+                if (appliedStereoDsp !== dsp) appliedStereoDsp = dsp
             }
             return latencyUs
         }
@@ -368,6 +406,7 @@ internal class AutoMixDeckAudioProcessor(members: FragmentProfileMembers) : Invo
             }
             first += count
         }
+        if (appliedStereoDsp !== dsp) appliedStereoDsp = dsp
         return latencyUs
     }
 

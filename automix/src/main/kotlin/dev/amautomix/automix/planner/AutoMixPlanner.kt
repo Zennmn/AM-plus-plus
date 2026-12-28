@@ -810,22 +810,20 @@ class AutoMixPlanner(
         )
     }
 
-    /** TahoeDuration.matchedBarCount: integer scaling (half -> /2, double -> *2), min with outgoing. */
+    /** Core 26 styles 9/12 require TahoeDuration.matchedBarCount; style 8 scores coverage. */
     private fun matchedBars(outgoing: Candidate, incoming: Candidate, multiplier: Double): Int {
         val follow = when {
             multiplier < 1.0 -> incoming.bars / 2
             multiplier > 1.0 -> incoming.bars * 2
             else -> incoming.bars
         }
-        return minOf(outgoing.bars, follow).coerceAtLeast(0)
+        return when (core) {
+            PlannerCore.CORE26 -> if (outgoing.bars == follow) follow else -1
+            PlannerCore.CORE27 -> minOf(outgoing.bars, follow).coerceAtLeast(0)
+        }
     }
 
-    /**
-     * 25G83 TransitionPlanner duration/complexity gates: `fitsOutgoing`/`fitsIncoming` cap a
-     * lane span at min(song, 60 s); `fitsPreferred` caps the scaled incoming span at the shorter
-     * preferred transition (D >= 60 ? (D-30)/2 : min(D,2)). The recipe's outgoing start must also
-     * be at/after the current playhead (TahoePolicyRequest.outgoingAfter).
-     */
+    /** TahoeTransitionComplexity's song-time bounds and preferred span, plus the playhead limit. */
     private fun fitsCore26Placement(
         outgoing: Candidate,
         incoming: Candidate,
@@ -833,25 +831,24 @@ class AutoMixPlanner(
         outgoingDuration: Double,
         incomingDuration: Double,
     ): Boolean {
-        fun fitsSpan(duration: Double, maximum: Double, candidate: Candidate): Boolean {
-            if (!duration.isFinite() || !maximum.isFinite()) return true
-            if (!(candidate.endSec > candidate.startSec)) return false
-            return candidate.endSec - candidate.startSec <= maximum + 1e-9
+        if (outgoing.startSec < input.minOutgoingStart - EPSILON || incoming.startSec < -EPSILON) return false
+        // planningDuration uses Double.MAX_VALUE for an unknown duration.
+        if (outgoingDuration.isFinite() && outgoingDuration != Double.MAX_VALUE) {
+            val bounds = SongTimingBounds.fromPlanningDuration(outgoingDuration)
+            if (!outgoing.startSec.isFinite() || !outgoing.endSec.isFinite() ||
+                outgoing.endSec <= outgoing.startSec ||
+                outgoing.startSec < bounds.minimumOutgoingStart - EPSILON ||
+                outgoing.endSec < bounds.minimumOutgoingEnd - EPSILON ||
+                outgoing.endSec > outgoingDuration + EPSILON
+            ) return false
         }
-        val outgoingMaximum = if (outgoingDuration.isFinite()) minOf(outgoingDuration, 60.0) else Double.NaN
-        val incomingMaximum = if (incomingDuration.isFinite()) minOf(incomingDuration, 60.0) else Double.NaN
-        val preferredMaximum = if (!incomingDuration.isFinite()) Double.NaN else if (incomingDuration >= 60.0) {
-            maxOf(0.0, incomingDuration - 30.0) * 0.5
-        } else {
-            minOf(incomingDuration, 2.0)
-        }
-        if (!fitsSpan(outgoingDuration, outgoingMaximum, outgoing)) return false
-        if (!fitsSpan(incomingDuration, incomingMaximum, incoming)) return false
-        if (!fitsSpan(incomingDuration, preferredMaximum, incoming)) return false
-        if (outgoing.startSec < input.minOutgoingStart - 1e-9) return false
-        if (incoming.startSec < 0.0) return false
-        if (incomingDuration.isFinite() && incoming.endSec > incomingDuration + 1e-9) return false
-        return true
+        if (!incomingDuration.isFinite() || incomingDuration == Double.MAX_VALUE) return true
+        val preferred = SongTimingBounds.fromPlanningDuration(
+            incomingDuration, incomingCap = Double.POSITIVE_INFINITY,
+        ).maximumIncomingEnd
+        return incoming.startSec.isFinite() && incoming.endSec.isFinite() && incoming.endSec > incoming.startSec &&
+            incoming.endSec <= minOf(incomingDuration, preferred, 60.0) + EPSILON &&
+            incoming.durationSeconds <= preferred + EPSILON
     }
 
     private fun fitsPlacement(

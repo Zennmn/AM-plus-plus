@@ -20,6 +20,7 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
     init { require(sampleRate > 0) }
 
     private val parameters = ramps.groupBy { it.parameterId }
+    val hasOutGain: Boolean = parameters.containsKey("out_gain")
     private val remix = ramps.any { it.instructionName == "REMIX_FX" }
     private val highPass = ramps.any { it.instructionName == "HI_PASS" }
     private val lowPass = ramps.any { it.instructionName == "LOW_PASS" }

@@ -7,10 +7,12 @@ import dev.amautomix.automix.bridge.AutoMixStyleFilters
 import dev.amautomix.automix.bridge.CupertinoAutoMixDecision
 import dev.amautomix.automix.bridge.SmartAutoMixPlan
 import dev.amautomix.automix.catalog.Curve
+import dev.amautomix.automix.catalog.StyleCatalog
 import dev.amautomix.automix.dsp.AutoMixFilterSettings
 import dev.amautomix.automix.dsp.AutoMixPcmEncoding
 import dev.amautomix.automix.dsp.AutoMixTimePitchEngine
 import dev.amautomix.automix.planner.PlannerCore
+import dev.amautomix.automix.scheduler.LaneExpander
 import dev.amautomix.automix.scheduler.ResolvedRamp
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -22,6 +24,8 @@ import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -203,6 +207,112 @@ class AutoMixDeckAudioProcessorTest {
         deck.anchorIfNeeded(30_000_000L, 6_000_000L)
         processor.queueInput(constantFloatStereo(128, 0.5f))
         assertEquals(0.5f, processor.getOutput().float, 1e-5f)
+    }
+
+    @Test fun `Style 12 incoming graph processes the region after outgoing gain ends`() {
+        val style = StyleCatalog.loadFromClasspath().byId(12)!!
+        val outRamps = LaneExpander.resolveRamps(style, true, 0.0, 8.0, 120.0, 0.5)
+        val inRamps = LaneExpander.resolveRamps(style, false, 10.0, 18.0, 120.0, 0.5)
+        assertEquals(6.0, outRamps.last { it.parameterId == "out_gain" }.endSec, 1e-6)
+        val base = beat(inRamps)
+        val decision = base.copy(styleId = 12, plan = base.plan.copy(
+            styleId = 12, incomingStartMs = 10_000, outgoingSpanMs = 8_000, incomingSpanMs = 8_000,
+            styleFilters = base.plan.styleFilters!!.copy(outgoingRamps = outRamps),
+        ))
+        val (deck, processor) = createProcessor()
+        processor.configure(Format(48_000, 2, AutoMixPcmEncoding.PCM_FLOAT))
+        processor.flush()
+        deck.arm(decision, outgoing = false)
+        deck.anchorIfNeeded(25_000_000, 17_000_000)
+        assertFalse(deck.controlsOutGain)
+        processor.queueInput(constantFloatStereo(128, 0.5f))
+        assertEquals(128 * 8, processor.getOutput().remaining())
+        assertTrue(deck.controlsOutGain)
+    }
+
+    @Test fun `incoming pitch tail reaches unity without restarting the renderer clock`() {
+        val decision = incomingPitchTailDecision()
+        val (deck, processor) = createProcessor()
+        val (reference, referenceProcessor) = createProcessor()
+        val sampleRate = 48_000
+        val anchor = 5_000_000L
+        val format = Format(sampleRate, 2, AutoMixPcmEncoding.PCM_FLOAT)
+        for ((side, chain) in listOf(deck to processor, reference to referenceProcessor)) {
+            chain.configure(format)
+            chain.flush()
+            side.arm(decision, outgoing = false)
+            side.anchorIfNeeded(anchor, 0)
+        }
+        var outputFrames = 0L
+        var compared = 0
+        repeat(88) { index ->
+            if (index == 32) {
+                val raw = anchor + outputFrames * 1_000_000L / sampleRate
+                val corrected = deck.correctRendererPositionUs(raw)
+                assertNotEquals(raw, corrected)
+                deck.finishIncomingTransition()
+                assertTrue(deck.hasIncomingPitchTail)
+                assertFalse(deck.postPitch)
+                assertFalse(deck.controlsOutGain)
+                assertSame(decision.plan.incomingRateLane, deck.effectState.pitchRateLane)
+                assertEquals(1f, deck.effectState.pitchFallbackRate, 0f)
+                assertEquals(corrected, deck.correctRendererPositionUs(raw))
+            }
+            val input = sineFloatStereo(512, sampleRate, index * 512)
+            referenceProcessor.queueInput(input.duplicate())
+            processor.queueInput(input)
+            val expected = referenceProcessor.getOutput()
+            val actual = processor.getOutput()
+            assertEquals(expected.remaining(), actual.remaining())
+            outputFrames += actual.remaining() / 8
+            if (index >= 32) {
+                while (actual.hasRemaining()) assertEquals(expected.float * 4f, actual.float, 1e-5f)
+                if (outputFrames > 0) compared++
+            }
+            val raw = anchor + outputFrames * 1_000_000L / sampleRate
+            assertEquals(reference.correctRendererPositionUs(raw), deck.correctRendererPositionUs(raw))
+        }
+        assertTrue(compared > 20)
+        assertFalse(deck.hasIncomingPitchTail)
+        assertNull(deck.effectState.pitchRateLane)
+        assertTrue(deck.isTimePitchEngaged)
+    }
+
+    @Test fun `flush disarm and a new arm retire the preserved pitch plan`() {
+        val old = incomingPitchTailDecision()
+        val replacement = beat(emptyList(), speed = 0.95f)
+        for (action in listOf("flush", "disarm", "arm")) {
+            val (deck, processor) = createProcessor()
+            processor.configure(Format(48_000, 2, AutoMixPcmEncoding.PCM_FLOAT))
+            processor.flush()
+            deck.arm(old, outgoing = false)
+            deck.anchorIfNeeded(1_000_000, 0)
+            repeat(16) { index ->
+                processor.queueInput(sineFloatStereo(1024, 48_000, index * 1024))
+                processor.getOutput()
+            }
+            deck.finishIncomingTransition()
+            assertTrue(deck.hasIncomingPitchTail)
+            when (action) {
+                "flush" -> {
+                    processor.flush()
+                    assertFalse(deck.isTimePitchEngaged)
+                    assertEquals(2_000_000L, deck.correctRendererPositionUs(2_000_000))
+                }
+                "disarm" -> deck.disarm()
+                "arm" -> deck.arm(replacement, outgoing = false)
+            }
+            assertFalse(deck.hasIncomingPitchTail)
+            assertSame(if (action == "arm") replacement.plan.incomingRateLane else null, deck.effectState.pitchRateLane)
+        }
+    }
+
+    internal fun incomingPitchTailDecision(): CupertinoAutoMixDecision {
+        val base = beat(listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 1.0, 0.25, 0.25, Curve.LINEAR)))
+        return base.copy(plan = base.plan.copy(incomingStartRate = 1.12f, incomingRateLane = AutoMixRateLane(
+            0.0, 1.0, 1.12, 1.0,
+            listOf(AutoMixRateStep(0.0, 0.25, 1.12f), AutoMixRateStep(0.25, 0.60, 1.04f), AutoMixRateStep(0.60, 1.0, 1f)),
+        )))
     }
 
     @Test fun `idle processor passes complete and partial buffers through without copying`() {

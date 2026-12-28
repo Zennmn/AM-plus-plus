@@ -20,8 +20,9 @@ import org.junit.jupiter.api.Test
 class PlannerTest {
     private val tolerance = 1e-9
 
-    private fun makeSong(durationSeconds: Double = 120.0, bpm: Double = 120.0): TransitionInfo {
-        val barSeconds = 60.0 / bpm * 4.0
+    private fun makeSong(durationSeconds: Double = 120.0, bpm: Double = 120.0, beatsPerBar: Int = 4): TransitionInfo {
+        val beatSeconds = 60.0 / bpm
+        val barSeconds = beatSeconds * beatsPerBar
         val barCount = (durationSeconds / barSeconds).toInt()
         // Eight-bar sections: the native incoming grids need a section boundary in the first
         // ten bars (last-section families) and one at or after bar 16 (Dance/Filtered).
@@ -36,14 +37,14 @@ class PlannerTest {
             Section(index * barSeconds, minOf((index + 8) * barSeconds, durationSeconds), index / 8)
         }
         return TransitionInfo(
-            beats = (0 until (durationSeconds / (barSeconds / 4)).toInt()).map { index ->
-                Beat(time = index * (barSeconds / 4), index = index)
+            beats = (0 until (durationSeconds / beatSeconds).toInt()).map { index ->
+                Beat(time = index * beatSeconds, index = index)
             },
             downbeats = downbeats,
             phrases = listOf(Phrase(0.0, durationSeconds, 0)),
             sections = sections,
             averageTempo = bpm,
-            beatsPerBar = 4,
+            beatsPerBar = beatsPerBar,
             expectedStereoDuration = durationSeconds,
             tempoSegments = listOf(TempoSegment(0.0, durationSeconds, bpm)),
             beatStabilityMap = listOf(StableRange(0.0, durationSeconds))
@@ -477,10 +478,78 @@ class PlannerTest {
         val winner = winners.single()
         assertEquals(StrategyFamily.BEAT_MATCHED_FILTERED_CROSSFADE, winner.family)
         assertEquals(16, winner.recipeBars) // 25G83 style 12 recipe = 16 bars
-        // 25G83 style 12: base [0..8] prepared, shifted 16 event ordinals to [4..12] (end 24 s).
-        // base 10 * matched_bars(8) > 7 + 0.001 * (120 - 24)
-        assertEquals(10.096, winner.score, tolerance)
-        assertEquals(96.0, winner.endpointDifference, tolerance)
+        assertEquals(16, winner.matchedBars)
+        // The matched [0..16] base shifts 16 event ordinals to [4..20] (end 40 s).
+        assertEquals(10.08, winner.score, tolerance)
+        assertEquals(80.0, winner.endpointDifference, tolerance)
+    }
+
+    @Test
+    fun core26StyleTwelveRejectsSixteenOutgoingBarsAgainstEightScaledIncomingBars() {
+        val planner = AutoMixPlanner(
+            StyleCatalog.EMPTY,
+            tempoCompatibility = TempoCompatibility { _, _, _, mode -> mode == TempoGateMode.EXPANDED },
+            core = PlannerCore.CORE26,
+        )
+        // Half-time needs 32 incoming bars to match 16 outgoing. The search window has at most 16.
+        val input = danceInput().copy(incoming = makeSong(bpm = 240.0))
+        assertNull(planner.plan(input))
+    }
+
+    @Test
+    fun core26StyleNineRequiresEqualBarCountsAfterTempoScaling() {
+        val planner = AutoMixPlanner(StyleCatalog.EMPTY, core = PlannerCore.CORE26)
+        val input = danceInput()
+        for ((bpm, relationship) in listOf(240.0 to 0.5, 60.0 to 2.0)) {
+            val nine = planner.evaluate(input.copy(incoming = makeSong(bpm = bpm))).single { it.styleId == 9 }
+            assertEquals(relationship, nine.relationship)
+            assertEquals(8, nine.matchedBars)
+        }
+        // At double-time the 16-event incoming span contains eight two-beat bars, scaled to 16.
+        val mismatched = planner.evaluate(input.copy(incoming = makeSong(bpm = 60.0, beatsPerBar = 2)))
+        val eight = mismatched.single()
+        assertEquals(8, eight.styleId) // Style 8 scores scaled incoming coverage independently.
+        assertEquals(8, eight.outgoing.bars)
+        assertEquals(8, eight.incoming.bars)
+        assertEquals(2.0, eight.relationship)
+        assertEquals(-1, eight.matchedBars)
+    }
+
+    @Test
+    fun core26RejectsOutgoingWindowsOutsideSongTimeBounds() {
+        val planner = AutoMixPlanner(StyleCatalog.EMPTY, core = PlannerCore.CORE26)
+        val input = danceInput()
+
+        val early = input.copy(outgoing = input.outgoing.copy(beatStabilityMap = listOf(StableRange(0.0, 80.0))))
+        assertEquals(64.0, planner.plan(early.copy(outgoingPlanningSeconds = 96.0))!!.outgoing.startSec, tolerance)
+        assertNull(planner.plan(early)) // Start at 64 s precedes the 75 s minimum for a 120 s song.
+
+        val late = input.copy(minOutgoingStart = 103.0)
+        assertEquals(120.0, planner.plan(late)!!.outgoing.endSec, tolerance)
+        assertNull(planner.plan(late.copy(outgoingPlanningSeconds = 119.0)))
+
+        val earlyEnd = input.copy(outgoing = makeSong(224.0).copy(
+            beatStabilityMap = listOf(StableRange(120.0, 152.0)),
+        ))
+        assertEquals(152.0, planner.plan(earlyEnd.copy(outgoingPlanningSeconds = 200.0))!!.outgoing.endSec, tolerance)
+        assertNull(planner.plan(earlyEnd)) // End at 152 s precedes the 164 s minimum.
+    }
+
+    @Test
+    fun core26ChecksTheShiftedIncomingEndWhenTheDurationIsKnown() {
+        val planner = AutoMixPlanner(StyleCatalog.EMPTY, tempoCompatibility = expandedOnlyTempo, core = PlannerCore.CORE26)
+        val input = danceInput()
+        val incoming = input.incoming.copy(downbeats = input.incoming.downbeats.map {
+            it.copy(sectionBoundary = it.barIndex == 0 || it.barIndex == 28)
+        })
+        // Style 12 shifts the matching [24, 56] s window to [32, 64] s.
+        val shifted = input.copy(incoming = incoming)
+        val unknown = planner.plan(shifted.copy(incomingPlanningSeconds = Double.NaN))!!
+        assertEquals(12, unknown.styleId)
+        assertEquals(16, unknown.matchedBars)
+        assertEquals(32.0, unknown.incoming.startSec, tolerance)
+        assertEquals(64.0, unknown.incoming.endSec, tolerance)
+        assertNull(planner.plan(shifted.copy(incomingPlanningSeconds = 200.0))) // 60 s entry cap.
     }
 
     @Test
@@ -543,12 +612,11 @@ class PlannerTest {
         ).evaluate(danceInput()).single()
         assertEquals(12, twelve26.styleId)
         assertEquals(12, twelve27.styleId)
-        // 25G83 style 12 shifts the prepared [0..8] base by 16 events to [4..12] (end 24 s):
-        // base 10 * matched_bars(8) > 7 + 0.096
-        assertEquals(10.096, twelve26.score, tolerance)
+        // 25G83 style 12 shifts the matched [0..16] base by 16 events to [4..20] (end 40 s).
+        assertEquals(10.08, twelve26.score, tolerance)
         // 26B131 style 12 uses the barRange shift from raw incoming: end 40 s, +0.08
         assertEquals(20.08, twelve27.score, tolerance)
-        assertEquals(9.984, twelve27.score - twelve26.score, tolerance)
+        assertEquals(10.0, twelve27.score - twelve26.score, tolerance)
     }
 
     @Test

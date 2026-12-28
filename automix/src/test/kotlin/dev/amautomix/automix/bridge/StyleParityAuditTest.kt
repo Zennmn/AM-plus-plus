@@ -2,6 +2,9 @@ package dev.amautomix.automix.bridge
 import dev.amautomix.automix.dsp.*
 
 import dev.amautomix.automix.catalog.Automation
+import dev.amautomix.automix.catalog.Curve
+import dev.amautomix.automix.catalog.Placement
+import dev.amautomix.automix.catalog.RelativeTime
 import dev.amautomix.automix.catalog.StyleCatalog
 import dev.amautomix.automix.model.Beat
 import dev.amautomix.automix.model.Downbeat
@@ -30,9 +33,7 @@ import dev.amautomix.automix.render.RenderRequest
 import dev.amautomix.automix.render.TimeRegion
 import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.sin
 import kotlin.math.sqrt
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -334,13 +335,13 @@ class StyleParityAuditTest {
         assertEquals(12, twelve.styleId)
         assertWindow("style 12 (26B131 span)", twelve, 44, 60, 4, 20)
         assertEquals(20.08, twelve.score, 1e-9) // 20 + .001*(120-40)
-        // The 25G83 core keeps the prepared-incoming event shift: [4,12], base 10, +.096.
+        // 25G83 shifts the matching 16-bar window by 16 events: [4,20], base 10, +.08.
         val twelve26 = AutoMixPlanner(
             catalog = catalog, tempoCompatibility = expandedOnlyTempo, core = PlannerCore.CORE26,
         ).evaluate(plannerInput(outgoingGenre = 17, tonalityTag = 1)).single()
         assertEquals(12, twelve26.styleId)
-        assertWindow("style 12 (25G83 span)", twelve26, 44, 60, 4, 12)
-        assertEquals(10.096, twelve26.score, 1e-9)
+        assertWindow("style 12 (25G83 span)", twelve26, 44, 60, 4, 20)
+        assertEquals(10.08, twelve26.score, 1e-9)
 
         // Matched-bar gate (TahoePlanner27 L386-393):
         //  - HipHop/Pop require matchedBars / outBars >= 0.75;
@@ -519,10 +520,7 @@ class StyleParityAuditTest {
     // with first section [0,16]. The short outgoing fades to -60 dB at 116 s (3.98 s non-silent
     // tail, stable 3 s -> region [115,120]); the long outgoing falls from -5 to -20 dB at 112 s
     // (7.98 s tail, stable 0 -> region [112,120]).
-    // Playback gains follow TahoeNativeWindowBridge.gain (stage2 L97-131), not the catalog curve
-    // tags: Smart 4/44 incoming is linear 0 -> 1 over 2 s; fallback style 1 is raw cos/sin
-    // equal-power over the 2 s window; dead-air style 0 is a linear outgoing fade over the last
-    // 0.3 s.
+    // TahoeNativeWindowBridge.gain at 932c2a3 evaluates the catalog curve for Smart 4/44.
     private fun appleGrid(durationMs: Long, bpm: Double = 120.0): AppleAudioAnalysis {
         val beatStep = (60_000.0 / bpm).toLong()
         val barStep = beatStep * 4
@@ -608,12 +606,10 @@ class StyleParityAuditTest {
             assertTrue(gains.points.all { abs(it.outgoingGain - 1.0) < 1e-12 }, "$name outgoing stays at unity")
             val ringIn = expected.expectedStyle == 4 || expected.expectedStyle == 44
             if (ringIn) {
-                // TahoeNativeWindowBridge.gain SMART branch interpolates the 2 s SmartAutomation
-                // linearly (stage2 L116-131; beta34 decomp L163-190): 0 at start, 0.5 at 1 s,
-                // 1.0 at 2 s - not the catalog sqrt (tag 64) curve.
-                assertEquals(0.0, incomingGainAt(gains, 0.0), 1e-12, "$name incoming gain at start")
-                assertEquals(0.5, incomingGainAt(gains, 1.0), 1e-9, "$name incoming gain at 1 s (linear)")
-                assertEquals(1.0, incomingGainAt(gains, 2.0), 1e-9, "$name incoming gain at 2 s")
+                for (progress in listOf(0.0, 0.25, 0.5, 0.75, 1.0)) {
+                    assertEquals(sqrt(progress), incomingGainAt(gains, 2.0 * progress), 1e-9, "$name tag 64 at $progress")
+                }
+                assertEquals(1.0, gains.points.last().incomingGain, 1e-12, "$name incoming holds unity")
             } else {
                 assertTrue(gains.points.all { abs(it.incomingGain - 1.0) < 1e-12 }, "$name 3/33 incoming stays at unity")
             }
@@ -659,6 +655,34 @@ class StyleParityAuditTest {
             assertEquals(2.0, ringWindow.offsetSeconds, 1e-12)
         }
         assertTrue(style(3).outgoing.isEmpty(), "style 3 has no outgoing instructions")
+    }
+
+    @Test
+    fun smartRingInUsesTheResolvedCatalogCurveAndWindow() {
+        val ringIn = style(44).incoming.single { it.name == "RECEIVE_MIXER" }
+        val shifted = ringIn.copy(
+            placement = Placement(RelativeTime(0.0, 0.4), RelativeTime(0.0, 1.2)),
+            automations = ringIn.automations.map { it.copy(curve = Curve.EASE_IN_2) },
+        )
+        val outgoingLoudness = loudnessCurveAt(120.0) { if (it < 116.0) -20f else -60f }
+        // Cross the non-silent threshold at 6 s while keeping the section trend neutral.
+        val incomingLoudness = loudnessCurveAt(90.0) { if (it < 6.0) -32f else -28f }
+        val decision = CupertinoAutoMixBridge.planWithFallback(
+            outgoing = smartTrack(120_000L, outgoingSmartSections, outgoingLoudness),
+            incoming = smartTrack(90_000L, listOf(6.0, 22.0), incomingLoudness),
+            catalog = StyleCatalog.of(listOf(style(44).copy(incoming = listOf(shifted)))),
+            core = PlannerCore.CORE26,
+            currentOutgoingPositionMs = 0L,
+        )!!
+        assertEquals(CupertinoAutoMixSource.Smart, decision.source)
+        assertEquals(44, decision.styleId)
+        assertEquals(6_000L, decision.plan.incomingStartMs)
+        val gains = decision.plan.styleGains!!
+        assertEquals(0.0, incomingGainAt(gains, 0.4), 1e-12)
+        assertEquals(0.0625, incomingGainAt(gains, 0.6), 1e-12)
+        assertEquals(0.25, incomingGainAt(gains, 0.8), 1e-12)
+        assertEquals(0.5625, incomingGainAt(gains, 1.0), 1e-12)
+        assertEquals(1.0, incomingGainAt(gains, 1.2), 1e-12)
     }
 
     @Test
@@ -774,10 +798,7 @@ class StyleParityAuditTest {
         assertTrue(FallbackStyle.fallbackGainRamps(10.0, 10.0)!!.let { ramps ->
             ramps.size == 2 && ramps[0].curveTag == 0 && ramps[1].curveTag == 64
         })
-        // Model-level am_apple_fallback_gain_ramps tags: outgoing 1 -> 0 (tag 0, 1-sqrt(1-u)) and
-        // incoming 0 -> 1 (tag 64, sqrt(u)), both sqrt(0.5) at midpoint. The bridge playback curve
-        // is different (raw equal-power cos/sin, see the bridge assertions below): these tag curves
-        // remain the FallbackStyle / native fallbackGain model, not the playback provider.
+        // am_apple_fallback_gain_ramps uses tag 0 for outgoing and tag 64 for incoming.
         assertEquals(1.0, FallbackStyle.fallbackGain(10.0, 10.0, 0, 8.0)!!, 1e-12)
         assertEquals(sqrt(0.5), FallbackStyle.fallbackGain(10.0, 10.0, 0, 9.0)!!, 1e-12)
         assertEquals(0.0, FallbackStyle.fallbackGain(10.0, 10.0, 0, 10.0)!!, 1e-12)
@@ -803,15 +824,12 @@ class StyleParityAuditTest {
         // TahoeLowerPolicyScore: base 1.0 + 0.001 * (outgoingEnd 120 - incomingEnd 2)
         assertEquals(1.118, crossfade.score, 1e-9)
         val crossGains = crossfade.plan.styleGains!!
-        // TahoeNativeWindowBridge.gain FALLBACK branch (stage2 L109-115): raw equal-power
-        // cos/sin over the 2 s window, not the sqrt tag curves. At 0.5 s x=0.25 -> angle pi/8.
-        // outgoing lane 0 = cos(angle), incoming lane 1 = sin(angle); at 0.5 s x=0.25, angle=pi/8.
-        assertEquals(cos(PI / 8.0), crossGains.points.minByOrNull { abs(it.timeSec - 0.5) }!!.outgoingGain, 1e-9)
-        assertEquals(sin(PI / 8.0), incomingGainAt(crossGains, 0.5), 1e-9)
-        assertEquals(sqrt(0.5), incomingGainAt(crossGains, 1.0), 1e-9)
-        assertEquals(sqrt(0.5), crossGains.points.minByOrNull { abs(it.timeSec - 1.0) }!!.outgoingGain, 1e-9)
-        assertEquals(0.0, crossGains.points.last().outgoingGain, 1e-9)
-        assertEquals(1.0, crossGains.points.last().incomingGain, 1e-9)
+        // TahoeNativeWindowBridge.gain evaluates both lanes over the same 2 s window.
+        for (progress in listOf(0.0, 0.25, 0.5, 0.75, 1.0)) {
+            val point = crossGains.points.first { abs(it.timeSec - 2.0 * progress) < 1e-9 }
+            assertEquals(sqrt(1.0 - progress), point.outgoingGain, 1e-9)
+            assertEquals(sqrt(progress), point.incomingGain, 1e-9)
+        }
 
         // Bridge fallback 0 (dead air/gapless): outgoing quiet from 117 s, incoming quiet until 1.5 s.
         // Dead air [116.98, 120] / [1.5, 4.52] (3.02 s); gapless outgoing fades over the last 0.3 s,
@@ -835,14 +853,12 @@ class StyleParityAuditTest {
         val atMiddle = deadGains.points.minByOrNull { abs(it.timeSec - 1.51) }!!
         assertEquals(1.0, atMiddle.outgoingGain, 1e-9) // still inside dead air, before the 0.3 s fade
         assertEquals(1.0, atMiddle.incomingGain, 1e-9)
-        // Target TahoeTransitionPlans.gain (stage2 L29-36) drops the tag-0/64 curves and builds a
-        // shared linear GainRamp: gapless outgoing 1 -> 0 linearly over the last 0.3 s of dead air
-        // (elapsed 2.72..3.02 for this 3.02 s region), incoming constant 1. At elapsed 2.86 s
-        // (song 119.84 s) u = (2.86 - 2.72) / 0.3 -> outgoing = 1 - u = 0.533333 (sqrt would be
-        // ~0.730).
-        val inFade = deadGains.points.first { abs(it.timeSec - 2.86) < 1e-9 }
-        assertEquals(1.0 - (2.86 - 2.72) / 0.3, inFade.outgoingGain, 0.02)
-        assertEquals(1.0, inFade.incomingGain, 1e-9)
+        // TahoeTransitionPlans.gain retains tag 0 over the outgoing fade at 2.72..3.02 s.
+        for (elapsed in listOf(2.72, 2.80, 2.86, 2.94)) {
+            val point = deadGains.points.first { abs(it.timeSec - elapsed) < 1e-9 }
+            assertEquals(sqrt(1.0 - (elapsed - 2.72) / 0.3), point.outgoingGain, 1e-9)
+            assertEquals(1.0, point.incomingGain, 1e-9)
+        }
         assertEquals(0.0, deadGains.points.last().outgoingGain, 1e-9)
         assertEquals(1.0, deadGains.points.last().incomingGain, 1e-9)
 

@@ -917,13 +917,12 @@ class AutoMixEffectEngine(
     private var supported = false
     private var applied: AutoMixEffectSettings? = null
     private var appliedFilters: AutoMixFilterSettings? = null
-    private var appliedSchedule: AutoMixFilterSchedule? = null
+    @Volatile private var appliedSchedule: AutoMixFilterSchedule? = null
     private var scheduledFilterSettings: AutoMixFilterSettings? = null
     /** Current/end RECEIVE_MIXER out_gain and per-frame ramp state for the armed schedule. */
     private var currentOutGain = 1f
     private var targetOutGain = 1f
     private var rampOutGainFrames = 0
-    private var outGainInitialized = false
     /** Cancel recovery: ramp the last baked out_gain back to 1 over [OUT_GAIN_RECOVERY_MS]. */
     private var recoveryFramesLeft = 0
     private var recoveryStep = 0f
@@ -1049,6 +1048,17 @@ class AutoMixEffectEngine(
     val isOutGainRecovering: Boolean
         get() = recoveryFramesLeft > 0 || (appliedSchedule?.outGainInDsp == true && currentOutGain != 1f)
 
+    val appliesScheduledOutGain: Boolean
+        get() {
+            val schedule = appliedSchedule ?: return false
+            if (schedule !== filterState?.currentSchedule() || !schedule.outGainInDsp) return false
+            val ramps = schedule.ramps
+            for (index in ramps.indices) {
+                if (ramps[index].parameterId == "out_gain") return true
+            }
+            return false
+        }
+
     fun setStreamContentOffsetUs(offsetUs: Long) {
         this.streamContentOffsetUs = offsetUs
     }
@@ -1113,56 +1123,36 @@ class AutoMixEffectEngine(
             val songStartMs = contentPositionMs(processedBefore.toDouble())
             val songMidMs = contentPositionMs(processedBefore + chunkFrames / 2.0)
             val songEndMs = contentPositionMs(processedBefore + chunkFrames.toDouble())
-            val refMs = songMidMs ?: songStartMs ?: 0.0
-            val windowStartMs = (schedule.startMs - DSP27_PREROLL_MS).toDouble()
-            val windowEndMs = (schedule.endMs + DSP27_TAIL_MS).toDouble()
-            if (refMs >= windowStartMs && refMs <= windowEndMs) {
-                val filterSongMs = if (schedule.gainRampPerFrame) (songStartMs ?: refMs) else refMs
+            val scheduleChanged = schedule !== appliedSchedule
+            val settings = if (songMidMs >= schedule.startMs - DSP27_PREROLL_MS &&
+                songMidMs <= schedule.endMs + DSP27_TAIL_MS) {
+                val filterSongMs = if (schedule.gainRampPerFrame) songStartMs else songMidMs
                 val filterSongSec = filterSongMs / 1_000.0
-                val settings = if (schedule.ramps.isNotEmpty()) {
+                if (schedule.ramps.isNotEmpty()) {
                     autoMixFilterSettingsAtSongTime(schedule.ramps, filterSongSec)
                 } else {
                     val span = (schedule.endMs - schedule.startMs).coerceAtLeast(1L).toDouble()
                     val progress = ((filterSongMs - schedule.startMs.toDouble()) / span).coerceIn(0.0, 1.0)
-                    autoMixFilterAt(progress.toFloat(), schedule.filters, schedule.lane)
-                        ?: AutoMixFilterSettings()
+                    autoMixFilterAt(progress.toFloat(), schedule.filters, schedule.lane) ?: BYPASS_FILTERS
                 }
-                val scheduleChanged = schedule != appliedSchedule
-                applyScheduledFilters(schedule, settings)
-                if (schedule.outGainInDsp && schedule.ramps.isNotEmpty()) {
-                    if (schedule.gainRampPerFrame) {
-                        val startGain = evalOutGain(schedule.ramps, (songStartMs ?: refMs) / 1_000.0)
-                        val endGain = evalOutGain(schedule.ramps, (songEndMs ?: refMs) / 1_000.0)
-                        if (scheduleChanged || !outGainInitialized) {
-                            if (processedBefore == 0L) currentOutGain = startGain
-                            outGainInitialized = true
-                        }
-                        targetOutGain = endGain
-                        rampOutGainFrames = chunkFrames
-                    } else {
-                        val gain = evalOutGain(schedule.ramps, refMs / 1_000.0)
-                        currentOutGain = gain
-                        targetOutGain = gain
-                        rampOutGainFrames = 0
-                        outGainInitialized = true
-                    }
-                } else {
-                    currentOutGain = 1f
-                    targetOutGain = 1f
-                    rampOutGainFrames = 0
-                    outGainInitialized = true
+            } else BYPASS_FILTERS
+            applyScheduledFilters(schedule, settings)
+
+            // Filter processing can time out. The lane gain owns its last key until the schedule is cleared.
+            val endMs = schedule.endMs.toDouble()
+            val hasGain = schedule.outGainInDsp && schedule.ramps.isNotEmpty()
+            if (hasGain && schedule.gainRampPerFrame) {
+                if (scheduleChanged) {
+                    currentOutGain = evalOutGain(schedule.ramps, min(songStartMs, endMs) / 1_000.0)
                 }
+                targetOutGain = evalOutGain(schedule.ramps, min(songEndMs, endMs) / 1_000.0)
+                rampOutGainFrames = if (songEndMs <= endMs) chunkFrames else
+                    ceil((endMs - songStartMs) * sampleRate / 1_000.0).toInt().coerceIn(0, chunkFrames)
             } else {
-                val outGain = if (refMs < windowStartMs && schedule.outGainInDsp && schedule.ramps.isNotEmpty()) {
-                    evalOutGain(schedule.ramps, refMs / 1_000.0)
-                } else {
-                    1f
-                }
-                currentOutGain = outGain
-                targetOutGain = outGain
+                val gain = if (hasGain) evalOutGain(schedule.ramps, min(songMidMs, endMs) / 1_000.0) else 1f
+                currentOutGain = gain
+                targetOutGain = gain
                 rampOutGainFrames = 0
-                outGainInitialized = false
-                applyScheduledFilters(schedule, AutoMixFilterSettings())
             }
             return
         }
@@ -1171,7 +1161,6 @@ class AutoMixEffectEngine(
             val cleared = appliedSchedule
             appliedSchedule = null
             scheduledFilterSettings = null
-            outGainInitialized = false
             val recover = cleared?.outGainInDsp == true &&
                 filterState?.consumeRecoverGainAfterClear() == true &&
                 currentOutGain != 1f
@@ -1200,7 +1189,7 @@ class AutoMixEffectEngine(
         val filters = filterState?.snapshot()
         if (filters != appliedFilters) {
             appliedFilters = filters
-            dsp.applyFilters(filters ?: AutoMixFilterSettings())
+            dsp.applyFilters(filters ?: BYPASS_FILTERS)
         }
     }
 
@@ -1208,11 +1197,10 @@ class AutoMixEffectEngine(
         schedule: AutoMixFilterSchedule,
         settings: AutoMixFilterSettings,
     ) {
-        if (schedule != appliedSchedule) {
+        if (schedule !== appliedSchedule) {
             appliedSchedule = schedule
             scheduledFilterSettings = null
             appliedFilters = null
-            outGainInitialized = false
             dsp.resetFilterStates()
         }
         if (settings != scheduledFilterSettings) {
@@ -1228,13 +1216,11 @@ class AutoMixEffectEngine(
         currentOutGain = 1f
         targetOutGain = 1f
         rampOutGainFrames = 0
-        outGainInitialized = false
         recoveryFramesLeft = 0
         recoveryStep = 0f
     }
 
-    private fun contentPositionMs(frame: Double): Double? {
-        if (sampleRate <= 0) return null
+    private fun contentPositionMs(frame: Double): Double {
         val offsetUs = if (streamContentOffsetUs == AutoMixPcmEncoding.TIME_UNSET) 0L else streamContentOffsetUs
         return offsetUs / 1_000.0 + frame * 1_000.0 / sampleRate
     }
@@ -1247,5 +1233,6 @@ class AutoMixEffectEngine(
         const val DSP27_TAIL_MS = 5_000L
         /** Cancel recovery ramp: smooth a baked out_gain back to unity instead of stepping. */
         const val OUT_GAIN_RECOVERY_MS = 200
+        val BYPASS_FILTERS = AutoMixFilterSettings()
     }
 }

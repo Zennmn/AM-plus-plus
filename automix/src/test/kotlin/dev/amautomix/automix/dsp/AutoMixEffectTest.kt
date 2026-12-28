@@ -1279,6 +1279,54 @@ class AutoMixEffectTest {
     }
 
     @Test
+    fun lateCore26ScheduleSeedsTheFirstFrameFromSongTime() {
+        val ramps = listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 1.0, 1.0, 0.0, Curve.LINEAR))
+        val filters = AutoMixStyleFilters(1.0, AutoMixLaneFilter(), AutoMixLaneFilter(), ramps, ramps)
+        val state = AutoMixFilterState()
+        val processor = AutoMixEffectEngine(AutoMixEffectState(), state)
+        processor.configure(AutoMixPcmFormat(sampleRate, 2, AutoMixPcmEncoding.PCM_FLOAT))
+        assertEquals(0.5f, feedConstantStereo(processor, sampleRate / 2).float, 1e-6f)
+
+        state.armSchedule(filters, filters.outgoing, ramps, 0L, 1_000L, outGainInDsp = true, gainRampPerFrame = true)
+        val output = feedConstantStereo(processor, 128)
+        repeat(128) { frame ->
+            val expected = (0.5 * (0.5 - frame.toDouble() / sampleRate)).toFloat()
+            assertEquals(expected, output.float, 1e-6f)
+            assertEquals(expected, output.float, 1e-6f)
+        }
+    }
+
+    @Test
+    fun outGainHoldsItsEndValuePastTheFilterTailAndStillRecoversOnClear() {
+        val ramps = listOf(ResolvedRamp("RECEIVE_MIXER", "out_gain", 0.0, 0.2, 1.0, 0.0, Curve.LINEAR))
+        val filters = AutoMixStyleFilters(0.2, AutoMixLaneFilter(), AutoMixLaneFilter(), ramps, ramps)
+        for (perFrame in listOf(true, false)) {
+            val state = AutoMixFilterState()
+            state.armSchedule(filters, filters.outgoing, ramps, 0L, 200L, outGainInDsp = true, gainRampPerFrame = perFrame)
+            val processor = AutoMixEffectEngine(AutoMixEffectState(), state)
+            processor.configure(AutoMixPcmFormat(sampleRate, 2, AutoMixPcmEncoding.PCM_FLOAT))
+            repeat(52) { index ->
+                val output = feedConstantStereo(processor, sampleRate / 8)
+                if (index >= 2) while (output.hasRemaining()) assertEquals(0f, output.float, 0f)
+            }
+
+            state.clearSchedule(recoverOutGain = true)
+            val recovery = feedConstantStereo(processor, sampleRate / 5)
+            assertEquals(0f, recovery.float, 0f)
+            assertEquals(0.25f, recovery.getFloat(sampleRate / 10 * 8), 1e-5f)
+            assertEquals(0.5f, feedConstantStereo(processor, 64).float, 1e-6f)
+        }
+    }
+
+    private fun feedConstantStereo(processor: AutoMixEffectEngine, frames: Int): ByteBuffer {
+        val input = ByteBuffer.allocateDirect(frames * 8).order(ByteOrder.nativeOrder())
+        repeat(frames) { input.putFloat(0.5f).putFloat(0.5f) }
+        input.flip()
+        processor.queueInput(input)
+        return processor.getOutput().order(ByteOrder.nativeOrder())
+    }
+
+    @Test
     fun cancelResetRampsTheBakedOutGainBackToUnityInsteadOfStepping() {
         // A cancelled BeatMatched transition has out_gain baked into the buffered PCM; after the
         // schedule is cleared, new PCM must not jump to unity. The processor recovers from the last
