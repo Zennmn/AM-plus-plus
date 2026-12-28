@@ -24,8 +24,10 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.zIndex
 import com.kyant.shapes.RoundedRectangle
 import dev.amenhancer.player.sheet.SheetArtwork
@@ -45,69 +47,148 @@ internal fun portraitArtworkBand(width: Float, height: Float, titleTop: Float): 
     return PortraitArtworkBand(videoHeight, start, minOf(start + width * .14f, focus), minOf(start + width * .64f, height))
 }
 
+// Cap the reflected tint so a white album background cannot turn shadows grey.
+internal fun portraitShadow(base: Color): Color {
+    val dark = lerp(base, Color.Black, .68f)
+    val peak = maxOf(dark.red, dark.green, dark.blue)
+    if (peak <= .14f) return dark
+    val scale = .14f / peak
+    return Color(dark.red * scale, dark.green * scale, dark.blue * scale)
+}
+
+// Older renderers use the album's background colour in place of each blurred pixel.
+internal fun portraitShade(base: Color, dark: Color, top: Float, bottom: Float, titleTop: Float): Brush {
+    fun smooth(t: Float) = t * t * (3f - 2f * t)
+    val level = .2126f * base.red + .7152f * base.green + .0722f * base.blue
+    val light = smooth(((level - .28f) / .27f).coerceIn(0f, 1f))
+    val shoulder = (level - .5f).coerceAtLeast(0f)
+    val roll = shoulder * shoulder / ((shoulder + .24f) * maxOf(level, .5f))
+    val shade = .82f - .18f * light
+    val tint = Color(dark.red * (1f - light), dark.green * (1f - light), dark.blue * (1f - light))
+    val anchor = ((titleTop - top) / (bottom - top)).coerceIn(.01f, .99f)
+    fun stop(y: Float): Pair<Float, Color> {
+        val amount = smooth((y / anchor).coerceAtMost(1f))
+        return y to tint.copy(alpha = 1f - (1f - roll * amount) * (1f - shade * y))
+    }
+    return Brush.verticalGradient(
+        stop(0f), stop(anchor * .25f), stop(anchor * .5f), stop(anchor * .75f), stop(anchor), stop(1f),
+        startY = top, endY = bottom,
+    )
+}
+
 private val portraitBlurBuilder = AtomicReference<RuntimeShader>()
 
 @RequiresApi(33)
-internal fun progressivePortraitBlur(size: IntSize, radius: Float, end: Float): RenderEffect {
+internal fun progressivePortraitBlur(
+    size: IntSize, radius: Float, end: Float, title: Float, tint: Color,
+): RenderEffect {
     val shader = portraitBlurBuilder.getAndSet(null) ?: RuntimeShader(PortraitBlurShader)
-    fun pass(x: Float, y: Float, extent: Int): RenderEffect {
+    fun pass(x: Float, y: Float): RenderEffect {
         shader.setFloatUniform("direction", x, y)
-        shader.setFloatUniform("extent", extent.toFloat())
-        shader.setFloatUniform("maxRadius", radius)
-        shader.setFloatUniform("blurEnd", end.coerceAtLeast(1f))
         return RenderEffect.createRuntimeShaderEffect(shader, "content")
     }
     try {
-        return RenderEffect.createChainEffect(pass(0f, 1f, size.height), pass(1f, 0f, size.width))
+        shader.setFloatUniform("maxRadius", radius)
+        shader.setFloatUniform("blurEnd", end.coerceAtLeast(1f))
+        shader.setFloatUniform("frame", size.width.toFloat(), size.height.toFloat(), title.coerceAtLeast(1f))
+        shader.setFloatUniform("tint", tint.red, tint.green, tint.blue)
+        return RenderEffect.createChainEffect(pass(0f, 1f), pass(1f, 0f))
     } finally {
         portraitBlurBuilder.compareAndSet(null, shader)
     }
 }
 
-// Specialized two-pass progressive Gaussian for the 160 px reflection band.
-private const val PortraitBlurShader = """
-    uniform shader content;
-    uniform float2 direction;
-    uniform float extent;
-    uniform float maxRadius;
-    uniform float blurEnd;
+// The common falloff must be evaluated after upscaling. Rounding it in the small
+// reflection texture turns entire rows into visible steps on flat artwork.
+internal const val PortraitFalloffShader = """
+    uniform float2 band;
 
     half4 main(float2 coord) {
-        float radius = maxRadius * clamp(coord.y / blurEnd, 0.0, 1.0);
-        float reach = floor(radius);
+        float depth = (coord.y - band.x) * band.y;
+        // Static interleaved gradient noise. No animation or texture fetches.
+        float noise = fract(52.9829189 * fract(dot(coord, float2(0.06711056, 0.00583715))));
+        float shade = 0.64 * depth + (noise - 0.5) * (1.7 / 255.0);
+        return half4(0.0, 0.0, 0.0, max(shade, 0.0));
+    }
+"""
+
+// Specialized two-pass progressive Gaussian for the 160 px reflection band.
+internal const val PortraitBlurShader = """
+    uniform shader content;
+    uniform float2 direction;
+    uniform float maxRadius;
+    uniform float blurEnd;
+    uniform float3 frame;
+    uniform float3 tint;
+
+    half4 main(float2 point) {
+        // Repeat the last filtered pixel in the one-texel margin on the left,
+        // right and bottom, so the final upscale never blends with transparency.
+        float2 pos = clamp(point - float2(1.0, 0.0), float2(0.5), frame.xy - 0.5);
+        float2 coord = pos + float2(1.0, 0.0);
+        float extent = dot(frame.xy, direction);
+        // Let the sides soften first, keeping the middle in focus until just above the title.
+        float edge = smoothstep(0.10, 0.50, abs(pos.x / frame.x - 0.5));
+        float progress = coord.y + frame.x * 0.10 * edge;
+        float radius = maxRadius * smoothstep(0.25 * blurEnd, blurEnd, progress);
         float4 sum = content.eval(coord);
-        if (reach < 1.0) { return half4(sum); }
         float sigma = max(radius * 0.5, 1.0);
         float inverseSigmaSquared = 1.0 / (sigma * sigma);
         float ratio = exp(-0.5 * inverseSigmaSquared);
         float ratioStep = exp(-inverseSigmaSquared);
         float weight = 1.0;
         float total = 1.0;
-        float center = dot(coord, direction);
+        float center = dot(pos, direction);
+        // Room to the last texel centre on each side, not the transparent layer boundary.
+        float2 room = float2(center, extent - center) - 0.5;
         for (float i = 1.0; i < 64.0; i += 2.0) {
-            if (i > reach) { break; }
+            if (i - 1.0 >= radius) { break; }
             weight *= ratio;
             ratio *= ratioStep;
-            float low = weight;
+            // Fade in the last tap instead of introducing a new row at each whole radius.
+            float low = weight * min(1.0, radius - (i - 1.0));
             float high = 0.0;
-            if (i < reach) {
+            if (i < radius) {
                 weight *= ratio;
                 ratio *= ratioStep;
-                high = weight;
+                high = weight * min(1.0, radius - i);
             }
             float pair = low + high;
             float distance = i + high / pair;
-            float2 offset = direction * distance;
-            if (center - distance >= 0.0) {
-                sum += pair * content.eval(coord - offset);
-                total += pair;
+            // At an unpaired edge tap, keep only the inner weight and sample it exactly.
+            if (i <= room.x) {
+                float w = i + 1.0 <= room.x ? pair : low;
+                sum += w * content.eval(coord - direction * min(distance, room.x));
+                total += w;
             }
-            if (center + distance < extent) {
-                sum += pair * content.eval(coord + offset);
-                total += pair;
+            if (i <= room.y) {
+                float w = i + 1.0 <= room.y ? pair : low;
+                sum += w * content.eval(coord + direction * min(distance, room.y));
+                total += w;
             }
         }
-        return half4(sum / total);
+        float4 pixel = sum / total;
+        if (direction.y > 0.0) {
+            // Tone the filtered colour only on the last pass. Keep the original
+            // shadow tint in dark areas and the reflected hue in light areas.
+            float level = dot(pixel.rgb, float3(0.2126, 0.7152, 0.0722));
+            float light = smoothstep(0.28, 0.55, level);
+            float shoulder = max(level - 0.5, 0.0);
+            float roll = shoulder * shoulder / ((shoulder + 0.24) * max(level, 0.5));
+            float depth = coord.y / extent;
+            // Factor out the common falloff applied at display resolution. Keep
+            // the local correction on both the underlying cover and its blur.
+            float shadow = (1.0 - light) * depth / (1.0 - 0.64 * depth);
+            float transmission = (1.0 - roll * smoothstep(0.0, frame.z, coord.y)) * (1.0 - 0.18 * shadow);
+            float blur = smoothstep(0.10, 0.28, progress / frame.x);
+            pixel.rgb *= transmission * blur;
+            pixel.rgb += tint * (pixel.a * mix(0.82, 0.64, light) * shadow);
+            // Distribute rounding of the residual shadow between columns.
+            float bias = fract(dot(coord, float2(37.0, 73.0)) / 128.0) - 0.5;
+            pixel.rgb = max(pixel.rgb + (bias / 255.0) * (1.0 - light) * pixel.a * blur, float3(0.0));
+            pixel.a *= 1.0 - transmission * (1.0 - blur);
+        }
+        return half4(pixel);
     }
 """
 
@@ -137,12 +218,20 @@ internal fun portraitArtworkBounds(viewport: Size, square: Rect, progress: Float
     return Rect(square.topLeft * amount, Size(width, viewport.height * (width / viewport.width.coerceAtLeast(1f))))
 }
 
+// A reused layer may retain its previous clip after the title is measured again.
+internal fun GraphicsLayer.clipPortraitBand(sampleSize: IntSize) {
+    setRectOutline(size = sampleSize.toSize())
+    clip = true
+}
+
 @Composable
 private fun Modifier.portraitBlur(titleTop: Float, backgroundColor: Int?, visible: () -> Boolean): Modifier {
     val visibility by rememberUpdatedState(visible)
     val active by remember { derivedStateOf { visibility() } }
     if (!active) return this
 
+    val hardware = LocalView.current.isHardwareAccelerated
+    val falloff = if (hardware && Build.VERSION.SDK_INT >= 33) remember { RuntimeShader(PortraitFalloffShader) } else null
     val source = rememberGraphicsLayer()
     val blurred = rememberGraphicsLayer()
     val band = rememberGraphicsLayer()
@@ -153,40 +242,53 @@ private fun Modifier.portraitBlur(titleTop: Float, backgroundColor: Int?, visibl
         val (videoHeight, top, opaque, end) = portraitArtworkBand(size.width, size.height, titleTop)
         val height = size.height - top
         val fillHeight = size.height - videoHeight
-        val stretch = maxOf(2f, fillHeight / videoHeight.coerceAtLeast(1f))
-        // Keep the same filter on the lower strip for the whole gesture.
-        val sampleWidth = size.width.roundToInt().coerceIn(1, 160)
+        // Reflect only the foot of the cover so the subject does not reappear under the controls.
+        val stretch = maxOf(2f, fillHeight / (videoHeight * .22f).coerceAtLeast(1f))
+        // Keep the guard texels inside the existing 160-pixel budget. Offset
+        // both draws equally so the sharp and blurred images stay registered.
+        val margin = if (falloff != null) 1 else 0
+        val sampleWidth = size.width.roundToInt().coerceIn(1, 160 - 2 * margin)
         val sx = sampleWidth / size.width
         val sampleHeight = (height * sx).roundToInt().coerceAtLeast(1)
         val sy = sampleHeight / height
-        val sampleSize = IntSize(sampleWidth, sampleHeight)
+        val sampleSize = IntSize(sampleWidth + 2 * margin, sampleHeight + margin)
+        val inset = margin / sx
         val radius = sampleWidth * .32f
-        blurred.clip = true
+        val base = backgroundColor?.let { Color(it).copy(alpha = 1f) } ?: Color.Black
+        val dark = portraitShadow(base)
+        blurred.clipPortraitBand(sampleSize)
         blurred.renderEffect = when {
-            Build.VERSION.SDK_INT >= 33 -> progressivePortraitBlur(sampleSize, radius, (end - top) * sy).asComposeRenderEffect()
+            !hardware -> null
+            Build.VERSION.SDK_INT >= 33 -> progressivePortraitBlur(
+                IntSize(sampleWidth, sampleHeight), radius, (end - top) * sy, (titleTop - top) * sy, dark,
+            ).asComposeRenderEffect()
             Build.VERSION.SDK_INT >= 31 -> RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP).asComposeRenderEffect()
             else -> null
         }
         band.compositingStrategy = CompositingStrategy.Offscreen
         val legacyPaint = Paint()
-        val mask = Brush.verticalGradient(listOf(Color.Transparent, Color.Black),
-            startY = 0f, endY = ((opaque - top) * sy).coerceAtLeast(1f))
-        val base = backgroundColor?.let { Color(it).copy(alpha = 1f) } ?: Color.Black
-        val dark = lerp(base, Color.Black, .68f)
-        val shade = Brush.verticalGradient(
-            0f to dark.copy(alpha = 0f),
-            .38f to dark.copy(alpha = .3f),
-            1f to dark.copy(alpha = .82f),
-            startY = top, endY = size.height,
+        val screenShade = if (Build.VERSION.SDK_INT >= 33 && falloff != null) {
+            falloff.setFloatUniform("band", top, 1f / height)
+            // Keep only the shader's dither. A second dither alternates row brightness.
+            android.graphics.Paint(0).apply { shader = falloff }
+        } else null
+        // The fallback arc begins at the top corners and finishes later in the centre.
+        val center = Offset(sampleWidth * .5f, -sampleWidth * .78f)
+        val outer = (center - Offset(0f, ((opaque - top) * sy).coerceAtLeast(1f))).getDistance()
+        val mask = Brush.radialGradient(
+            center.getDistance() / outer to Color.Transparent, 1f to Color.Black,
+            center = center, radius = outer,
         )
+        val shade = portraitShade(base, dark, top, size.height, titleTop)
         onDrawWithContent {
             if (!active) return@onDrawWithContent drawContent()
             source.record { this@onDrawWithContent.drawContent() }
-            drawRect(dark)
+            // The 3:4 poster or the ready video already covers the upper area.
+            if (fillHeight > 0f) drawRect(dark, Offset(0f, videoHeight), Size(size.width, fillHeight))
             drawLayer(source)
             blurred.record(size = sampleSize) {
                 scale(sx, sy, Offset.Zero) {
-                    translate(top = -top) {
+                    translate(left = inset, top = -top) {
                         if (fillHeight > 0f) {
                             // Overlap one sample at the mirror seam so filtering cannot expose the base.
                             val edge = videoHeight - 1f / sy / (stretch + 1f)
@@ -200,14 +302,23 @@ private fun Modifier.portraitBlur(titleTop: Float, backgroundColor: Int?, visibl
                 horizontal.record(size = sampleSize) { portraitBlurPass(blurred, Offset(radius, 0f), legacyPaint) }
                 vertical.record(size = sampleSize) { portraitBlurPass(horizontal, Offset(0f, radius), legacyPaint) }
             }
-            band.record(size = sampleSize) {
-                drawLayer(vertical ?: blurred)
-                drawRect(mask, blendMode = BlendMode.DstIn)
+            val progressive = screenShade != null && drawContext.canvas.nativeCanvas.isHardwareAccelerated
+            if (!progressive) {
+                band.record(size = sampleSize) {
+                    drawLayer(vertical ?: blurred)
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
             }
-            translate(top = top) {
-                scale(1f / sx, 1f / sy, Offset.Zero) { drawLayer(band) }
+            translate(left = -inset, top = top) {
+                scale(1f / sx, 1f / sy, Offset.Zero) {
+                    drawLayer(if (progressive) blurred else band)
+                }
             }
-            drawRect(shade)
+            if (progressive) {
+                drawContext.canvas.nativeCanvas.drawRect(0f, top, size.width, size.height, screenShade)
+            } else {
+                drawRect(shade)
+            }
         }
     }
 }

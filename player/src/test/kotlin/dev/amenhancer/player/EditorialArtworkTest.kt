@@ -2,20 +2,30 @@ package dev.amenhancer.player
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.graphics.SurfaceTexture
 import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color as UiColor
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import dev.amenhancer.glass.GlassHostView
 import dev.amenhancer.module.hook.PlaybackEditorialArtwork
 import dev.amenhancer.module.hook.TabletArtworkLayoutPolicy
@@ -35,6 +45,7 @@ import dev.amenhancer.player.sheet.shellDrawBounds
 import dev.amenhancer.player.sheet.SheetArtwork
 import java.time.Duration
 import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
@@ -42,6 +53,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
@@ -291,6 +303,134 @@ class EditorialArtworkTest {
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33], manifest = Config.NONE)
 class EditorialOverlayTest {
+    private fun shadedPortrait(color: Int, title: Int, height: Int): Bitmap {
+        val image = Bitmap.createBitmap(320, height, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+        val band = portraitArtworkBand(320f, height.toFloat(), title.toFloat())
+        val base = UiColor(color)
+        val paint = androidx.compose.ui.graphics.Paint()
+        portraitShade(base, portraitShadow(base), band.blurTop, height.toFloat(), title.toFloat())
+            .applyTo(Size(320f, height.toFloat()), paint, 1f)
+        androidx.compose.ui.graphics.Canvas(Canvas(image)).drawRect(0f, 0f, 320f, height.toFloat(), paint)
+        return image
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitHighlightsFollowTheTitleWithoutDimmingTheUpperCover() {
+        for ((height, title) in listOf(568 to 257, 694 to 395, 760 to 448)) {
+            val image = shadedPortrait(Color.WHITE, title, height)
+            val start = portraitArtworkBand(320f, height.toFloat(), title.toFloat()).blurTop.toInt()
+            assertEquals(Color.WHITE, image.getPixel(64, start - 1))
+            assertTrue(Color.green(image.getPixel(64, title)) in 125..155)
+            assertTrue(Color.green(image.getPixel(64, height - 1)) in 56..68)
+            val levels = (start until height).map { Color.green(image.getPixel(64, it)) }
+            assertTrue(levels.zipWithNext().all { (a, b) -> a - b in -1..4 })
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitShadeRetainsPastelColourAndDarkShadows() {
+        val image = shadedPortrait(Color.rgb(236, 190, 221), 395, 694)
+        val title = image.getPixel(64, 395)
+        assertTrue(Color.green(title) in 121..139)
+        assertTrue(Color.red(title) > Color.blue(title) && Color.blue(title) > Color.green(title))
+        assertTrue(Color.green(image.getPixel(64, 528)) in 88..105)
+        val night = shadedPortrait(Color.rgb(37, 76, 122), 395, 694)
+        assertTrue(Color.green(night.getPixel(64, 395)) in 60..67)
+        assertTrue(Color.green(night.getPixel(64, 690)) in 16..25)
+        assertTrue(portraitShadow(UiColor.White).red < .15f)
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitBlurKeepsOpaqueEdgesBetweenPairedSamples() {
+        // Robolectric's native Skia uses sample() and needs the numeric uniforms inlined.
+        val body = PortraitBlurShader.substringAfter("half4 main").replace("content.eval(", "sample(content, ")
+        fun pass(input: Bitmap, direction: String): Bitmap {
+            val shader = RuntimeShader("""
+                uniform shader content;
+                const float2 direction = float2($direction);
+                const float maxRadius = 20.48;
+                const float blurEnd = 40.96;
+                const float3 frame = float3(64.0, 64.0, 16.0);
+                const float3 tint = float3(0.06, 0.08, 0.1);
+                half4 main$body
+            """)
+            val source = BitmapShader(input, Shader.TileMode.DECAL, Shader.TileMode.DECAL)
+            source.filterMode = BitmapShader.FILTER_MODE_LINEAR
+            shader.setInputShader("content", source)
+            val output = Bitmap.createBitmap(input.width, input.height, Bitmap.Config.ARGB_8888)
+            val canvas = object : Canvas(output) { override fun isHardwareAccelerated() = true }
+            canvas.drawPaint(android.graphics.Paint().apply { this.shader = shader })
+            return output
+        }
+        val cover = Bitmap.createBitmap(66, 65, Bitmap.Config.ARGB_8888)
+        Canvas(cover).drawRect(1f, 0f, 65f, 64f, android.graphics.Paint().apply { color = Color.rgb(165, 135, 110) })
+        val horizontal = pass(cover, "1.0, 0.0")
+        val result = pass(horizontal, "0.0, 1.0")
+        for (y in 20 until result.height) for (x in 0 until result.width) {
+            assertEquals(255, Color.alpha(horizontal.getPixel(x, y)))
+            assertEquals(255, Color.alpha(result.getPixel(x, y)))
+            assertTrue(kotlin.math.abs(Color.green(result.getPixel(x, y)) - Color.green(result.getPixel(32, y))) <= 1)
+        }
+        // Linear upscaling also samples a fraction of the outermost texel.
+        for (y in 0 until result.height) {
+            assertEquals(result.getPixel(1, y), result.getPixel(0, y))
+            assertEquals(result.getPixel(64, y), result.getPixel(65, y))
+        }
+        for (x in 0 until result.width) assertEquals(result.getPixel(x, 63), result.getPixel(x, 64))
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitFalloffKeepsFlatReflectionsSmoothAtDisplayResolution() {
+        val image = Bitmap.createBitmap(192, 1400, Bitmap.Config.ARGB_8888)
+        val shader = RuntimeShader(PortraitFalloffShader.replace(
+            "uniform float2 band;", "const float2 band = float2(75.0, 1.0 / 1325.0);",
+        ))
+        val canvas = object : Canvas(image) { override fun isHardwareAccelerated() = true }
+        val paint = android.graphics.Paint(0).apply { this.shader = shader }
+        fun render() {
+            image.eraseColor(Color.rgb(157, 157, 157))
+            canvas.drawRect(0f, 75f, image.width.toFloat(), image.height.toFloat(), paint)
+        }
+        render()
+        val row = IntArray(image.width)
+        val levels = (75 until image.height).map { y ->
+            image.getPixels(row, 0, row.size, 0, y, row.size, 1)
+            row.sumOf { Color.green(it) } / row.size.toDouble()
+        }
+        assertEquals(157.0, levels.first(), .5)
+        assertEquals(56.5, levels.last(), .5)
+        assertTrue(levels.zipWithNext().all { (a, b) -> a - b in -.04..0.25 })
+        val first = image.copy(Bitmap.Config.ARGB_8888, false)
+        render()
+        assertTrue(image.sameAs(first))
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun portraitReflectionClipTracksTheMeasuredTitleOnTheSameLayer() {
+        val context = GraphicsContext(FrameLayout(RuntimeEnvironment.getApplication()))
+        val layer = context.createGraphicsLayer()
+        val frame = Bitmap.createBitmap(160, 240, Bitmap.Config.ARGB_8888)
+        val canvas = androidx.compose.ui.graphics.Canvas(Canvas(frame))
+        val scope = CanvasDrawScope()
+        try {
+            for (title in listOf(425f, 395f, 430f, 360f)) {
+                val top = portraitArtworkBand(360f, 792f, title).blurTop
+                val height = ((792f - top) * 160f / 360f).roundToInt()
+                val sampleSize = IntSize(160, height)
+                layer.clipPortraitBand(sampleSize)
+                frame.eraseColor(Color.TRANSPARENT)
+                scope.draw(Density(1f), LayoutDirection.Ltr, canvas, Size(160f, 240f)) {
+                    layer.record(size = sampleSize) { drawRect(UiColor.White, size = Size(160f, 240f)) }
+                    drawLayer(layer)
+                }
+                assertEquals(Color.WHITE, frame.getPixel(80, height - 1))
+                assertEquals(Color.TRANSPARENT, frame.getPixel(80, height))
+            }
+        } finally {
+            context.releaseGraphicsLayer(layer)
+        }
+    }
+
     @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun tabletLightUsesBothSidesAndTheBottomOfTheWholePoster() {
         val chrome = StandalonePlayerChromeGeometry(Rect(0f, 0f, 2560f, 1600f), Rect.Zero, 1500f, 0f)
