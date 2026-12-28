@@ -268,7 +268,7 @@ class LlmLyricsReplacementSessionTest {
         val translated = checkNotNull(translation.withTranslations(translation.translationLines.mapValues { LlmLyricsLine("灯和雨") }))
         val transliteration = checkNotNull(LlmTransliterationDocument.prepare(original))
         val transliterated = checkNotNull(transliteration.withResponse(
-            JSONObject("""{"lang":"ja-Latn","lines":[{"id":"L1","groups":[["akari","ame"]]}]}"""),
+            JSONObject("""{"lang":"ja-Latn","items":[{"id":"G1","readings":["akari","ame"]}]}"""),
         ))
         val combined = mutableListOf<String>()
         for (translationFirst in listOf(true, false)) {

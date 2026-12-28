@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -30,6 +31,7 @@ class LlmLyricsClientTest {
     @Volatile private var status = 200
     @Volatile private var content = translatedLines("你好")
     @Volatile private var responseOverride: String? = null
+    @Volatile private var replyFor: ((JSONObject) -> Pair<Int, String>)? = null
     @Volatile private var redirectLocation: String? = null
     @Volatile private var reasoningContent = "Internal reasoning must not appear in the translation"
     @Volatile private var requestArrived: CountDownLatch? = null
@@ -40,18 +42,16 @@ class LlmLyricsClientTest {
         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
         server.createContext("/") { exchange ->
             try {
-                requests.add(JSONObject(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() }))
+                val request = JSONObject(exchange.requestBody.bufferedReader(Charsets.UTF_8).use { it.readText() })
+                requests.add(request)
                 paths.add("${exchange.requestMethod} ${exchange.requestURI}")
                 requestHeaders.add(exchange.requestHeaders)
                 requestArrived?.countDown()
                 responseGate?.await(10, TimeUnit.SECONDS)
-                val response = (responseOverride ?: JSONObject().put("choices", JSONArray().put(
-                    JSONObject().put("message", JSONObject()
-                        .put("reasoning_content", reasoningContent)
-                        .put("content", content)),
-                )).toString()).toByteArray(Charsets.UTF_8)
+                val (code, body) = replyFor?.invoke(request) ?: (status to (responseOverride ?: openAiReply(content)))
+                val response = body.toByteArray(Charsets.UTF_8)
                 redirectLocation?.let { exchange.responseHeaders.set("Location", it) }
-                exchange.sendResponseHeaders(status, response.size.toLong())
+                exchange.sendResponseHeaders(code, response.size.toLong())
                 exchange.responseBody.use { it.write(response) }
             } finally {
                 exchange.close()
@@ -119,6 +119,8 @@ class LlmLyricsClientTest {
             content = "OK"
             assertTrue(LlmLyricsClient().testConnection(config).isSuccess)
             val check = requests.remove()
+            assertEquals("json_object", translation.getJSONObject("response_format").getString("type"))
+            assertFalse(check.has("response_format"))
             assertEquals(translation.getString("model"), check.getString("model"))
             assertEquals(translation.getBoolean("stream"), check.getBoolean("stream"))
             for (request in listOf(translation, check)) {
@@ -144,7 +146,7 @@ class LlmLyricsClientTest {
             </tt>
         """.trimIndent()
         content = """{"lines":[
-            {"id":"L2","translation":null,"background":[{"id":"L2.bg1","translation":"等等"}]},
+            {"id":"L2","background":[{"id":"L2.bg1","translation":"等等"}]},
             {"id":"L1","translation":"留下","background":[
                 {"id":"L1.bg2","translation":"回来"},
                 {"id":"L1.bg1","translation":"（(别走)）"}
@@ -167,16 +169,82 @@ class LlmLyricsClientTest {
     fun `unsupported explicit effort fails without silently retrying another mode`() {
         status = 400
         val config = config(effort = LlmLyricsThinkingEffort.MAX)
-        assertNull(LlmLyricsClient().translate(config, lines("Hello")))
-        assertEquals(1, requests.size)
-        assertEquals("max", requests.remove().getString("reasoning_effort"))
+        val client = LlmLyricsClient()
+        repeat(2) {
+            val failures = mutableListOf<Pair<String, Int?>>()
+            assertNull(client.translate(config, lines("Hello"), onFailure = { reason, code -> failures += reason to code }))
+            assertEquals(listOf("http_status" to 400), failures)
+            assertEquals(2, requests.size)
+            val structured = requests.remove()
+            val plain = requests.remove()
+            assertEquals("max", structured.getString("reasoning_effort"))
+            assertEquals("max", plain.getString("reasoning_effort"))
+            assertEquals("json_object", structured.getJSONObject("response_format").getString("type"))
+            assertFalse(plain.has("response_format"))
+        }
 
-        val result = LlmLyricsClient().testConnection(config)
+        val result = client.testConnection(config)
         assertFalse(result.isSuccess)
         assertEquals("http_status", result.failureReason)
         assertEquals(400, result.httpStatus)
         assertEquals(1, requests.size)
-        assertEquals("max", requests.remove().getString("reasoning_effort"))
+        val connection = requests.remove()
+        assertEquals("max", connection.getString("reasoning_effort"))
+        assertFalse(connection.has("response_format"))
+    }
+
+    @Test
+    fun `OpenAI remembers successful JSON fallback for the normalized endpoint and model`() {
+        for (rejection in listOf(400, 422)) {
+            val client = LlmLyricsClient()
+            val config = config().copy(apiKey = "first-key")
+            content = translatedLines("你好")
+            replyFor = { request ->
+                if (request.has("response_format")) rejection to "{}" else 200 to openAiReply(content)
+            }
+            assertEquals(lines("你好"), client.translate(config, lines("Hello")))
+            assertEquals(2, requests.size)
+            assertEquals("json_object", requests.remove().getJSONObject("response_format").getString("type"))
+            assertFalse(requests.remove().has("response_format"))
+
+            val equivalent = config.copy(baseUrl = "$baseUrl/v1/", model = "lyrics-model", apiKey = "other-key")
+            content = trackAnswer("G1" to listOf("haru"))
+            assertNotNull(client.transliterate(equivalent, wordDocument(listOf(listOf("春")))))
+            assertEquals(1, requests.size)
+            assertFalse(requests.remove().has("response_format"))
+
+            content = translatedLines("你好")
+            for (different in listOf(config.copy(model = "another-model"), config.copy(baseUrl = "$baseUrl/proxy"))) {
+                assertEquals(lines("你好"), client.translate(different, lines("Hello")))
+                assertEquals(2, requests.size)
+                assertTrue(requests.remove().has("response_format"))
+                assertFalse(requests.remove().has("response_format"))
+            }
+        }
+    }
+
+    @Test
+    fun `other OpenAI status codes and Gemini errors do not trigger a format retry`() {
+        val client = LlmLyricsClient()
+        for (error in listOf(401, 403, 429, 500)) {
+            status = error
+            val failures = mutableListOf<Pair<String, Int?>>()
+            assertNull(client.translate(config(), lines("Hello"), onFailure = { reason, code -> failures += reason to code }))
+            assertEquals(listOf("http_status" to error), failures)
+            assertEquals(1, requests.size)
+            assertTrue(requests.remove().has("response_format"))
+        }
+        status = 200
+        assertEquals(lines("你好"), client.translate(config(), lines("Hello")))
+        assertTrue(requests.remove().has("response_format"))
+        for (error in listOf(400, 422)) {
+            status = error
+            val failures = mutableListOf<Pair<String, Int?>>()
+            assertNull(client.translate(geminiConfig(), lines("Hello"), onFailure = { reason, code -> failures += reason to code }))
+            assertEquals(listOf("http_status" to error), failures)
+            assertEquals(1, requests.size)
+            assertEquals("application/json", requests.remove().getJSONObject("generationConfig").getString("responseMimeType"))
+        }
     }
 
     @Test
@@ -319,7 +387,7 @@ class LlmLyricsClientTest {
             </tt>
             """.trimIndent(),
         ))
-        val transliteration = """{"lang":"ja-Latn","lines":[{"id":"L1","groups":[["haru"]]}]}"""
+        val transliteration = """{"lang":"ja-Latn","items":[{"id":"G1","readings":["haru"]}]}"""
         val levels = listOf(
             LlmLyricsThinkingEffort.DEFAULT to null,
             LlmLyricsThinkingEffort.MINIMAL to "MINIMAL",
@@ -343,16 +411,21 @@ class LlmLyricsClientTest {
             assertTrue(result.contains("<transliteration xml:lang=\"ja-Latn\">"))
             assertTrue(result.contains(">haru</span>"))
 
-            repeat(3) {
+            repeat(3) { index ->
                 val request = requests.remove()
                 val keys = setOf("systemInstruction", "contents")
-                assertEquals(if (wireLevel == null) keys else keys + "generationConfig", request.keySet())
+                assertEquals(if (index == 0 && wireLevel == null) keys else keys + "generationConfig", request.keySet())
                 assertTrue(request.getJSONObject("systemInstruction").geminiText().isNotBlank())
                 val user = request.getJSONArray("contents").getJSONObject(0)
                 assertEquals("user", user.getString("role"))
                 assertTrue(user.geminiText().isNotBlank())
-                assertEquals(wireLevel, request.optJSONObject("generationConfig")
-                    ?.getJSONObject("thinkingConfig")?.getString("thinkingLevel"))
+                val generation = request.optJSONObject("generationConfig")
+                assertEquals(wireLevel, generation?.optJSONObject("thinkingConfig")?.getString("thinkingLevel"))
+                if (index == 0) {
+                    assertFalse(generation?.has("responseMimeType") == true)
+                } else {
+                    assertEquals("application/json", generation?.getString("responseMimeType"))
+                }
                 assertEquals("POST /v1beta/models/gemini-3.5-flash:generateContent", paths.remove())
                 val headers = requestHeaders.remove()
                 assertEquals("test-gemini-key", headers.getFirst("x-goog-api-key"))
@@ -375,6 +448,7 @@ class LlmLyricsClientTest {
         assertNull(headers.getFirst("Authorization"))
 
         responseOverride = null
+        content = "OK"
         assertTrue(client.testConnection(config().copy(apiKey = "openai-key")).isSuccess)
         val openAiHeaders = requestHeaders.remove()
         assertEquals("Bearer openai-key", openAiHeaders.getFirst("Authorization"))
@@ -416,9 +490,170 @@ class LlmLyricsClientTest {
         assertEquals("response_limit", client.testConnection(config).failureReason)
     }
 
+    @Test
+    fun `both protocols repair only the two failed items of a 487 unit word document`() {
+        val vocals = List(32) { index -> List(if (index < 7) 16 else 15) { "春" } }
+        assertEquals(487, vocals.sumOf { it.size })
+        val document = wordDocument(vocals)
+        val readings = vocals.mapIndexed { index, units -> "G${index + 1}" to List(units.size) { "haru " } }
+        val valid = trackAnswer(*readings.toTypedArray())
+        val flawed = JSONObject(valid).apply {
+            val items = getJSONArray("items")
+            items.getJSONObject(6).getJSONArray("readings").remove(0)
+            items.getJSONObject(8).getJSONArray("readings").put(0, "春")
+        }.toString()
+        val repaired = JSONObject(trackAnswer(
+            "G1" to List(vocals.first().size) { "overwritten" },
+            readings[8],
+            readings[6],
+        )).apply { remove("lang") }.toString()
+        for (config in listOf(config(), geminiConfig())) {
+            val diagnostics = mutableListOf<String>()
+            val client = LlmLyricsClient(onInvalidResponse = { diagnostics += it })
+            val gemini = config.apiFormat == LlmLyricsApiFormat.GEMINI
+            fun envelope(text: String) = if (gemini) geminiReply(text) else openAiReply(text)
+
+            replyFor = { 200 to envelope(valid) }
+            val complete = checkNotNull(client.transliterate(config, document))
+            assertEquals(1, requests.size)
+            val whole = requests.remove().transliterationInput().getJSONArray("items")
+            assertEquals(32, whole.length())
+            assertEquals(487, (0 until whole.length()).sumOf { whole.getJSONObject(it).getInt("count") })
+
+            val replies = ArrayDeque(listOf(flawed, repaired))
+            replyFor = { 200 to envelope(replies.removeFirst()) }
+            val combined = checkNotNull(client.transliterate(config, document))
+            assertEquals(complete, combined)
+            assertTrue(TtmlInputPolicy.isAcceptable(combined))
+            assertEquals(2, requests.size)
+            requests.remove()
+            val followUp = requests.remove()
+            if (gemini) {
+                assertEquals("application/json", followUp.getJSONObject("generationConfig").getString("responseMimeType"))
+            } else {
+                assertEquals("json_object", followUp.getJSONObject("response_format").getString("type"))
+            }
+            val repair = followUp.transliterationInput().getJSONArray("items")
+            assertEquals(2, repair.length())
+            val countIssue = repair.getJSONObject(0)
+            assertEquals("G7", countIssue.getString("id"))
+            assertEquals(16, countIssue.getInt("count"))
+            assertEquals("expected 16 readings, got 15", countIssue.getString("reason"))
+            assertEquals("0:春", countIssue.getJSONArray("units").getString(0))
+            assertEquals("15:春", countIssue.getJSONArray("units").getString(15))
+            val scriptIssue = repair.getJSONObject(1)
+            assertEquals("G9", scriptIssue.getString("id"))
+            assertEquals("reading 0 contains non-Latin letters", scriptIssue.getString("reason"))
+            assertTrue(diagnostics.isEmpty())
+        }
+    }
+
+    @Test
+    fun `invalid replies report only bounded structural diagnostics and never trigger another repair`() {
+        val document = wordDocument(listOf(listOf("春-source-marker"), listOf("雨")))
+        val diagnostics = mutableListOf<String>()
+        val client = LlmLyricsClient(onInvalidResponse = { diagnostics += it })
+        val config = config().copy(apiKey = "test-secret-key")
+        for ((answer, diagnostic, requestCount) in listOf(
+            Triple("invalid model-reply-marker {", "bad_json", 1),
+            Triple(trackAnswer("model-reply-marker" to listOf("春")), "missing_items=2", 2),
+            Triple(trackAnswer("G1" to listOf("春 model-reply-marker"), "G2" to listOf("ame")), "non_latin=G1", 2),
+            Triple(trackAnswer("G1" to listOf("haru"), "G2" to listOf("\u200B")), "blank_reading=G2[0]", 2),
+            Triple(trackAnswer("G1" to listOf("haru", "extra"), "G2" to listOf("ame")), "unit_count=G1(2/1)", 2),
+        )) {
+            content = answer
+            val failures = mutableListOf<Pair<String, Int?>>()
+            assertNull(client.transliterate(config, document, onFailure = { reason, code -> failures += reason to code }))
+            assertEquals(listOf("invalid_response" to null), failures)
+            assertEquals(listOf(diagnostic), diagnostics)
+            assertEquals(requestCount, requests.size)
+            requests.clear()
+            diagnostics.clear()
+        }
+    }
+
+    @Test
+    fun `cancelling the first response prevents opening a repair request`() {
+        val cancelled = AtomicBoolean(false)
+        replyFor = {
+            cancelled.set(true)
+            200 to openAiReply(trackAnswer())
+        }
+        val client = LlmLyricsClient()
+        val failures = mutableListOf<Pair<String, Int?>>()
+        assertNull(client.transliterate(
+            config(), wordDocument(listOf(listOf("春"))),
+            onFailure = { reason, code -> failures += reason to code }, isCancelled = cancelled::get,
+        ))
+        assertEquals(listOf("cancelled" to null), failures)
+        assertEquals(1, requests.size)
+    }
+
+    @Test
+    fun `fallback and repair use the same total request deadline`() {
+        val document = wordDocument(listOf(listOf("春")))
+        replyFor = { request ->
+            when {
+                request.has("response_format") -> {
+                    Thread.sleep(450)
+                    400 to "{}"
+                }
+                request.transliterationInput().getJSONArray("items").getJSONObject(0).has("reason") -> {
+                    Thread.sleep(800)
+                    200 to openAiReply(trackAnswer("G1" to listOf("haru")))
+                }
+                else -> 200 to openAiReply(trackAnswer())
+            }
+        }
+        val failures = mutableListOf<Pair<String, Int?>>()
+        val client = LlmLyricsClient(totalTimeoutMs = 1_000)
+        assertNull(client.transliterate(config(), document, onFailure = { reason, code -> failures += reason to code }))
+        assertEquals(listOf("timeout" to null), failures)
+        assertEquals(3, requests.size)
+        assertTrue(requests.remove().has("response_format"))
+        assertFalse(requests.remove().has("response_format"))
+        assertFalse(requests.remove().has("response_format"))
+    }
+
+    private fun wordDocument(lines: List<List<String>>): LlmTransliterationDocument {
+        val source = buildString {
+            append("""<tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="ja"><body><div>""")
+            var tick = 1
+            lines.forEachIndexed { index, line ->
+                append("""<p itunes:key="line-$index" begin="$tick" end="${tick + line.size}">""")
+                for (unit in line) {
+                    append("""<span begin="$tick" end="${tick + 1}">$unit</span>""")
+                    tick++
+                }
+                append("</p>")
+            }
+            append("</div></body></tt>")
+        }
+        return checkNotNull(LlmTransliterationDocument.prepare(source))
+    }
+
+    private fun trackAnswer(vararg items: Pair<String, List<String>>): String {
+        val rows = JSONArray()
+        for ((id, readings) in items) rows.put(JSONObject().put("id", id).put("readings", JSONArray(readings)))
+        return JSONObject().put("lang", "ja-Latn").put("items", rows).toString()
+    }
+
+    private fun JSONObject.transliterationInput(): JSONObject {
+        val prompt = if (has("contents")) {
+            getJSONArray("contents").getJSONObject(0).geminiText()
+        } else {
+            getJSONArray("messages").getJSONObject(1).getString("content")
+        }
+        return JSONObject(prompt.substringAfter("### INPUT\n"))
+    }
+
     private fun geminiConfig() = config().copy(apiFormat = LlmLyricsApiFormat.GEMINI, model = "models/gemini-3.5-flash")
 
     private fun replyWithGeminiText(text: String, thought: String = "draft reasoning") {
+        responseOverride = geminiReply(text, thought)
+    }
+
+    private fun geminiReply(text: String, thought: String = "draft reasoning"): String {
         val midpoint = text.length / 2
         val parts = JSONArray()
             .put(JSONObject().put("text", text.substring(0, midpoint)))
@@ -426,8 +661,12 @@ class LlmLyricsClientTest {
             .put(JSONObject().put("thoughtSignature", "opaque"))
             .put(JSONObject().put("text", text.substring(midpoint)).put("thought", false))
         val candidate = JSONObject().put("content", JSONObject().put("parts", parts))
-        responseOverride = JSONObject().put("candidates", JSONArray().put(candidate)).toString()
+        return JSONObject().put("candidates", JSONArray().put(candidate)).toString()
     }
+
+    private fun openAiReply(text: String): String = JSONObject().put("choices", JSONArray().put(
+        JSONObject().put("message", JSONObject().put("reasoning_content", reasoningContent).put("content", text)),
+    )).toString()
 
     private fun JSONObject.geminiText(): String = getJSONArray("parts").getJSONObject(0).getString("text")
 
@@ -452,5 +691,5 @@ class LlmLyricsClientTest {
     private fun lines(main: String) = mapOf("L1" to LlmLyricsLine(main))
 
     private fun translatedLines(translation: String) =
-        """{"lines":[{"id":"L1","translation":${JSONObject.quote(translation)},"background":[]}]}"""
+        """{"lines":[{"id":"L1","translation":${JSONObject.quote(translation)}}]}"""
 }

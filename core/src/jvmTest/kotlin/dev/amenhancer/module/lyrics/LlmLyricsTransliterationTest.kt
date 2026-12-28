@@ -27,25 +27,32 @@ class LlmLyricsTransliterationTest {
     @Test
     fun `prompt only sends the source and nonempty hints`() {
         val prompt = document.prompt(null, null)
-        val rows = JSONObject(prompt.substringAfter("### INPUT\n")).getJSONArray("lines")
+        val rows = JSONObject(prompt.substringAfter("### INPUT\n")).getJSONArray("items")
         val verse = rows.getJSONObject(0)
-        assertEquals(setOf("id", "context", "groups"), verse.keySet())
-        val groups = verse.getJSONArray("groups")
-        val units = groups.getJSONObject(0).getJSONArray("units")
-        assertEquals(
-            listOf(setOf("source"), setOf("source"), setOf("source"), setOf("source", "after")),
-            (0 until units.length()).map { units.getJSONObject(it).keySet() },
-        )
-        assertEquals(" ", units.getJSONObject(3).getString("after"))
-        assertEquals(setOf("source"), groups.getJSONObject(1).getJSONArray("units").getJSONObject(0).keySet())
-        val outro = rows.getJSONObject(1)
-        assertEquals(setOf("id", "context", "groups", "language_hint"), outro.keySet())
+        assertEquals(setOf("id", "count", "units"), verse.keySet())
+        assertEquals("G1", verse.getString("id"))
+        assertEquals(4, verse.getInt("count"))
+        val units = verse.getJSONArray("units")
+        assertEquals(listOf("絶", "対", "、", "Don't go"), (0 until units.length()).map(units::getString))
+        val backing = rows.getJSONObject(1)
+        assertEquals(setOf("id", "count", "units"), backing.keySet())
+        assertEquals("G2", backing.getString("id"))
+        assertEquals(1, backing.getInt("count"))
+        assertEquals("お", backing.getJSONArray("units").getString(0))
+        val outro = rows.getJSONObject(2)
+        assertEquals(setOf("id", "count", "units", "language_hint"), outro.keySet())
+        assertEquals("G3", outro.getString("id"))
         assertEquals("ja", outro.getString("language_hint"))
-        assertTrue(prompt.contains("絶|対 -> zet|tai"))
-        assertTrue(prompt.contains("今日 -> kyou"))
+        assertFalse(prompt.contains("english_units"))
+        assertTrue(prompt.contains(""""units":["映","画","の","中、"]"""))
+        assertTrue(prompt.contains(""""readings":["ei","ga ","no ","naka"]"""))
+        assertTrue(prompt.contains(""""units":["っと","ない？"]"""))
+        assertTrue(prompt.contains(""""readings":["tto ","nai"]"""))
+        assertTrue(prompt.contains("絶|対->zet|tai"))
+        assertTrue(prompt.contains("今日->kyou"))
         assertTrue(prompt.contains("Jyutping without tone"))
         val cantonesePrompt = document.prompt("處處吻", "楊千嬅", cantoneseOnly = true)
-        assertTrue(cantonesePrompt.contains("Jyutping without\ntone numbers"))
+        assertTrue(cantonesePrompt.contains("Jyutping without tone numbers"))
         assertTrue(cantonesePrompt.contains("\"ngo \",\"oi \",\"nei\""))
     }
 
@@ -80,29 +87,21 @@ class LlmLyricsTransliterationTest {
     }
 
     @Test
-    fun `a missing English list and fallback row keys still produce a track`() {
+    fun `reordered item IDs still produce a track in the original line and voice order`() {
         val answer = answer()
-        val rows = answer.getJSONArray("lines")
-        rows.getJSONObject(0).apply {
-            remove("id")
-            put("key", "verse")
-        }
-        rows.getJSONObject(1).apply {
-            remove("id")
-            put("key", "L2")
-        }
+        val rows = answer.getJSONArray("items")
+        answer.put("items", JSONArray().put(rows.getJSONObject(2)).put(rows.getJSONObject(1)).put(rows.getJSONObject(0)))
         val ttml = checkNotNull(document.withResponse(answer))
         assertTrue(ttml.contains("""<text for="verse">"""))
         assertTrue(ttml.contains("""<text for="outro">"""))
-
-        rows.getJSONObject(0).put("id", "L1").put("key", "outro")
-        assertEquals(ttml, document.withResponse(answer))
+        assertEquals(document.withResponse(answer()), ttml)
+        rows.getJSONObject(1).put("id", "G1")
+        assertNull(document.withResponse(answer))
     }
 
     @Test
     fun `English spelling is restored and word boundaries stay outside timed spans`() {
         val answer = answer(verse = listOf(" zet  ", " tai", "、", "  don’t GO "), background = " o ")
-        answer.getJSONArray("lines").getJSONObject(0).put("english_units", JSONArray("[[3],[]]"))
         val ttml = checkNotNull(document.withResponse(answer))
         val track = ttml.substringAfter("""<transliteration xml:lang="ja-Latn">""")
             .substringBefore("</transliteration>")
@@ -110,7 +109,7 @@ class LlmLyricsTransliterationTest {
             .replace(" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\"", "")
         val expected = """<text for="verse"> <span begin="1.000" end="1.500">zet</span>   <span begin="1.500" end="2.000">tai</span>""" +
             "<span begin=\"2.000\" end=\"2.100\">\u200B</span>" +
-            """  <span begin="2.100" end="3.200">Don't go</span> &#32;<span ttm:role="x-bg" begin="3.000" end="4.000"> <span begin="3.200" end="4.000">o</span> </span></text>""" +
+            """<span begin="2.100" end="3.200">Don't go</span>&#32;<span ttm:role="x-bg" begin="3.000" end="4.000"> <span begin="3.200" end="4.000">o</span> </span></text>""" +
             """<text for="outro"><span begin="4.000" end="5.000">kyou</span></text>"""
         assertEquals(expected, track)
         assertEquals(ttml, LlmLyricsTrackComposer.compose(original, null, ttml))
@@ -118,7 +117,6 @@ class LlmLyricsTransliterationTest {
         val spacedEnglish = original.replace(">Don't go</span>", ">Don't go </span>")
         val spacedDoc = checkNotNull(LlmTransliterationDocument.prepare(spacedEnglish))
         val trimmedAnswer = answer(verse = listOf("zet", "tai", "\u200B", "Don't go"))
-        trimmedAnswer.getJSONArray("lines").getJSONObject(0).put("english_units", JSONArray("[[3],[]]"))
         val spacedTtml = checkNotNull(spacedDoc.withResponse(trimmedAnswer))
         assertTrue(spacedTtml.contains("""end="3.200">Don't go</span> &#32;"""))
     }
@@ -132,21 +130,72 @@ class LlmLyricsTransliterationTest {
     }
 
     @Test
-    fun `invalid text readings and English flags still reject the reply`() {
-        for (value in listOf("", " ", "絕", "𠮷", "\u200B", "ze\u200Bt", "ze\nt", "ze\tt")) {
+    fun `residual scripts controls and all-empty voices still reject the reply`() {
+        for (value in listOf("絕", "𠮷", "ゼー", "한", "ze\nt", "ze\tt")) {
             val answer = answer(verse = listOf(value, "tai", "", "Don't go"))
             assertNull(value, document.withResponse(answer))
         }
-        for (value in listOf("\u200B", "行")) {
-            val answer = answer(verse = listOf("zet", "tai", "", value))
-            answer.getJSONArray("lines").getJSONObject(0).put("english_units", JSONArray("[[3],[]]"))
-            assertNull(value, document.withResponse(answer))
+        val stripped = checkNotNull(document.withResponse(answer(verse = listOf("zet\u200B", "tai", "", "Don't go"))))
+        assertTrue(stripped.contains("""end="1.500">zet</span>"""))
+        assertNull(document.withResponse(answer(verse = listOf("zet", "tai", "", "行"))))
+        for (value in listOf("", " ", "\u200B", "ー")) {
+            assertNull(value, document.withResponse(answer(background = value)))
         }
-        for (flags in listOf(JSONArray("[]"), JSONArray("[[4],[]]"), JSONArray("[[0],[]]"))) {
-            val answer = answer()
-            answer.getJSONArray("lines").getJSONObject(0).put("english_units", flags)
-            assertNull(flags.toString(), document.withResponse(answer))
+        assertNull(document.withResponse(answer(verse = listOf("", "\u200B", "、", " "))))
+        for (readings in listOf(JSONArray("[null]"), JSONArray("[7]"), JSONArray("[]"), JSONArray("[\"o\",\"ya\"]"))) {
+            val answer = answer().apply { getJSONArray("items").getJSONObject(1).put("readings", readings) }
+            assertNull(readings.toString(), document.withResponse(answer))
         }
+    }
+
+    @Test
+    fun `split Latin units and backing vocals retain source spacing alongside Japanese placeholders`() {
+        val source = """
+            <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                itunes:timing="Word" xml:lang="ja">
+              <body><div><p itunes:key="verse" begin="0" end="10">
+                <span begin="0" end="1">と</span><span begin="1" end="2">っ</span><span begin="2" end="3">て</span><span begin="3" end="4">ー</span>
+                <span begin="4" end="5">Cra</span><span begin="5" end="6">zy</span>&#32;
+                <span ttm:role="x-bg"><span begin="6" end="7">(I</span>&#32;<span begin="7" end="8">Got</span> <span begin="8" end="9">it)</span></span>
+                <span ttm:role="x-bg"><span begin="9" end="10">OK!</span></span>
+              </p><p itunes:key="outro" begin="10" end="11"><span begin="10" end="11">MiXeD Case</span></p></div></body>
+            </tt>
+        """.trimIndent()
+        val prepared = checkNotNull(LlmTransliterationDocument.prepare(source))
+        val answer = JSONObject("""
+            {"lang":"ja-Latn","items":[
+              {"id":"G1","readings":["ｔｏ","t","teー","e ","cra ","zy"]},
+              {"id":"G2","readings":["(i","got","IT)"]},
+              {"id":"G3","readings":["ok!"]},
+              {"id":"G4","readings":["mixed case"]}
+            ]}
+        """.trimIndent())
+        val output = checkNotNull(prepared.withResponse(answer))
+        assertTrue(TtmlInputPolicy.isAcceptable(output))
+        assertEquals(output, LlmLyricsTrackComposer.compose(source, null, output))
+        val track = output.substringAfter("<transliteration ").substringBefore("</transliteration>")
+            .replace(" xmlns=\"http://www.w3.org/ns/ttml\"", "")
+        assertTrue(track.contains("""end="1">to</span>"""))
+        assertTrue(track.contains("""end="2">t</span>"""))
+        assertTrue(track.contains("""end="3">te</span>"""))
+        assertTrue(track.contains("""end="4">e</span> """))
+        assertTrue(track.contains("""end="5">Cra</span><span begin="5" end="6">zy</span>&#32;"""))
+        assertTrue(track.contains("""end="7">(I</span>&#32;<span begin="7" end="8">Got</span> <span begin="8" end="9">it)</span>"""))
+        assertTrue(track.contains("""end="10">OK!</span>"""))
+        assertTrue(track.contains("""end="11">MiXeD Case</span>"""))
+        assertEquals(2, Regex("ttm:role=\"x-bg\"").findAll(track).count())
+
+        val blankSungUnit = JSONObject("""
+            {"lang":"ja-Latn","items":[
+              {"id":"G1","readings":["to","","te","e ","cra","zy"]},
+              {"id":"G2","readings":["(i","got","IT)"]},
+              {"id":"G3","readings":["ok!"]},
+              {"id":"G4","readings":["mixed case"]}
+            ]}
+        """.trimIndent())
+        val diagnostics = mutableListOf<String>()
+        assertNull(prepared.withResponse(blankSungUnit, onInvalid = { diagnostics += it }))
+        assertEquals(listOf("blank_reading=G1[1]"), diagnostics)
     }
 
     @Test
@@ -226,6 +275,12 @@ class LlmLyricsTransliterationTest {
             assertFalse(LlmTransliterationDocument.hasPronunciation(blank))
             assertNotNull(LlmTransliterationDocument.prepare(blank))
         }
+        val lineDocument = checkNotNull(LlmTransliterationDocument.prepare(line))
+        val response = answer(verse = listOf("zettai Don't go"))
+        val generated = checkNotNull(lineDocument.withResponse(response))
+        assertTrue(generated.contains("""begin="1.000" end="4.000">zettai Don't go</span>"""))
+        assertTrue(generated.contains("""begin="3.000" end="4.000">o</span>"""))
+        assertEquals(generated, LlmLyricsTrackComposer.compose(line, null, generated))
     }
 
     private val existingTranslation = """<translations><translation xml:lang="en"><text for="verse">existing translation</text></translation></translations>"""
@@ -242,12 +297,10 @@ class LlmLyricsTransliterationTest {
     ): JSONObject = JSONObject()
         .put("lang", language)
         .put(
-            "lines",
+            "items",
             JSONArray()
-                .put(
-                    JSONObject().put("id", "L1")
-                        .put("groups", JSONArray().put(JSONArray(verse)).put(JSONArray().put(background))),
-                )
-                .put(JSONObject().put("id", "L2").put("groups", JSONArray().put(JSONArray().put("kyou")))),
+                .put(JSONObject().put("id", "G1").put("readings", JSONArray(verse)))
+                .put(JSONObject().put("id", "G2").put("readings", JSONArray().put(background)))
+                .put(JSONObject().put("id", "G3").put("readings", JSONArray().put("kyou"))),
         )
 }

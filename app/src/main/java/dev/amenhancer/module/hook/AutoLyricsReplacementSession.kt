@@ -174,7 +174,10 @@ internal fun createAutoLyricsRuntime(
         ThreadPoolExecutor.AbortPolicy(),
     )
     val llmCache = FileLlmLyricsCache(File(application.filesDir, "ampp-llm-lyrics"))
-    val llmClient = LlmLyricsClient()
+    val llmClient = LlmLyricsClient(onInvalidResponse = { detail ->
+        ModernXposedRuntime.log("LLM lyrics invalid_response ($detail)")
+    })
+    var previousTransliterationPhase = LlmLyricsPhase.WAITING
     LyricsPlaybackRuntimeRegistry.attachLlmStatus(llmExecutor)
     fun failurePhase(reason: String, status: Int?): LlmLyricsPhase = when {
         status == 401 || status == 403 -> LlmLyricsPhase.AUTH_FAILED
@@ -259,7 +262,15 @@ internal fun createAutoLyricsRuntime(
             )
         },
         discardPending = { llmExecutor.queue.clear() },
-        onStatusChanged = { LyricsPlaybackRuntimeRegistry.publishLlmStatus(llmExecutor, it) },
+        onStatusChanged = { status ->
+            if (previousTransliterationPhase == LlmLyricsPhase.APPLYING &&
+                status.transliteration == LlmLyricsPhase.INVALID_RESPONSE
+            ) {
+                ModernXposedRuntime.log("LLM transliteration invalid_response (compose_or_parse_failed)")
+            }
+            previousTransliterationPhase = status.transliteration
+            LyricsPlaybackRuntimeRegistry.publishLlmStatus(llmExecutor, status)
+        },
         cacheGeneration = llmCache::generation,
     )
     val playbackExecutor = ThreadPoolExecutor(

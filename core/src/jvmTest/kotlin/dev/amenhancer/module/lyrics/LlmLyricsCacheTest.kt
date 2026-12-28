@@ -267,6 +267,30 @@ class LlmLyricsCacheTest {
     }
 
     @Test
+    fun `old pronunciation and skip prompt versions are invalidated independently of translation`() {
+        val config = config()
+        val pronunciation = original.replace(
+            "<body>",
+            """<head><metadata><iTunesMetadata><transliterations><transliteration xml:lang="ja-Latn">""" +
+                """<text for="L1">haru</text></transliteration></transliterations></iTunesMetadata></metadata></head><body>""",
+        )
+        assertTrue(cache.write(1, original, config, translated))
+        assertTrue(cache.write(1, original, config, pronunciation, kind = "transliteration"))
+        assertTrue(cache.writeNonCantoneseSkip(1, original, config))
+        rewrite(1) {
+            val slots = getJSONObject("slots")
+            assertEquals(4, slots.getJSONObject("transliteration").getInt("promptVersion"))
+            assertEquals(2, slots.getJSONObject("non-cantonese-skip").getInt("promptVersion"))
+            slots.getJSONObject("transliteration").put("promptVersion", 3)
+            slots.getJSONObject("non-cantonese-skip").put("promptVersion", 1)
+        }
+        val reopened = FileLlmLyricsCache(directory)
+        assertNull(reopened.read(1, original, config, kind = "transliteration"))
+        assertFalse(reopened.hasNonCantoneseSkip(1, original, config))
+        assertEquals(translated, reopened.read(1, original, config))
+    }
+
+    @Test
     fun `skip decisions obey the same LRU clear and generation limit`() {
         val capped = FileLlmLyricsCache(directory, maxEntries = 2)
         val config = config()

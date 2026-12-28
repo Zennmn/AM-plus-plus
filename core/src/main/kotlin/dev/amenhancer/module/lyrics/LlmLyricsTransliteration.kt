@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import java.text.Normalizer
 import java.util.Locale
 import org.json.JSONArray
 import org.json.JSONObject
@@ -15,6 +16,12 @@ import org.json.JSONObject
 public class LlmTransliterationDocument private constructor(
     private val document: TransliterationDocument,
 ) {
+    private val items = buildMap {
+        for (line in document.lines) {
+            line.groups.forEachIndexed { index, group -> put(line.groupId(index), group to line.language) }
+        }
+    }
+
     /** Root language label only. It is a prompt hint and may be wrong for AMLL. */
     public val sourceLanguage: String?
         get() = document.language
@@ -87,169 +94,170 @@ public class LlmTransliterationDocument private constructor(
         val hasTitle = !title.isNullOrBlank()
         val hasArtist = !artist.isNullOrBlank()
         val songContext = if ((hasTitle && hasArtist) || (cantoneseOnly && (hasTitle || hasArtist))) {
-            "Song metadata: title=" + JSONObject.quote(title) + ", artist=" + JSONObject.quote(artist)
+            "Song: title=${JSONObject.quote(title)}, artist=${JSONObject.quote(artist)}"
         } else {
-            "Song metadata: none"
+            "Song: none"
         }
-        val sourceHint = document.language?.takeIf(String::isNotBlank) ?: "unknown"
-        val lines = JSONArray()
-        document.lines.filter { it.groups.isNotEmpty() }.forEach { line ->
-            val groups = JSONArray()
-            line.groups.forEach { group ->
-                val units = JSONArray()
-                group.units.forEach { unit ->
-                    val item = JSONObject().put("source", unit.source)
-                    if (unit.after.isNotEmpty()) item.put("after", unit.after)
-                    units.put(item)
-                }
-                groups.put(
-                    JSONObject()
-                        .put("role", if (group.background) "background" else "main")
-                        .put("units", units),
-                )
-            }
-            val row = JSONObject()
-                .put("id", line.id)
-                .put("context", line.context)
-                .put("groups", groups)
-            line.language?.takeIf(String::isNotBlank)?.let { row.put("language_hint", it) }
-            lines.put(row)
-        }
-        val input = JSONObject()
-            .put("timing", if (document.timing == TransliterationTiming.WORD) "Word" else "Line")
-            .put("root_language_hint", sourceHint)
-            .put("lines", lines)
-        val role = if (cantoneseOnly) {
-            """Identify the sung variety using the title, performing artist, lyric vocabulary and rhymes.
-Treat simplified and traditional script as neutral evidence. For Cantonese, return Jyutping without
-tone numbers in the supplied units. For Mandarin or any other non-Cantonese variety, return only
-{"skip":true}."""
+        val task = if (cantoneseOnly) {
+            """Identify the sung variety from the song metadata, vocabulary, and rhymes (treat simplified and
+traditional script as neutral). For Cantonese, transliterate into Jyutping without tone numbers;
+for Mandarin or any other variety, return only {"skip":true}."""
         } else {
-            """You are a lyric transliterator. Convert the lyrics to a consistent Latin-script reading using the
-whole sentence and musical context, then project that reading back onto the supplied units."""
+            """Convert the lyrics to a consistent Latin-script reading from sentence and musical context,
+then project it onto the supplied units."""
         }
-        val languageRules = if (cantoneseOnly) "" else {
-            """- Chinese, Japanese, Korean, Cyrillic, and other languages are all eligible. Choose the language
-  from the lyrics themselves, not from the root hint.
-- Use Hepburn-style Japanese for Japanese, Hanyu Pinyin for Mandarin, and Jyutping without tone
-  numbers for Cantonese (use "$JYUTPING_LANGUAGE" as lang).
-  For Chinese lyrics, use the song context and credible language hints to distinguish Cantonese
-  from Mandarin. Simplified or traditional characters alone do not identify the sung variety.
-  Use a suitable consistent Latin transliteration for other languages. Keep spelling consistent
-  across repeated lines.
-- In Japanese, project gemination and long vowels onto the given units: 絶|対 -> zet|tai,
-  思っ|て -> omot|te, まっ|す|ぐ -> mas|su|gu, and そ|う -> so|u. Read particles は as wa,
-  へ as e, and を as o. Keep jukujikun whole within a unit: 今日 -> kyou, 明日 -> ashita.
-"""
-        }
-        val output = if (cantoneseOnly) {
-            """For a skip reply omit every field other than skip.
-The track format below applies only to Cantonese. Use "$JYUTPING_LANGUAGE" as lang."""
+        val langRule = if (cantoneseOnly) {
+            """Use "$JYUTPING_LANGUAGE" as lang (omit all other fields when skipping)."""
         } else {
-            """The lang tag must be an explicit Latin-script
-BCP 47 tag such as ja-Latn, ko-Latn, zh-Latn, or ru-Latn."""
+            """Use an explicit Latin BCP 47 lang tag (e.g. ja-Latn, ko-Latn, zh-Latn, ru-Latn)."""
         }
         val exampleLanguage = if (cantoneseOnly) JYUTPING_LANGUAGE else "ja-Latn"
-        val exampleReadings = if (cantoneseOnly) "\"ngo \",\"oi \",\"nei\"" else "\"kimi \",\"no \",\"na\""
-        return """### ROLE
-$role
+        val (exampleInput, exampleOutput) = when {
+            document.timing == TransliterationTiming.LINE && cantoneseOnly ->
+                """{"items":[{"id":"G1","count":1,"units":["我愛你"]},{"id":"G2","count":1,"units":["Boo"]}]}""" to
+                    """{"lang":"$exampleLanguage","items":[{"id":"G1","readings":["ngo oi nei"]},{"id":"G2","readings":["Boo"]}]}"""
+            document.timing == TransliterationTiming.LINE ->
+                """{"items":[{"id":"G1","count":1,"units":["映画の中"]},{"id":"G2","count":1,"units":["Boo"]}]}""" to
+                    """{"lang":"$exampleLanguage","items":[{"id":"G1","readings":["eiga no naka"]},{"id":"G2","readings":["Boo"]}]}"""
+            cantoneseOnly ->
+                """{"items":[{"id":"G1","count":3,"units":["我","愛","你"]},{"id":"G2","count":1,"units":["Boo"]}]}""" to
+                    """{"lang":"$exampleLanguage","items":[{"id":"G1","readings":["ngo ","oi ","nei"]},{"id":"G2","readings":["Boo"]}]}"""
+            else ->
+                """{"items":[{"id":"G1","count":4,"units":["映","画","の","中、"]},{"id":"G2","count":2,"units":["っと","ない？"]},{"id":"G3","count":1,"units":["Boo"]}]}""" to
+                    """{"lang":"$exampleLanguage","items":[{"id":"G1","readings":["ei","ga ","no ","naka"]},{"id":"G2","readings":["tto ","nai"]},{"id":"G3","readings":["Boo"]}]}"""
+        }
+        val sourceHint = document.language?.takeIf(String::isNotBlank)
+        val context = if (sourceHint != null) {
+            "$songContext\nRoot hint (may be stale, e.g. AMLL \"ko\"): $sourceHint"
+        } else {
+            songContext
+        }
+        val input = promptInput(items.keys)
+        return """### TASK
+$task
+$context
 
-### CONTEXT
-$songContext
-Root language hint: $sourceHint
-The root hint can be stale or forced by AMLL (for example a fixed "ko"). Never use it to overrule
-the actual characters, words, names, pronunciation, or mixed-language context in the lyrics.
+### RULES
+${coreRules(cantoneseOnly)}
 
-### READING RULES
-- Decide each kanji/hanzi/word pronunciation in context before assigning readings to units.
-- Do not split, merge, reorder, or invent timed units. Return exactly one reading per source unit
-  in exactly the same group order.
-- Keep main vocals and each background group separate.
-- For Word timing, preserve the original unit boundary. Put spaces at the edges of readings
-  where a word boundary is needed. Keep Japanese readings such as
-  watashi, kagami, and shin'ya. Write complete long vowels, for example sou, kyou, yuuki, and too.
-  A single source character keeps its complete reading: 鏡 becomes kagami, not ka ga mi. Within
-  one merged unit, retain only boundaries that are knowable from the source: 鏡よ becomes
-  kagami yo and 寂しい becomes sabi shi i. Do not mechanically split one character's reading.
-- For Line timing, return one whole-line reading per group. Do not create word timestamps. The
-  writer uses the original line or voice timing.
-- A non-English reading must contain Latin letters only for source-script letters. Remove source
-  punctuation, brackets, and decoration from non-English readings while preserving linguistic
-  apostrophes such as the one in shin'ya. Removing punctuation must preserve the word boundary
-  it carried: い」も becomes i mo, never imo.
-- For a standalone non-English punctuation/symbol unit, return a single zero-width space
-  ("\u200B" in JSON).
-- Copy the source text of English units, preserving its case, punctuation, and internal spaces.
-  Mark them with english_units. The writer keeps the original after text for these units.
-- Judge English from meaning and context, never from ASCII alone. A Latin word in another language
-  is not automatically English. In a unit that mixes languages, preserve its English substring
-  verbatim while transliterating the rest; do not mark that whole mixed unit as English.
-$languageRules
 ### OUTPUT
-Return only JSON, with no Markdown or explanation. $output
-Preserve the id order and every group. english_units lists zero-based English unit indexes for
-each group, using [] for a group with no English. Omit english_units on lines with no English.
-Example:
-{"lang":"$exampleLanguage","lines":[
-  {"id":"L1","groups":[[$exampleReadings],["Boo"]],
-   "english_units":[[],[0]]}
-]}
+Return only JSON, with no Markdown or explanation. $langRule
+Example input:
+$exampleInput
+Example output:
+$exampleOutput
 
 ### INPUT
 $input"""
     }
 
-    /** Parse one model reply and return the complete original document plus its new track. */
-    internal fun withResponse(answer: JSONObject): String? {
-        val language = normalizeLatinLanguageTag(answer.opt("lang") as? String) ?: return null
-        val rows = answer.optJSONArray("lines") ?: return null
-        val expected = document.lines.filter { it.groups.isNotEmpty() }.associateBy { it.id }
-        if (rows.length() != expected.size) return null
-        val byKey = expected.values.associateBy { it.key }
-
-        val parsed = HashMap<String, AnswerLine>(expected.size)
-        for (rowIndex in 0 until rows.length()) {
-            val row = rows.optJSONObject(rowIndex) ?: return null
-            val id = row.opt("id") as? String
-            val line = if (id != null) {
-                expected[id] ?: byKey[id]
-            } else {
-                val key = row.opt("key") as? String ?: return null
-                byKey[key] ?: expected[key]
-            } ?: return null
-            if (line.id in parsed) return null
-            val groups = row.optJSONArray("groups") ?: return null
-            val english = row.optJSONArray("english_units")
-            if (groups.length() != line.groups.size ||
-                (row.has("english_units") && english?.length() != line.groups.size)
-            ) {
-                return null
-            }
-            val readings = ArrayList<List<String>>(line.groups.size)
-            val englishUnits = ArrayList<List<Int>>(line.groups.size)
-            line.groups.forEachIndexed { groupIndex, group ->
-                val groupReadings = groups.optJSONArray(groupIndex) ?: return null
-                if (groupReadings.length() != group.units.size) return null
-                val flags = if (english == null) {
-                    emptyList()
-                } else {
-                    val indexes = english.optJSONArray(groupIndex) ?: return null
-                    parseEnglishIndexes(indexes, group.units.size) ?: return null
-                }
-                val values = ArrayList<String>(group.units.size)
-                group.units.forEachIndexed { unitIndex, unit ->
-                    val reading = groupReadings.opt(unitIndex) as? String ?: return null
-                    values += normalizeReading(unit, reading, unitIndex in flags) ?: return null
-                }
-                readings += values
-                englishUnits += flags.sorted()
-            }
-            parsed[line.id] = AnswerLine(readings, englishUnits)
+    private fun coreRules(cantoneseOnly: Boolean): String {
+        val timingRule = if (document.timing == TransliterationTiming.WORD) {
+            "- Return exactly count strings per item, one per unit in order. Never split a multi-character or punctuated unit into extra strings. Put word-boundary spaces at reading edges."
+        } else {
+            "- Return one whole-line reading per item (count strings per item)."
         }
-        if (parsed.size != expected.size) return null
-        val track = renderTrack(document, language, parsed) ?: return null
-        return injectTrack(document, track)
-            ?.takeIf(TtmlInputPolicy::isAcceptable)
+        val languageRule = if (cantoneseOnly) {
+            """- Use Jyutping without tone numbers (lang "$JYUTPING_LANGUAGE")."""
+        } else {
+            """- Pick the language from the lyrics themselves, never from a stale root hint. Keep spelling consistent across repeated lines.
+- Japanese: Hepburn with ASCII long vowels (ou/uu/aa, never ō/ū/ā); particles は->wa, へ->e, を->o; distribute split words, っ, and ー across every unit (知|っ|て->shi|t|te, 今|日->kyo|u, 絶|対->zet|tai) and keep single-unit readings whole (今日->kyou).
+- Chinese: Hanyu Pinyin for Mandarin; Jyutping without tone numbers for Cantonese (lang "$JYUTPING_LANGUAGE"), distinguished by metadata and vocabulary rather than script. Other languages: consistent Latin transliteration."""
+        }
+        return """$timingRule
+- Decide each word's pronunciation in sentence context before assigning readings. Every sung unit must have a visible Latin reading—never return "" or "\u200B" for a kanji/kana/letter unit; use "\u200B" only for a standalone punctuation/symbol unit.
+- Strip non-Latin punctuation and brackets while preserving word boundaries and linguistic apostrophes (e.g. shin'ya). Copy Latin-script text, including split English syllables, verbatim.
+$languageRule"""
+    }
+
+    private fun promptInput(ids: Set<String>, issues: Map<String, ReadingIssue> = emptyMap()): JSONObject {
+        val rows = JSONArray()
+        for (id in ids) {
+            val (group, languageHint) = items.getValue(id)
+            val issue = issues[id]
+            val units = JSONArray()
+            group.units.forEachIndexed { index, unit ->
+                units.put(if (issue == null) unit.source else "$index:${unit.source}")
+            }
+            val row = JSONObject()
+                .put("id", id)
+                .put("count", group.units.size)
+                .put("units", units)
+            languageHint?.takeIf(String::isNotBlank)?.let { row.put("language_hint", it) }
+            issue?.let { row.put("reason", it.repairHint) }
+            rows.put(row)
+        }
+        return JSONObject()
+            .put("timing", if (document.timing == TransliterationTiming.WORD) "Word" else "Line")
+            .put("items", rows)
+    }
+
+    /** Keep valid groups and optionally request one correction before writing the track. */
+    internal fun withResponse(
+        answer: JSONObject,
+        onInvalid: (String) -> Unit = {},
+        repair: ((String) -> JSONObject?)? = null,
+    ): String? {
+        fun invalid(reason: String): String? {
+            onInvalid(reason)
+            return null
+        }
+
+        val language = normalizeLatinLanguageTag(answer.opt("lang") as? String) ?: return invalid("bad_language")
+        val first = validateItems(answer, items.keys) ?: return invalid("bad_items")
+        val readings = if (first.issues.isEmpty()) {
+            first.readings
+        } else {
+            if (repair == null) return invalid(first.diagnostic())
+            val input = promptInput(first.issues.keys, first.issues)
+            val correction = repair(
+                """Repair only the items below using $language (unit prefixes like "0:" are indexes).
+Return only JSON {"items":[{"id":"G1","readings":["..."]}]} using the actual IDs.
+
+### RULES
+${coreRules(language == JYUTPING_LANGUAGE)}
+
+### INPUT
+$input""",
+            ) ?: return null
+            val repaired = validateItems(correction, first.issues.keys) ?: return invalid("bad_items")
+            if (repaired.issues.isNotEmpty()) return invalid(repaired.diagnostic())
+            first.readings + repaired.readings
+        }
+        val track = renderTrack(document, language, readings)
+        return injectTrack(document, track)?.takeIf(TtmlInputPolicy::isAcceptable) ?: invalid("inject_failed")
+    }
+
+    private fun validateItems(answer: JSONObject, ids: Set<String>): ValidatedItems? {
+        val rows = answer.optJSONArray("items") ?: return null
+        val byId = HashMap<String, JSONObject>()
+        val duplicates = HashSet<String>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: continue
+            val id = row.opt("id") as? String ?: continue
+            if (id in ids && byId.put(id, row) != null) duplicates += id
+        }
+
+        val readings = HashMap<String, List<String>>(ids.size)
+        val issues = linkedMapOf<String, ReadingIssue>()
+        for (id in ids) {
+            val row = byId[id]
+            val units = items.getValue(id).first.units
+            val raw = row?.optJSONArray("readings")
+            val values = ArrayList<String>(units.size)
+            val issue = when {
+                id in duplicates -> ReadingIssue("duplicate_item=$id", "duplicate ID, return it once")
+                row == null -> ReadingIssue("missing_item", "missing item")
+                raw == null -> ReadingIssue("missing_readings=$id", "missing readings array")
+                raw.length() != units.size -> ReadingIssue(
+                    "unit_count=$id(${raw.length()}/${units.size})",
+                    "expected ${units.size} readings, got ${raw.length()}",
+                )
+                else -> readUnits(id, units, raw, values)
+            }
+            if (issue == null) readings[id] = values else issues[id] = issue
+        }
+        return ValidatedItems(readings, issues)
     }
 
     public companion object {
@@ -318,13 +326,14 @@ private data class TransliterationDocument(
 )
 
 private data class TransliterationLine(
-    val id: String,
     val key: String,
     val keyInsertion: Int,
     val language: String?,
-    val context: String,
+    val firstGroupNumber: Int,
     val groups: List<TransliterationGroup>,
-)
+) {
+    fun groupId(index: Int): String = "G${firstGroupNumber + index}"
+}
 
 private data class TransliterationGroup(
     val background: Boolean,
@@ -337,14 +346,22 @@ private data class TransliterationUnit(
     val source: String,
     val begin: String,
     val end: String,
-    val after: String,
     val afterRaw: String,
 )
 
-private data class AnswerLine(
-    val groups: List<List<String>>,
-    val englishUnits: List<List<Int>>,
-)
+private data class ReadingIssue(val detail: String, val repairHint: String)
+
+private data class ValidatedItems(
+    val readings: Map<String, List<String>>,
+    val issues: Map<String, ReadingIssue>,
+) {
+    fun diagnostic(): String = buildList {
+        val (missing, invalid) = issues.values.partition { it.detail == "missing_item" }
+        if (missing.isNotEmpty()) add("missing_items=${missing.size}")
+        addAll(invalid.take(3).map(ReadingIssue::detail))
+        if (invalid.size > 3) add("more_items=${invalid.size - 3}")
+    }.joinToString(" ")
+}
 
 private data class ParagraphShape(
     val tag: TtmlTag,
@@ -544,7 +561,8 @@ private fun resolveLines(
     }
 
     var nextKey = 1
-    return paragraphs.mapIndexed { index, paragraph ->
+    var nextGroup = 1
+    return paragraphs.map { paragraph ->
         val key = paragraph.decodedKey ?: run {
             var generated: String
             do {
@@ -559,13 +577,12 @@ private fun resolveLines(
         } ?: return null
         if (timing == TransliterationTiming.LINE && paragraph.end == null) return null
         TransliterationLine(
-            id = "L" + (index + 1),
             key = key,
             keyInsertion = paragraph.keyInsertion,
             language = paragraph.language,
-            context = contextOf(groups),
+            firstGroupNumber = nextGroup,
             groups = groups,
-        )
+        ).also { nextGroup += groups.size }
     }
 }
 
@@ -617,7 +634,6 @@ private fun parseWordUnit(ttml: String, child: RawChild): TransliterationUnit? {
         source = source,
         begin = begin,
         end = end,
-        after = decodeEntities(child.tail),
         afterRaw = child.tail,
     )
 }
@@ -662,7 +678,7 @@ private fun parseLineGroups(
             background = false,
             begin = paragraph.begin,
             end = paragraphEnd,
-            units = listOf(TransliterationUnit(source, paragraph.begin, paragraphEnd, "", "")),
+            units = listOf(TransliterationUnit(source, paragraph.begin, paragraphEnd, "")),
         )
     }
 
@@ -708,7 +724,7 @@ private fun parseLineGroups(
                         background = true,
                         begin = begin,
                         end = endValue,
-                        units = listOf(TransliterationUnit(source, begin, endValue, "", "")),
+                        units = listOf(TransliterationUnit(source, begin, endValue, "")),
                     )
                 }
             }
@@ -852,20 +868,14 @@ private fun leafText(ttml: String, element: TtmlElement): String? {
 private fun renderTrack(
     document: TransliterationDocument,
     language: String,
-    answers: Map<String, AnswerLine>,
-): String? = buildString {
+    answers: Map<String, List<String>>,
+): String = buildString {
     append("<transliteration xml:lang=\"").append(escapeAttribute(language)).append("\">")
     for (line in document.lines) {
         if (line.groups.isEmpty()) continue
-        val answer = answers[line.id] ?: return null
-        if (answer.groups.size != line.groups.size || answer.englishUnits.size != line.groups.size) {
-            return null
-        }
         append("<text for=\"").append(escapeAttribute(line.key)).append("\">")
         line.groups.forEachIndexed { groupIndex, group ->
-            val readings = answer.groups[groupIndex]
-            val english = answer.englishUnits[groupIndex].toHashSet()
-            if (readings.size != group.units.size) return null
+            val readings = answers.getValue(line.groupId(groupIndex))
             if (group.background) {
                 append("<span xmlns=\"").append(TTML_NAMESPACE)
                     .append("\" xmlns:ttm=\"").append(TTML_METADATA_NAMESPACE)
@@ -879,7 +889,9 @@ private fun renderTrack(
                 append('>')
             }
             group.units.forEachIndexed { unitIndex, unit ->
-                val reading = readings[unitIndex]
+                val normalized = readings[unitIndex]
+                val copiedLatin = copiesLatinSource(unit.source, normalized)
+                val reading = if (copiedLatin) unit.source else normalized
                 val start = reading.indexOfFirst { !it.isWhitespace() }
                 val end = reading.indexOfLast { !it.isWhitespace() } + 1
                 append(reading, 0, start)
@@ -888,7 +900,7 @@ private fun renderTrack(
                     .append("\" end=\"").append(escapeAttribute(unit.end)).append("\">")
                 append(escapeText(reading.substring(start, end))).append("</span>")
                 append(reading, end, reading.length)
-                if (unitIndex in english) append(unit.afterRaw)
+                if (copiedLatin) append(unit.afterRaw)
             }
             if (group.background) append("</span>")
         }
@@ -897,42 +909,70 @@ private fun renderTrack(
     append("</transliteration>")
 }
 
-private fun parseEnglishIndexes(values: JSONArray, unitCount: Int): List<Int>? {
-    val result = ArrayList<Int>(values.length())
-    val seen = HashSet<Int>()
-    for (index in 0 until values.length()) {
-        val value = values.opt(index) as? Number ?: return null
-        val unitIndex = value.toInt()
-        if (unitIndex.toDouble() != value.toDouble()) return null
-        if (unitIndex !in 0 until unitCount || !seen.add(unitIndex)) return null
-        result += unitIndex
-    }
-    return result
-}
-
-private fun normalizeReading(
-    unit: TransliterationUnit,
-    reading: String,
-    english: Boolean,
-): String? {
-    if (!english && isStandalonePunctuation(unit.source)) {
+private fun readUnits(
+    id: String,
+    units: List<TransliterationUnit>,
+    raw: JSONArray,
+    values: MutableList<String>,
+): ReadingIssue? {
+    units.forEachIndexed { index, unit ->
+        val input = raw.opt(index) as? String
+            ?: return ReadingIssue("invalid_reading=$id[$index]:type", "reading $index must be a string")
+        val reading = normalizeReading(input)
         val visible = reading.trim()
-        return ZERO_WIDTH_SPACE.toString().takeIf {
-            visible.isEmpty() || visible == it || visible.equals("U+200B", ignoreCase = true) ||
-                isStandalonePunctuation(visible)
+        if (reading.codePoints().anyMatch(::isNonLatinLetter)) {
+            return ReadingIssue("non_latin=$id", "reading $index contains non-Latin letters")
+        }
+        values += when {
+            isStandalonePunctuation(unit.source) -> {
+                if (visible != ZERO_WIDTH_SPACE.toString() &&
+                    !isStandalonePunctuation(visible) &&
+                    !visible.equals("U+200B", ignoreCase = true)
+                ) {
+                    return ReadingIssue("invalid_reading=$id[$index]:punct", "reading $index is for standalone punctuation")
+                }
+                ZERO_WIDTH_SPACE.toString()
+            }
+            visible == ZERO_WIDTH_SPACE.toString() ->
+                return ReadingIssue(
+                    "blank_reading=$id[$index]",
+                    "reading $index is blank; every sung unit needs a visible reading",
+                )
+            reading.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ->
+                return ReadingIssue("invalid_reading=$id[$index]:ctrl", "reading $index contains a control character")
+            !visible.codePoints().anyMatch(Character::isLetterOrDigit) ->
+                return ReadingIssue("invalid_reading=$id[$index]:no_alnum", "reading $index has no letters or digits")
+            else -> reading
         }
     }
-    if (ZERO_WIDTH_SPACE in reading || reading.codePoints().anyMatch(::isNonLatinLetter)) return null
-    if (english) {
-        if (ZERO_WIDTH_SPACE in unit.source || unit.source.codePoints().anyMatch(::isNonLatinLetter)) return null
-        if (reading.any { it < ' ' && it !in "\t\r\n" }) return null
-        val leading = reading.takeWhile(Char::isWhitespace).ifEmpty { unit.source.takeWhile(Char::isWhitespace) }
-        val trailing = reading.dropWhile(Char::isWhitespace).takeLastWhile(Char::isWhitespace)
-            .ifEmpty { unit.source.takeLastWhile(Char::isWhitespace) }
-        return leading + unit.source.trim() + trailing
+    return null
+}
+
+private fun normalizeReading(reading: String): String {
+    // Stripping length marks and stray placeholders leaves any surrounding kana for the script check to reject.
+    val normalized = foldFullWidth(reading)
+        .replace("ー", "")
+        .replace(ZERO_WIDTH_SPACE.toString(), "")
+    return normalized.ifBlank { ZERO_WIDTH_SPACE.toString() }
+}
+
+private fun foldFullWidth(value: String): String = buildString(value.length) {
+    for (character in value) {
+        append(if (character in '\uFF01'..'\uFF5E') character - 0xFEE0 else character)
     }
-    return reading.takeIf {
-        it.isNotBlank() && it.none { ch -> ch.isISOControl() || ch == '\u2028' || ch == '\u2029' }
+}
+
+private fun copiesLatinSource(source: String, reading: String): Boolean {
+    fun copyKey(value: String): String = WHITESPACE.replace(
+        Normalizer.normalize(foldFullWidth(value.trim()), Normalizer.Form.NFC)
+            .replace('’', '\'').replace('‘', '\''),
+        " ",
+    )
+
+    val expected = copyKey(source)
+    return expected.equals(copyKey(reading), ignoreCase = true) && expected.codePoints().allMatch {
+        Character.isDigit(it) || Character.isWhitespace(it) || isPunctuation(it) ||
+            (Character.isLetter(it) && !isNonLatinLetter(it))
     }
 }
 
@@ -940,27 +980,23 @@ private fun isNonLatinLetter(codePoint: Int): Boolean =
     Character.isLetter(codePoint) && Character.UnicodeScript.of(codePoint) != Character.UnicodeScript.LATIN
 
 private fun isStandalonePunctuation(source: String): Boolean {
-    var punctuation = false
-    for (character in source) {
-        when {
-            character.isWhitespace() -> Unit
-            Character.getType(character) in setOf(
-                Character.CONNECTOR_PUNCTUATION.toInt(),
-                Character.DASH_PUNCTUATION.toInt(),
-                Character.START_PUNCTUATION.toInt(),
-                Character.END_PUNCTUATION.toInt(),
-                Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
-                Character.FINAL_QUOTE_PUNCTUATION.toInt(),
-                Character.OTHER_PUNCTUATION.toInt(),
-                Character.MATH_SYMBOL.toInt(),
-                Character.CURRENCY_SYMBOL.toInt(),
-                Character.MODIFIER_SYMBOL.toInt(),
-                Character.OTHER_SYMBOL.toInt(),
-            ) -> punctuation = true
-            else -> return false
-        }
+    val text = source.trim()
+    return text.isNotEmpty() && text.codePoints().allMatch {
+        Character.isWhitespace(it) || isPunctuation(it) ||
+            Character.getType(it) in Character.MATH_SYMBOL.toInt()..Character.OTHER_SYMBOL.toInt()
     }
-    return punctuation
+}
+
+private fun isPunctuation(codePoint: Int): Boolean = when (Character.getType(codePoint)) {
+    Character.CONNECTOR_PUNCTUATION.toInt(),
+    Character.DASH_PUNCTUATION.toInt(),
+    Character.START_PUNCTUATION.toInt(),
+    Character.END_PUNCTUATION.toInt(),
+    Character.INITIAL_QUOTE_PUNCTUATION.toInt(),
+    Character.FINAL_QUOTE_PUNCTUATION.toInt(),
+    Character.OTHER_PUNCTUATION.toInt(),
+    -> true
+    else -> false
 }
 
 private fun normalizeLatinLanguageTag(value: String?): String? {
@@ -976,14 +1012,6 @@ private fun normalizeLatinLanguageTag(value: String?): String? {
     parts[1] = "Latn"
     return parts.joinToString("-")
 }
-
-private fun contextOf(groups: List<TransliterationGroup>): String =
-    WHITESPACE.replace(
-        groups.joinToString(" ") { group ->
-            group.units.joinToString(" ") { it.source + it.after }
-        },
-        " ",
-    ).trim()
 
 private fun normalizeLineSource(value: String): String =
     WHITESPACE.replace(value.trim(), " ").trim()

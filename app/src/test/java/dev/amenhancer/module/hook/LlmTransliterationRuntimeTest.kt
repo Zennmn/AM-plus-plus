@@ -37,8 +37,10 @@ class LlmTransliterationRuntimeTest {
     private lateinit var cache: FileLlmLyricsCache
     private lateinit var config: LlmLyricsConfig
     private val requests = ConcurrentLinkedQueue<JSONObject>()
+    private val replies = ConcurrentLinkedQueue<String>()
     private val jobs = ArrayDeque<Runnable>()
-    private val client = LlmLyricsClient()
+    private val diagnostics = mutableListOf<String>()
+    private val client = LlmLyricsClient(onInvalidResponse = { diagnostics += it })
     private var hide = true
     private var status = LlmLyricsStatusSnapshot()
     @Volatile private var answer = """{"skip":true}"""
@@ -50,7 +52,7 @@ class LlmTransliterationRuntimeTest {
         server.createContext("/v1/chat/completions") { exchange ->
             try {
                 requests.add(JSONObject(exchange.requestBody.bufferedReader().use { it.readText() }))
-                val message = JSONObject().put("content", answer)
+                val message = JSONObject().put("content", replies.poll() ?: answer)
                 val choices = JSONArray().put(JSONObject().put("message", message))
                 val response = JSONObject().put("choices", choices).toString().toByteArray(Charsets.UTF_8)
                 exchange.sendResponseHeaders(200, response.size.toLong())
@@ -193,6 +195,23 @@ class LlmTransliterationRuntimeTest {
     }
 
     @Test
+    fun `a repaired Cantonese word track publishes and caches with the existing translation`() {
+        replies.add(trackAnswer("zh-Latn-jyutping", "sai jyu"))
+        replies.add(trackAnswer("zh-Latn-jyutping", "sai jyu", "ceoi gwo coeng gaai"))
+        session().use { session ->
+            val generated = checkNotNull(replay(session, 42L, OFFICIAL))
+            assertEquals(LlmLyricsPhase.READY, status.transliteration)
+            assertTrue(generated.contains("""<transliteration xml:lang="zh-Latn-jyutping">"""))
+            assertTrue(generated.contains("""<translation xml:lang="zh-Hans" type="replacement">"""))
+            val voice = runBlocking { TtmlLyricsParser.parse(generated, "zh-Hant") }.lines.single().main
+            assertEquals(listOf("sai jyu", "ceoi gwo coeng gaai"), voice.tokens.map { it.pronunciation })
+            assertEquals(generated, cache.read(42L, OFFICIAL, config, kind = "transliteration"))
+            assertEquals(2, requests.size)
+            assertTrue(diagnostics.isEmpty())
+        }
+    }
+
+    @Test
     fun `invalid word pronunciation answer leaves the original line track available`() {
         val source = withLinePinyin()
         hide = false
@@ -202,6 +221,7 @@ class LlmTransliterationRuntimeTest {
             assertEquals(LlmLyricsPhase.REQUEST_FAILED, status.transliteration)
             assertEquals(1, requests.size)
             assertNull(cache.read(42L, source, config, kind = "transliteration"))
+            assertEquals(listOf("bad_language"), diagnostics)
         }
     }
 
@@ -306,9 +326,7 @@ class LlmTransliterationRuntimeTest {
 
     private fun trackAnswer(language: String, vararg readings: String): String = JSONObject()
         .put("lang", language)
-        .put("lines", JSONArray().put(JSONObject()
-            .put("id", "L1").put("groups", JSONArray().put(JSONArray(readings.toList())))
-            .put("english_units", JSONArray().put(JSONArray()))))
+        .put("items", JSONArray().put(JSONObject().put("id", "G1").put("readings", JSONArray(readings.toList()))))
         .toString()
 
     private class Pointer(val ttml: String, var id: Long = 0L)

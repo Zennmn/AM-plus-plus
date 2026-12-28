@@ -209,7 +209,10 @@ class LlmLyricsClient(
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS,
     private val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
     private val maxResponseBytes: Int = DEFAULT_MAX_RESPONSE_BYTES,
+    private val onInvalidResponse: (String) -> Unit = {},
 ) {
+    // The key is the normalized POST target and model, independent of request credentials.
+    private val endpointsWithoutJsonMode = LinkedHashSet<Pair<String, String>>()
 
     /**
      * Translates [texts] line by line into [TARGET_LANGUAGE]. Returns one
@@ -232,26 +235,24 @@ class LlmLyricsClient(
         if (model.isEmpty()) return null
         if (isCancelled()) return null
         if (!isWithinInputBounds(lines)) return null
-        val body = requestBody(config, lines, title, artist, sourceLanguage) ?: return null
-        val response = post(endpoint, config, body, isCancelled, onFailure) ?: return null
-        if (isCancelled()) return null
-        val content = messageContent(response, config.apiFormat) ?: run {
-            onFailure("invalid_response", null)
-            return null
-        }
-        return parseTranslation(content, lines) ?: run {
-            onFailure("invalid_response", null)
-            null
-        }
+        val deadline = System.nanoTime() + totalTimeoutMs * NANOS_PER_MILLI
+        val response = request(
+            endpoint, config, SYSTEM_PROMPT, translationPrompt(lines, title, artist, sourceLanguage),
+            jsonMode = true, deadline, isCancelled, onFailure,
+        ) ?: return null
+        val answer = messageContent(response, config.apiFormat)?.let(::parseAnswer)
+        val translations = answer?.let { parseTranslation(it, lines) }
+        if (!canContinue(deadline, isCancelled, onFailure)) return null
+        if (translations == null) invalidResponse(if (answer == null) "bad_json" else "invalid_translation_items", onFailure)
+        return translations
     }
 
     /**
      * Adds one context-aware Apple transliteration track to [document].
      *
      * The supplied document holds the original body naming and word timing.
-     * This method only sends its bounded prompt through the same transport and
-     * cancellation path as translation; any invalid or incomplete answer
-     * returns null so the caller keeps the existing lyrics.
+     * The whole song and any targeted repair share one transport deadline.
+     * An incomplete track leaves the selected lyrics in place.
      */
     fun transliterate(
         config: LlmLyricsConfig,
@@ -270,27 +271,30 @@ class LlmLyricsClient(
         if (!document.isWithinInputBounds(MAX_LINES, MAX_LINE_CHARS, MAX_TOTAL_CHARS)) {
             return null
         }
-        val systemPrompt = if (cantoneseOnly) CANTONESE_ONLY_SYSTEM_PROMPT else TRANSLITERATION_SYSTEM_PROMPT
-        val body = encodeRequest(
-            config,
-            systemPrompt,
-            document.prompt(title, artist, cantoneseOnly),
-        ) ?: return null
-        val response = post(endpoint, config, body, isCancelled, onFailure) ?: return null
-        if (isCancelled()) return null
-        val answer = messageContent(response, config.apiFormat)?.let(::parseAnswer) ?: run {
-            onFailure("invalid_response", null)
-            return null
+        val deadline = System.nanoTime() + totalTimeoutMs * NANOS_PER_MILLI
+        fun reportInvalid(detail: String) {
+            if (canContinue(deadline, isCancelled, onFailure)) invalidResponse(detail, onFailure)
         }
+        fun requestAnswer(systemPrompt: String, userPrompt: String): JSONObject? {
+            val response = request(
+                endpoint, config, systemPrompt, userPrompt, jsonMode = true, deadline, isCancelled, onFailure,
+            ) ?: return null
+            val answer = messageContent(response, config.apiFormat)?.let(::parseAnswer)
+            if (!canContinue(deadline, isCancelled, onFailure)) return null
+            if (answer == null) invalidResponse("bad_json", onFailure)
+            return answer
+        }
+
+        val systemPrompt = if (cantoneseOnly) CANTONESE_ONLY_SYSTEM_PROMPT else TRANSLITERATION_SYSTEM_PROMPT
+        val answer = requestAnswer(systemPrompt, document.prompt(title, artist, cantoneseOnly)) ?: return null
         if (cantoneseOnly && answer.opt("skip") == true) {
             if (!isCancelled()) onSkipped()
             return null
         }
-        val result = document.withResponse(answer) ?: run {
-            onFailure("invalid_response", null)
-            return null
-        }
-        if (isCancelled()) return null
+        val result = document.withResponse(answer, onInvalid = ::reportInvalid) { prompt ->
+            requestAnswer(TRANSLITERATION_SYSTEM_PROMPT, prompt)
+        } ?: return null
+        if (!canContinue(deadline, isCancelled, onFailure)) return null
         if (cantoneseOnly && ChineseLyricsPronunciation.shouldHide(result)) {
             onSkipped()
             return null
@@ -320,16 +324,75 @@ class LlmLyricsClient(
         if (model.isEmpty()) return ConnectionResult("missing_model")
         if (config.requestHeaders == null) return ConnectionResult("invalid_headers")
         if (isCancelled()) return ConnectionResult("cancelled")
-        val body = runCatching {
-            encodeRequest(config, "Reply briefly.", "Reply with OK only.")
-        }.getOrNull() ?: return ConnectionResult("request_encoding_or_limit")
+        val deadline = System.nanoTime() + totalTimeoutMs * NANOS_PER_MILLI
         var failure = ConnectionResult("transport")
-        val response = post(endpoint, config, body, isCancelled) { reason, status ->
+        val response = request(
+            endpoint, config, "Reply briefly.", "Reply with OK only.", jsonMode = false, deadline, isCancelled,
+        ) { reason, status ->
             failure = ConnectionResult(reason, status)
         } ?: return failure
-        if (isCancelled()) return ConnectionResult("cancelled")
-        if (messageContent(response, config.apiFormat).isNullOrBlank()) return ConnectionResult("invalid_response")
-        return ConnectionResult()
+        val ok = !messageContent(response, config.apiFormat).isNullOrBlank()
+        if (!canContinue(deadline, isCancelled) { reason, status -> failure = ConnectionResult(reason, status) }) {
+            return failure
+        }
+        return if (ok) ConnectionResult() else ConnectionResult("invalid_response")
+    }
+
+    private fun invalidResponse(detail: String, onFailure: (String, Int?) -> Unit) {
+        // Details come from local validators and never carry request or reply text.
+        onInvalidResponse(detail)
+        onFailure("invalid_response", null)
+    }
+
+    private fun canContinue(deadline: Long, isCancelled: () -> Boolean, onFailure: (String, Int?) -> Unit): Boolean {
+        val reason = when {
+            isCancelled() -> "cancelled"
+            deadline - System.nanoTime() <= 0 -> "timeout"
+            else -> return true
+        }
+        onFailure(reason, null)
+        return false
+    }
+
+    private fun request(
+        endpoint: String,
+        config: LlmLyricsConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+        deadline: Long,
+        isCancelled: () -> Boolean,
+        onFailure: (String, Int?) -> Unit,
+    ): String? {
+        fun send(structured: Boolean): HttpReply? {
+            if (!canContinue(deadline, isCancelled, onFailure)) return null
+            val body = encodeRequest(config, systemPrompt, userPrompt, structured) ?: run {
+                onFailure("request_encoding_or_limit", null)
+                return null
+            }
+            return post(endpoint, config, body, deadline, isCancelled, onFailure)
+        }
+
+        val openAi = config.apiFormat == LlmLyricsApiFormat.OPENAI_COMPATIBLE
+        val key = endpoint to config.normalizedModel
+        val structured = jsonMode && (!openAi || synchronized(endpointsWithoutJsonMode) {
+            key !in endpointsWithoutJsonMode
+        })
+        val first = send(structured) ?: return null
+        val reply = if (openAi && structured && (first.status == 400 || first.status == 422)) {
+            val retry = send(false) ?: return null
+            if (retry.status in 200..299) synchronized(endpointsWithoutJsonMode) {
+                if (endpointsWithoutJsonMode.add(key) && endpointsWithoutJsonMode.size > MAX_JSON_MODE_EXCEPTIONS) {
+                    endpointsWithoutJsonMode.remove(endpointsWithoutJsonMode.first())
+                }
+            }
+            retry
+        } else {
+            first
+        }
+        if (reply.status !in 200..299) onFailure("http_status", reply.status)
+        else if (reply.body == null) onFailure("response_limit", null)
+        return reply.body
     }
 
     private fun messageContent(response: String, apiFormat: LlmLyricsApiFormat): String? = runCatching {
@@ -361,9 +424,11 @@ class LlmLyricsClient(
         endpoint: String,
         config: LlmLyricsConfig,
         body: ByteArray,
+        deadline: Long,
         isCancelled: () -> Boolean,
-        onFailure: (String, Int?) -> Unit = { _, _ -> },
-    ): String? {
+        onFailure: (String, Int?) -> Unit,
+    ): HttpReply? {
+        if (!canContinue(deadline, isCancelled, onFailure)) return null
         val headers = config.requestHeaders ?: run {
             onFailure("invalid_headers", null)
             return null
@@ -374,19 +439,19 @@ class LlmLyricsClient(
             onFailure("connection_unavailable", null)
             return null
         }
-        val deadlineNanos = System.nanoTime() + totalTimeoutMs * NANOS_PER_MILLI
         val finished = CountDownLatch(1)
         val aborted = AtomicBoolean(false)
         val watchdog = Thread(
             Runnable {
                 try {
-                    var watching = true
-                    while (watching && !finished.await(WATCHDOG_POLL_MS, TimeUnit.MILLISECONDS)) {
+                    while (true) {
+                        val waitNanos = minOf(WATCHDOG_POLL_MS * NANOS_PER_MILLI, deadline - System.nanoTime())
+                        if (finished.await(waitNanos, TimeUnit.NANOSECONDS)) break
                         val cancelled = runCatching(isCancelled).getOrDefault(false)
-                        if (cancelled || System.nanoTime() >= deadlineNanos) {
-                            watching = false
+                        if (cancelled || deadline - System.nanoTime() <= 0) {
                             aborted.set(true)
                             runCatching { connection.disconnect() }
+                            break
                         }
                     }
                 } catch (interrupted: InterruptedException) {
@@ -397,10 +462,13 @@ class LlmLyricsClient(
         ).apply { isDaemon = true }
         watchdog.start()
         try {
-            val result = runCatching { exchange(connection, config, headers, body, onFailure) }
-            val cancelled = runCatching(isCancelled).getOrDefault(false)
-            if (cancelled || aborted.get() || System.nanoTime() >= deadlineNanos) {
-                onFailure(if (cancelled) "cancelled" else "timeout", null)
+            if (!canContinue(deadline, isCancelled, onFailure)) return null
+            val remainingMs = ((deadline - System.nanoTime()) / NANOS_PER_MILLI)
+                .coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
+            val result = runCatching { exchange(connection, config, headers, body, remainingMs) }
+            if (!canContinue(deadline, isCancelled, onFailure)) return null
+            if (aborted.get()) {
+                onFailure("cancelled", null)
                 return null
             }
             result.exceptionOrNull()?.let { error ->
@@ -422,20 +490,22 @@ class LlmLyricsClient(
         }
     }
 
+    private data class HttpReply(val status: Int, val body: String? = null)
+
     private fun exchange(
         connection: HttpURLConnection,
         config: LlmLyricsConfig,
         customHeaders: Map<String, String>,
         body: ByteArray,
-        onFailure: (String, Int?) -> Unit,
-    ): String? {
+        remainingMs: Int,
+    ): HttpReply {
         val key = config.apiKey.trim()
         connection.requestMethod = "POST"
         connection.doOutput = true
         connection.useCaches = false
         connection.instanceFollowRedirects = false
-        connection.connectTimeout = connectTimeoutMs
-        connection.readTimeout = readTimeoutMs
+        connection.connectTimeout = if (connectTimeoutMs == 0) remainingMs else minOf(connectTimeoutMs, remainingMs)
+        connection.readTimeout = if (readTimeoutMs == 0) remainingMs else minOf(readTimeoutMs, remainingMs)
         connection.setRequestProperty("User-Agent", userAgent)
         connection.setRequestProperty("Accept", "application/json")
         connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -449,15 +519,8 @@ class LlmLyricsClient(
         connection.setFixedLengthStreamingMode(body.size)
         connection.outputStream.use { output -> output.write(body) }
         val status = connection.responseCode
-        if (status !in 200..299) {
-            onFailure("http_status", status)
-            return null
-        }
-        val bytes = readBounded(connection) ?: run {
-            onFailure("response_limit", null)
-            return null
-        }
-        return bytes.toString(Charsets.UTF_8)
+        if (status !in 200..299) return HttpReply(status)
+        return HttpReply(status, readBounded(connection)?.toString(Charsets.UTF_8))
     }
 
     /** Reads at most [maxResponseBytes]; anything larger fails the request. */
@@ -475,26 +538,26 @@ class LlmLyricsClient(
         return output.toByteArray()
     }
 
-    private fun requestBody(
+    private fun encodeRequest(
         config: LlmLyricsConfig,
-        lines: Map<String, LlmLyricsLine>,
-        title: String?,
-        artist: String?,
-        sourceLanguage: String?,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
     ): ByteArray? = runCatching {
-        encodeRequest(config, SYSTEM_PROMPT, translationPrompt(lines, title, artist, sourceLanguage))
-    }.getOrNull()
-
-    private fun encodeRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): ByteArray? = runCatching {
         val payload = when (config.apiFormat) {
-            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> openAiRequest(config, systemPrompt, userPrompt)
-            LlmLyricsApiFormat.GEMINI -> geminiRequest(config, systemPrompt, userPrompt)
+            LlmLyricsApiFormat.OPENAI_COMPATIBLE -> openAiRequest(config, systemPrompt, userPrompt, jsonMode)
+            LlmLyricsApiFormat.GEMINI -> geminiRequest(config, systemPrompt, userPrompt, jsonMode)
         }
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         bytes.takeIf { it.size <= MAX_REQUEST_BYTES }
     }.getOrNull()
 
-    private fun openAiRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): JSONObject =
+    private fun openAiRequest(
+        config: LlmLyricsConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+    ): JSONObject =
         JSONObject()
             .put("model", config.normalizedModel)
             .put("stream", false)
@@ -505,6 +568,7 @@ class LlmLyricsClient(
                     .put(JSONObject().put("role", "user").put("content", userPrompt)),
             )
             .apply {
+                if (jsonMode) put("response_format", JSONObject().put("type", "json_object"))
                 if (config.thinkingFormat == LlmLyricsThinkingFormat.THINKING_TYPE) {
                     val type = if (config.effectiveThinkingEnabled) "enabled" else "disabled"
                     put("thinking", JSONObject().put("type", type))
@@ -515,19 +579,26 @@ class LlmLyricsClient(
                 }
             }
 
-    private fun geminiRequest(config: LlmLyricsConfig, systemPrompt: String, userPrompt: String): JSONObject {
+    private fun geminiRequest(
+        config: LlmLyricsConfig,
+        systemPrompt: String,
+        userPrompt: String,
+        jsonMode: Boolean,
+    ): JSONObject {
         fun textContent(text: String): JSONObject =
             JSONObject().put("parts", JSONArray().put(JSONObject().put("text", text)))
 
+        val generation = JSONObject()
+        if (jsonMode) generation.put("responseMimeType", "application/json")
+        val level = config.effectiveThinkingEffort
+        if (level != LlmLyricsThinkingEffort.DEFAULT) {
+            generation.put("thinkingConfig", JSONObject().put("thinkingLevel", level.name))
+        }
         return JSONObject()
             .put("systemInstruction", textContent(systemPrompt))
             .put("contents", JSONArray().put(textContent(userPrompt).put("role", "user")))
             .apply {
-                val level = config.effectiveThinkingEffort
-                if (level != LlmLyricsThinkingEffort.DEFAULT) {
-                    val thinking = JSONObject().put("thinkingLevel", level.name)
-                    put("generationConfig", JSONObject().put("thinkingConfig", thinking))
-                }
+                if (generation.length() > 0) put("generationConfig", generation)
             }
     }
 
@@ -539,7 +610,7 @@ class LlmLyricsClient(
         sourceLanguage: String?,
     ): String {
         val songContext = if (!title.isNullOrBlank() && !artist.isNullOrBlank()) {
-            "Song Metadata: Title=\"$title\", Artist=\"$artist\""
+            "Song Metadata: Title=${JSONObject.quote(title)}, Artist=${JSONObject.quote(artist)}"
         } else {
             "Song Metadata: None"
         }
@@ -548,16 +619,17 @@ class LlmLyricsClient(
             ?: "Source Languages: Mixed/Unknown"
         val input = JSONObject().put("lines", JSONArray().apply {
             lines.forEach { (id, line) ->
-                val background = JSONArray()
-                line.background.forEach { (backgroundId, text) ->
-                    background.put(JSONObject().put("id", backgroundId).put("text", text))
+                val row = JSONObject()
+                    .put("id", id)
+                    .put("text", line.main ?: JSONObject.NULL)
+                if (line.background.isNotEmpty()) {
+                    val background = JSONArray()
+                    line.background.forEach { (backgroundId, text) ->
+                        background.put(JSONObject().put("id", backgroundId).put("text", text))
+                    }
+                    row.put("background", background)
                 }
-                put(
-                    JSONObject()
-                        .put("id", id)
-                        .put("text", line.main ?: JSONObject.NULL)
-                        .put("background", background),
-                )
+                put(row)
             }
         })
         return """### ROLE
@@ -574,14 +646,14 @@ ${sourceLangHint}
 - 要联系歌词上下文、语气和意象理解原文，再翻译成中文，但简单句不要复杂化。
 - 逐句检查并润色全篇，译文要信达雅，尤其注重“雅”，避免生硬直译。
 - 同一句歌词在不同语境下可能要用不同译法，不要固定套用同一句。
-- 重复歌词要按中文语感处理，不要机械重复译文
+- 重复歌词要按中文语感处理，不要机械重复译文。
 - 和声也要翻译完整，不能遗漏；不要直接重复主唱译文充数。
 - 中文译文不要使用逗号和句号。
 
 ### 输出格式
 只返回一个 JSON 对象，不要加 Markdown 或解释。逐字复制每个主句和和声的 ID，每个 ID 恰好出现一次。
 主唱和每条和声分别翻译。和声留在所属主句的 background 数组里，译文只写文字，不加外层括号。
-没有待译和声时返回 "background":[]。主句的 text 为 null 时，表示只翻译它的和声，主句返回 "translation":null。
+没有待译和声时省略 background 字段。主句的 text 为 null 时，表示只翻译它的和声，主句省略 translation 或返回 null。
 格式示例：
 {
   "lines": [
@@ -617,22 +689,28 @@ $input"""
 
     /** Accepts a reordered reply only when every requested vocal is covered under the right main ID. */
     private fun parseTranslation(
-        content: String,
+        answer: JSONObject,
         lines: Map<String, LlmLyricsLine>,
     ): Map<String, LlmLyricsLine>? {
-        val rows = parseAnswer(content)?.optJSONArray("lines") ?: return null
+        val rows = answer.optJSONArray("lines") ?: return null
         return parseById(rows, lines.keys) { id, row ->
             val source = lines.getValue(id)
             val mainValue = row.opt("translation")
             val main = if (source.main == null) {
-                if (mainValue !== JSONObject.NULL) return null
+                if (mainValue != null && mainValue !== JSONObject.NULL) return null
                 null
             } else {
                 (mainValue as? String)?.takeIf(String::isNotBlank) ?: return null
             }
-            val background = parseById(row.optJSONArray("background"), source.background.keys) { _, vocal ->
-                (vocal.opt("translation") as? String)?.takeIf(String::isNotBlank)
-            } ?: return null
+            val backgroundRows = row.optJSONArray("background")
+            val background = if (source.background.isEmpty() && backgroundRows == null) {
+                if (row.has("background") && !row.isNull("background")) return null
+                emptyMap()
+            } else {
+                parseById(backgroundRows, source.background.keys) { _, vocal ->
+                    (vocal.opt("translation") as? String)?.takeIf(String::isNotBlank)
+                } ?: return null
+            }
             LlmLyricsLine(main, background)
         }
     }
@@ -678,8 +756,8 @@ $input"""
         const val PROMPT_VERSION = 3
 
         /** Identity of the regular transliteration prompt and its cached TTML. */
-        const val TRANSLITERATION_PROMPT_VERSION = 2
-        internal const val CANTONESE_ONLY_PROMPT_VERSION = 1
+        const val TRANSLITERATION_PROMPT_VERSION = 4
+        internal const val CANTONESE_ONLY_PROMPT_VERSION = 2
 
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 300_000
@@ -689,6 +767,7 @@ $input"""
         const val MAX_LINE_CHARS = 4096
         const val MAX_TOTAL_CHARS = 256 * 1024
         const val MAX_REQUEST_BYTES = 512 * 1024
+        private const val MAX_JSON_MODE_EXCEPTIONS = 64
 
         /** Mirrors the user agent used by the existing lyric transport. */
         private const val USER_AGENT = "AMPlusPlus/1.2.1"
