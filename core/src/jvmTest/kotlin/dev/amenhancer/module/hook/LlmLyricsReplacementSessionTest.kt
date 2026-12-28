@@ -1,6 +1,8 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.lyrics.LlmLyricsConfig
+import dev.amenhancer.module.lyrics.LlmLyricsDocument
+import dev.amenhancer.module.lyrics.LlmLyricsLine
 import dev.amenhancer.module.lyrics.LlmLyricsPhase
 import dev.amenhancer.module.lyrics.LlmLyricsStatusSnapshot
 import dev.amenhancer.module.lyrics.LlmTransliterationDocument
@@ -8,7 +10,9 @@ import dev.amenhancer.module.model.LlmLyricsThinkingEffort
 import dev.amenhancer.module.model.LlmLyricsThinkingFormat
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -243,6 +247,64 @@ class LlmLyricsReplacementSessionTest {
         assertEquals(1, translations)
         assertEquals(listOf(42L), published)
         session.close()
+    }
+
+    @Test
+    fun `translation and the word track replace old readings in either completion order`() {
+        val original = """
+            <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata"
+                xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="ja">
+              <head><metadata><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+                <transliterations><transliteration><text for="L1">old head reading</text></transliteration></transliterations>
+              </iTunesMetadata></metadata></head>
+              <body><div><p begin="1" end="3" itunes:key="L1">
+                <span begin="1" end="2">灯</span>
+                <span ttm:role="x-roman">old inline reading</span>
+                <span begin="2" end="3">雨</span>
+              </p></div></body>
+            </tt>
+        """.trimIndent()
+        val translation = checkNotNull(LlmLyricsDocument.prepare(original))
+        val translated = checkNotNull(translation.withTranslations(translation.translationLines.mapValues { LlmLyricsLine("灯和雨") }))
+        val transliteration = checkNotNull(LlmTransliterationDocument.prepare(original))
+        val transliterated = checkNotNull(transliteration.withResponse(
+            JSONObject("""{"lang":"ja-Latn","lines":[{"id":"L1","groups":[["akari","ame"]]}]}"""),
+        ))
+        val combined = mutableListOf<String>()
+        for (translationFirst in listOf(true, false)) {
+            val queued = ManualExecutor()
+            val parsed = mutableMapOf<Pointer, String>()
+            val statuses = mutableListOf<LlmLyricsStatusSnapshot>()
+            val session = session(
+                queued = queued,
+                configuration = { config(LlmLyricsThinkingEffort.HIGH) },
+                translate = { _, _ -> translated },
+                transliterate = { _, _ -> transliterated },
+                parse = { ttml -> Pointer().also { parsed[it] = ttml } },
+                onStatusChanged = { statuses += it },
+            )
+            session.onSongChanged(42L)
+            session.onSelected(42L)
+            assertNull(session.replacementFor(42L, original))
+            if (translationFirst) {
+                queued.runFirst()
+                assertEquals(translated, parsed[session.replacementFor(42L, original)])
+            } else {
+                queued.runLast()
+                assertEquals(transliterated, parsed[session.replacementFor(42L, original)])
+            }
+            queued.runAll()
+            val ready = checkNotNull(parsed[session.replacementFor(42L, original)])
+            assertTrue(ready.contains("灯和雨"))
+            assertTrue(ready.contains("end=\"2\">akari</span>"))
+            assertTrue(ready.contains("end=\"3\">ame</span>"))
+            assertFalse(ready.contains("old "))
+            assertEquals(LlmLyricsPhase.READY, statuses.last().translation)
+            assertEquals(LlmLyricsPhase.READY, statuses.last().transliteration)
+            combined += ready
+            session.close()
+        }
+        assertEquals(combined[0], combined[1])
     }
 
     @Test
@@ -514,8 +576,10 @@ class LlmLyricsReplacementSessionTest {
         }
 
         fun runAll() {
-            while (tasks.isNotEmpty()) tasks.removeFirst().invoke()
+            while (tasks.isNotEmpty()) runFirst()
         }
+
+        fun runFirst() = tasks.removeFirst().invoke()
 
         fun runLast() = tasks.removeLast().invoke()
 

@@ -7,10 +7,12 @@ import dev.amenhancer.module.lyrics.LlmLyricsClient
 import dev.amenhancer.module.lyrics.LlmLyricsConfig
 import dev.amenhancer.module.lyrics.LlmLyricsPhase
 import dev.amenhancer.module.lyrics.LlmLyricsStatusSnapshot
+import io.github.zennmn.lyrickt.TtmlLyricsParser
 import java.net.InetSocketAddress
 import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executor
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -22,7 +24,12 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], manifest = Config.NONE)
 class LlmTransliterationRuntimeTest {
     @get:Rule
     val temporary = TemporaryFolder()
@@ -148,6 +155,85 @@ class LlmTransliterationRuntimeTest {
     }
 
     @Test
+    fun `line Pinyin in word lyrics upgrades only when Chinese readings are visible`() {
+        val inline = OFFICIAL
+            .replace("<tt ", """<tt xmlns:ttm="http://www.w3.org/ns/ttml#metadata" """)
+            .replace("吹過長街</span>", """吹過長街</span><span ttm:role="x-roman">xi yu chui guo chang jie</span>""")
+        session().use { session ->
+            for ((index, source) in listOf(withLinePinyin(), inline).withIndex()) {
+                val id = 42L + index
+                val originalVoice = runBlocking { TtmlLyricsParser.parse(source, "zh-Hant") }.lines.single().main
+                assertEquals("xi yu chui guo chang jie", originalVoice.pronunciation)
+                hide = true
+                assertNull(replay(session, id, source))
+                assertEquals(LlmLyricsPhase.CHINESE_HIDDEN, status.transliteration)
+                assertEquals(index, requests.size)
+
+                hide = false
+                answer = trackAnswer("zh-Latn", "xì yǔ", "chuī guò cháng jiē")
+                val generated = checkNotNull(settle(session, id, source))
+                assertEquals(LlmLyricsPhase.READY, status.transliteration)
+                val upgradedVoice = runBlocking { TtmlLyricsParser.parse(generated, "zh-Hant") }.lines.single().main
+                assertEquals(listOf("xì yǔ", "chuī guò cháng jiē"), upgradedVoice.tokens.map { it.pronunciation })
+                assertTrue(generated.contains("<translations>"))
+                assertFalse(generated.contains("xi yu chui guo chang jie"))
+                assertFalse(generated.contains("x-roman"))
+                assertEquals(index + 1, requests.size)
+
+                assertNull(replay(session, id, generated))
+                assertEquals(LlmLyricsPhase.EXISTS, status.transliteration)
+                assertEquals(index + 1, requests.size)
+            }
+
+            val line = lineDocument("ja", """春風<span role="x-roman">harukaze</span>""")
+            assertNull(replay(session, 50L, line))
+            assertEquals(LlmLyricsPhase.EXISTS, status.transliteration)
+            assertEquals(2, requests.size)
+        }
+    }
+
+    @Test
+    fun `invalid word pronunciation answer leaves the original line track available`() {
+        val source = withLinePinyin()
+        hide = false
+        answer = "{}"
+        session().use { session ->
+            assertNull(replay(session, 42L, source))
+            assertEquals(LlmLyricsPhase.REQUEST_FAILED, status.transliteration)
+            assertEquals(1, requests.size)
+            assertNull(cache.read(42L, source, config, kind = "transliteration"))
+        }
+    }
+
+    @Test
+    fun `disabled unconfigured or cancelled word upgrade leaves the line track selected`() {
+        val source = withLinePinyin()
+        hide = false
+        val configured = config
+        session(transliterationEnabled = false).use { session ->
+            assertNull(replay(session, 42L, source))
+            assertEquals(LlmLyricsPhase.OFF, status.transliteration)
+        }
+        config = LlmLyricsConfig()
+        session().use { session ->
+            assertNull(replay(session, 42L, source))
+            assertEquals(LlmLyricsPhase.CONFIG_REQUIRED, status.transliteration)
+        }
+        config = configured
+        session().use { session ->
+            session.onSongChanged(42L)
+            session.onSelected(42L)
+            assertNull(session.replacementFor(42L, source))
+            assertEquals(LlmLyricsPhase.QUEUED, status.transliteration)
+            session.onHigherPriorityResult(42L)
+            jobs.removeFirst().run()
+            assertNull(session.replacementFor(42L, source))
+        }
+        assertTrue(requests.isEmpty())
+        assertNull(cache.read(42L, source, config, kind = "transliteration"))
+    }
+
+    @Test
     fun `regular Japanese and Korean tracks use their existing cache with hiding on`() {
         session().use { session ->
             for ((index, tag) in listOf("ja", "ko").withIndex()) {
@@ -164,7 +250,7 @@ class LlmTransliterationRuntimeTest {
         }
     }
 
-    private fun session(translated: String? = null) = LlmLyricsReplacementSession(
+    private fun session(translated: String? = null, transliterationEnabled: Boolean = true) = LlmLyricsReplacementSession(
         runtime = LlmLyricsRuntime(
             configuration = { config },
             translate = { _, _ -> translated },
@@ -175,7 +261,7 @@ class LlmTransliterationRuntimeTest {
                 }
             },
             translationEnabled = { translated != null },
-            transliterationEnabled = { true },
+            transliterationEnabled = { transliterationEnabled },
             onTransliterationPrepared = { request, ttml ->
                 cache.write(request.appleMusicId, request.originalTtml, request.config, ttml, kind = "transliteration")
             },
@@ -212,6 +298,11 @@ class LlmTransliterationRuntimeTest {
     private fun lineDocument(language: String, line: String): String =
         """<tt xmlns:itunes="$ITUNES" xml:lang="$language" itunes:timing="Line">""" +
             """<body><div><p begin="1" end="2" itunes:key="L1">$line</p></div></body></tt>"""
+
+    private fun withLinePinyin(): String = OFFICIAL.replace(
+        "</iTunesMetadata>",
+        """<transliterations><transliteration xml:lang="zh-Latn-pinyin"><text for="L1">xi yu chui guo chang jie</text></transliteration></transliterations></iTunesMetadata>""",
+    )
 
     private fun trackAnswer(language: String, vararg readings: String): String = JSONObject()
         .put("lang", language)

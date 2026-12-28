@@ -374,11 +374,10 @@ private data class ElementLookup(
     val valid: Boolean = true,
 )
 
-private data class TrackInsertion(
+private data class TrackEdit(
     val start: Int,
     val end: Int,
-    val open: String,
-    val close: String,
+    val replacement: String = "",
 )
 
 private data class ParsedTrack(
@@ -409,6 +408,14 @@ private val LATIN_LANGUAGE = Regex(
 private val SHORT_LANGUAGE = Regex("([A-Za-z]{2,3})(?:-[A-Za-z]{4})?(?:-(?:[A-Za-z]{2}|[0-9]{3}))?")
 private const val ZERO_WIDTH_SPACE = '\u200B'
 
+private fun timingOf(root: TtmlElement): TransliterationTiming? = when (
+    attribute(root.attributes, TIMING_ATTRIBUTE)?.trim()?.lowercase(Locale.ROOT)
+) {
+    "word" -> TransliterationTiming.WORD
+    "line" -> TransliterationTiming.LINE
+    else -> null
+}
+
 private fun parseDocument(ttml: String): TransliterationDocument? {
     if (!TtmlInputPolicy.isAcceptable(ttml)) return null
     val lower = ttml.lowercase(Locale.ROOT)
@@ -416,13 +423,7 @@ private fun parseDocument(ttml: String): TransliterationDocument? {
 
     val root = uniqueElement(ttml, "tt", 0, ttml.length)
         .takeIf(ElementLookup::valid)?.element ?: return null
-    val timing = when (
-        attribute(root.attributes, TIMING_ATTRIBUTE)?.trim()?.lowercase(Locale.ROOT)
-    ) {
-        "word" -> TransliterationTiming.WORD
-        "line" -> TransliterationTiming.LINE
-        else -> return null
-    }
+    val timing = timingOf(root) ?: return null
     val headLookup = uniqueElement(ttml, "head", root.contentStart, root.contentEnd)
     if (!headLookup.valid) return null
     val body = uniqueElement(ttml, "body", root.contentStart, root.contentEnd)
@@ -572,7 +573,7 @@ private fun parseWordGroups(
     ttml: String,
     paragraph: ParagraphShape,
 ): List<TransliterationGroup>? {
-    val children = directChildren(ttml, paragraph.element) ?: return null
+    val children = directChildren(ttml, paragraph.element, omitRomanization = true) ?: return null
     val groups = mutableListOf<TransliterationGroup>()
     var main = mutableListOf<TransliterationUnit>()
 
@@ -591,7 +592,7 @@ private fun parseWordGroups(
     for (child in children) {
         if (!localName(child.tag.name).equals("span", ignoreCase = true)) return null
         when (roleOf(child.tag.attributes)) {
-            ROLE_TRANSLATION, ROLE_ROMAN -> Unit
+            ROLE_TRANSLATION -> Unit
             ROLE_BACKGROUND -> {
                 flushMain()
                 groups += parseWordBackground(ttml, child) ?: return null
@@ -630,12 +631,12 @@ private fun parseWordBackground(
     val end = attribute(child.tag.attributes, END_ATTRIBUTE)?.trim()?.takeIf(String::isNotEmpty)
     if (begin != null && (!isClock(begin) || end == null || !timeOrdered(begin, end))) return null
     if (begin == null && end != null) return null
-    val nested = directChildren(ttml, child.element) ?: return null
+    val nested = directChildren(ttml, child.element, omitRomanization = true) ?: return null
     val units = mutableListOf<TransliterationUnit>()
     for (vocal in nested) {
         if (!localName(vocal.tag.name).equals("span", ignoreCase = true)) return null
         when (roleOf(vocal.tag.attributes)) {
-            ROLE_TRANSLATION, ROLE_ROMAN -> Unit
+            ROLE_TRANSLATION -> Unit
             null -> units += parseWordUnit(ttml, vocal) ?: return null
             else -> return null
         }
@@ -763,7 +764,11 @@ private fun collectStyledText(ttml: String, parent: TtmlElement): String? {
     return value.toString()
 }
 
-private fun directChildren(ttml: String, parent: TtmlElement): List<RawChild>? {
+private fun directChildren(
+    ttml: String,
+    parent: TtmlElement,
+    omitRomanization: Boolean = false,
+): List<RawChild>? {
     if (parent.selfClosing) return emptyList()
     val children = mutableListOf<MutableRawChild>()
     val pending = StringBuilder()
@@ -805,8 +810,13 @@ private fun directChildren(ttml: String, parent: TtmlElement): List<RawChild>? {
         val tag = TtmlScanner.tag(ttml, open, end)
         if (tag.closing) return null
         val element = TtmlScanner.elementAt(ttml, tag) ?: return null
-        appendPending()
-        children += MutableRawChild(tag, element)
+        // Keep the whitespace on both sides when the inline annotation is removed.
+        if (!omitRomanization || !localName(tag.name).equals("span", ignoreCase = true) ||
+            roleOf(tag.attributes) != ROLE_ROMAN
+        ) {
+            appendPending()
+            children += MutableRawChild(tag, element)
+        }
         index = element.end
     }
     appendPending()
@@ -1012,51 +1022,111 @@ private fun clockMilliseconds(raw: String): Double? {
     return total.takeIf { it.isFinite() && it >= 0.0 }
 }
 
-private fun hasUsablePronunciation(document: TransliterationDocument): Boolean =
-    hasUsablePronunciation(document.ttml)
-
 private fun hasUsablePronunciation(ttml: String): Boolean {
-    val head = TtmlScanner.element(ttml, "head", 0)
-        ?: return inlineRomanizationExists(ttml)
-    val tracks = scanElements(
-        ttml,
-        "transliteration",
-        head.contentStart,
-        head.contentEnd,
-    ) ?: return true
-    if (tracks.any { meaningfulElementText(ttml, it) }) return true
-    return inlineRomanizationExists(ttml)
-}
-
-private fun inlineRomanizationExists(ttml: String): Boolean {
-    var index = 0
-    while (index < ttml.length) {
-        val open = ttml.indexOf('<', index)
-        if (open < 0) return false
-        val literal = TtmlScanner.literalEnd(ttml, open)
-        if (literal > 0) {
-            index = literal
-            continue
-        }
-        val end = TtmlScanner.tagEnd(ttml, open)
-        if (end < 0) return true
-        val tag = TtmlScanner.tag(ttml, open, end)
-        if (!tag.closing && localName(tag.name).equals("span", ignoreCase = true) &&
-            roleOf(tag.attributes) == ROLE_ROMAN
-        ) {
-            val element = TtmlScanner.elementAt(ttml, tag) ?: return true
-            if (meaningfulElementText(ttml, element)) return true
-            index = element.end
-            continue
-        }
-        index = end + 1
+    val root = uniqueElement(ttml, "tt", 0, ttml.length).element ?: return false
+    val head = uniqueElement(ttml, "head", root.contentStart, root.contentEnd).element
+    val tracks = if (head == null) emptyList() else {
+        scanElements(ttml, "transliteration", head.contentStart, head.contentEnd) ?: return true
     }
-    return false
+    val wordTimed = timingOf(root) == TransliterationTiming.WORD
+    if (!wordTimed && tracks.any { meaningfulElementText(ttml, it) }) return true
+    val body = uniqueElement(ttml, "body", root.contentStart, root.contentEnd).element ?: return false
+    val inline = inlineRomanizations(ttml, body) ?: return true
+    if (!wordTimed) return inline.any { meaningfulElementText(ttml, it) }
+    if (tracks.isEmpty() && inline.isEmpty()) return false
+    return hasWordPronunciation(ttml, body, tracks, inline.isNotEmpty())
 }
 
-private fun meaningfulElementText(ttml: String, element: TtmlElement): Boolean {
+private fun inlineRomanizations(ttml: String, body: TtmlElement): List<TtmlElement>? =
+    scanElements(ttml, "span", body.contentStart, body.contentEnd, role = ROLE_ROMAN)
+
+private fun hasWordPronunciation(
+    ttml: String,
+    body: TtmlElement,
+    tracks: List<TtmlElement>,
+    hasInline: Boolean,
+): Boolean {
+    val paragraphs = scanElements(ttml, "p", body.contentStart, body.contentEnd) ?: return false
+    fun spans(parent: TtmlElement): List<TtmlElement> =
+        scanElements(ttml, "span", parent.contentStart, parent.contentEnd).orEmpty()
+    fun backgrounds(parent: TtmlElement): List<TtmlElement> =
+        spans(parent).filter { roleOf(it.attributes) == ROLE_BACKGROUND }
+
+    fun hasTimedReadings(voices: Sequence<Pair<TtmlElement, TtmlElement>>): Boolean {
+        var singleUnitReading = false
+        var lineReading = false
+        for ((reading, source) in voices) {
+            val children = spans(reading)
+            val words = children.filter { roleOf(it.attributes) == null }
+            val meaningfulWords = words.filter { meaningfulElementText(ttml, it) }
+            val plainText = meaningfulElementText(ttml, reading, children)
+            if (!plainText && meaningfulWords.isEmpty()) continue
+            if (!plainText) {
+                val bounds = words.mapNotNull(::wordSpanBounds)
+                if (bounds.size == words.size) {
+                    val sourceBounds = spans(source).filter { roleOf(it.attributes) == null }.map(::wordSpanBounds)
+                    if (bounds.distinct().size > 1) {
+                        // A blank timed placeholder only counts when the track follows the source units.
+                        val meaningfulBounds = meaningfulWords.mapNotNull(::wordSpanBounds).distinct()
+                        if (bounds == sourceBounds || (meaningfulBounds.size > 1 && sourceBounds.any { it != null })) {
+                            return true
+                        }
+                    }
+                    if (bounds.size == 1 && sourceBounds.singleOrNull() == bounds.single()) {
+                        singleUnitReading = true
+                        continue
+                    }
+                }
+            }
+            lineReading = true
+        }
+        // A short row alone does not make a line-level track word-timed.
+        return singleUnitReading && !lineReading
+    }
+
+    val paragraphsByKey = paragraphs.mapNotNull { paragraph ->
+        val key = attribute(paragraph.attributes, KEY_ATTRIBUTE) ?: attribute(paragraph.attributes, BARE_KEY_ATTRIBUTE)
+        key?.let { decodeEntities(it) to paragraph }
+    }.toMap()
+    if (tracks.any { track ->
+            val texts = scanElements(ttml, "text", track.contentStart, track.contentEnd).orEmpty()
+            val voices = sequence {
+                for (reading in texts) {
+                    val key = attribute(reading.attributes, FOR_ATTRIBUTE)?.let(::decodeEntities)
+                    val source = paragraphsByKey[key] ?: continue
+                    yield(reading to source)
+                    yieldAll(backgrounds(reading).zip(backgrounds(source)))
+                }
+            }
+            hasTimedReadings(voices)
+        }
+    ) return true
+    if (!hasInline) return false
+    return hasTimedReadings(sequence {
+        for (paragraph in paragraphs) {
+            for (source in listOf(paragraph) + backgrounds(paragraph)) {
+                for (reading in spans(source).filter { roleOf(it.attributes) == ROLE_ROMAN }) {
+                    yield(reading to source)
+                }
+            }
+        }
+    })
+}
+
+private fun wordSpanBounds(span: TtmlElement): Pair<Double, Double>? {
+    val begin = attribute(span.attributes, BEGIN_ATTRIBUTE)?.let(::clockMilliseconds) ?: return null
+    val end = attribute(span.attributes, END_ATTRIBUTE)?.let(::clockMilliseconds) ?: return null
+    return (begin to end).takeIf { begin <= end }
+}
+
+private fun meaningfulElementText(
+    ttml: String,
+    element: TtmlElement,
+    ignored: List<TtmlElement> = emptyList(),
+): Boolean {
     if (element.selfClosing) return false
     var index = element.contentStart
+    var nextIgnored = 0
     while (index < element.contentEnd) {
         val open = ttml.indexOf('<', index)
         if (open < 0 || open >= element.contentEnd) {
@@ -1064,6 +1134,12 @@ private fun meaningfulElementText(ttml: String, element: TtmlElement): Boolean {
             break
         }
         if (open > index && meaningfulText(ttml.substring(index, open))) return true
+        val skipped = ignored.getOrNull(nextIgnored)
+        if (skipped?.start == open) {
+            index = skipped.end
+            nextIgnored++
+            continue
+        }
         val literal = TtmlScanner.literalEnd(ttml, open)
         if (literal > 0) {
             if (ttml.startsWith(CDATA_OPEN, open)) {
@@ -1201,52 +1277,67 @@ private fun injectTrack(
     document: TransliterationDocument,
     track: String,
 ): String? {
-    if (hasUsablePronunciation(document)) return null
-    val insertion = trackInsertion(document) ?: return null
-    val output = buildString {
-        append(document.ttml, 0, insertion.start)
-        append(insertion.open).append(track).append(insertion.close)
-        var copiedThrough = insertion.end
-        document.lines.forEach { line ->
-            if (line.keyInsertion < 0) return@forEach
-            if (line.keyInsertion < copiedThrough) return null
-            append(document.ttml, copiedThrough, line.keyInsertion)
-            val tagStart = document.ttml.lastIndexOf('<', line.keyInsertion)
-            val namespace = attribute(
-                document.ttml.substring(tagStart, line.keyInsertion),
-                ITUNES_NAMESPACE_ATTRIBUTE,
-            )
-            if (namespace != null && namespace != ITUNES_NAMESPACE) return null
+    val ttml = document.ttml
+    if (hasUsablePronunciation(ttml)) return null
+    val insertion = trackInsertion(document, track) ?: return null
+    val edits = mutableListOf(insertion)
+    if (document.timing == TransliterationTiming.WORD) {
+        val inline = inlineRomanizations(ttml, document.body) ?: return null
+        inline.mapTo(edits) { TrackEdit(it.start, it.end) }
+        document.head?.let { head ->
+            val containers = scanElements(ttml, "transliterations", head.contentStart, head.contentEnd) ?: return null
+            val tracks = scanElements(ttml, "transliteration", head.contentStart, head.contentEnd) ?: return null
+            // trackInsertion already replaces the canonical container in place.
+            containers.filter { it.start != insertion.start }.mapTo(edits) { TrackEdit(it.start, it.end) }
+            tracks.filter { oldTrack -> containers.none { oldTrack.start in it.start until it.end } }
+                .mapTo(edits) { TrackEdit(it.start, it.end) }
+        }
+    }
+    for (line in document.lines) {
+        val offset = line.keyInsertion
+        if (offset < 0) continue
+        val tagStart = ttml.lastIndexOf('<', offset)
+        val namespace = attribute(ttml.substring(tagStart, offset), ITUNES_NAMESPACE_ATTRIBUTE)
+        if (namespace != null && namespace != ITUNES_NAMESPACE) return null
+        val key = buildString {
             if (namespace == null) {
                 append(" xmlns:itunes=\"").append(ITUNES_NAMESPACE).append('"')
             }
             append(" itunes:key=\"").append(escapeAttribute(line.key)).append('"')
-            copiedThrough = line.keyInsertion
         }
-        append(document.ttml, copiedThrough, document.ttml.length)
+        edits += TrackEdit(offset, offset, key)
+    }
+    val output = buildString {
+        var copiedThrough = 0
+        for (edit in edits.sortedBy(TrackEdit::start)) {
+            if (edit.start < copiedThrough) return null
+            append(ttml, copiedThrough, edit.start)
+            append(edit.replacement)
+            copiedThrough = edit.end
+        }
+        append(ttml, copiedThrough, ttml.length)
     }
     return output.takeIf(TtmlInputPolicy::isAcceptable)
 }
 
 private fun trackInsertion(
     document: TransliterationDocument,
-): TrackInsertion? {
+    track: String,
+): TrackEdit? {
     val root = document.root
     val head = document.head
     if (head == null) {
-        return TrackInsertion(
+        return TrackEdit(
             root.contentStart,
             root.contentStart,
-            "<head><metadata>" + itunesOpen,
-            itunesClose + "</metadata></head>",
+            "<head><metadata>" + itunesOpen + track + itunesClose + "</metadata></head>",
         )
     }
     if (head.selfClosing) {
         return insertAtContentEnd(
             head,
             "head",
-            "<metadata>" + itunesOpen,
-            itunesClose + "</metadata>",
+            "<metadata>" + itunesOpen + track + itunesClose + "</metadata>",
         )
     }
 
@@ -1255,11 +1346,10 @@ private fun trackInsertion(
     val metadata = metadataLookup.element ?: return insertAtContentEnd(
         head,
         "head",
-        "<metadata>" + itunesOpen,
-        itunesClose + "</metadata>",
+        "<metadata>" + itunesOpen + track + itunesClose + "</metadata>",
     )
     if (metadata.selfClosing) {
-        return insertAtContentEnd(metadata, "metadata", itunesOpen, itunesClose)
+        return insertAtContentEnd(metadata, "metadata", itunesOpen + track + itunesClose)
     }
 
     val itunesLookup = directUniqueChild(document.ttml, metadata, "iTunesMetadata")
@@ -1267,11 +1357,10 @@ private fun trackInsertion(
     val itunes = itunesLookup.element ?: return insertAtContentEnd(
         metadata,
         "metadata",
-        itunesOpen,
-        itunesClose,
+        itunesOpen + track + itunesClose,
     )
     if (itunes.selfClosing) {
-        return insertAtContentEnd(itunes, "iTunesMetadata", transliterationsOpen, transliterationsClose)
+        return insertAtContentEnd(itunes, "iTunesMetadata", transliterationsOpen + track + transliterationsClose)
     }
 
     val containerLookup = directUniqueChild(
@@ -1283,8 +1372,7 @@ private fun trackInsertion(
     val container = containerLookup.element ?: return insertAtContentEnd(
         itunes,
         "iTunesMetadata",
-        transliterationsOpen,
-        transliterationsClose,
+        transliterationsOpen + track + transliterationsClose,
     )
 
     val children = directChildren(document.ttml, container) ?: return null
@@ -1301,28 +1389,25 @@ private fun trackInsertion(
     } else {
         container.attributes
     }
-    return TrackInsertion(
+    return TrackEdit(
         container.start,
         container.end,
-        "<transliterations" + attributes + ">",
-        "</transliterations>",
+        "<transliterations" + attributes + ">" + track + transliterationsClose,
     )
 }
 
 private fun insertAtContentEnd(
     element: TtmlElement,
     name: String,
-    open: String,
-    close: String,
-): TrackInsertion {
+    content: String,
+): TrackEdit {
     if (!element.selfClosing) {
-        return TrackInsertion(element.contentEnd, element.contentEnd, open, close)
+        return TrackEdit(element.contentEnd, element.contentEnd, content)
     }
-    return TrackInsertion(
+    return TrackEdit(
         element.end - 2,
         element.end,
-        ">" + open,
-        close + "</" + name + ">",
+        ">" + content + "</" + name + ">",
     )
 }
 
@@ -1367,6 +1452,7 @@ private fun scanElements(
     name: String,
     from: Int,
     to: Int,
+    role: String? = null,
 ): List<TtmlElement>? {
     val result = mutableListOf<TtmlElement>()
     var index = from.coerceAtLeast(0)
@@ -1382,7 +1468,9 @@ private fun scanElements(
         val end = TtmlScanner.tagEnd(ttml, open)
         if (end < 0 || end >= endLimit) return null
         val tag = TtmlScanner.tag(ttml, open, end)
-        if (!tag.closing && localName(tag.name).equals(name, ignoreCase = true)) {
+        if (!tag.closing && localName(tag.name).equals(name, ignoreCase = true) &&
+            (role == null || roleOf(tag.attributes) == role)
+        ) {
             val element = TtmlScanner.elementAt(ttml, tag) ?: return null
             result += element
             index = element.end

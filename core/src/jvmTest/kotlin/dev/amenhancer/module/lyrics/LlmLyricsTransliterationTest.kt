@@ -1,11 +1,16 @@
 package dev.amenhancer.module.lyrics
 
+import java.io.StringReader
+import javax.xml.parsers.DocumentBuilderFactory
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.xml.sax.InputSource
 
 class LlmLyricsTransliterationTest {
     private val original = """
@@ -143,6 +148,92 @@ class LlmLyricsTransliterationTest {
             assertNull(flags.toString(), document.withResponse(answer))
         }
     }
+
+    @Test
+    fun `word timing replaces whole line tracks and inline readings without rewriting the lyric spans`() {
+        val inlineMain = """<span ttm:role="x-roman" begin="1" end="4">old inline main</span>"""
+        val inlineBackground = """<span ttm:role="x-roman">old inline backing</span>"""
+        val inlineTranslation = """<span ttm:role="x-translation">existing inline translation</span>"""
+        val withInline = original
+            .replace("絶</span>", "絶</span>  $inlineMain\n    ")
+            .replace("お</span>", "お</span>  $inlineBackground $inlineTranslation")
+        val flat = """<text for="verse">old main<span ttm:role="x-bg">old backing</span></text>"""
+        val lineSpans = """<text for="verse"><span begin="1" end="4">old main</span><span ttm:role="x-bg"><span begin="3" end="4">old backing</span></span></text>""" +
+            """<text for="outro"><span begin="4" end="5">old short line</span></text>"""
+        val withPlaceholder = lineSpans.replace("old main</span>", """old main</span><span begin="4" end="4">&#8203;</span>""")
+        val standalone = withHeadTrack(original, flat).replace("<transliterations>", "").replace("</transliterations>", "")
+        val withOldPronunciation = listOf(
+            withHeadTrack(original, flat), withHeadTrack(original, lineSpans), withInline,
+            withHeadTrack(withInline, flat), withHeadTrack(original, withPlaceholder), standalone,
+        )
+        val parser = DocumentBuilderFactory.newInstance().apply { isNamespaceAware = true }.newDocumentBuilder()
+        for (source in withOldPronunciation) {
+            assertFalse(LlmTransliterationDocument.hasPronunciation(source))
+            val prepared = checkNotNull(LlmTransliterationDocument.prepare(source))
+            assertNull(prepared.withResponse(JSONObject()))
+            assertEquals(source, LlmLyricsTrackComposer.compose(source, null, null))
+
+            val output = checkNotNull(prepared.withResponse(answer()))
+            assertTrue(TtmlInputPolicy.isAcceptable(output))
+            assertTrue(LlmTransliterationDocument.hasPronunciation(output))
+            assertEquals(output, LlmLyricsTrackComposer.compose(source, null, output))
+            assertFalse(output.contains("old "))
+            val xml = parser.parse(InputSource(StringReader(output)))
+            assertEquals(1, xml.getElementsByTagNameNS("http://music.apple.com/lyric-ttml-internal", "transliteration").length)
+            assertEquals(
+                source.substringAfter("<body>").replace(inlineMain, "").replace(inlineBackground, ""),
+                output.substringAfter("<body>"),
+            )
+            assertTrue(output.contains("end=\"1.500\">zet</span>"))
+            assertTrue(output.contains("end=\"4.000\">o</span>"))
+            if (source.contains(existingTranslation)) assertTrue(output.contains(existingTranslation))
+        }
+    }
+
+    @Test
+    fun `word readings can be partial and a whole line span can be a real single unit`() {
+        val split = """<span begin="1" end="1.5">zet</span><span begin="1.5" end="2">tai</span>"""
+        val single = """<text for="outro"><span begin="00:04" end="5s">kyou</span></text>"""
+        val oneWordLines = original.lines().filterNot { it.contains("itunes:key=\"verse\"") }.joinToString("\n")
+        val withPunctuation = oneWordLines.replace("end=\"5.000\" xml:lang", "end=\"5.100\" xml:lang")
+            .replace("今日</span>", """今日</span><span begin="5" end="5.1">、</span>""")
+        val punctuationTrack = single.replace("</text>", """<span begin="5" end="5.1">&#8203;</span></text>""")
+        val legacyReading = original.replace("今日</span>", "今日</span><span ttm:role=\"x-roman\"><span begin=\"4\" end=\"5\">kyou</span></span>")
+        val twoBackingWords = original.replace("end=\"4.000\">お</span>", """end="3.500">お</span><span begin="3.500" end="4.000">や</span>""")
+        val backingTrack = """<text for="verse">zettai<span ttm:role="x-bg"><span begin="3.2" end="3.5">o</span><span begin="3.5" end="4">ya</span></span></text>"""
+        for (source in listOf(
+            withHeadTrack(original, """<text for="verse">$split<span ttm:role="x-bg">old backing</span></text><text for="outro">kyou</text>"""),
+            withHeadTrack(oneWordLines, single),
+            withHeadTrack(withPunctuation, punctuationTrack),
+            withHeadTrack(twoBackingWords, backingTrack),
+            legacyReading,
+        )) {
+            assertTrue(LlmTransliterationDocument.hasPronunciation(source))
+            assertNull(LlmTransliterationDocument.prepare(source))
+        }
+    }
+
+    @Test
+    fun `line timing keeps line readings but still treats blank readings as absent`() {
+        val line = original.replace("timing=\"Word\"", "timing=\"Line\"")
+        val reading = """<text for="verse">zettai</text>"""
+        for (source in listOf(withHeadTrack(line, reading), line.replace("今日</span>", "今日</span><span ttm:role=\"x-roman\">kyou</span>"))) {
+            assertTrue(LlmTransliterationDocument.hasPronunciation(source))
+            assertNull(LlmTransliterationDocument.prepare(source))
+        }
+        for (source in listOf(line, original)) {
+            val blank = withHeadTrack(source, """<text for="verse"> &#8203; <span begin="1" end="4"> </span></text>""")
+            assertFalse(LlmTransliterationDocument.hasPronunciation(blank))
+            assertNotNull(LlmTransliterationDocument.prepare(blank))
+        }
+    }
+
+    private val existingTranslation = """<translations><translation xml:lang="en"><text for="verse">existing translation</text></translation></translations>"""
+
+    private fun withHeadTrack(source: String, texts: String): String = source.replace(
+        "<body>",
+        """<head><metadata><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">$existingTranslation<transliterations><transliteration xml:lang="ja-Latn">$texts</transliteration></transliterations></iTunesMetadata></metadata></head><body>""",
+    )
 
     private fun answer(
         language: String = "ja-Latn",
