@@ -5,7 +5,7 @@
 <h1 align="center">AM++</h1>
 
 <p align="center">
-  <strong>Apple Music for Android, enhanced — Liquid Glass, custom lyrics engine, AutoMix, and tablet dual-pane.</strong>
+  <strong>Apple Music for Android enhancement module</strong>
 </p>
 
 <p align="center">
@@ -115,7 +115,7 @@ Requires **JDK 21**, **Android SDK 37**, and **Build Tools 37.0.0**. For release
 The release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 
 - Documentation: [Docs Index](docs/README.md) · [Host Adaptation Guide](docs/host-adaptation-guide.md) · [TTML Format Guide](docs/apple-music-ttml-format.md)
-- Issues and pull requests are welcome. Please review the [Contributor License Agreement (CLA)](CLA.md) before submitting code.
+- Issues and pull requests are welcome. Please review the [Contributing Guide](CONTRIBUTING.en.md) and [Contributor License Agreement (CLA)](CLA.md) before submitting code.
 
 </details>
 

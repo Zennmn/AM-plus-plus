@@ -5,7 +5,7 @@
 <h1 align="center">AM++</h1>
 
 <p align="center">
-  <strong>Apple Music for Android 增强模块 — 液态玻璃、独立歌词引擎、AutoMix 与平板双栏</strong>
+  <strong>Apple Music for Android 增强模块</strong>
 </p>
 
 <p align="center">
@@ -115,7 +115,7 @@
 产物输出至 `app/build/outputs/apk/release/app-release.apk`。
 
 - 开发与版本适配文档：[文档目录](docs/README.md) · [宿主适配手册](docs/host-adaptation-guide.md) · [TTML 格式说明](docs/apple-music-ttml-format.md)
-- 欢迎提交 Issue 与 Pull Request；提交代码前请阅读 [贡献者许可协议（CLA）](CLA.md)。
+- 欢迎提交 Issue 与 Pull Request；提交前请阅读 [贡献指南](CONTRIBUTING.md) 与 [贡献者许可协议（CLA）](CLA.md)。
 
 </details>
 
