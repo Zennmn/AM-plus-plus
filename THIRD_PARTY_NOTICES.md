@@ -154,16 +154,26 @@ The embedded settings UI uses `top.yukonga.miuix.kmp:miuix-preference:0.9.4`,
 Its dialog host uses `androidx.activity:activity`. Both are licensed under the
 [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
 
-## HyperLyrics-Enhanced cellular data settings
+## HyperLyrics-Enhanced cellular data settings and title correction
 
-The cellular data settings scope and hook behavior in
-`host-applemusic/src/main/java/dev/amenhancer/module/hook/AppleMusicCellularDataEntryTarget.kt`
-are adapted from HyperLyrics-Enhanced's `AppleCellularDataSettingsHooks.kt`,
-source snapshot `38cf511`.
+Parts of AM++ are adapted from [HyperLyrics-Enhanced](https://github.com/juren233/HyperLyrics-Enhanced)
+(Copyright 2026 juren233, Apache License, Version 2.0):
 
-Copyright 2026 juren233. Licensed under the Apache License, Version 2.0.
-AM++ adds its own configuration, exact target profiles, capability installation,
-and a gate that keeps partially registered hooks dormant.
+- **Cellular data settings**: The cellular data settings scope and hook behavior
+  in `host-applemusic/src/main/java/dev/amenhancer/module/hook/FragmentCellularDataEntryTarget.kt`
+  are adapted from HyperLyrics-Enhanced's `AppleCellularDataSettingsHooks.kt`
+  (source snapshot `38cf511`). AM++ adds its own configuration, exact target
+  profiles, capability installation, and a gate that keeps partially registered
+  hooks dormant.
+- **Song title / metadata region correction**: The Apple Music catalog
+  localization, original-region resolution, metadata caching, and in-app
+  surface hook subsystem under
+  `host-applemusic/src/main/java/io/github/proify/lyricon/amprovider/`,
+  `host-applemusic/src/main/java/com/juren233/hyperlyricsenhanced/`, and
+  `core/src/main/kotlin/com/juren233/hyperlyricsenhanced/` is adapted from
+  HyperLyrics-Enhanced. AM++ integrates it through `HleMetadataRuntime` with
+  explicit region profiles, independent request-token and DexKit cache
+  namespaces, and AM++ host profile wiring.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 

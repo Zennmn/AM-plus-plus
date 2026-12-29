@@ -860,7 +860,7 @@ internal class AppleInternalCatalogResolver(
         internal const val ORIGINAL_ENTITY_BATCH_DELAY_MS = 32L
         internal const val QUERY_TIMEOUT_MS = 30_000L
         internal const val ARTIST_ALIAS_CACHE_SCHEMA = "V2"
-        internal const val CATALOG_REQUEST_TOKEN_PARAM = "hle_catalog_request"
+        internal const val CATALOG_REQUEST_TOKEN_PARAM = "ampp_catalog_request"
         // Request tokens and observed account traffic belong to the host process across mode changes.
         internal val catalogRequestSequence = AtomicLong()
         internal val pendingCatalogRequests = ConcurrentHashMap<String, CatalogRequestLocalization>()

@@ -859,7 +859,7 @@ internal class AppleMusicDexKitResolver(
     }
 
     private companion object {
-        const val PREFERENCES = "hle_apple_music_dex_methods_v1"
+        const val PREFERENCES = "ampp_apple_music_dex_methods_v1"
         const val TWO_GIB_BYTES = 2L * 1024L * 1024L * 1024L
         const val COUNT_TOLERANCE = 4
         const val DEXKIT_LIBRARY_NAME = "libdexkit.so"

@@ -124,7 +124,7 @@
 AM++ 基于 [GNU Affero General Public License v3.0](LICENSE) 开源，完整第三方许可声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 感谢以下上游开源项目：
-[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Miuix](https://github.com/compose-miuix-ui/miuix)
+[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Miuix](https://github.com/compose-miuix-ui/miuix) · [HyperLyrics-Enhanced](https://github.com/juren233/HyperLyrics-Enhanced)
 
 ## Star History
 
