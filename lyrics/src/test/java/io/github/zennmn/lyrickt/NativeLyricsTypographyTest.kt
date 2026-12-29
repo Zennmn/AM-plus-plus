@@ -187,7 +187,7 @@ class NativeLyricsTypographyTest {
             val row = LyricInkView(host.get())
             row.bind(longLine(), timing = "Word", credits = "", attribution = "", interlude = false,
                 translation = false, pronunciation = false, fontWeight = 0)
-            row.position = 2_600L
+            row.setTime(2_600L)
             row.setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
             row.layoutForTest(width = 400)
 

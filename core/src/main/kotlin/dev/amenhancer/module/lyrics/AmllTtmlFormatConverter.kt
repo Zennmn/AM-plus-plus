@@ -797,12 +797,12 @@ object AmllTtmlFormatConverter {
     ): List<Edit> {
         // Without syllables to read the extent from, the attributes are the only
         // timing the vocal has, so they stay and it keeps its place.
-        val syllable = firstSyllableBegin(ttml, nested) ?: return auxiliaryRemovals
+        val syllable = firstSyllableBegin(nested) ?: return auxiliaryRemovals
 
         val openTag = ttml.substring(background.start, background.contentStart)
         val rewrite = auxiliaryRemovals +
             Edit(background.start, background.contentStart, SPAN_TIMING.replace(openTag, ""))
-        val lyric = firstSyllableBegin(ttml, siblings)
+        val lyric = firstSyllableBegin(siblings)
         if (siblings.firstOrNull() === background || lyric == null || syllable >= lyric) return rewrite
 
         return listOf(
@@ -812,22 +812,11 @@ object AmllTtmlFormatConverter {
     }
 
     /** Begin time of the first timed lyric span among [candidates], if any. */
-    private fun firstSyllableBegin(ttml: String, candidates: List<Element>): Double? =
+    private fun firstSyllableBegin(candidates: List<Element>): BigDecimal? =
         candidates.asSequence()
             .filter { attribute(it.attributes, ROLE_ATTRIBUTE) !in AUXILIARY_ROLES }
-            .mapNotNull { clockSeconds(attribute(it.attributes, BEGIN_ATTRIBUTE_VALUE)) }
+            .mapNotNull { timelineTime(attribute(it.attributes, BEGIN_ATTRIBUTE_VALUE)) }
             .firstOrNull()
-
-    /** Seconds in `3:02.550` or AMLL's offset form `1.5s`; null when unreadable. */
-    private fun clockSeconds(value: String?): Double? {
-        val clock = value?.let { if (':' in it) it else it.removeSuffix("s") } ?: return null
-        val parts = clock.split(':').takeIf { it.size in 1..3 } ?: return null
-        var seconds = 0.0
-        parts.forEach { part ->
-            seconds = seconds * 60 + (part.toDoubleOrNull() ?: return null)
-        }
-        return seconds
-    }
 
     /**
      * The body of one `<text>`: the line's own text, then its background one

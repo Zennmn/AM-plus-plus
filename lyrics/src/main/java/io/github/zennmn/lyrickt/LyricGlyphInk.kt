@@ -16,6 +16,7 @@ import android.os.Trace
 import android.text.TextPaint
 import android.util.DisplayMetrics
 import android.util.LruCache
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -29,19 +30,25 @@ internal class LyricGlyphInk private constructor(
     private val cache: Cache,
     private val shape: Shape,
     private val sourcePaint: TextPaint,
-    shadowRadius: Float,
+    private val shadowRadius: Float,
     private val originX: Float,
     private val originY: Float,
 ) {
     private val bodyBounds = RectF(originX, originY, originX + shape.width, originY + shape.height)
     private val haloBounds = RectF()
     private val paintedBodyBounds = RectF()
-    private val haloKey = if (shadowRadius * shape.samples > 1f) HaloKey(shape, shadowRadius) else null
+    // A shared minimum footprint keeps a short emphasis visible outside
+    // the glyph even at small sizes. Ordinary glyphs still have no halo.
+    private val haloKey = if (shadowRadius > 0f) {
+        HaloKey(shape, maxOf(shadowRadius, shape.size * .06f, 1.5f))
+    } else null
     private var haloQueued = false
     private var retainedBody: Texture? = null
     private var retainedHalo: Texture? = null
     val colorGlyph get() = shape.colorGlyph
     val hasHalo get() = haloKey != null
+
+    fun prewarmBody(): Boolean = retainedBody != null || cache.prepareBody(shape, sourcePaint)
 
     fun drawHalo(
         canvas: Canvas,
@@ -59,18 +66,21 @@ internal class LyricGlyphInk private constructor(
             releaseHalo()
             return
         }
+        // Ramp against the original AMLL radius, independent of the
+        // texture's minimum footprint. Skip fully transparent draws.
+        val fraction = (glowRadius / shadowRadius).coerceIn(0f, 1f)
+        val opacity = (alpha * glowAlpha * fraction).roundToInt()
+        if (opacity == 0) return
         val glyph = retainedHalo ?: cache.haloTexture(key, retainTexture) {
             bodyTexture(retainTexture)
         }.also { if (retainTexture) retainedHalo = it }
-        // Fade in the cached full-radius shadow during the initial radius ramp.
-        val fraction = (glowRadius / key.radius).coerceIn(0f, 1f)
         val x = originX + glyph.x / glyph.density
         val y = originY + glyph.y / glyph.density
         val halo = glyph.bitmap
         haloBounds.set(x * scale + shiftX, y * scale + shiftY,
             (x + halo.width / glyph.density) * scale + shiftX,
             (y + halo.height / glyph.density) * scale + shiftY)
-        paint.alpha = (alpha * glowAlpha * fraction).roundToInt()
+        paint.alpha = opacity
         cache.drawTexture(canvas, halo, haloBounds, paint)
     }
 
@@ -144,7 +154,7 @@ internal class LyricGlyphInk private constructor(
         val height: Int,
     ) : TextureKey {
         val samples: Int get() = if (width <= 2_048 && height <= 1_024 && width * height <= 96_000) 2 else 1
-        val colorGlyph: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+        val colorGlyph: Boolean by lazy(LazyThreadSafetyMode.PUBLICATION) {
             var offset = 0
             while (offset < text.length) {
                 val point = text.codePointAt(offset)
@@ -157,7 +167,7 @@ internal class LyricGlyphInk private constructor(
         }
     }
 
-    class Cache(private val maxBytes: Int = 1_536 * 1024) {
+    class Cache(private val maxBytes: Int = 1_536 * 1024, private val worker: Executor = glyphWorker) {
         internal data class Stats(
             val hits: Long,
             val misses: Long,
@@ -175,6 +185,7 @@ internal class LyricGlyphInk private constructor(
         // cache pressure until its row releases it, even if halo prewarm fills the LRU.
         private val retained = HashMap<TextureKey, Retained>()
         private val queuedHalos = HashSet<HaloKey>()
+        private val queuedBodies = HashSet<Shape>()
         private val shaderToBand = Matrix()
         private val shaderToBitmap = Matrix()
 
@@ -232,13 +243,23 @@ internal class LyricGlyphInk private constructor(
         }
 
         internal fun bodyTexture(shape: Shape, paint: TextPaint, retain: Boolean): Texture = texture(shape, retain) {
+            rasterizeBody(shape, paint, prewarm = false)
+        }
+
+        private fun rasterizeBody(shape: Shape, paint: TextPaint, prewarm: Boolean): Texture {
             val tracing = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Trace.isEnabled()
-            if (tracing) Trace.beginSection("LyricKt.glyphRaster")
+            if (tracing) Trace.beginSection(if (prewarm) "LyricKt.glyphPrewarm" else "LyricKt.glyphRaster")
             try {
-                rasterize(shape, paint).also {
-                    it.bitmap.prepareToDraw()
-                    entries.put(shape, it)
+                val texture = rasterize(shape, paint)
+                // A visible draw never waits for a speculative raster or loses its uploaded bitmap.
+                if (prewarm) synchronized(entries) {
+                    entries.get(shape)?.let { return it }
+                    entries.put(shape, texture)
+                } else {
+                    entries.put(shape, texture)
                 }
+                texture.bitmap.prepareToDraw()
+                return texture
             } finally {
                 if (tracing) Trace.endSection()
             }
@@ -267,6 +288,25 @@ internal class LyricGlyphInk private constructor(
             }
         }
 
+        /** Snapshot the measured paint on the UI thread. No worker keeps a row or touches retained. */
+        internal fun prepareBody(shape: Shape, paint: TextPaint): Boolean {
+            if (shape.samples == 1 || retained.containsKey(shape) || entries.get(shape) != null) return true
+            synchronized(queuedBodies) {
+                if (shape in queuedBodies) return true
+                if (queuedBodies.size >= MAX_QUEUED_BODIES) return false
+                queuedBodies.add(shape)
+            }
+            val copy = TextPaint(paint)
+            worker.execute {
+                try {
+                    if (entries.get(shape) == null) rasterizeBody(shape, copy, prewarm = true)
+                } finally {
+                    synchronized(queuedBodies) { queuedBodies.remove(shape) }
+                }
+            }
+            return true
+        }
+
         /** Warm only glyphs that were drawn, with a bounded backlog during rapid scrolling. */
         internal fun prepareHalo(key: HaloKey, body: Texture): Boolean {
             if (retained.containsKey(key) || entries.get(key) != null) return true
@@ -275,7 +315,7 @@ internal class LyricGlyphInk private constructor(
                 if (queuedHalos.size >= MAX_QUEUED_HALOS) return false
                 queuedHalos.add(key)
             }
-            haloWorker.execute {
+            worker.execute {
                 try {
                     if (entries.get(key) == null) rasterizeHalo(key, body, prewarm = true)
                 } finally {
@@ -341,11 +381,12 @@ internal class LyricGlyphInk private constructor(
             private const val MAX_LYRIC_BYTES = 24 * 1024 * 1024
             private const val REFERENCE_SCALED_DENSITY = 3f
             private const val MAX_QUEUED_HALOS = 16
-            private val haloWorker = Executors.newSingleThreadExecutor { work ->
+            internal const val MAX_QUEUED_BODIES = 12
+            private val glyphWorker = Executors.newSingleThreadExecutor { work ->
                 Thread({
                     Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                     work.run()
-                }, "LyricKt glow").apply { isDaemon = true }
+                }, "LyricKt glyphs").apply { isDaemon = true }
             }
 
             /**

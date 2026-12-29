@@ -66,17 +66,36 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun predictedMaskFreezesOnPauseAndPreviewUsesTheExactCursor() {
+        val view = row()
+        val now = SystemClock.uptimeMillis()
+        view.setLinePresentation(true, true, now)
+        fun image(sweep: Long, preview: Boolean = false): Bitmap {
+            view.setTime(1_900, sweep, seeking = preview)
+            return Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        val exact = image(2_000)
+        val predicted = image(2_190)
+        assertFalse(exact.sameAs(predicted))
+        view.setLinePresentation(true, false, now, playing = false)
+        assertTrue(predicted.sameAs(image(2_190)))
+        assertTrue(exact.sameAs(image(2_190, preview = true)))
+        assertEquals(1_900L, view.position)
+        assertEquals(2_190L, view.sweepPosition)
+    }
+
+    @Test
     fun lateTailDoesNotRelightARowAlreadyFadingOut() {
         val row = row()
         row.setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
         row.frame(2600L)
         row.setLinePresentation(emphasized = false, snap = false, SystemClock.uptimeMillis())
-        ShadowSystemClock.advanceBy(Duration.ofMillis(350))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(110))
         val before = row.frame(2600L).peakOpacity()
         row.setLinePresentation(emphasized = false, snap = false, SystemClock.uptimeMillis(), mainTail = true)
         ShadowSystemClock.advanceBy(Duration.ofMillis(75))
         val after = row.frame(2600L).peakOpacity()
-        assertTrue("retiring alpha rose from $before to $after", after <= before)
+        assertTrue("retiring alpha did not fall from $before to $after", after < before)
     }
 
     @Test
@@ -90,6 +109,71 @@ class LyricInkViewTest {
 
         row.reduceMotion = true
         assertFalse(activeFrame.sameAs(row.frame(3_400L)))
+    }
+
+    @Test
+    fun movingOnlyTheFeatherRevealsMoreHaloAndRetirementFreezesBothClocks() {
+        val row = row(LyricLine(1_000, 5_000, LyricVoice(tokens = listOf(LyricToken(1_000, 5_000, "Shine")))))
+        val now = SystemClock.uptimeMillis()
+        row.setLinePresentation(true, true, now)
+        val top = 30
+        fun image() = Bitmap.createBitmap(row.width, top + row.height, Bitmap.Config.ARGB_8888)
+            .also { row.draw(Canvas(it).apply { translate(0f, top.toFloat()) }) }
+        // Only the shadow reaches above this row. Keep the glyph pose fixed.
+        fun halo(bitmap: Bitmap) = (0 until row.width).sumOf { x -> Color.alpha(bitmap.getPixel(x, top - 1)) }
+        row.setTime(2_900L, 2_100L)
+        val before = image()
+        row.setTime(2_900L, 3_700L)
+        val after = image()
+        assertTrue("halo strength ${halo(before)} -> ${halo(after)}", halo(after) > halo(before))
+        row.setLinePresentation(false, false, now, seeking = true)
+        row.setTime(9_000L, 9_050L)
+        assertTrue(after.sameAs(image()))
+    }
+
+    @Test
+    fun onlyANaturalHandoffFinishesTheUnpaintedEndOfAWord() {
+        val model = LyricLine(1_000, 1_800, LyricVoice(tokens = listOf(LyricToken(1_000, 1_800, "MMMM"))))
+        for (mode in listOf("natural", "seek", "paused", "interrupt")) {
+            val view = row(model)
+            val now = SystemClock.uptimeMillis()
+            val playing = mode != "paused"
+            view.setLinePresentation(true, true, now, playing = playing)
+            val end = view.frame(1_800)
+            val right = (0 until view.width).last { x ->
+                (0 until view.height).any { y -> Color.alpha(end.getPixel(x, y)) > 100 }
+            }
+            fun tail(image: Bitmap) = (right - 10..right).maxOf { x ->
+                (0 until view.height).maxOf { y -> Color.alpha(image.getPixel(x, y)) }
+            }
+            val before = tail(view.frame(1_480))
+            view.setLinePresentation(false, false, now, playing = playing, seeking = mode == "seek")
+            assertEquals(before, tail(view.frame(6_000)))
+            if (mode == "interrupt") {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(16))
+                view.setLinePresentation(false, false, now + 16, playing = false)
+            }
+            ShadowSystemClock.advanceBy(Duration.ofMillis(120))
+            val completed = tail(view.frame(6_000))
+            if (mode == "natural") assertTrue("unlit end $before -> $completed", completed > 220)
+            else assertTrue("$mode exposed the tail $before -> $completed", completed <= before + 2)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(480))
+            assertTrue(view.frame(6_000).peakOpacity() <= 52)
+        }
+    }
+
+    @Test
+    fun aSeekDuringAVeryLongNoteSettlesWhenTheLineHasReturned() {
+        val view = row(LyricLine(1_000, 21_000, LyricVoice(tokens = listOf(LyricToken(1_000, 21_000, "Shine")))))
+        val start = SystemClock.uptimeMillis()
+        view.setLinePresentation(true, true, start)
+        val atTap = view.frame(7_600)
+        view.setLinePresentation(false, false, start, seeking = true)
+        assertTrue(atTap.sameAs(view.frame(50_000)))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(2_500))
+        val settled = view.frame(50_000)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+        assertTrue("the shadow is gone but the inactive word still moves", settled.sameAs(view.frame(50_000)))
     }
 
     @Test
@@ -107,6 +191,65 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun oneSecondNoteHasAHaloOnSmallTextOnlyWhileEmphasized() {
+        for (duration in listOf(999L, 1_000L, 1_500L)) {
+            val end = 1_000L + duration
+            val voice = LyricVoice(tokens = listOf(LyricToken(1_000L, end, "光"), LyricToken(end, end + 400L, "影")))
+            val view = row(LyricLine(1_000L, end + 400L, voice))
+            view.setLinePresentation(true, true, SystemClock.uptimeMillis())
+            view.setTime(1_000L)
+            assertFalse(view.glowInRange)
+            view.setTime(1_000L + duration / 2)
+            assertEquals("duration $duration", duration >= 1_000L, view.glowInRange)
+            view.reduceMotion = true
+            assertFalse(view.glowInRange)
+            view.reduceMotion = false
+            view.setTime(end)
+            assertFalse(view.glowInRange)
+        }
+    }
+
+    @Test
+    fun glowBoundsOnlyExpandForLiveLightAndNeverChangeRowHeight() {
+        val voice = LyricVoice(tokens = listOf(LyricToken(1_000L, 3_000L, "光")))
+        val row = row(LyricLine(1_000L, 3_000L, voice))
+        row.setLinePresentation(true, true, SystemClock.uptimeMillis())
+        row.wrapperOpacity = .8f
+        val height = row.height
+        row.setTime(950L)
+        assertEquals(0, row.drawingOutsetPx)
+        row.setTime(2_200L)
+        assertTrue(row.drawingOutsetPx > 0)
+        row.reduceMotion = true
+        assertEquals(0, row.drawingOutsetPx)
+        row.reduceMotion = false
+        assertTrue(row.drawingOutsetPx > 0)
+        row.setTime(3_500L)
+        assertEquals(0, row.drawingOutsetPx)
+        assertEquals(height, row.height)
+        assertFalse(row.isLayoutRequested)
+    }
+
+    @Test
+    fun overlapKeepsTheHaloOutsetUntilTheHeldNoteFinishes() {
+        val voice = LyricVoice(tokens = listOf(LyricToken(1_000L, 6_000L, "Shine")))
+        val row = row(LyricLine(1_000L, 6_000L, voice))
+        row.wrapperOpacity = .8f
+        row.setLinePresentation(true, true, SystemClock.uptimeMillis())
+        row.setTime(5_950L)
+        val outset = row.drawingOutsetPx
+        assertTrue(outset > 0)
+        fun hold() = row.setLinePresentation(false, false, SystemClock.uptimeMillis(), inActiveRange = true)
+        hold()
+        ShadowSystemClock.advanceBy(Duration.ofMillis(300))
+        hold()
+        assertEquals(outset, row.drawingOutsetPx)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
+        hold()
+        assertEquals(0, row.drawingOutsetPx)
+    }
+
+    @Test
     fun sustainedWordGlowIsCompositedAboveTheMeasuredRow() {
         val voice = LyricVoice(translation = "闪耀吧", tokens = listOf(LyricToken(1_000L, 6_000L, "Shine")))
         val row = row(LyricLine(1_000L, 6_000L, voice))
@@ -118,7 +261,7 @@ class LyricInkViewTest {
 
         val top = 30
         val height = row.height
-        row.position = 3_500L
+        row.setTime(3_500L)
         fun render(canvas: Canvas) {
             canvas.translate(0f, top.toFloat())
             row.draw(canvas)
@@ -177,9 +320,42 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun wordsWithDifferentOnsetsReturnTogetherAfterTheLastSungWord() {
+        val view = row(LyricLine(1_000, 9_000, LyricVoice(tokens = listOf(
+            LyricToken(1_000, 1_800, "H", spaceAfter = true), LyricToken(1_800, 2_400, "H"),
+        ))))
+        view.setLinePresentation(true, true, SystemClock.uptimeMillis())
+        val lifted = view.frame(2_400)
+        val middle = view.frame(3_000)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(500))
+        assertTrue(middle.sameAs(view.frame(3_000)))
+        val settled = view.frame(4_800)
+        assertTrue(settled.sameAs(view.frame(7_500)))
+        val ink = (0 until view.width).filter { x ->
+            (0 until view.height).any { y -> Color.alpha(lifted.getPixel(x, y)) > 100 }
+        }
+        val split = (ink.first() + ink.last()) / 2
+        for (left in listOf(true, false)) {
+            fun center(image: Bitmap): Double {
+                val x = if (left) 0 else split
+                val width = if (left) split else image.width - split
+                return Bitmap.createBitmap(image, x, 0, width, image.height).verticalInkCenter()
+            }
+            val height = center(settled) - center(lifted)
+            assertTrue("no return for left=$left: $height", height > .6)
+            // Compare in pixels. At mdpi the full motion can be close to a
+            // single pixel, so normalized centroid error exaggerates filtering.
+            val delta = center(middle) - center(lifted)
+            assertEquals("left=$left", height * AmllWordMotion.rowEase(.25f), delta, .23)
+        }
+    }
+
+    @Test
     fun ordinaryLiftMovesInkAcrossSubpixelFrames() {
-        val shortWord = LyricLine(1_000L, 1_250L,
-            LyricVoice(tokens = listOf(LyricToken(1_000L, 1_250L, "HHHH"))))
+        // The short word is still rising while the next note is pending.
+        val shortWord = LyricLine(1_000L, 2_700L, LyricVoice(tokens = listOf(
+            LyricToken(1_000L, 1_250L, "HHHH", spaceAfter = true), LyricToken(2_400L, 2_700L, "H"),
+        )))
         val row = row(shortWord)
         row.setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
         val samples = (0..20).map { row.frame(1_300L + it * 16L).verticalInkCenter() }
@@ -207,14 +383,93 @@ class LyricInkViewTest {
     }
 
     @Test
-    fun stationaryDimAndMovingBrightInkAddDuringTheLineCrossfade() {
-        val row = row()
-        val now = SystemClock.uptimeMillis()
-        row.setLinePresentation(emphasized = false, snap = true, now)
-        row.setLinePresentation(emphasized = true, snap = false, now)
-        ShadowSystemClock.advanceBy(Duration.ofMillis(150))
-        val expected = LyricSweepPalette(AmllWordMotion.lineEaseOut(.5f), backing = false).bright
-        assertTrue(abs(expected - row.frame(3_600L).peakOpacity()) <= 2)
+    fun shortOpeningWordLightsBeforeTheStaggeredRowMoves() {
+        val words = listOf(LyricToken(1_000, 1_100, "MM", spaceAfter = true), LyricToken(1_100, 1_500, "NN"))
+        val view = row(LyricLine(1_000, 1_500, LyricVoice(tokens = words)))
+        val start = SystemClock.uptimeMillis()
+        view.setLinePresentation(false, true, start)
+        view.setLinePresentation(true, false, start, animationDelayMs = 70L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(50))
+        // The standalone player advances only the sweep by 50 ms.
+        view.setTime(1_050L, 1_100L)
+        val frame = view.countDrawLayers()
+        assertEquals(0, frame.layers)
+        assertEquals(0f, view.currentAlpha(start + 50L), 0f)
+        assertEquals(1_050L, view.position)
+        assertEquals(1_100L, view.sweepPosition)
+        val alpha = frame.bitmap.peakOpacity()
+        assertTrue("swept side of the first word: $alpha", alpha in 235..241)
+        assertEquals(51, view.frame(900L).peakOpacity())
+    }
+
+    @Test
+    fun sweptInkRisesAtTheSameRateWithOrWithoutAFrameAtTheOnset() {
+        val start = SystemClock.uptimeMillis()
+        val rows = listOf(row(), row())
+        for (view in rows) {
+            view.setLinePresentation(false, true, start)
+            view.setLinePresentation(true, false, start, animationDelayMs = 200L)
+        }
+        val first = rows.first()
+        assertEquals(51, first.frame(3_600).peakOpacity())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(20))
+        assertEquals(180f, first.frame(3_600).peakOpacity().toFloat(), 2f)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(40))
+        for (view in rows) {
+            assertEquals(245f, view.frame(3_600).peakOpacity().toFloat(), 2f)
+            assertEquals(0f, view.currentAlpha(start + 60L), 0f)
+        }
+        ShadowSystemClock.advanceBy(Duration.ofMillis(90))
+        assertEquals(255, first.frame(3_600).peakOpacity())
+    }
+
+    @Test
+    fun seekingIntoAWordShowsTheDestinationBeforeItsRowSpringStarts() {
+        val view = row()
+        val start = SystemClock.uptimeMillis()
+        view.setLinePresentation(false, true, start)
+        view.setLinePresentation(true, false, start, animationDelayMs = 80L, seeking = true)
+        view.setTime(2_100L, 2_100L, seeking = true)
+        assertEquals(0f, view.currentAlpha(start), 0f)
+        assertEquals(255, view.countDrawLayers().bitmap.peakOpacity())
+        assertEquals(51, view.frame(0L).peakOpacity())
+    }
+
+    @Test
+    fun untimedVoiceInAWordDocumentStillFollowsTheRow() {
+        val view = row(LyricLine(1_000, 1_500, LyricVoice("MM")))
+        val start = SystemClock.uptimeMillis()
+        view.setLinePresentation(false, true, start)
+        view.setLinePresentation(true, false, start, animationDelayMs = 70L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(60))
+        assertEquals(51, view.frame(1_060).peakOpacity())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(160))
+        val expected = 51f + 204f * view.currentAlpha(start + 220)
+        assertEquals(expected, view.frame(1_220).peakOpacity().toFloat(), 2f)
+    }
+
+    @Test
+    fun veryShortWordCanRetireAndReenterWhileItsHaloIsStillWaiting() {
+        val view = row()
+        val start = SystemClock.uptimeMillis()
+        view.setLinePresentation(false, true, start)
+        view.setLinePresentation(true, false, start, animationDelayMs = 70L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(40))
+        val lit = view.frame(3_600L).peakOpacity()
+        assertEquals(227f, lit.toFloat(), 2f)
+        view.setLinePresentation(false, false, start + 40L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(80))
+        assertEquals(lit, view.frame(3_600L).peakOpacity())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(75))
+        val fading = view.frame(3_600L).peakOpacity()
+        assertTrue("exit brightness $fading", fading in 52 until lit)
+        view.setLinePresentation(true, false, start + 195L, animationDelayMs = 80L)
+        assertEquals(fading, view.frame(3_600L).peakOpacity())
+        ShadowSystemClock.advanceBy(Duration.ofMillis(60))
+        assertTrue(view.frame(3_600L).peakOpacity() >= 244)
+        view.setLinePresentation(false, false, start + 255L)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(230))
+        assertEquals(51, view.frame(3_600L).peakOpacity())
     }
 
     @Test
@@ -225,7 +480,8 @@ class LyricInkViewTest {
 
         for (active in listOf(true, false)) {
             row.setLinePresentation(emphasized = active, snap = false, now = SystemClock.uptimeMillis())
-            val duration = if (active) AmllWordMotion.LINE_ENTER_MS else AmllWordMotion.LINE_EXIT_MS
+            val duration = if (active) AmllWordMotion.LINE_ENTER_MS else
+                AmllWordMotion.LINE_EXIT_DELAY_MS + AmllWordMotion.LINE_EXIT_MS
             assertEquals(resting, row.frame(0L).peakOpacity())
             repeat(5) {
                 ShadowSystemClock.advanceBy(Duration.ofMillis(duration / 5))
@@ -245,12 +501,12 @@ class LyricInkViewTest {
         view.setLinePresentation(emphasized = false, snap = true, now)
         view.setLinePresentation(emphasized = true, snap = false, now)
         ShadowSystemClock.advanceBy(Duration.ofMillis(60))
-        view.position = 975L
+        view.setTime(975L)
         val pendingEntrance = view.countDrawLayers()
         assertEquals("offscreen layers before any glyph is moving", 0, pendingEntrance.layers)
         view.setLinePresentation(emphasized = true, snap = true, SystemClock.uptimeMillis())
         val sweepPeaks = (0..15).map { step ->
-            view.position = 1_000L + step * 10L
+            view.setTime(1_000L + step * 10L)
             val activeSweep = view.countDrawLayers()
             assertEquals("offscreen layers for flowing ordinary ink", 0, activeSweep.layers)
             activeSweep.bitmap.peakOpacity()
@@ -379,7 +635,7 @@ class LyricInkViewTest {
 
         row.setLinePresentation(emphasized = true, snap = false, now = 0L)
         val moving = reveal(100L)
-        row.setLinePresentation(emphasized = false, snap = false, now = 100L, deferBackingSlide = true)
+        row.setLinePresentation(emphasized = false, snap = false, now = 100L, deferMotion = true)
         row.setLinePresentation(emphasized = false, snap = false, now = 110L, animationDelayMs = 80L)
         assertTrue(reveal(150L) > moving)
         val atHandoff = reveal(190L)
@@ -388,22 +644,16 @@ class LyricInkViewTest {
     }
 
     @Test
-    fun nonCjkSyllablesDoNotMergeIntoEmphasisAcrossSilentPause() {
-        fun glyphEmphases(vararg tokens: LyricToken): List<List<Any?>> {
-            val end = tokens.maxOf { it.end }.coerceAtLeast(1_000L)
-            val view = row(LyricLine(1_000L, end, LyricVoice(tokens = tokens.toList())))
-            val blocks = view.javaClass.getDeclaredField("blocks").apply { isAccessible = true }.get(view) as List<*>
-            return blocks.filterNotNull().map { block ->
-                val bands = block.javaClass.getDeclaredField("bands").apply { isAccessible = true }.get(block) as List<*>
-                bands.filterNotNull().flatMap { band ->
-                    val glyphs = band.javaClass.getDeclaredField("glyphs").apply { isAccessible = true }.get(band) as List<*>
-                    glyphs.filterNotNull().map { glyph ->
-                        glyph.javaClass.getDeclaredField("emphasis").apply { isAccessible = true }.get(glyph)
-                    }
-                }
-            }
-        }
+    fun unannotatedCjkUsesTheDurationOfEachCharacterForEmphasis() {
+        val short = glyphEmphases(LyricToken(1_000, 2_800, "星光")).flatten()
+        assertEquals(listOf(null, null), short)
+        val sustained = glyphEmphases(LyricToken(1_000, 3_800, "星光")).flatten()
+        assertEquals(2, sustained.size)
+        assertTrue(sustained.all { it != null } && sustained[0] !== sustained[1])
+    }
 
+    @Test
+    fun nonCjkSyllablesDoNotMergeIntoEmphasisAcrossSilentPause() {
         // Split English or Korean syllables separated by a real silence pause must not trigger emphasis.
         val pausedEnglishLine = LyricLine(1_000L, 3_300L, LyricVoice(tokens = listOf(
             LyricToken(1_000L, 1_300L, "Hel"),
@@ -437,6 +687,33 @@ class LyricInkViewTest {
         assertTrue(contiguousKorean.all { list -> list.isNotEmpty() && list.all { it === contiguousKorean[0][0] && it != null } })
     }
 
+    @Test
+    fun onlyTheLastOccurrenceOfARepeatedWordGetsTheFinalBoost() {
+        val repeated = glyphEmphases(LyricToken(1_000L, 3_000L, "光"), LyricToken(3_000L, 5_000L, "光"))
+        assertEquals(2, repeated.size)
+        val strengths = repeated.map { group ->
+            val emphasis = checkNotNull(group.single())
+            (emphasis.javaClass.getDeclaredField("timing").apply { isAccessible = true }.get(emphasis)
+                as AmllWordMotion.EmphasisTiming).blur
+        }
+        assertEquals(strengths.first() * 1.5f, strengths.last(), 1e-6f)
+    }
+
+    private fun glyphEmphases(vararg tokens: LyricToken): List<List<Any?>> {
+        val end = tokens.maxOf { it.end }.coerceAtLeast(1_000L)
+        val view = row(LyricLine(1_000L, end, LyricVoice(tokens = tokens.toList())))
+        val blocks = view.javaClass.getDeclaredField("blocks").apply { isAccessible = true }.get(view) as List<*>
+        return blocks.filterNotNull().map { block ->
+            val bands = block.javaClass.getDeclaredField("bands").apply { isAccessible = true }.get(block) as List<*>
+            bands.filterNotNull().flatMap { band ->
+                val glyphs = band.javaClass.getDeclaredField("glyphs").apply { isAccessible = true }.get(band) as List<*>
+                glyphs.filterNotNull().map { glyph ->
+                    glyph.javaClass.getDeclaredField("emphasis").apply { isAccessible = true }.get(glyph)
+                }
+            }
+        }
+    }
+
     private fun row(model: LyricLine = line, backgroundAbove: Boolean = false) =
         LyricInkView(RuntimeEnvironment.getApplication()).apply {
             bind(model, timing = "Word", credits = "", attribution = "", interlude = false,
@@ -447,7 +724,7 @@ class LyricInkViewTest {
         }
 
     private fun LyricInkView.frame(time: Long): Bitmap {
-        position = time
+        setTime(time)
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also { draw(Canvas(it)) }
     }
 

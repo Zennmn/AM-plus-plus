@@ -11,15 +11,18 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Pure port of the AMLL DOM word animations used by Music+.
+ * AMLL word timing and emphasis using the same animation curves as Music+.
  *
  * These functions operate in media time and CSS-em units. The renderer still
  * decides whether a line is active, paused, or released.
  */
 internal object AmllWordMotion {
     const val FRAME_QUANTITY = 32
-    const val LINE_ENTER_MS = 300L
-    const val LINE_EXIT_MS = 450L
+    const val LINE_ENTER_MS = 200L
+    const val LINE_EXIT_DELAY_MS = 80L
+    const val LINE_EXIT_MS = 150L
+    const val BLUR_EXIT_DELAY_MS = 200L
+    const val BLUR_TRANSITION_MS = 420L
 
     data class NormalFloat(
         val progress: Float,
@@ -35,6 +38,25 @@ internal object AmllWordMotion {
         val spacingMs: Double,
         val anchorCharCount: Int,
     ) {
+        // Set the gain once per note. Using the instantaneous alpha here
+        // would light the tail of a strong note again as it fades.
+        private val peakGain: Float
+        private val backdropDimming: Float
+
+        init {
+            // blur is the original peak, including the last-word boost.
+            // Ease into unchanged AMLL output at .22 (about 2.28 s, or 2 s
+            // at a line end) without flattening the differences below it.
+            val weak = (1f - blur / .22f).coerceAtLeast(0f)
+            peakGain = if (blur > 0f) 1f + .11f * weak * sqrt(weak) / blur else 1f
+            backdropDimming = .70f - .18f * weak
+        }
+
+        fun glowGain(luminance: Float): Float {
+            val t = ((luminance - .22f) / .43f).coerceIn(0f, 1f)
+            return peakGain * (1f - backdropDimming * t * t * (3f - 2f * t))
+        }
+
         fun delayForCharacter(index: Int): Double = wordDelayMs + spacingMs * index
     }
 
@@ -50,16 +72,13 @@ internal object AmllWordMotion {
         val floatYEm: Float,
     )
 
-    /** CSS ease-out, used by ordinary word floats and brightness transitions. */
+    /** CSS ease-out, used by ordinary word floats. */
     fun lineEaseOut(progress: Float): Float =
         cubicBezier(progress.coerceIn(0f, 1f), 0f, 0f, .58f, 1f)
 
     /** The default CSS ease curve, available to other row transitions. */
     fun rowEase(progress: Float): Float =
         cubicBezier(progress.coerceIn(0f, 1f), .25f, .1f, .25f, 1f)
-
-    fun lineOpacity(progress: Float, from: Float, to: Float): Float =
-        from + (to - from) * lineEaseOut(progress)
 
     fun normalFloat(
         timeMs: Long,
@@ -101,12 +120,10 @@ internal object AmllWordMotion {
         wordStartMs: Double,
         wordDurationMs: Double,
         background: Boolean,
-    ): Float = normalFloatAt(
-        sampleTimeMs = sampleTimeMs,
-        wordStartMs = wordStartMs,
-        wordEndMs = wordStartMs + wordDurationMs,
-        background = background,
-    ).translateYEm
+    ): Float {
+        val progress = ((sampleTimeMs - wordStartMs) / max(1_000.0, wordDurationMs)).toFloat()
+        return -(if (background) .10f else .05f) * lineEaseOut(progress)
+    }
 
     private fun normalFloatAt(
         sampleTimeMs: Double,
@@ -162,6 +179,7 @@ internal object AmllWordMotion {
         characterCount: Int,
         rubyCharCount: Int,
         lastWord: Boolean,
+        motionScale: Double = 1.0,
     ): EmphasisTiming {
         val delayMs = (wordStartMs - lineStartMs).coerceAtLeast(0L).toDouble()
         var durationMs = max(1_000L, wordEndMs - wordStartMs).toDouble()
@@ -182,13 +200,16 @@ internal object AmllWordMotion {
         amount = min(1.2, amount)
         blur = min(.8, blur)
 
+        // Keep the sung onset, peak strength and texture radius independent of
+        // tempo. The attack changes less than the vertical motion's release.
+        val pulse = durationMs * (1.0 + motionScale) * .5
         return EmphasisTiming(
             amount = amount.toFloat(),
             blur = blur.toFloat(),
-            durationMs = durationMs,
-            floatDurationMs = durationMs * 1.4,
+            durationMs = pulse,
+            floatDurationMs = durationMs * 1.4 * motionScale,
             wordDelayMs = delayMs,
-            spacingMs = durationMs / 2.5 / anchorCount,
+            spacingMs = pulse / 2.5 / anchorCount,
             anchorCharCount = anchorCount,
         )
     }
@@ -203,8 +224,10 @@ internal object AmllWordMotion {
         characterIndex: Int,
         totalCharacters: Int,
         background: Boolean,
+        liftTimeMs: Double = lineElapsedMs,
     ): EmphasisSample {
-        val wordElapsed = (lineElapsedMs - timing.delayForCharacter(characterIndex)).coerceAtLeast(0.0)
+        val onset = timing.delayForCharacter(characterIndex)
+        val wordElapsed = (lineElapsedMs - onset).coerceAtLeast(0.0)
         val progress = (wordElapsed / timing.durationMs).coerceIn(0.0, 1.0)
         val frame = progress * FRAME_QUANTITY
         val lower = frame.toInt()
@@ -214,20 +237,27 @@ internal object AmllWordMotion {
         fun scaleAt(index: Int): Double =
             round((1.0 + glowFrames[index] * .1 * timing.amount) * 10_000.0) / 10_000.0
 
-        val floatFrame = (wordElapsed / timing.floatDurationMs).coerceIn(0.0, 1.0) * FRAME_QUANTITY
-        val floatLower = floatFrame.toInt()
-        val floatUpper = min(floatLower + 1, FRAME_QUANTITY)
-        val up = lerp(floatFrames[floatLower], floatFrames[floatUpper], floatFrame - floatLower)
+        // Pin only the vertical pose at release. The original AMLL pulse still drives
+        // scale, horizontal expansion, halo radius and exposure through its own end.
+        val rise = if (liftTimeMs == lineElapsedMs) wordElapsed else (liftTimeMs - onset).coerceAtLeast(0.0)
+        val height = if (rise == wordElapsed) eased else sampleFrames(glowFrames, rise / timing.durationMs)
+        val up = sampleFrames(floatFrames, rise / timing.floatDurationMs)
 
         return EmphasisSample(
             progress = progress.toFloat(),
             scale = lerp(scaleAt(lower), scaleAt(upper), fraction).toFloat(),
             translateXEm = (-eased * .03 * timing.amount * (totalCharacters / 2.0 - characterIndex)).toFloat(),
-            translateYEm = (-eased * .025 * timing.amount).toFloat(),
+            translateYEm = (-height * .025 * timing.amount).toFloat(),
             glowRadiusEm = (min(.3, timing.blur * .3) * min(frame, 1.0)).toFloat(),
             glowAlpha = (eased * timing.blur).toFloat(),
             floatYEm = (if (background) 2.0 * up else up).toFloat(),
         )
+    }
+
+    private fun sampleFrames(frames: DoubleArray, progress: Double): Double {
+        val frame = progress.coerceIn(0.0, 1.0) * FRAME_QUANTITY
+        val first = frame.toInt()
+        return lerp(frames[first], frames[min(first + 1, FRAME_QUANTITY)], frame - first)
     }
 
     /** Scalar cubic Bezier matching bezier-easing / CSS transitions. */

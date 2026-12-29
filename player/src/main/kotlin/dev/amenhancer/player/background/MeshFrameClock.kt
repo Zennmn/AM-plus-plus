@@ -24,6 +24,11 @@ internal fun meshCreasePhase(playingNanos: Long, flowSpeed: Float): Float {
     return (.5 + .5 * sin(2.0 * PI * (cycles % 1.0))).toFloat()
 }
 
+// The sine has a peak at 1/4 cycle and a trough at 3/4. Odd turns
+// expose only the last vertex field, even turns only the first one.
+internal fun meshTurn(playingNanos: Long): Long =
+    (meshMotionSeconds(playingNanos, DefaultMeshFlowSpeed) * 2 / CreaseCycleSeconds + .5).toLong()
+
 /** Request a vsync only when the mesh is due, rather than polling every display frame. */
 internal suspend fun runMeshFrames(
     intervalNanos: Long,

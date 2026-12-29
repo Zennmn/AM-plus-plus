@@ -217,7 +217,7 @@ class PlayerAutoMixTest {
             override fun setAutoMix(next: BackgroundRenderer?, progress: Float) { input = next }
             override fun discardLayer() { releases++ }
             override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
-                retainFrame: Boolean) = Unit
+                retainFrame: Boolean, relax: Float) = Unit
             override fun snapshotFade(
                 current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
             ) = error("Unexpected interrupted fade")
@@ -280,7 +280,7 @@ class PlayerAutoMixTest {
             ) = error("Unexpected interrupted fade")
             override fun discardLayer() { releases++ }
             override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
-                retainFrame: Boolean) {
+                retainFrame: Boolean, relax: Float) {
                 draws++
                 lastOpacity = opacity
                 lastRetain = retainFrame

@@ -196,15 +196,18 @@ internal fun PlayerUi.Progress(
     // Cancel a gesture when its target deck changes. Keep the rail and badge mounted across promotion.
     val canSeek = caps.canSeek && !incoming && (mix == null || state.currentQueueId != mix.followId)
     val track = remember(clock, state.currentQueueId, state.mediaId) { Any() }
-    val session = remember(track, canSeek) { Any() }
+    val session = remember(track, canSeek, lyricSeek) { Any() }
     val latestSession by rememberUpdatedState(session)
     var position by remember(track) { mutableLongStateOf(0L) }
     var duration by remember(track) { mutableStateOf<Long?>(null) }
-    var pending by remember(track, incoming) { mutableStateOf<PendingSeek?>(null) }
-    LaunchedEffect(track, active, state.isPlaying, state.isBuffering, caps.canSeek, pending) {
+    val pending = lyricSeek.pendingRail
+    DisposableEffect(track, incoming, lyricSeek) {
+        onDispose { lyricSeek.pendingRail = null }
+    }
+    LaunchedEffect(track, active, state.isPlaying, state.isBuffering, caps.canSeek, lyricSeek, pending) {
         if (!active) return@LaunchedEffect
         val seek = pending
-        while (pending === seek) {
+        while (lyricSeek.pendingRail === seek) {
             position = clock.positionMs()
             duration = clock.durationMs()
             if (seek == null) {
@@ -214,7 +217,7 @@ internal fun PlayerUi.Progress(
             val wait = seek.remainingWaitMillis(position, duration, state.isBuffering, caps.canSeek,
                 android.os.SystemClock.uptimeMillis())
             if (wait == 0L) {
-                pending = null
+                lyricSeek.pendingRail = null
                 break
             }
             delay(minOf(SeekPollMillis, wait))
@@ -225,7 +228,10 @@ internal fun PlayerUi.Progress(
     val pressed = pressedTime != null
     val reportPress by rememberUpdatedState(onProgressPress)
     DisposableEffect(session) {
-        onDispose { reportPress(false) }
+        onDispose {
+            lyricSeek.dragPositionMs = null
+            reportPress(false)
+        }
     }
     val allowMix = showMixRail(pressed, preview, pending?.railTime?.first)
     val rail = pressedTime ?: pending?.railTime ?: mix?.sample?.railTime()
@@ -258,14 +264,14 @@ internal fun PlayerUi.Progress(
                     reportPress(it)
                 }, preview = {
                     preview = it?.let(::unitFraction)
+                    lyricSeek.dragPositionMs = preview?.let { value -> (value * total.toDouble()).roundToLong() }
                 }, commit = {
                     if (session !== latestSession || (mix != null && mix.sample.metadataProgress() >= .5f)) return@playerSlider
                     val target = (it * total.toDouble()).roundToLong()
                     val now = android.os.SystemClock.uptimeMillis()
                     val origin = clock.positionMs()
                     val previousTarget = pending?.railTime?.first?.takeUnless { it == target }
-                    pending = PendingSeek(target to total, origin, now, previousTarget)
-                    lyricSeek.request(target, origin, now)
+                    lyricSeek.request(target, origin, now, PendingSeek(target to total, origin, now, previousTarget))
                 })) {
             // The parent is the measured anchor and hit target. Only the ink scales on press.
             Canvas(Modifier.matchParentSize().graphicsLayer {

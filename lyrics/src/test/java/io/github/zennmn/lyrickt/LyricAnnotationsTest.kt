@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -25,10 +27,12 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LyricAnnotationsTest {
     @Test
-    fun bothAnnotationTogglesReenterFromBelowWithoutRebindingTheList() {
+    fun bothAnnotationTogglesFadeInPlaceWithoutRebindingTheList() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
-            host.get().setContentView(view)
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
             view.showAnnotations(translation = false, pronunciation = false)
             view.setFocusCenter(320f)
             view.setSong(annotationSong(), positionMs = 1_500L, playing = false)
@@ -37,6 +41,7 @@ class LyricAnnotationsTest {
 
             val initialRow = view.firstRow()
             val collapsedHeight = initialRow.height
+            val startY = initialRow.y
             assertEquals(1_500L, initialRow.position)
             assertFalse(initialRow.contentDescription.contains("TRANSLATION"))
             assertFalse(initialRow.contentDescription.contains("READING"))
@@ -54,26 +59,106 @@ class LyricAnnotationsTest {
             assertTrue(expandedRow.contentDescription.contains("TRANSLATION"))
             assertTrue(expandedRow.contentDescription.contains("READING"))
             assertEquals(1_500L, expandedRow.position)
-            val startY = maxOf(view.height, view.rootView.height) * 2f
-            assertEquals(startY, expandedRow.top + expandedRow.translationY, 1f)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(128))
+            assertEquals(startY, expandedRow.y, 1f)
+            assertEquals(0f, view.translationOpacity, 0f)
+            assertEquals(0f, view.readingOpacity, 0f)
+            view.advanceFrame(128)
             val movingRow = view.firstRow()
-            assertTrue(movingRow.top + movingRow.translationY < startY)
+            assertTrue(movingRow.y < startY && movingRow.y > movingRow.top)
+            assertTrue("alpha ${view.translationOpacity}", view.translationOpacity > 0f && view.translationOpacity < 1f)
+            assertEquals(view.translationOpacity, view.readingOpacity, 0f)
 
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200))
             val settledRow = view.firstRow()
             assertEquals(1_500L, settledRow.position)
             assertEquals(0f, settledRow.translationY, .01f)
 
+            assertEquals(1f, view.translationOpacity, 0f)
             view.showAnnotations(translation = false, pronunciation = false)
-            view.layoutImmediately()
+            view.advanceFrame(64)
+            assertEquals(expandedHeight, view.firstRow().height)
+            assertTrue(view.readingOpacity > 0f && view.readingOpacity < 1f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200))
             val collapsedRow = view.firstRow()
-            assertEquals(collapsedHeight, view.firstRow().height)
-            assertEquals(maxOf(view.height, view.rootView.height) * 2f,
-                collapsedRow.top + collapsedRow.translationY, 1f)
+            assertEquals(collapsedHeight, collapsedRow.height)
+            assertEquals(startY, collapsedRow.y, 1f)
             assertFalse(collapsedRow.contentDescription.contains("TRANSLATION"))
             assertEquals(1_500L, collapsedRow.position)
             assertEquals(0, rebinds)
+        }
+    }
+
+    @Test
+    fun changingColumnWidthsStartsAtExistingGlyphsAndFadesOnlyTheReading() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            val tokens = listOf(LyricToken(1_000, 1_300, "星", pronunciation = "xīng"),
+                LyricToken(1_300, 1_600, "光", pronunciation = "guāng"))
+            view.showAnnotations(false, false)
+            view.setSong(LyricSong(timing = "Word", duration = 5_000L,
+                lines = listOf(LyricLine(1_000, 4_000, LyricVoice(tokens = tokens)))), 2_000L, false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val row = view.firstRow()
+            val height = row.height
+            fun image() = Bitmap.createBitmap(row.width, height + 100, Bitmap.Config.ARGB_8888)
+                .also { row.draw(Canvas(it)) }
+            val old = image()
+            view.showAnnotations(false, true)
+            view.layoutImmediately()
+            assertTrue("switching on a reading moved the original ink in the first frame", old.sameAs(image()))
+            view.advanceFrame(120)
+            val partial = image()
+            assertFalse(partial.sameAs(old))
+            assertTrue(view.readingOpacity > 0f && view.readingOpacity < 1f)
+            view.advanceFrame(600)
+            val paired = image()
+            assertFalse(partial.sameAs(paired))
+            assertTrue(paired.pixels().drop(row.width * height).any { Color.alpha(it) > 0 })
+            assertEquals(2_000L, row.position)
+            view.showAnnotations(false, false)
+            view.advanceFrame(160)
+            view.layoutImmediately()
+            view.advanceFrame(600)
+            assertTrue(old.sameAs(image()))
+        }
+    }
+
+    @Test
+    fun tallTranslationWaitsUntilTheFollowingRowMakesRoom() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            view.showAnnotations(false, false)
+            view.setSong(LyricSong(timing = "Line", lines = listOf(
+                LyricLine(0, 3_000, LyricVoice(text = "MAIN", translation = "ONE\nTWO\nTHREE\nFOUR")),
+                LyricLine(3_000, 6_000, LyricVoice(text = "NEXT")),
+            )), 1_200L, false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val row = view.firstRow()
+            val bodyHeight = row.height
+            val next = checkNotNull(view.findViewHolderForAdapterPosition(1)).itemView
+            fun showsTranslation(): Boolean {
+                val image = Bitmap.createBitmap(row.width, row.height, Bitmap.Config.ARGB_8888)
+                row.draw(Canvas(image))
+                val pixels = image.pixels()
+                return (bodyHeight * row.width until pixels.size).any { Color.alpha(pixels[it]) > 0 }
+            }
+            view.showAnnotations(true, false)
+            view.layoutImmediately()
+            view.advanceFrame(96)
+            assertTrue(view.translationOpacity > 0f)
+            assertTrue(next.y - row.y < row.height)
+            assertFalse(showsTranslation())
+            view.advanceFrame(600)
+            assertTrue(next.y - row.y >= row.height)
+            assertTrue(showsTranslation())
         }
     }
 
@@ -195,8 +280,14 @@ class LyricAnnotationsTest {
     private fun NativeLyricsView.firstRow() =
         checkNotNull(findViewHolderForAdapterPosition(0)).itemView as LyricInkView
 
+    private fun NativeLyricsView.advanceFrame(ms: Long) {
+        ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+        NativeLyricsView::class.java.getDeclaredMethod("updateFrame", Boolean::class.javaPrimitiveType)
+            .apply { isAccessible = true }.invoke(this, false)
+    }
+
     private fun LyricInkView.frame(time: Long): Bitmap {
-        position = time
+        setTime(time)
         return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             .also { draw(Canvas(it)) }
     }

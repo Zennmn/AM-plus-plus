@@ -19,6 +19,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import androidx.annotation.RequiresApi
+import androidx.core.view.isNotEmpty
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.CoroutineScope
@@ -30,19 +31,23 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private const val CLICK_CONFIRM_TIMEOUT_MS = 8_000L
+private const val REFLOW_BATCH_SIZE = 4
+private const val REFLOW_BUDGET_NS = 4_000_000L
 private const val CLICK_CONFIRM_EARLY_MS = 80L
-private const val AMLL_ROW_TRANSITION_MS = 400f
 private const val AMLL_MAX_BLUR = 5f
 private const val PRESENTATION_EMPHASIZED = 1 shl 0
 private const val PRESENTATION_TAIL = 1 shl 1
 private const val PRESENTATION_BACKGROUND = 1 shl 2
 private const val PRESENTATION_REDUCED_MOTION = 1 shl 3
 private const val PRESENTATION_PLAYING = 1 shl 4
-private const val PRESENTATION_DEFER_BACKGROUND_SLIDE = 1 shl 5
+private const val PRESENTATION_DEFER_MOTION = 1 shl 5
 private const val PRESENTATION_ACTIVE_RANGE = 1 shl 6
 private const val PRESENTATION_MOTION_PAUSED = 1 shl 7
+private const val PRESENTATION_SCRUBBING = 1 shl 8
+private const val SCRUB_TRAVEL = .12f
 
 /**
  * Native Android lyrics surface. A host supplies a parsed song and its media clock, and owns
@@ -69,8 +74,11 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     companion object {
         /** Aligns voices and compiles the timeline without measuring a view or accessing the UI thread. */
-        fun prepareSong(song: LyricSong): PreparedSong =
-            traced("LyricKt.prepare") { prepareDisplayedSong(displayedSong(song)) }
+        fun prepareSong(song: LyricSong): PreparedSong = prepareSong(song, 0L)
+
+        /** The hint only orders background preparation. Installation samples the live clock again. */
+        fun prepareSong(song: LyricSong, initialLyricTimeMs: Long): PreparedSong =
+            traced("LyricKt.prepare") { prepareDisplayedSong(displayedSong(song), initialLyricTimeMs) }
 
         private fun LyricSong.withoutDuplicatePronunciation(): LyricSong {
             val wordTimed = timing == "Word"
@@ -104,7 +112,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             )
         }
 
-        private fun prepareDisplayedSong(song: LyricSong): PreparedSong {
+        private fun prepareDisplayedSong(song: LyricSong, initialLyricTimeMs: Long = 0L): PreparedSong {
             val credits = song.credits.filter { it.isNotBlank() }.joinToString(", ")
                 .takeIf { it.isNotEmpty() }?.let { "创作者：$it" }.orEmpty()
             val attribution = if (song.timing == "None") "" else when {
@@ -120,7 +128,15 @@ open class NativeLyricsView @JvmOverloads constructor(
             val timed = song.timing != "None"
             val timeline = LyricTimeline(song, usePlaybackOrder = timed)
             val display = if (timed) song.copy(lines = timeline.lines.map { it.line }) else song
-            val breaks = if (Looper.myLooper() == Looper.getMainLooper()) null else LyricWordBreaks.prepare(display)
+            // The list only needs a window of line breaks for its first layout.
+            // Include several earlier rows for centered and overlapping vocals.
+            val breaks = if (Looper.myLooper() == Looper.getMainLooper()) null else {
+                val count = minOf(20, display.lines.size)
+                val focus = if (timed && count < display.lines.size)
+                    timeline.newCursor().sync(initialLyricTimeMs).scrollToIndex else 0
+                val start = (focus - 6).coerceIn(0, display.lines.size - count)
+                LyricWordBreaks.prepare(display, start until start + count)
+            }
             return PreparedSong(display, timeline, rows, credits, attribution, breaks)
         }
 
@@ -168,31 +184,26 @@ open class NativeLyricsView @JvmOverloads constructor(
     )
     private data class MotionLayoutSpace(val above: Int, val below: Int)
 
+    private enum class Stagger { NONE, LINE, TAP, FOLLOW }
+
     private data class Move(
         val parameters: LyricSpring.Parameters,
-        val stagger: Boolean,
+        val stagger: Stagger = Stagger.NONE,
         val fallbackOffset: Float = 0f,
-        val restartFromBelow: Boolean = false,
         val seeking: Boolean = false,
         val layoutSpace: MotionLayoutSpace? = null,
+        val resize: Boolean = false,
     )
 
     private class InkHolder(view: View) : ViewHolder(view) {
         var spring: LyricSpringTrajectory? = null
         var layoutTop = Int.MIN_VALUE
         var staggerUntil = 0L
-        var enteringFromBelow = false
         var boundId = NO_ID
         var presentationBits = -1
-        var blur = 0f
-        var blurFrom = 0f
-        var blurTo = 0f
-        var blurAt = 0L
+        val blur = LyricMotion.Transition()
         var blurRadius = 0
-        var wrapperInitialized = false
-        var wrapperAlphaFrom = 1f
-        var wrapperAlphaTo = 1f
-        var wrapperAlphaAt = 0L
+        var rowSpring: LyricSpring.Parameters? = null
     }
 
     internal data class FrameWorkCounters(
@@ -229,23 +240,26 @@ open class NativeLyricsView @JvmOverloads constructor(
         var maxExtraLayoutPixels = 0
     }
 
+    private val prewarmAhead get() = playing && !snapMotion && !touched && !browsing &&
+        seekPreview == null && document?.timing == "Word" && snapshot?.isEndOfSong == false
+    private var warmNextBody = true
+
     private val layout = object : LinearLayoutManager(context) {
         override fun calculateExtraLayoutSpace(state: State, extraLayoutSpace: IntArray) {
             super.calculateExtraLayoutSpace(state, extraLayoutSpace)
-            if (move?.restartFromBelow == true || rebuildingFromBelow) {
-                // Every row starts below the viewport. Rows before the focus sweep through;
-                // rows after it stay below and do not need another full screen of materialization.
+            val pending = move
+            val motionSpace = if (pending != null) motionLayoutSpace(pending, height) else movingLayoutSpace
+            if (motionSpace != null) {
+                extraLayoutSpace[0] = maxOf(extraLayoutSpace[0], motionSpace.above)
+                extraLayoutSpace[1] = maxOf(extraLayoutSpace[1], motionSpace.below)
+            } else if (pending != null || anyMoving) {
                 extraLayoutSpace[0] = maxOf(height, extraLayoutSpace[0])
-            } else {
-                val pending = move
-                val motionSpace = if (pending != null) motionLayoutSpace(pending, height) else movingLayoutSpace
-                if (motionSpace != null) {
-                    extraLayoutSpace[0] = maxOf(extraLayoutSpace[0], motionSpace.above)
-                    extraLayoutSpace[1] = maxOf(extraLayoutSpace[1], motionSpace.below)
-                } else if (pending != null || anyMoving) {
-                    extraLayoutSpace[0] = maxOf(height, extraLayoutSpace[0])
-                    extraLayoutSpace[1] = maxOf(height, extraLayoutSpace[1])
-                }
+                extraLayoutSpace[1] = maxOf(height, extraLayoutSpace[1])
+            }
+            // Have RecyclerView measure the next row once, using the actual columns and typeface.
+            if (prewarmAhead && this@NativeLyricsView.isHardwareAccelerated && move?.seeking != true) {
+                val ahead = (typography.timedMainTextPx(resources.displayMetrics) * 2.5f).roundToInt()
+                extraLayoutSpace[1] = maxOf(extraLayoutSpace[1], minOf(ahead, height / 3))
             }
             frameWork?.let { it.maxExtraLayoutPixels = maxOf(it.maxExtraLayoutPixels, extraLayoutSpace.sum()) }
         }
@@ -274,8 +288,15 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     /** Read the current media position while playing. A null result holds the displayed position. */
     var playbackPositionReader: (() -> Long?)? = null
-    /** Advance only word animation, leaving line focus and media seeks unchanged. */
+    /** Local SDR brightness in [0, 1], in this view's coordinates. Zero keeps the original glow. */
+    open fun backdropLuminanceAt(x: Float, y: Float): Float = 0f
+    /** Advance only the singing mask, including readings. Motion follows the lyric clock. */
     var wordLeadMs = 0L
+        set(value) {
+            if (field == value) return
+            field = value
+            if (document?.timing == "Word") scheduleFrame()
+        }
     /** Signed shift of lyric events relative to the media clock. Positive values delay lyrics. */
     var lyricOffsetMs = 0L
         set(value) {
@@ -288,11 +309,12 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var document: LyricSong? = null
     private var preparedBreaks: LyricWordBreaks.Prepared? = null
     private var breakJob: Job? = null
+    private var pendingBreakReflow = false
     private var displayLines = emptyList<LyricLine>()
     private var timeline: LyricTimeline? = null
     private var snapshot: LyricTimeline.Snapshot? = null
     private var rows = emptyList<Row>()
-    private var scrollParameters = LyricSpring.scroll(false, null)
+    private var scrollParameters = LyricSpring.seek
     private var showingGap: LyricTimeline.Interlude? = null
     private var gapSeekAnchor: Long? = null
     private var gapDismissal: GapDismissal? = null
@@ -302,16 +324,18 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var move: Move? = null
     private var anyMoving = false
     private var movingLayoutSpace: MotionLayoutSpace? = null
-    private var rebuildingFromBelow = false
     private var framePosted = false
     private var resetTime = false
     private var clearClockDispatchForNextFrame = false
     private var resetFocus = false
     private var seekPreview: Long? = null
+    var isScrubbing = false
+        private set
     private var seekPresentationPlaying: Boolean? = null
     private val presentationPlaying get() = seekPresentationPlaying ?: playing
     private var seekConfirmationFloor: Long? = null
     private var clickPreviewDeadline = 0L
+    private var pendingTap = false
     private var position = 0L
     private var hasClock = false
     private var playing = false
@@ -325,6 +349,13 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var idleSince = Long.MIN_VALUE
     private var translation = true
     private var pronunciation = false
+    private val translationFade = LyricMotion.Transition().apply { snap(1f) }
+    private val readingFade = LyricMotion.Transition()
+    private var changingAnnotations = false
+    internal var translationOpacity = 1f
+        private set
+    internal var readingOpacity = 0f
+        private set
     private var distanceBlurEnabled = true
     private var distanceBlurOffsetPx = 0
     private var lyricFontWeight = 0
@@ -353,7 +384,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         alignAfterReflow(anchor)
         if (typographyChanged) {
             gapDismissal = null
-            ink.notifyItemRangeChanged(0, rows.size, TypographyChange)
+            if (!stageReflow()) ink.notifyItemRangeChanged(0, rows.size, TypographyChange)
         }
         scheduleFrame()
     }
@@ -444,11 +475,8 @@ open class NativeLyricsView @JvmOverloads constructor(
         hasClock = false
         this.playing = false
         browsing = false
-        scrollParameters = LyricSpring.scroll(false, null)
-        seekPreview = null
-        seekPresentationPlaying = null
-        seekConfirmationFloor = null
-        clearClickPreviewTimer()
+        scrollParameters = LyricSpring.seek
+        clearSeekPreview()
         snapshot = null
         showingGap = null
         installedFocus = NO_ID
@@ -485,6 +513,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         val next = value.document
         if (previous == next) return
         val anchor = if (browsing) visibleAnchor() else null
+        if (next.timing == "None") clearSeekPreview()
         applyDocument(value)
         snapshot = null
         resetTime = true
@@ -504,6 +533,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     /** Reflows existing rows after [LyricInkTheme.typeface] changes, keeping the current playback state. */
     fun refreshTypeface() {
         typefaceRevision++
+        if (stageReflow()) return
         for (i in 0 until childCount) {
             (getChildAt(i) as? LyricInkView)?.refreshTypeface(typefaceRevision)
         }
@@ -543,6 +573,10 @@ open class NativeLyricsView @JvmOverloads constructor(
             gapDismissal = null
             updateFrame(keepBrowse = true)
         } else {
+            if (pendingBreakReflow) {
+                pendingBreakReflow = false
+                rebindLayout(TypographyChange)
+            }
             scheduleClickPreviewExpiry()
             scheduleFrame()
         }
@@ -562,28 +596,130 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     /** Shows secondary text. For a promoted pronunciation, the toggle shows its original lyrics. */
     fun showAnnotations(translation: Boolean, pronunciation: Boolean) {
-        if (this.translation == translation && this.pronunciation == pronunciation) return
-        val timing = document?.timing
-        val anchor = if (browsing || timing == "None") visibleAnchor(useLayoutPosition = true) else null
-        this.translation = translation
-        this.pronunciation = pronunciation
+        val text = if (translation) 1f else 0f
+        val reading = if (pronunciation) 1f else 0f
+        if (translationFade.target == text && readingFade.target == reading) return
+        val now = SystemClock.uptimeMillis()
+        fun change(track: LyricMotion.Transition, target: Float) {
+            if (target == 0f) track.set(0f, now, 140L)
+            else track.set(1f, now, 280L, 40L)
+        }
+        change(translationFade, text)
+        change(readingFade, reading)
+        updateAnnotations(now)
+        if (changingAnnotations) scheduleFrame()
+    }
+
+    private fun snapAnnotations() {
+        translationFade.snap(translationFade.target)
+        readingFade.snap(readingFade.target)
+        translationOpacity = translationFade.target
+        readingOpacity = readingFade.target
+        changingAnnotations = false
+    }
+
+    private val canAnimateReflow get() = !snapMotion && !browsing && !touched && !isScrubbing &&
+        isLaidOut && isAttachedToWindow && !isComputingLayout && isNotEmpty() && document?.timing != "None"
+
+    private fun updateAnnotations(now: Long) {
+        val canMove = canAnimateReflow && !resetFocus
+        if (!canMove) snapAnnotations()
+        translationOpacity = translationFade.sample(now)
+        readingOpacity = readingFade.sample(now)
+        changingAnnotations = translationFade.moving(now) || readingFade.moving(now)
+
+        // Make space before showing new annotations. When hiding, leave the
+        // measured text in place until it is transparent, then close the gap.
+        val showText = translationFade.target > 0f || translationOpacity > 0f
+        val showReading = readingFade.target > 0f || readingOpacity > 0f
+        val reflow = showText != translation || showReading != pronunciation
+        val anchor = if (reflow && !canMove && !isLayoutRequested) browsingAnchorForReflow() else null
+        translation = showText
+        pronunciation = showReading
+        if (reflow && canMove && stageReflow(annotations = true)) return
         var changed = false
         for (i in 0 until childCount) {
             val view = getChildAt(i) as? LyricInkView ?: continue
-            if (view.setAnnotations(translation, pronunciation)) changed = true
+            if (reflow && view.setAnnotations(translation, pronunciation)) changed = true
+            else if (view.hasVisibleAnnotations) view.invalidate()
         }
-        if (!changed) return
-        if (timing != null && timing != "None" && !snapMotion && !touched && isLaidOut) {
-            captured.clear()
-            move = Move(LyricSpring.scroll(true, null), stagger = false, restartFromBelow = true)
-            restartInterludeForRebuild()
+        if (changed && !resetFocus && !isScrubbing && move?.seeking != true) alignAfterReflow(anchor)
+    }
+
+    // Retained rows resume the batch after reattachment. New bindings use
+    // current settings, and applyDocument discards work for the previous song.
+    private val pendingLayouts = ArrayList<LyricInkView>()
+
+    private fun stageReflow(annotations: Boolean = false): Boolean {
+        if (!canAnimateReflow || !annotations && childCount <= REFLOW_BATCH_SIZE) return false
+        val queued = pendingLayouts.isNotEmpty()
+        pendingLayouts.clear()
+        val focus = focusAdapterPosition()
+        for (i in 0 until childCount) {
+            val view = getChildAt(i)
+            if (view is LyricInkView) pendingLayouts.add(view)
+            else if (view is LyricInterludeView) view.setTypography(typography)
         }
-        if (anchor != null) layout.scrollToPositionWithOffset(adapterPosition(anchor.line), anchor.top - paddingTop)
-        else alignFocusAfterResize()
+        pendingLayouts.sortByDescending { view ->
+            val distance = abs(getChildAdapterPosition(view) - focus)
+            if (isInViewport(view, bottom = visibleBottom)) distance else distance + childCount
+        }
+        if (!queued) reflowBatch(SystemClock.uptimeMillis())
+        if (pendingLayouts.isNotEmpty()) scheduleFrame()
+        return true
+    }
+
+    private fun reflowBatch(now: Long) {
+        val animateRows = canAnimateReflow
+        val start = System.nanoTime()
+        val focusIndex = focusAdapterPosition()
+        val focus = attachedRowAt(focusIndex) as? LyricInkView
+        var growthAbove = 0
+        var growthBelow = 0
+        var changed = 0
+        while (pendingLayouts.isNotEmpty()) {
+            // Check elapsed time after actual text layout, guaranteeing one
+            // row even for a very wide reading or a cold typeface.
+            if (!snapMotion && (changed >= REFLOW_BATCH_SIZE ||
+                    changed > 0 && System.nanoTime() - start >= REFLOW_BUDGET_NS)) break
+            val row = if (changed == 0 && focus != null && pendingLayouts.remove(focus)) focus
+                else pendingLayouts.removeAt(pendingLayouts.lastIndex)
+            if (row.parent !== this) continue
+            val position = getChildAdapterPosition(row)
+            if (position !in rows.indices) continue
+            ink.applyRowTypography(row, position)
+            row.setAnnotations(translation, pronunciation, animateRows && isInViewport(row))
+            if (!snapMotion && !row.prepareLayout(width - paddingLeft - paddingRight)) continue
+            if (animateRows) {
+                val growth = row.layoutHeight(now) - row.height
+                if (growth > 0 && isInViewport(row)) {
+                    val above = when {
+                        position < focusIndex -> growth
+                        position > focusIndex -> 0
+                        else -> if (focusCenter == null) 0 else growth / 2
+                    }
+                    growthAbove += above
+                    growthBelow += growth - above
+                }
+            }
+            row.requestLayout()
+            changed++
+        }
+        if (changed == 0 || !animateRows || resetFocus || move != null) return
+        // RecyclerView would otherwise recycle the visible edge as soon as
+        // the new text is measured, before the outgoing row has travelled out.
+        val current = checkNotNull(captureLayout(now, scrollDelta = 0f))
+        move = Move(LyricSpring.reflow, layoutSpace = MotionLayoutSpace(
+            minOf(height, current.above + growthAbove), minOf(height, current.below + growthBelow)))
+        alignFocusAfterResize()
     }
 
     private fun rebindLayout(payload: Any) {
-        alignAfterReflow(browsingAnchorForReflow())
+        if (stageReflow()) return
+        // A late font or word-break result can arrive between a manual
+        // scroll request and layout. The attached rows still describe the
+        // old viewport. Let RecyclerView apply its pending destination.
+        if (!isLayoutRequested || (!browsing && !touched)) alignAfterReflow(browsingAnchorForReflow())
         ink.notifyItemRangeChanged(0, rows.size, payload)
     }
 
@@ -655,9 +791,22 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     /** Previews an external seek or scrub without causing a click callback. */
-    fun previewSeek(positionMs: Long) {
+    fun previewSeek(positionMs: Long) = previewSeek(positionMs, dragging = false)
+
+    /** During a drag only the latest target of a display frame is rendered. */
+    fun previewSeek(positionMs: Long, dragging: Boolean) {
         if (timeline == null || document?.timing == "None") return
         val target = positionMs.coerceAtLeast(0L)
+        if (isScrubbing != dragging) {
+            isScrubbing = dragging
+            if (dragging) {
+                clearClickPreviewTimer()
+                gapDismissal = null
+                // Cancel any queued cascade before the pointer takes over.
+                finishMoves()
+            }
+            scheduleFrame()
+        }
         if (seekPreview == target) return
         if (seekPreview == null) seekPresentationPlaying = playing
         clearClickPreviewTimer()
@@ -667,7 +816,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         resetTime = true
         resetFocus = true
         browsing = false
-        stopScroll()
+        if (scrollState != SCROLL_STATE_IDLE) stopScroll()
         scheduleFrame()
     }
 
@@ -683,9 +832,11 @@ open class NativeLyricsView @JvmOverloads constructor(
         val keepsPreviewFocus = preview != null && requestedPositionMs == preview &&
             !resetTime && position == preview &&
             (earlyClickReceipt || positionMs == preview || confirmedPositionKeepsFocus(positionMs))
-        clearClickPreviewTimer()
-        seekPreview = null
-        seekPresentationPlaying = null
+        // A matching receipt can arrive before the next vsync. Finish the
+        // clock preview now, but still launch that tap exactly once.
+        val launchTap = pendingTap && preview != null && requestedPositionMs == preview
+        clearSeekPreview()
+        pendingTap = launchTap
         if (keepsPreviewFocus) {
             // The visual timeline already shows the preview. Adopt the player's
             // authoritative time without rebuilding the visual seek, but hard-rebase the
@@ -711,8 +862,17 @@ open class NativeLyricsView @JvmOverloads constructor(
         return (positionMs - lyricOffsetMs) in line.originalBegin..line.originalEnd
     }
 
+    private fun clearSeekPreview() {
+        isScrubbing = false
+        seekPreview = null
+        seekPresentationPlaying = null
+        seekConfirmationFloor = null
+        clearClickPreviewTimer()
+    }
+
     private fun clearClickPreviewTimer() {
         clickPreviewDeadline = 0L
+        pendingTap = false
         removeCallbacks(expireClickPreview)
     }
 
@@ -746,22 +906,44 @@ open class NativeLyricsView @JvmOverloads constructor(
     // detached view or install the result of an earlier song after replacement.
     private fun prepareMissingBreaks() {
         val song = document ?: return
-        if (preparedBreaks != null || !isAttachedToWindow || breakJob?.isActive == true) return
+        val initial = preparedBreaks
+        if (initial?.range == song.lines.indices || !isAttachedToWindow || breakJob?.isActive == true) return
         breakJob = CoroutineScope(Dispatchers.Main).launch {
             val result = withContext(Dispatchers.Default) {
-                LyricWordBreaks.prepare(song) { ensureActive() }
+                LyricWordBreaks.prepare(song, seed = initial) { ensureActive() }
             }
             if (document !== song) return@launch
             preparedBreaks = result
-            rebindLayout(TypographyChange)
+            // Rows measured with the first batch already have the final model.
+            // Completing distant rows must not restart the visible window.
+            if (initial != null) {
+                var needsLayout = false
+                for (i in 0 until childCount) {
+                    val view = getChildAt(i) as? LyricInkView ?: continue
+                    val index = rows.getOrNull(getChildAdapterPosition(view))?.line ?: continue
+                    if (index in initial.range) view.usePreparedBreaks(result, unchanged = true)
+                    else needsLayout = true
+                }
+                if (!needsLayout) return@launch
+            }
+            // A parked player may already have a measured first frame. A late
+            // model result should not wake it just to rebind invisible rows.
+            if (motionPaused) pendingBreakReflow = true else rebindLayout(TypographyChange)
         }
     }
 
     private fun applyDocument(value: PreparedSong?) {
         generation++
+        pendingLayouts.clear()
+        if (changingAnnotations) {
+            snapAnnotations()
+            translation = translationOpacity > 0f
+            pronunciation = readingOpacity > 0f
+        }
         overlapFocusFloor = null
         breakJob?.cancel()
         document = value?.document
+        pendingBreakReflow = false
         preparedBreaks = value?.breaks
         prepareMissingBreaks()
         displayLines = value?.document?.lines.orEmpty()
@@ -799,17 +981,6 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (anchor != null) layout.scrollToPositionWithOffset(adapterPosition(anchor.line), anchor.top - paddingTop)
     }
 
-    private fun restartInterludeForRebuild() {
-        val current = snapshot ?: return
-        val gap = current.activeInterlude ?: return
-        gapSeekAnchor = current.currentTime
-        val next = gap.takeIf { canShowInterludeDots(it, gapSeekAnchor) }
-        if (next == showingGap) return
-        val now = SystemClock.uptimeMillis()
-        setGap(next, dismiss = false, now = now)
-        if (!browsing) timeline?.let { updateFocus(it, current, current, now, first = false, gapChanged = true) }
-    }
-
     private fun adapterPosition(line: Int): Int =
         if (showingGap?.let { line >= it.nextLineIndex } == true) line + 1 else line
 
@@ -821,12 +992,11 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
     }
 
-    private fun visibleAnchor(useLayoutPosition: Boolean = false): Anchor? {
+    private fun visibleAnchor(): Anchor? {
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val line = rows.getOrNull(getChildAdapterPosition(child))?.line ?: continue
-            val shift = if (useLayoutPosition) 0f else child.translationY
-            if (child.bottom + shift > 0f) return Anchor(line, (child.top + shift).roundToInt())
+            if (child.y + child.height > 0f) return Anchor(line, child.y.roundToInt())
         }
         return null
     }
@@ -867,6 +1037,10 @@ open class NativeLyricsView @JvmOverloads constructor(
             if (!animate) finishMoves()
         }
         val now = SystemClock.uptimeMillis()
+        if (changingAnnotations) updateAnnotations(now)
+        // A new seek can replace the entire window. Update its destination
+        // first, then spend the next batch on the rows that are still attached.
+        if (pendingLayouts.isNotEmpty() && (snapMotion || !isLayoutRequested && !resetFocus)) reflowBatch(now)
         val engine = timeline
         if (engine != null && document?.timing != "None" && (seekPreview != null || hasClock)) {
             val forceClockRebase = clearClockDispatchForNextFrame
@@ -915,12 +1089,13 @@ open class NativeLyricsView @JvmOverloads constructor(
                     overlapFocusFloor?.let { next.scrollToIndex >= it } == true) {
                     overlapFocusFloor = null
                 }
-                setGap(gap, dismiss = !snapMotion && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
+                setGap(gap, dismiss = !isScrubbing && !snapMotion && presentationPlaying && next.isTimeJumped && rawGap == null, now = now)
                 if (!keepBrowse && (first || next.hasChanged || resetFocus || gapChanged)) {
                     updateFocus(engine, next, previous, now, first, gapChanged)
                 }
                 resetTime = false
                 resetFocus = false
+                pendingTap = false
                 intro = false
             }
         }
@@ -928,12 +1103,15 @@ open class NativeLyricsView @JvmOverloads constructor(
             snapshot?.let { updateOverlapFocus(engine, it, now) }
         }
 
-        // A click that needs a new layout will render its final attached window in
-        // onLayoutBody. Avoid updating the outgoing window first in the same frame.
-        if (clickPreviewDeadline != 0L && seekPreview != null && move != null && isLayoutRequested) return
+        val pending = move
+        if (pending != null && isLayoutRequested) {
+            if ((isScrubbing || clickPreviewDeadline != 0L) && seekPreview != null) return
+            // onLayout assigns the new stagger before starting the exit and blur.
+            // A viewport promotion must still update the singers above its anchor now.
+            if (pending.stagger != Stagger.NONE && overlapFocusFloor == null) return
+        }
 
         anyMoving = false
-        var fromBelowMoving = false
         var blurring = false
         var fading = false
         for (i in 0 until childCount) {
@@ -947,21 +1125,15 @@ open class NativeLyricsView @JvmOverloads constructor(
                     holder.spring = null
                     child.translationY = 0f
                 }
-                holder.enteringFromBelow = false
             } else {
                 child.translationY = spring.offset
                 anyMoving = true
-                if (holder.enteringFromBelow) fromBelowMoving = true
             }
             holder.layoutTop = child.top
             render(holder, row, snap = false, now = now)
-            if (abs(holder.blur - holder.blurTo) > .0001f) blurring = true
-            if (holder.wrapperAlphaFrom != holder.wrapperAlphaTo &&
-                now < holder.wrapperAlphaAt + AMLL_ROW_TRANSITION_MS.toLong()) {
-                fading = true
-            }
+            if (holder.blur.moving(now)) blurring = true
+            if (document?.timing == "Line" && (child as? LyricInkView)?.focusMoving == true) fading = true
         }
-        if (rebuildingFromBelow && !fromBelowMoving) rebuildingFromBelow = false
         if (!anyMoving) movingLayoutSpace = null
         if (!isLayoutRequested) snapInk = false
         refreshScrollBar()
@@ -969,7 +1141,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         // A periodic sample wakes the stopped tail. Keep reading until a low sample is confirmed or rejected.
         val following = snapshot?.isEndOfSong != true || playbackPositionReader != null && clock.awaitingBackwardSample
         if ((timed && playing && seekPreview == null && following) ||
-            anyMoving || blurring || fading) scheduleFrame()
+            anyMoving || blurring || fading || changingAnnotations || pendingLayouts.isNotEmpty()) scheduleFrame()
     }
 
     private fun updateFocus(
@@ -1007,14 +1179,17 @@ open class NativeLyricsView @JvmOverloads constructor(
         val target = gap?.nextLineIndex ?: adapterPosition(line)
         val id = rows.getOrNull(target)?.id ?: return
         val focusChanged = id != installedFocus
-        val interval = if (line > 0) engine.lines[line].entryAt - engine.lines[line - 1].entryAt else null
+        val cue = engine.lines[line]
         val seekingBrowseReturn = canResume && (browsePromotion != null || !visible(target))
-        val spring = LyricSpring.scroll(
-            resetFocus || next.isTimeJumped || next.activeInterlude != null || seekingBrowseReturn,
-            interval,
-            next.isEndOfSong,
-        )
-        // Refresh the AMLL parameters even when the active row does not need to scroll.
+        val spring = when {
+            isScrubbing -> LyricSpring.scrub
+            canResume -> LyricSpring.follow
+            resetFocus && pendingTap -> LyricSpring.tap
+            resetFocus || next.isTimeJumped || next.activeInterlude != null -> LyricSpring.seek
+            next.isEndOfSong -> LyricSpring.ending
+            else -> LyricSpring.position(cue.motionScale, cue.dampingScale)
+        }
+        // A harmony may need the new spring even when the anchor stays put.
         scrollParameters = spring
         if (resumingFollow && !canResume) return
         if (canResume) browsing = false
@@ -1032,7 +1207,14 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (!inGap && (viewportTarget != null || browsePromotion != null || floor != null)) overlapFocusFloor = line
         installedFocus = id
         installedFocusPosition = target
-        if (useMove) {
+        if (useMove && isScrubbing) {
+            // The next pointer event can arrive before a single row has settled.
+            // Limit travel to part of the viewport instead of accumulating every
+            // displacement, and skip capturing and sorting the outgoing rows.
+            val shift = if (targetView != null && height > 0) (targetView.y - focusTop(targetView)) / height
+                else line.compareTo(previousLine ?: line).toFloat()
+            move = Move(spring, fallbackOffset = shift.coerceIn(-SCRUB_TRAVEL, SCRUB_TRAVEL), seeking = true)
+        } else if (useMove) {
             // A distant seek or offscreen browse return may replace the entire laid-out window.
             // Enter from the direction of travel when no old row can supply a measured displacement.
             val fallback = when {
@@ -1053,8 +1235,13 @@ open class NativeLyricsView @JvmOverloads constructor(
                     captureLayout(now, delta ?: 0f, interludeSlotPixels())
                 } else captureLayout(now, delta)
             }
-            move = Move(spring, !seeking && !sameFocus, fallback,
-                restartFromBelow = move?.restartFromBelow == true,
+            val stagger = when {
+                canResume -> Stagger.FOLLOW
+                !first && resetFocus && pendingTap -> Stagger.TAP
+                !seeking && !sameFocus -> Stagger.LINE
+                else -> Stagger.NONE
+            }
+            move = Move(spring, stagger, fallback,
                 seeking = seeking && !useIntro, layoutSpace = layoutSpace)
         } else finishMoves()
         if (!gapChanged && targetView != null && alignAttachedFocus(target, targetView, now)) return
@@ -1140,7 +1327,7 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun alignAttachedFocus(target: Int, view: View, now: Long): Boolean {
         return traced("LyricKt.focus.scroll") {
-            if (hasPendingAdapterUpdates() || isLayoutRequested || move?.restartFromBelow == true) return false
+            if (hasPendingAdapterUpdates() || isLayoutRequested) return false
             if (!isInViewport(view, bottom = visibleBottom)) return false
             // A cut or tap with a measured target can reuse the existing layout window.
             // Start the normal spring from the positions captured before scrolling.
@@ -1205,9 +1392,9 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     private fun prepareInkResize() {
-        if (!isLaidOut || isComputingLayout || snapMotion || touched || browsing || move != null) return
+        if (!isLaidOut || isComputingLayout || snapMotion || touched || browsing || isScrubbing || move != null) return
         captureLayout(SystemClock.uptimeMillis())
-        move = Move(scrollParameters, false)
+        move = Move(scrollParameters, layoutSpace = movingLayoutSpace, resize = true)
     }
 
     private fun captureLayout(
@@ -1242,12 +1429,14 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        traced("LyricKt.layout") { onLayoutBody(changed, l, t, r, b) }
+        traced("LyricKt.layout") {
+            frameWork?.let { it.layoutPasses++ }
+            super.onLayout(changed, l, t, r, b)
+            finishRowLayout()
+        }
     }
 
-    private fun onLayoutBody(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        frameWork?.let { it.layoutPasses++ }
-        super.onLayout(changed, l, t, r, b)
+    private fun finishRowLayout() {
         val center = focusCenter
         if (center != null && !browsing && !touched && scrollState == SCROLL_STATE_IDLE) {
             val focused = attachedRowAt(focusAdapterPosition())
@@ -1286,53 +1475,91 @@ open class NativeLyricsView @JvmOverloads constructor(
 
     private fun startMoveBody(pending: Move, now: Long) {
         move = null
-        scrollParameters = pending.parameters
-        if (snapMotion || touched || (browsing && !pending.restartFromBelow) ||
-            (pending.restartFromBelow && scrollState != SCROLL_STATE_IDLE)) {
+        val reflow = pending.parameters === LyricSpring.reflow
+        if (!reflow) scrollParameters = pending.parameters
+        if (snapMotion || touched || browsing) {
             finishMoves()
             return
         }
         anyMoving = false
         movingLayoutSpace = motionLayoutSpace(pending, height)
-        if (pending.restartFromBelow) {
-            // AMLL rebuilds every lyric group at twice the viewport height, then lets the
-            // seek spring move each row to its measured target in one simultaneous pass.
-            val absoluteStart = 2f * maxOf(height, rootView.height).toFloat()
-            rebuildingFromBelow = true
+        if (pending.seeking && pending.parameters === LyricSpring.scrub) {
+            // A single trajectory keeps every row (including gaps and harmonies)
+            // together and guarantees the new focus is already in view.
+            val focus = attachedRowAt(focusAdapterPosition())
+            val offset = if (focus == null) 0f else (height * pending.fallbackOffset).coerceIn(
+                -focus.top.coerceAtLeast(0).toFloat(), (visibleBottom - focus.bottom).coerceAtLeast(0f))
+            val spring = if (offset == 0f) null else LyricSpring(offset, 0f, now, LyricSpring.scrub)
+            anyMoving = spring != null
             for (i in 0 until childCount) {
                 val child = getChildAt(i)
                 val holder = getChildViewHolder(child) as InkHolder
-                if (child is LyricInterludeView) {
-                    snapInterludePosition(child, holder, now)
-                    continue
-                }
-                val offset = absoluteStart - child.top
-                val spring = LyricSpring(offset, 0f, now, pending.parameters)
-                holder.spring = spring
                 holder.layoutTop = child.top
                 holder.staggerUntil = now
-                holder.enteringFromBelow = true
+                holder.spring = spring
                 child.translationY = offset
-                anyMoving = true
             }
             captured.clear()
             return
         }
-        rebuildingFromBelow = false
         var delay = 0.0
-        var baseDelay = 50.0
         val focus = focusAdapterPosition()
+        val rowInterval = pending.parameters.rowIntervalMs
+        var baseDelay = rowInterval
         val staggerFocus = if (rows.getOrNull(focus)?.gap != null) focus - 1 else focus
-        val layoutShifts = ArrayList<Float>(childCount)
+        val directional = pending.stagger == Stagger.TAP || pending.stagger == Stagger.FOLLOW
+        var firstVisible = Int.MAX_VALUE
+        var lastVisible = Int.MIN_VALUE
+        var firstTarget = Int.MAX_VALUE
+        var lastTarget = Int.MIN_VALUE
+        var focusShift: Float? = null
+        val layoutShifts = FloatArray(childCount)
+        var shiftCount = 0
         for (i in 0 until childCount) {
             val child = getChildAt(i)
-            val itemId = getChildViewHolder(child).itemId
-            val source = captured[itemId] ?: continue
-            layoutShifts += source.top - child.top
+            val source = captured[getChildViewHolder(child).itemId]
+            if (source != null) layoutShifts[shiftCount++] = source.top - child.top
+            if (!directional || child is LyricInterludeView) continue
+            val index = getChildAdapterPosition(child)
+            if (index == NO_POSITION) continue
+            if (index == focus && source != null) focusShift = source.top - child.top
+            if (source != null && source.top + child.height > 0 && source.top < visibleBottom) {
+                firstVisible = minOf(firstVisible, index)
+                lastVisible = maxOf(lastVisible, index)
+            }
+            if (child.bottom > 0 && child.top < visibleBottom) {
+                firstTarget = minOf(firstTarget, index)
+                lastTarget = maxOf(lastTarget, index)
+            }
         }
-        layoutShifts.sort()
-        val commonOffset = if (layoutShifts.isEmpty()) height * pending.fallbackOffset
-            else layoutShifts[layoutShifts.lastIndex / 2]
+        // During a collapse, new rows enter just beyond the surviving edge
+        // on their own side. A median offset would put them over existing ink.
+        val upperShift = layoutShifts.firstOrNull() ?: 0f
+        val lowerShift = layoutShifts.getOrNull(shiftCount - 1) ?: 0f
+        val useEdgeShift = directional || reflow || pending.resize
+        if (!useEdgeShift) layoutShifts.sort(0, shiftCount)
+        val commonOffset = if (shiftCount == 0) height * pending.fallbackOffset
+            else layoutShifts[(shiftCount - 1) / 2]
+        val travel = focusShift ?: commonOffset
+        val movesDown = travel < -.5f
+        // An offscreen jump can replace the whole RecyclerView window.
+        // Never count missing rows as additional delay.
+        if (firstVisible > lastTarget || lastVisible < firstTarget) {
+            firstVisible = minOf(firstTarget, staggerFocus)
+            lastVisible = maxOf(lastTarget, staggerFocus)
+        }
+        val tapping = pending.stagger == Stagger.TAP
+        val padding = if (tapping)
+            dp((LyricMotion.karaokeRowTopPaddingDp + LyricMotion.karaokeRowBottomPaddingDp) * .5f) else 0
+        val forwardTap = tapping && !movesDown
+        val tapSpring = if (forwardTap) {
+            val spacing = ((typography.lineSpacingDp ?: 20f) + typography.lineSpacingOffsetDp).coerceAtLeast(0f)
+            // At long distances even a small rebound can catch the faster exit above it.
+            if (travel * LyricSpring.MAX_TAP_REBOUND > dp(spacing) + padding) LyricSpring.follow else pending.parameters
+        } else pending.parameters
+        var tapDelay = 0
+        var precedingShift = 0f
+        var precedingBottom = 0
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             val holder = getChildViewHolder(child) as InkHolder
@@ -1341,36 +1568,90 @@ open class NativeLyricsView @JvmOverloads constructor(
                 snapInterludePosition(child, holder, now)
                 continue
             }
-            val offset = if (old == null) commonOffset else old.top - child.top
-            val velocity = old?.velocity ?: 0f
-            // AMLL queues the stagger on every visible row, including one whose previous
-            // target has not settled yet. The old trajectory continues until the queue opens.
-            val stagger = if (pending.stagger) delay.roundToInt() else 0
-            val previous = holder.spring
+            val index = getChildAdapterPosition(child)
+            val offset = when {
+                old != null -> old.top - child.top
+                shiftCount == 0 || !useEdgeShift -> commonOffset
+                index < focus -> upperShift
+                else -> lowerShift
+            }
+            val parameters = if (forwardTap && index < staggerFocus) LyricSpring.forwardExit else tapSpring
+            val stagger = when (pending.stagger) {
+                Stagger.NONE -> 0
+                Stagger.LINE -> delay.roundToInt()
+                Stagger.FOLLOW -> {
+                    if (firstVisible >= lastVisible) 0 else {
+                        val row = index.coerceIn(firstVisible, lastVisible)
+                        val rank = if (movesDown) lastVisible - row else row - firstVisible
+                        (rank * minOf(40.0, 180.0 / (lastVisible - firstVisible))).roundToInt()
+                    }
+                }
+                Stagger.TAP -> {
+                    if (index <= staggerFocus) {
+                        // A reverse tap starts at the destination. Forward taps
+                        // move the old rows out of the way in advance of it.
+                        val limit = if (index == staggerFocus) 80 else 70
+                        tapDelay = if (movesDown) 0 else minOf(limit, (index - firstVisible).coerceAtLeast(0) * 14)
+                    } else {
+                        // A previous tap can leave some followers travelling
+                        // down even when the new focus travels up.
+                        val gap = child.top - precedingBottom + padding
+                        val room = gap + minOf(0f, offset - precedingShift)
+                        val peakSpeed = -precedingShift * LyricSpring.tapPeakPerMs
+                        val step = if (peakSpeed > 0.0) (room / peakSpeed).toInt().coerceIn(0, 40) else 40
+                        tapDelay = minOf(if (movesDown) 600 else 550, tapDelay + step)
+                    }
+                    precedingBottom = child.bottom
+                    precedingShift = offset
+                    tapDelay
+                }
+            }
             val previousTop = holder.layoutTop
-            val runningPrevious = previous.takeIf { previousTop != Int.MIN_VALUE }
-            val spring: LyricSpringTrajectory = if (stagger > 0 && runningPrevious != null) {
+            // A cached holder can reappear with motion from a former viewport.
+            // Only a row captured for this move has a trajectory to inherit.
+            val runningPrevious = holder.spring?.takeIf { old != null && previousTop != Int.MIN_VALUE }
+            val spring: LyricSpringTrajectory = if (directional) {
+                LyricSpring(offset, 0f, now + stagger, parameters)
+            } else if (pending.resize && runningPrevious != null) {
+                // Harmony expansion may remeasure during a queued tap. Keep
+                // that row's original launch time and spring across the resize.
+                if (previousTop == child.top) runningPrevious
+                else runningPrevious.rebase((previousTop - child.top).toFloat(), now)
+            } else if (reflow) {
+                if (previousTop == child.top && runningPrevious != null) runningPrevious
+                else LyricSpring(offset, 0f, now, parameters)
+            } else if (stagger > 0 && runningPrevious != null) {
                 DeferredLyricSpring(runningPrevious.runningAt(now), (previousTop - child.top).toFloat(),
-                    now + stagger, pending.parameters)
+                    now + stagger, parameters)
             } else {
                 val sampledPrevious = runningPrevious?.sample(now)
                 val initialOffset = sampledPrevious?.let {
                     it.offset + (previousTop - child.top).toFloat()
                 } ?: offset
-                val initialVelocity = sampledPrevious?.velocity ?: velocity
-                LyricSpring(initialOffset, initialVelocity, now + stagger, pending.parameters)
+                val initialVelocity = sampledPrevious?.velocity ?: old?.velocity ?: 0f
+                LyricSpring(initialOffset, initialVelocity, now + stagger, parameters)
             }
-            holder.staggerUntil = now + stagger
-            holder.enteringFromBelow = false
+            if (!pending.resize || runningPrevious == null) holder.staggerUntil = now + stagger
+            if (!reflow && !pending.resize) {
+                holder.rowSpring = parameters
+                if (directional && (child as? LyricInkView)?.freezeRowMotion(now) == true) {
+                    holder.presentationBits = -1
+                }
+            }
             val initial = spring.sample(now)
             child.translationY = initial.offset
             holder.spring = if (initial.settled) null else spring
             if (holder.spring == null) child.translationY = 0f
             else anyMoving = true
             holder.layoutTop = child.top
-            if (child !is LyricInterludeView && child.bottom >= 0) {
-                delay += baseDelay
-                if (getChildAdapterPosition(child) >= staggerFocus) baseDelay /= 1.05
+            if (pending.stagger == Stagger.LINE && child !is LyricInterludeView && child.bottom >= 0) {
+                // Cap the contribution of rows already above the focus. A tall
+                // tablet must not make the new lead arrive several beats late.
+                if (index < staggerFocus - 1) delay = minOf(delay + rowInterval * .2, rowInterval * .4)
+                else {
+                    delay += baseDelay
+                    if (index >= staggerFocus) baseDelay /= 1.05
+                }
             }
         }
         captured.clear()
@@ -1382,7 +1663,6 @@ open class NativeLyricsView @JvmOverloads constructor(
         holder.spring = null
         holder.layoutTop = view.top
         holder.staggerUntil = now
-        holder.enteringFromBelow = false
         view.translationY = 0f
     }
 
@@ -1418,14 +1698,12 @@ open class NativeLyricsView @JvmOverloads constructor(
         move = null
         anyMoving = false
         movingLayoutSpace = null
-        rebuildingFromBelow = false
         captured.clear()
         for (i in 0 until childCount) {
             val child = getChildAt(i)
             (getChildViewHolder(child) as InkHolder).apply {
                 spring = null
                 staggerUntil = 0L
-                enteringFromBelow = false
             }
             child.translationY = 0f
         }
@@ -1523,6 +1801,36 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (invalidate) invalidate()
     }
 
+    internal fun prewarmBacking(row: LyricInkView) {
+        if (warmNextBody && prewarmAhead && isHardwareAccelerated && row.prewarmBody(backingOnly = true)) {
+            warmNextBody = false
+        }
+    }
+
+    private fun outsideInkViewport(row: LyricInkView): Boolean {
+        val outset = row.drawingOutsetPx
+        return row.y >= height + outset || row.bottom > 0 && row.y + row.height <= -outset
+    }
+
+    override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+        if (child is LyricInkView) {
+            val warm = canvas.isHardwareAccelerated && prewarmAhead
+            // Entry springs can leave a row with a visible destination entirely
+            // outside the clip. Reinsert it before its first visible pixel.
+            child.drawingDeferred = warm && outsideInkViewport(child)
+            if (child.drawingDeferred) {
+                if (warmNextBody) {
+                    val prepared = child.prewarmBody()
+                    // At most one new row per pass, never look past the nearest
+                    // offscreen destination even if its ink is already warm.
+                    warmNextBody = !prepared && child.top < height
+                }
+                return false
+            }
+        }
+        return super.drawChild(canvas, child, drawingTime)
+    }
+
     override fun dispatchDraw(canvas: Canvas) {
         traced("LyricKt.composite") {
             val bottom = visibleBottom
@@ -1531,6 +1839,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             canvas.clipRect(0f, 0f, width.toFloat(), bottom)
             dispatchDrawBody(canvas, bottom)
             canvas.restoreToCount(clip)
+            warmNextBody = true
         }
     }
 
@@ -1606,14 +1915,16 @@ open class NativeLyricsView @JvmOverloads constructor(
                 (current != null && it > current.scrollToIndex && it in current.playingLineIndices)
         }
         val emphasized = activeLine != null && current != null && activeLine in current.highlightedLineIndices
-        val tail = activeLine != null && current != null && activeLine in current.sweepTailLineIndices
+        val seeking = seekPreview != null || current?.isTimeJumped == true
+        val tail = activeLine != null && current != null && activeLine in current.sweepTailLineIndices &&
+            !seeking && presentationPlaying && document?.timing == "Word"
         val background = activeLine != null && current != null && activeLine in current.expandedBackgroundLineIndices
         val foregroundActive = emphasized || tail
         val latest = current?.latestHighlightedIndex
         val inActiveRange = line != null && current != null && latest != null &&
             line >= (floor ?: current.scrollToIndex) && line < latest
-        val previewFocus = positioned && clickPreviewDeadline != 0L && seekPreview != null &&
-            foregroundActive && row.id == installedFocus
+        val previewFocus = positioned && foregroundActive && row.id == installedFocus &&
+            (clickPreviewDeadline != 0L || holder.rowSpring === LyricSpring.tap)
         if (previewFocus) {
             // A clicked line is the selected target, so show it sharp before
             // starting its ink. Releasing its old distance blur on a timer would
@@ -1622,57 +1933,68 @@ open class NativeLyricsView @JvmOverloads constructor(
         }
         val reduced = !animate
         val mediaActive = foregroundActive || background
-        val inkTime = if (document?.timing == "Word") {
+        val sweepTime = if (document?.timing == "Word") {
+            // Clamp after applying the lead so a positive lyric offset keeps the full pre-roll.
             (position - lyricOffsetMs + wordLeadMs).coerceAtLeast(0L)
         } else lyricTime
-        val mediaPositionChanged = view.position != inkTime
         // A seek can make the player briefly report buffering. Keep the visual play
         // intent from the click so unrelated rows do not retarget their scale in both
         // directions while the media cursor is intentionally held at the preview.
         val presentationPlaying = this.presentationPlaying
         view.reduceMotion = reduced
         view.motionPaused = motionPaused
-        val deferBackingSlide = move?.stagger == true && line != null &&
-            timeline?.lines?.getOrNull(line)?.hasBackground == true
+        // A prefetch can bind before the row delays are known. Singers above
+        // a newly promoted focus must still start retiring on this frame.
+        val deferMotion = move?.stagger?.let { it != Stagger.NONE && (!positioned || activeLine != null) } == true
         val presentationBits = (if (emphasized) PRESENTATION_EMPHASIZED else 0) or
             (if (tail) PRESENTATION_TAIL else 0) or
             (if (background) PRESENTATION_BACKGROUND else 0) or
             (if (reduced) PRESENTATION_REDUCED_MOTION else 0) or
             (if (presentationPlaying) PRESENTATION_PLAYING else 0) or
-            (if (deferBackingSlide) PRESENTATION_DEFER_BACKGROUND_SLIDE else 0) or
+            (if (deferMotion) PRESENTATION_DEFER_MOTION else 0) or
             (if (inActiveRange) PRESENTATION_ACTIVE_RANGE else 0) or
-            (if (motionPaused) PRESENTATION_MOTION_PAUSED else 0)
+            (if (motionPaused) PRESENTATION_MOTION_PAUSED else 0) or
+            (if (isScrubbing) PRESENTATION_SCRUBBING else 0)
         val presentationChanged = holder.presentationBits != presentationBits
         if (snap || presentationChanged) {
             frameWork?.let { it.presentationCommits++ }
             holder.presentationBits = presentationBits
-            view.setLinePresentation(emphasized, snap || snapMotion, now,
+            view.setLinePresentation(emphasized, snap || snapMotion || isScrubbing, now,
                 mainTail = tail, backgroundExpanded = background,
                 animationDelayMs = (holder.staggerUntil - now).coerceAtLeast(0L),
-                deferBackingSlide = deferBackingSlide,
-                backingSpring = scrollParameters,
+                deferMotion = deferMotion,
+                rowSpring = holder.rowSpring ?: scrollParameters,
                 playing = presentationPlaying,
-                inActiveRange = inActiveRange)
+                inActiveRange = inActiveRange, seeking = seeking)
         } else {
+            if (seeking) view.stopRetiringSweeps(now)
             frameWork?.let { it.presentationSkips++ }
         }
-        // A completed line freezes its retirement at the cursor it last displayed. Commit
-        // the new presentation before advancing that cursor so a forward seek cannot sweep
-        // the outgoing row to the destination in one frame.
-        view.position = inkTime
-        if (mediaActive && mediaPositionChanged) {
+        holder.rowSpring = null
+        // Capture the last displayed cursor before giving a retiring row a
+        // new timestamp. Only a natural exit may finish its own remaining ink.
+        // A seek keeps the old mask at its last displayed position.
+        val timeChanged = view.setTime(lyricTime, sweepTime, seeking)
+        if (mediaActive && timeChanged) {
             frameWork?.let { it.activeMediaInvalidations++ }
             view.invalidate()
         }
         // The viewport clips drawing. Crossing its edge must not change a row's opacity
         // or leave it invisible until another presentation event makes it redraw.
-        updateWrapperOpacity(holder, row, foregroundActive, now)
+        view.wrapperOpacity = if (line != null && document?.timing == "Line")
+            .2f + (.85f - .2f) * view.currentAlpha(now) else 1f
         if (positioned && !previewFocus) {
             // Match AMLL's layout instructions. A spring crossing a viewport edge
             // does not change where the row is going or restart its blur transition.
             val inViewport = isInViewport(view, ignoreTranslation = true, bottom = visibleBottom)
             val creditsAtEnd = line == null && current?.isEndOfSong == true
             updateBlur(holder, row, current, foregroundActive || inActiveRange || creditsAtEnd, inViewport, now)
+            // A RenderNode translation alone need not re-record its parent. Add
+            // the previously omitted child before any of its ink becomes visible.
+            if (view.drawingDeferred && (!prewarmAhead || !outsideInkViewport(view))) {
+                view.drawingDeferred = false
+                invalidate()
+            }
         }
     }
 
@@ -1691,29 +2013,40 @@ open class NativeLyricsView @JvmOverloads constructor(
         val focus = current?.let { overlapFocusFloor ?: it.scrollToIndex }
         val density = resources.displayMetrics.density
         val target = when {
-            lightweightMode || !distanceBlurEnabled || focus == null || browsing || !inViewport || visuallyActive -> 0f
+            isScrubbing || lightweightMode || !distanceBlurEnabled || focus == null || browsing || !inViewport || visuallyActive -> 0f
             else -> {
                 val latest = current.latestHighlightedIndex ?: focus
                 (amllBlurLevel(line, focus, latest) + distanceBlurOffsetPx / density).coerceAtLeast(0f)
             }
         }
-        if (target != holder.blurTo) {
-            holder.blurFrom = holder.blur
-            holder.blurTo = target
-            holder.blurAt = now
+        val blur = holder.blur
+        if (blur.settledAt(target)) return
+        val view = holder.itemView as LyricInkView
+        val immediate = snap || snapMotion || isScrubbing
+        if (!immediate && target != blur.target) {
+            val softening = target > blur.sample(now)
+            val start = when {
+                softening -> view.blurNotBefore
+                visuallyActive && !browsing && !touched && seekPreview == null -> holder.staggerUntil
+                else -> now
+            }
+            val duration = if (softening) AmllWordMotion.BLUR_TRANSITION_MS
+                else minOf(AmllWordMotion.BLUR_TRANSITION_MS, (3.2 * scrollParameters.responseMs).roundToLong())
+            blur.set(target, now, duration, (start - now).coerceAtLeast(0L))
         }
-        if (holder.blur == holder.blurTo) return
-        val fraction = if (snap || snapMotion) 1f else ((now - holder.blurAt) / AMLL_ROW_TRANSITION_MS).coerceIn(0f, 1f)
-        val eased = AmllWordMotion.rowEase(fraction)
-        frameWork?.let { it.blurEases++ }
-        holder.blur = if (fraction == 1f) holder.blurTo else
-            holder.blurFrom + (holder.blurTo - holder.blurFrom) * eased
-        val radius = (holder.blur.coerceAtLeast(0f) * density * 10).roundToInt()
+        val amount = if (immediate || !blur.moving(now)) {
+            blur.snap(target)
+            target
+        } else {
+            if (now > blur.start) frameWork?.let { it.blurEases++ }
+            blur.sample(now)
+        }
+        val radius = (amount * density * 10).roundToInt()
         if (holder.blurRadius != radius) {
             frameWork?.let { it.blurRadiusChanges++ }
             holder.blurRadius = radius
             val cache = blurRenderCache ?: BlurRenderCache().also { blurRenderCache = it }
-            cache.apply(holder.itemView as LyricInkView, radius)
+            cache.apply(view, radius)
         }
     }
 
@@ -1730,42 +2063,6 @@ open class NativeLyricsView @JvmOverloads constructor(
         var level = 1f + distance
         if (width / resources.displayMetrics.density <= 1024f) level *= .8f
         return level.coerceAtMost(AMLL_MAX_BLUR)
-    }
-
-    private fun updateWrapperOpacity(
-        holder: InkHolder,
-        row: Row,
-        active: Boolean,
-        now: Long,
-    ) {
-        val view = holder.itemView as LyricInkView
-        val target = when {
-            // The sweep palette handles the entire Word row's emphasis transition.
-            document?.timing == "Word" -> 1f
-            active -> .85f
-            // `Line` has one untimed token per row, matching AMLL's non-dynamic data.
-            // Static reader mode (`None`) stays fully readable.
-            row.line != null && document?.timing == "Line" -> .2f
-            else -> 1f
-        }
-        if (!holder.wrapperInitialized || snapMotion) {
-            holder.wrapperInitialized = true
-            holder.wrapperAlphaFrom = target
-            holder.wrapperAlphaTo = target
-            holder.wrapperAlphaAt = now
-            view.wrapperOpacity = target
-            return
-        }
-        if (target != holder.wrapperAlphaTo) {
-            holder.wrapperAlphaFrom = view.wrapperOpacity
-            holder.wrapperAlphaTo = target
-            holder.wrapperAlphaAt = now
-        }
-        if (view.wrapperOpacity == target) return
-        val fraction = ((now - holder.wrapperAlphaAt) / AMLL_ROW_TRANSITION_MS).coerceIn(0f, 1f)
-        val eased = AmllWordMotion.rowEase(fraction)
-        view.wrapperOpacity = if (fraction == 1f) holder.wrapperAlphaTo else holder.wrapperAlphaFrom +
-            (holder.wrapperAlphaTo - holder.wrapperAlphaFrom) * eased
     }
 
     private fun isInViewport(view: View, ignoreTranslation: Boolean = false, bottom: Float = height.toFloat()): Boolean {
@@ -1878,12 +2175,13 @@ open class NativeLyricsView @JvmOverloads constructor(
             return false
         }
 
-        private fun applyRowTypography(view: View, position: Int) {
+        fun applyRowTypography(view: View, position: Int) {
             when (view) {
                 is LyricInkView -> {
-                    view.preparedBreaks = preparedBreaks
+                    view.usePreparedBreaks(preparedBreaks)
                     view.protectedPhrases = protectedPhrases
                     view.setTypography(typography)
+                    view.updateFontWeight(lyricFontWeight)
                     view.refreshTypeface(typefaceRevision)
                     updateSpacing(view, position, document?.timing ?: "None")
                 }
@@ -1924,9 +2222,10 @@ open class NativeLyricsView @JvmOverloads constructor(
 
         private fun bindLyric(view: LyricInkView, index: Int?, timing: String): LyricLine? {
             val line = index?.let(displayLines::getOrNull)
+            val cue = index?.let { timeline?.lines?.getOrNull(it) }
             view.bind(line, timing, if (index == null) credits else "", if (index == null) attribution else "", false,
                 translation, pronunciation, lyricFontWeight,
-                backgroundAbove = index?.let { timeline?.lines?.getOrNull(it)?.backgroundAbove } == true)
+                backgroundAbove = cue?.backgroundAbove == true, motionScale = cue?.motionScale ?: 1.0)
             return line
         }
 
@@ -1945,12 +2244,8 @@ open class NativeLyricsView @JvmOverloads constructor(
                 holder.spring = null
                 holder.layoutTop = Int.MIN_VALUE
                 holder.staggerUntil = 0L
-                holder.enteringFromBelow = false
-                holder.wrapperInitialized = false
-                holder.blur = 0f
-                holder.blurFrom = 0f
-                holder.blurTo = 0f
-                holder.blurAt = 0L
+                holder.rowSpring = null
+                holder.blur.snap(0f)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && holder.blurRadius > 0 && view is LyricInkView) {
                     view.setRowBlur(null, 0f)
                 }
@@ -1965,10 +2260,11 @@ open class NativeLyricsView @JvmOverloads constructor(
                     fun mediaTime() = (line.begin + lyricOffsetMs).coerceAtLeast(0L)
                     view.setOnClickListener {
                         val callback = onSeek
-                        if (callback != null && generation == serial && view.rowActivationAllowed) {
+                        if (callback != null && !isScrubbing && generation == serial && view.rowActivationAllowed) {
                             traced("LyricKt.seek.tap") {
                                 val target = mediaTime()
                                 previewSeek(target)
+                                pendingTap = true
                                 clickPreviewDeadline = SystemClock.uptimeMillis() + CLICK_CONFIRM_TIMEOUT_MS
                                 removeCallbacks(expireClickPreview)
                                 scheduleClickPreviewExpiry()
@@ -1977,7 +2273,7 @@ open class NativeLyricsView @JvmOverloads constructor(
                         }
                     }
                     view.setOnLongClickListener(if (onLyricLongPress == null) null else OnLongClickListener {
-                        generation == serial && view.rowActivationAllowed && onLyricLongPress?.invoke(mediaTime()) == true
+                        !isScrubbing && generation == serial && view.rowActivationAllowed && onLyricLongPress?.invoke(mediaTime()) == true
                     })
                     view.isClickable = true
                 } else {

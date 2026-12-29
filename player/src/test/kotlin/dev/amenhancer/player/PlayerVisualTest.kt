@@ -8,12 +8,18 @@ import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.IntSize
 import dev.amenhancer.player.background.BackgroundFrames
 import dev.amenhancer.player.background.BackgroundRenderer
+import dev.amenhancer.player.background.DefaultMeshFlowSpeed
 import dev.amenhancer.player.background.PlayerBackgroundMotion
 import dev.amenhancer.player.background.PlayerMeshGeometry
+import dev.amenhancer.player.background.PlayerMeshViewport
+import dev.amenhancer.player.background.backgroundDetail
+import dev.amenhancer.player.background.backgroundZoom
 import dev.amenhancer.player.background.emitLyricsPinch
 import dev.amenhancer.player.background.lyricsPinchDuration
+import dev.amenhancer.player.background.meshCreasePhase
 import dev.amenhancer.player.background.meshMidpointWeight
 import dev.amenhancer.player.background.meshOverscan
+import dev.amenhancer.player.background.meshTextureScale
 import dev.amenhancer.player.background.meshUnderlayOpacity
 import dev.amenhancer.player.background.meshVertices
 import dev.amenhancer.player.background.meshWorkingSize
@@ -27,6 +33,93 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PlayerVisualTest {
+    @Test fun successiveFoldsShareTheirHandoffVerticesEvenAcrossPauses() = runBlocking {
+        for (size in listOf(IntSize(648, 1440), IntSize(1440, 648))) {
+            val field = PlayerMeshGeometry(50)
+            field.prepareViewport(size)
+            var variant = checkNotNull(field.viewport).variant
+            for (step in 0..7) {
+                field.prepareNext()
+                val turn = 5_500_000_000L + step * 11_000_000_000L
+                val original = checkNotNull(field.viewport)
+                field.advance(turn - 1, unfolded = false)
+                assertSame(original, field.viewport)
+                field.advance(turn, unfolded = false)
+                val next = checkNotNull(field.viewport)
+                val phase = meshCreasePhase(turn, DefaultMeshFlowSpeed)
+                for (pinch in listOf(0f, .35f, 1f)) {
+                    assertArrayEquals(original.positions(phase, pinch), next.positions(phase, pinch), .001f)
+                }
+                if (step % 2 == 1) {
+                    assertNotEquals(variant, next.variant)
+                    variant = next.variant
+                    assertFalse(next.bridge)
+                } else if (next.wide) assertSame(original, next) else assertTrue(next.bridge)
+                field.prepareNext()
+                field.advance(turn + 40_000_000L, unfolded = false)
+                assertSame(next, field.viewport)
+            }
+            val last = checkNotNull(field.viewport)
+            field.advance(83_000_000_000L, unfolded = true)
+            val resumed = checkNotNull(field.viewport)
+            assertNotSame(last, resumed)
+            assertArrayEquals(last.positions(.3f, 0f), resumed.positions(.3f, 0f), 0f)
+            field.prepareNext()
+            val rotated = IntSize(size.height, size.width)
+            field.prepareViewport(rotated)
+            val resized = field.viewport
+            field.advance(83_000_000_000L, unfolded = true)
+            assertSame(resized, field.viewport)
+            assertEquals(rotated, resized?.size)
+        }
+    }
+
+    @Test fun compactTransitionsKeepTheLightProbeOnTheSameTextureAsTheMesh() {
+        val field = PlayerMeshGeometry(50)
+        val size = IntSize(648, 1440)
+        for (start in 0..3) for (end in 0..3) {
+            if (start == end) continue
+            val mesh = PlayerMeshViewport(field, size, false, end, start)
+            var worst = 0f
+            for (step in 0..12) {
+                val phase = step / 12f
+                val xy = mesh.positions(phase, 1f)
+                for (i in xy.indices step 10) {
+                    val uv = mesh.textureAt(xy[i] / size.width, xy[i + 1] / size.height, phase, 1f)
+                    val expected = Offset(mesh.textureCoordinates[i], mesh.textureCoordinates[i + 1])
+                    worst = maxOf(worst, (uv - expected).getDistance())
+                }
+            }
+            assertTrue("$start -> $end peak UV error $worst", worst < 1f / 32)
+        }
+    }
+
+    @Test fun glowLookupTracksTheMeshThroughBothOrientations() = runBlocking {
+        for (size in listOf(IntSize(250, 108), IntSize(115, 253))) {
+            val wide = size.width > size.height
+            for (variant in 0 until if (wide) 5 else 4) {
+                val geometry = PlayerMeshGeometry(50, if (wide) 0 else variant, if (wide) variant else 0)
+                geometry.prepareViewport(size)
+                val mesh = checkNotNull(geometry.viewport)
+                var error = 0f
+                var worst = 0f
+                var count = 0
+                for (phase in listOf(0f, .25f, .5f, .75f, 1f)) for (pinch in listOf(.5f, 1f)) {
+                    val xy = mesh.positions(phase, pinch)
+                    for (i in xy.indices step 6) {
+                        val uv = mesh.textureAt(xy[i] / size.width, xy[i + 1] / size.height, phase, pinch)
+                        val distance = (uv - Offset(mesh.textureCoordinates[i], mesh.textureCoordinates[i + 1])).getDistance()
+                        error += distance
+                        worst = maxOf(worst, distance)
+                        count++
+                    }
+                }
+                assertTrue("mean UV error ${error / count} at $size variant $variant", error / count < .001f)
+                assertTrue("peak UV error $worst at $size variant $variant", worst < 1f / 32)
+            }
+        }
+    }
+
     @Test fun lyricsPinchReusesPreparedGeometryAndAlwaysPublishesTheEndpoint() = runBlocking {
         val field = PlayerBackgroundMotion().geometry
         val size = meshWorkingSize(IntSize(1080, 2400))
@@ -91,6 +184,97 @@ class PlayerVisualTest {
         assertEquals(140, lyricsPinchDuration(.35f))
     }
 
+    @Test fun pauseUnfoldsAndSoftensTheMeshContinuouslyThroughAReversal() {
+        val motion = PlayerBackgroundMotion()
+        motion.frame(0)
+        assertEquals(0f, motion.relaxation, 0f)
+        var previous = 0f
+        for (i in 1L..30L) {
+            motion.frame(i * 20_000_000L, playing = false)
+            assertTrue(motion.relaxation in previous..1f)
+            assertTrue(motion.relaxation - previous < .05f)
+            previous = motion.relaxation
+        }
+        assertTrue(previous in 0.7f..0.95f)
+        val phase = motion.elapsedNanos
+        motion.freezeFrameClock()
+        motion.frame(30_600_000_000L, playing = false)
+        assertEquals(previous, motion.relaxation, 0f)
+        assertEquals(phase, motion.elapsedNanos)
+        motion.frame(30_620_000_000L, playing = true)
+        assertTrue(motion.relaxation < previous && previous - motion.relaxation < .1f)
+        for (i in 32L..140L) motion.frame(30_000_000_000L + i * 20_000_000L, playing = false)
+        assertEquals(1f, motion.relaxation, 0f)
+        assertFalse(motion.moving)
+        for (pinch in listOf(0f, .4f, 1f)) {
+            for (rest in listOf(0f, .3f, .7f, 1f)) {
+                val detail = backgroundDetail(pinch, rest)
+                val actual = (1f + meshOverscan(detail)) / meshTextureScale(pinch, rest)
+                assertEquals((1f + meshOverscan(pinch)) * backgroundZoom(rest), actual, .0001f)
+            }
+            assertEquals(0f, backgroundDetail(pinch, 1f), 0f)
+            assertEquals(1f, meshTextureScale(pinch, 0f), 0f)
+        }
+    }
+
+    @Test fun artworkRelaxationIsContinuousAtTheActualThirtyFpsCadence() {
+        val motion = PlayerBackgroundMotion()
+        motion.frame(0)
+        var last = motion.relaxation
+        for (tick in 1L..140L) {
+            val playing = tick > 70
+            if (playing || motion.moving) motion.frame(tick * 1_000 / 30 * 1_000_000, playing)
+            val change = motion.relaxation - last
+            assertTrue("tick $tick changed by $change", kotlin.math.abs(change) < .1f)
+            assertTrue(if (playing) change <= 0f else change >= 0f)
+            last = motion.relaxation
+            if (tick == 70L) assertEquals(1f, last, 0f)
+        }
+        assertEquals(0f, last, 0f)
+    }
+
+    @Test fun meshCoastsToRestAndResumesWithoutReplayingThePause() {
+        val motion = PlayerBackgroundMotion()
+        motion.frame(0)
+        val steps = (1L..60L).map { tick ->
+            val before = motion.elapsedNanos
+            if (motion.moving) motion.frame(tick * 40_000_000, playing = false)
+            motion.elapsedNanos - before
+        }
+        assertTrue(steps.first() in 35_000_000L until 40_000_000L)
+        assertTrue(steps.zipWithNext().all { (a, b) -> a >= b })
+        assertFalse(motion.moving)
+        val stopped = motion.elapsedNanos
+        assertTrue(stopped in 445_000_000L..450_000_000L)
+        motion.frame(30_000_000_000)
+        assertEquals(stopped, motion.elapsedNanos)
+        motion.frame(30_040_000_000)
+        val first = motion.elapsedNanos - stopped
+        assertTrue(first in 1L until 4_000_000L)
+        motion.frame(30_080_000_000)
+        assertTrue(motion.elapsedNanos - stopped > first * 2)
+    }
+
+    @Test fun frameCadenceDoesNotChangeMotionThroughAPauseReversal() {
+        fun phase(step: Long): Long {
+            val motion = PlayerBackgroundMotion()
+            motion.frame(0)
+            for (ms in step..900L step step) {
+                motion.frame(ms * 1_000_000L, playing = ms > 600)
+            }
+            assertTrue(motion.moving)
+            val phase = motion.elapsedNanos
+            motion.resetFrameClock(playing = false)
+            assertFalse(motion.moving)
+            motion.frame(10_000_000_000L)
+            assertEquals(phase, motion.elapsedNanos)
+            return phase
+        }
+        val fine = phase(10)
+        assertTrue(fine in 440_000_000L..510_000_000L)
+        assertEquals(fine.toDouble(), phase(50).toDouble(), 50.0)
+    }
+
     @Test fun drawerEdgeRampsOnlyAfterTheListMoves() {
         assertEquals(0f, moreSheetEdgeProgress(0, 48f))
         assertEquals(.5f, moreSheetEdgeProgress(24, 48f))
@@ -112,7 +296,7 @@ class PlayerVisualTest {
             var releases = 0
             override fun discardLayer() { releases++ }
             override fun draw(canvas: android.graphics.Canvas, size: IntSize, nanos: Long, pinch: Float,
-                opacity: Float, retainFrame: Boolean) = Unit
+                opacity: Float, retainFrame: Boolean, relax: Float) = Unit
             override fun snapshotFade(
                 current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
             ) = error("Unexpected interrupted fade")

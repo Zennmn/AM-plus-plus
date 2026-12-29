@@ -1,9 +1,9 @@
 package io.github.zennmn.lyrickt
 
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -26,7 +26,14 @@ internal class LyricSpring(
     private val parameters: Parameters,
     private val originShift: Float = 0f,
 ) : LyricSpringTrajectory {
-    data class Parameters(val mass: Double, val stiffness: Double, val damping: Double)
+    data class Parameters(val mass: Double, val stiffness: Double, val damping: Double) {
+        val responseMs = 1_000.0 * sqrt(mass / stiffness)
+        val rowIntervalMs = minOf(50.0, .6 * responseMs)
+        // All rows and their scale/brightness tracks share the same coefficients.
+        // Like the reference solver, cap overdamped springs at critical damping.
+        val decay = minOf(damping / (2 * mass), sqrt(stiffness / mass))
+        val frequency = (stiffness / mass - decay * decay).let { if (it > 1e-8) sqrt(it) else 0.0 }
+    }
     data class Sample(val offset: Float, val velocity: Float, val pending: Boolean = false) {
         val settled get() = !pending && abs(offset) < .01f && abs(velocity) < .01f
     }
@@ -34,37 +41,20 @@ internal class LyricSpring(
     override fun sample(nowMs: Long): Sample {
         if (nowMs <= startMs) return Sample(offset + originShift, velocity)
         val time = (nowMs - startMs) / 1000.0
-        val stiffnessOverMass = parameters.stiffness / parameters.mass
-        val criticalDamping = 2.0 * sqrt(parameters.stiffness * parameters.mass)
-        if (parameters.damping >= criticalDamping) {
-            // AMLL deliberately uses the critically damped solution for every damping
-            // ratio at or above one, including parameters that are physically overdamped.
-            val frequency = sqrt(stiffnessOverMass)
-            val value = offset + (velocity + frequency * offset) * time
-            val derivative = velocity + frequency * offset - frequency * value
-            val envelope = exp(-frequency * time)
-            return Sample((value * envelope).toFloat() + originShift, (derivative * envelope).toFloat())
-        }
-        val decay = parameters.damping / (2 * parameters.mass)
-        val discriminant = stiffnessOverMass - decay * decay
+        val decay = parameters.decay
+        val frequency = parameters.frequency
         val a = offset.toDouble()
         val b = velocity + decay * a
         val value: Double
         val derivative: Double
-        when {
-            discriminant > 1e-8 -> {
-                val frequency = sqrt(discriminant)
-                val cosine = cos(frequency * time)
-                val sine = sin(frequency * time)
-                value = a * cosine + b / frequency * sine
-                derivative = -a * frequency * sine + b * cosine
-            }
-            else -> {
-                // The critical branch above handles the equality case. Keep this path
-                // numerically stable if rounding places the ratio just below one.
-                value = a + b * time
-                derivative = b
-            }
+        if (frequency == 0.0) {
+            value = a + b * time
+            derivative = b
+        } else {
+            val cosine = cos(frequency * time)
+            val sine = sin(frequency * time)
+            value = a * cosine + b / frequency * sine
+            derivative = -a * frequency * sine + b * cosine
         }
         val envelope = exp(-decay * time)
         return Sample((value * envelope).toFloat() + originShift, ((derivative - decay * value) * envelope).toFloat())
@@ -82,18 +72,36 @@ internal class LyricSpring(
         LyricSpring(this.offset, velocity, startMs, parameters, originShift + offset)
 
     companion object {
-        private val slow = Parameters(.9, 90.0, 15.0)
-        private val medium = Parameters(.9, 140.0, 22.0)
-        val background = Parameters(1.0, 50.0, 20.0)
-        val scale = Parameters(2.0, 100.0, 25.0)
+        val seek = Parameters(.9, 90.0, 15.0)
+        val tap = position()
+        val follow = tap.critical()
 
-        fun scroll(slowMotion: Boolean, intervalMs: Long?, endOfSong: Boolean = false): Parameters {
-            if (slowMotion) return slow
-            if (endOfSong) return medium
-            if (intervalMs == null) return slow
-            val ratio = (1 - (intervalMs.coerceIn(100, 800) - 100) / 700.0).pow(.2)
-            val stiffness = 170 + 50 * ratio
-            return Parameters(.9, stiffness, sqrt(stiffness) * 2.2)
+        // Peak velocity of a unit step, evaluated once for the tap spring.
+        // Multiplying by the travel gives the maximum pixels per millisecond.
+        val tapPeakPerMs = tap.run {
+            val peakTime = atan(frequency / decay) / frequency
+            sqrt(stiffness / mass) * exp(-decay * peakTime) / 1000.0
+        }
+
+        // MelismaKit's 340 ms, bounce 0.20 exit reaches the critical damping
+        // limit of its solver. Only the departing rows use the faster spring.
+        val forwardExit = position(.34 / .5).critical()
+        // Maximum separation of the two normalized curves on rebound.
+        const val MAX_TAP_REBOUND = .023f
+
+        val ending = Parameters(.9, 140.0, 22.0)
+        val scrub = Parameters(.9, 480.0, 2.0 * sqrt(.9 * 480.0))
+        val reflow = Parameters(1.0, 120.0, 22.0)
+        val background = Parameters(1.0, 50.0, 20.0)
+        private fun Parameters.critical() = copy(damping = 2.0 * sqrt(mass * stiffness))
+
+        /** MelismaKit's default 0.5 s position spring, with bounce 0.6 relative to 0.3. */
+        fun position(motionScale: Double = 1.0, dampingScale: Double = 1.0): Parameters {
+            val speed = 1.0 / motionScale
+            val stiffness = 90.0 * speed * speed
+            val bounce = .6 - .3
+            val damping = 15.0 * speed * (1.0 - bounce * bounce * .55) * dampingScale
+            return Parameters(.9, stiffness, minOf(damping, 2.0 * sqrt(.9 * stiffness)))
         }
     }
 }

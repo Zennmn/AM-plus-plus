@@ -676,13 +676,14 @@ class AmllTtmlFormatConverterTest {
             </p></div></body></tt>
         """.trimIndent()
 
-        val result = AmllTtmlFormatConverter.toAppleFormat(secondsBackground)
-        val body = result.ttml.substringAfter("<body")
-
-        assertTrue(body.contains("<span ttm:role=\"x-bg\"><span begin=\"0.5s\" end=\"1s\">(bb)</span></span>"))
-        assertTrue(body.indexOf("x-bg") < body.indexOf(">aa<"))
-        assertFalse(body.contains("<span ttm:role=\"x-bg\" begin=\"0.5s\" end=\"1s\">"))
-        assertEquals(1, Regex("""x-bg""").findAll(body).count())
+        for (start in listOf("0.5s", "500ms", "0.01m")) {
+            val result = AmllTtmlFormatConverter.toAppleFormat(secondsBackground.replace("0.5s", start))
+            val body = result.ttml.substringAfter("<body")
+            assertTrue(body.contains("<span ttm:role=\"x-bg\"><span begin=\"$start\" end=\"1s\">(bb)</span></span>"))
+            assertTrue(body.indexOf("x-bg") < body.indexOf(">aa<"))
+            assertFalse(body.contains("<span ttm:role=\"x-bg\" begin=\"$start\" end=\"1s\">"))
+            assertEquals(1, Regex("""x-bg""").findAll(body).count())
+        }
     }
 
     @Test

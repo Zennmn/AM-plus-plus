@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -39,8 +40,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 import kotlin.random.Random
 
 internal enum class BackgroundTier { Mesh, Blur, Bitmap }
@@ -57,8 +60,16 @@ internal fun backgroundTier(sdk: Int) = when {
     else -> BackgroundTier.Bitmap
 }
 
+// Pausing opens the folds and fades into the softer of the two existing
+// 32px textures. Both renderers and the lyric light probe use the same pose.
+internal fun backgroundZoom(relax: Float) = 1f + .22f * relax
+internal fun backgroundDetail(pinch: Float, relax: Float) = pinch * (1f - relax)
+internal fun backgroundContrast(relax: Float) = 1f - .08f * relax
+
 internal interface BackgroundRenderer {
-    fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean = false)
+    val textures: BackgroundTextures? get() = null
+    fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
+        retainFrame: Boolean = false, relax: Float = 0f)
     fun snapshotFade(
         current: BackgroundRenderer, currentWeight: Float, incoming: BackgroundRenderer?, incomingWeight: Float,
     ): BackgroundRenderer
@@ -151,12 +162,14 @@ internal class BackgroundFrames {
         current = next
     }
 
+    internal fun incomingWeight(tier: BackgroundTier, fade: Float, mix: Float) =
+        if (tier == BackgroundTier.Mesh || outgoingIncludesMix) fade * mix else mix
+
     internal fun recordFade(tier: BackgroundTier, fade: Float, mixWeight: Float) {
         if (outgoing == null) return
         val follow = incoming.takeIf { mixWeight > 0f }
         val weight = if (follow == null) 0f else mixWeight
-        val mixesIntoCurrent = tier == BackgroundTier.Mesh || outgoingIncludesMix
-        presented = PresentedFade(fade * (1f - weight), follow, if (mixesIntoCurrent) fade * weight else weight)
+        presented = PresentedFade(fade * (1f - weight), follow, incomingWeight(tier, fade, weight))
     }
 
     fun finishFade() {
@@ -186,6 +199,7 @@ internal fun drawBackgroundFrame(
     sheetOpacity: Float,
     retainFrame: Boolean,
     mixWeight: Float,
+    relax: Float = 0f,
     drawBase: (Float) -> Unit,
 ) {
     val current = frames.current
@@ -194,7 +208,7 @@ internal fun drawBackgroundFrame(
     val currentAlpha = if (current == null) 0f else (if (outgoing == null) 1f else fadeMix) * sheetOpacity
     val underlayAlpha = if (retainFrame) meshUnderlayOpacity(sheetOpacity, currentAlpha) else 1f
     if (underlayAlpha > 0f) {
-        outgoing?.draw(canvas, viewport, nanos, pinchMix, underlayAlpha, retainFrame)
+        outgoing?.draw(canvas, viewport, nanos, pinchMix, underlayAlpha, retainFrame, relax)
         if (retainFrame && outgoing == null) drawBase(underlayAlpha)
     }
     val weight = if (next == null) 0f else mixWeight
@@ -203,9 +217,9 @@ internal fun drawBackgroundFrame(
     val liveMixOnCurrent = tier != BackgroundTier.Mesh && frames.outgoingIncludesMix
     val followAlpha = if (liveMixOnCurrent) currentAlpha * weight else weight
     val albumAlpha = if (liveMixOnCurrent) meshUnderlayOpacity(currentAlpha, followAlpha) else currentAlpha
-    if (albumAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, albumAlpha, retainFrame)
+    if (albumAlpha > 0f) current?.draw(canvas, viewport, nanos, pinchMix, albumAlpha, retainFrame, relax)
     if (tier != BackgroundTier.Mesh && followAlpha > 0f) {
-        next?.draw(canvas, viewport, nanos, pinchMix, followAlpha)
+        next?.draw(canvas, viewport, nanos, pinchMix, followAlpha, relax = relax)
     }
     frames.recordFade(tier, fadeMix, weight)
 }
@@ -228,12 +242,42 @@ internal class PlayerBackgroundMotion {
     var elapsedNanos by mutableLongStateOf(0L)
         private set
     private var previous: Long? = null
+    private var velocity by mutableDoubleStateOf(1.0)
+    val relaxation: Float get() {
+        // Ease both ends, with a gentler first half on the faster resume.
+        // Squaring the remaining energy also hides the 1% velocity cutoff.
+        val rest = 1.0 - velocity * velocity
+        return (rest * rest).toFloat()
+    }
+    val moving get() = velocity > 0.0
 
-    fun resetFrameClock() { previous = null }
+    // A temporary sheet transition freezes both the location and the degree
+    // of unfolding. A newly installed background starts at its playback state.
+    fun freezeFrameClock() { previous = null }
 
-    fun frame(now: Long) {
-        previous?.let { elapsedNanos += (now - it).coerceIn(0L, 100_000_000L) }
+    fun resetFrameClock(playing: Boolean = true) {
+        freezeFrameClock()
+        velocity = if (playing) 1.0 else 0.0
+    }
+
+    fun frame(now: Long, playing: Boolean = true) {
+        if (!playing && !moving) return
+        val last = previous
         previous = now
+        if (last == null) return
+        val delta = (now - last).coerceIn(0L, 100_000_000L)
+        val target = if (playing) 1.0 else 0.0
+        if (velocity == target) {
+            elapsedNanos += delta
+            return
+        }
+        // Integrate Melisma's exponential velocity over the frame, including
+        // when a quick reversal starts partway through the previous transition.
+        val tau = if (playing) 280_000_000.0 else 450_000_000.0
+        val next = target + (velocity - target) * exp(-delta / tau)
+        elapsedNanos += (target * delta + (velocity - next) * tau).roundToLong()
+        velocity = if (abs(next - target) < .01) target else next
+        if (velocity == 0.0) previous = null
     }
 }
 
@@ -286,6 +330,7 @@ internal fun PlayerFluidBackground(
     opacity: (() -> Float)? = null,
     motion: PlayerBackgroundMotion,
     trimBlackBars: Boolean = false,
+    lyricBackdrop: LyricBackdrop? = null,
 ) {
     val tier = backgroundTier(Build.VERSION.SDK_INT)
     val latest by rememberUpdatedState(artwork)
@@ -341,10 +386,21 @@ internal fun PlayerFluidBackground(
         } else prepared.discardLayer()
     }
 
-    val animateMesh = active && isPlaying && !pauseMotion && current != null
-    LaunchedEffect(motion, animateMesh) {
-        motion.resetFrameClock()
-        if (animateMesh) runMeshFrames(33_333_333L, needsAnimation = { true }, onFrame = motion::frame)
+    val hasBackground = active && current != null
+    LaunchedEffect(motion, hasBackground, pauseMotion, isPlaying) {
+        if (!hasBackground) {
+            motion.resetFrameClock(isPlaying)
+            return@LaunchedEffect
+        }
+        if (pauseMotion || !isPlaying && !motion.moving) {
+            motion.freezeFrameClock()
+            return@LaunchedEffect
+        }
+        val mesh = if (tier == BackgroundTier.Mesh) motion.geometry else null
+        runMeshFrames(33_333_333L, needsAnimation = { isPlaying || motion.moving }) {
+            motion.frame(it, isPlaying)
+            mesh?.advance(motion.elapsedNanos, unfolded = motion.relaxation == 1f)
+        }
     }
     val target = if (behindLyrics) 1f else 0f
     val pinch = remember { Animatable(target) }
@@ -385,11 +441,22 @@ internal fun PlayerFluidBackground(
         LaunchedEffect(motion, work, view) {
             if (work != IntSize.Zero) motion.geometry.prepareViewport(work, view.isHardwareAccelerated)
         }
+        if (behindLyrics && isPlaying && !pauseMotion && hasBackground) {
+            val mesh = motion.geometry.viewport
+            if (mesh != null && mesh.size == work) {
+                LaunchedEffect(mesh) { motion.geometry.prepareNext() }
+            }
+        }
         Modifier.onSizeChanged { work = if (view.isHardwareAccelerated) meshWorkingSize(it) else it }
     } else Modifier
     Canvas(modifier.fillMaxSize().then(viewport).clipToBounds().then(surface).then(blur)) {
         val sheetOpacity = meshOpacity?.invoke() ?: 1f
         if (size.isEmpty() || sheetOpacity <= 0f) return@Canvas
+        val fade = if (frames.current === current) mix.value else 0f
+        val follow = frozenWeight ?: pair?.sample?.backgroundProgress() ?: 0f
+        val relax = motion.relaxation
+        lyricBackdrop?.record(frames, tier, if (tier == BackgroundTier.Mesh) motion.geometry.viewport else null,
+            motion.elapsedNanos, pinchMix, fade, follow, relax)
         drawBackgroundFrame(
             frames = frames,
             tier = tier,
@@ -397,17 +464,18 @@ internal fun PlayerFluidBackground(
             viewport = IntSize(size.width.toInt(), size.height.toInt()),
             nanos = motion.elapsedNanos,
             pinchMix = pinchMix,
-            fadeMix = if (frames.current === current) mix.value else 0f,
+            fadeMix = fade,
             sheetOpacity = sheetOpacity,
             retainFrame = retainFrame,
-            mixWeight = frozenWeight ?: pair?.sample?.backgroundProgress() ?: 0f,
+            mixWeight = follow,
+            relax = relax,
             drawBase = { alpha -> drawRect(PlayerBackgroundBase.copy(alpha = alpha)) },
         )
     }
 }
 
 /** A rotating, overscanned 32px texture covers both orientations without exposed corners. */
-internal class BitmapBackground(val textures: BackgroundTextures) : BackgroundRenderer {
+internal class BitmapBackground(override val textures: BackgroundTextures) : BackgroundRenderer {
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val bounds = RectF()
 
@@ -417,17 +485,19 @@ internal class BitmapBackground(val textures: BackgroundTextures) : BackgroundRe
         (current as BitmapBackground).textures, currentWeight, (incoming as BitmapBackground?)?.textures, incomingWeight,
     ))
 
-    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean) {
+    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
+        retainFrame: Boolean, relax: Float) {
         val angle = meshArtworkOrbitAngle(meshMotionSeconds(nanos, DefaultMeshFlowSpeed), PrimaryArtworkOrbitBaseSeconds)
-        val radius = hypot(size.width.toFloat(), size.height.toFloat()) * (0.5f + 0.08f * pinch)
+        val radius = hypot(size.width.toFloat(), size.height.toFloat()) * (0.5f + 0.08f * pinch) * backgroundZoom(relax)
+        val detail = backgroundDetail(pinch, relax)
         bounds.set(-radius, -radius, radius, radius)
         val save = if (opacity < 1f) canvas.saveLayerAlpha(null, (255 * opacity).toInt()) else canvas.save()
         canvas.translate(size.width / 2f, size.height / 2f)
         canvas.rotate(Math.toDegrees(angle.toDouble()).toFloat())
         paint.alpha = 255
         canvas.drawBitmap(textures.regular, null, bounds, paint)
-        if (pinch > 0f) {
-            paint.alpha = (255 * pinch).toInt()
+        if (detail > 0f) {
+            paint.alpha = (255 * detail).toInt()
             canvas.drawBitmap(textures.lyrics, null, bounds, paint)
         }
         canvas.restoreToCount(save)

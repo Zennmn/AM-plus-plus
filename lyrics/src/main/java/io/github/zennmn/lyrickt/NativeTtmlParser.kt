@@ -7,7 +7,6 @@ import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.IOException
 import java.io.StringReader
-import kotlin.math.floor
 import kotlin.math.roundToLong
 
 private const val APPLE_NS = "http://music.apple.com/lyric-ttml-internal"
@@ -138,17 +137,30 @@ private suspend fun readTtml(xml: String): TtmlElement {
 }
 
 private fun parseTime(value: String): Long {
-    val fields = value.trimLyricSpace().split(':')
-    require(fields.size <= 3 && fields.all(timeField::matches)) { "无效的时间：$value" }
-    var seconds = 0.0
-    for (field in fields) seconds = seconds * 60 + field.toDouble()
-    val millis = seconds * 1000
-    return if (millis - floor(millis) >= 0.5) millis.toLong() + 1 else millis.toLong()
+    fun numeric(field: String): Double {
+        require(timeField.matches(field)) { "无效的时间：$value" }
+        return field.toDouble()
+    }
+    val text = value.trimLyricSpace()
+    val millis = when {
+        text.endsWith("ms") -> numeric(text.dropLast(2))
+        text.endsWith('s') -> numeric(text.dropLast(1)) * 1_000
+        text.endsWith('m') -> numeric(text.dropLast(1)) * 60_000
+        text.endsWith('h') -> numeric(text.dropLast(1)) * 3_600_000
+        ':' !in text -> numeric(text) * 1_000
+        else -> {
+            val fields = text.split(':')
+            require(fields.size <= 3) { "无效的时间：$value" }
+            fields.fold(0.0) { seconds, field -> seconds * 60 + numeric(field) } * 1_000
+        }
+    }
+    require(millis <= MAX_SAFE_LYRIC_INTEGER) { "无效的时间：$value" }
+    return millis.roundToLong()
 }
 
 private fun optionalTime(value: String): Long? = if (value.isEmpty()) null else {
     try {
-        parseTime(value).takeIf { it in 0..MAX_SAFE_LYRIC_INTEGER }
+        parseTime(value)
     } catch (_: IllegalArgumentException) {
         null
     }

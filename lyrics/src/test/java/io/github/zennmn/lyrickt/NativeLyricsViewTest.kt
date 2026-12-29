@@ -33,6 +33,87 @@ import kotlin.math.sqrt
 @Config(sdk = [35])
 class NativeLyricsViewTest {
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun nextMeasuredRowWarmsOutsideTheViewportThenDrawsWhenItEnters() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {
+                override fun isHardwareAccelerated() = true
+                fun recordUpcoming(row: View) {
+                    val canvas = object : Canvas() { override fun isHardwareAccelerated() = true }
+                    drawChild(canvas, row, drawingTime)
+                }
+            }
+            val song = longSong(lineCount = 32)
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 600))
+            })
+            view.setDistanceBlur(false, 0)
+            view.layoutNowForTest(600)
+            view.playbackPositionReader = { 200L }
+            view.setSong(song, 200L, true)
+            view.layoutNowForTest(600)
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(3))
+            view.runSingleFrameForTest()
+            val ink = (0 until view.childCount).map { view.getChildAt(it) as LyricInkView }
+            val next = checkNotNull(ink.firstOrNull { it.top >= view.height + it.drawingOutsetPx }) {
+                "Expected a row below the viewport, got ${ink.map { it.top to it.drawingOutsetPx }}"
+            }
+            val index = view.getChildAdapterPosition(next)
+            view.recordUpcoming(next)
+            assertTrue(next.drawingDeferred)
+            assertTrue(LyricInkView::class.java.getDeclaredField("prewarmed").apply { isAccessible = true }.getBoolean(next))
+            val startY = next.translationY
+            next.translationY = (view.height - next.top - 1).toFloat()
+            view.runSingleFrameForTest()
+            assertFalse(next.drawingDeferred)
+            next.translationY = startY
+            view.setMotionPaused(true)
+            view.syncPlayback(song.lines[index].begin + 300L, false, discontinuity = true)
+            view.layoutNowForTest(600)
+            val row = view.row(index)
+            val pixels = Bitmap.createBitmap(680, 600, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(pixels))
+            assertTrue((row.top until row.bottom).any { y -> (0 until pixels.width).any { x -> pixels.getPixel(x, y) != 0 } })
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun warmupCoversAnEnteringRowAndNeverDefersAPreviewOrTheFirstVisiblePixel() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {
+                override fun isHardwareAccelerated() = true
+                fun record(row: View) {
+                    val node = android.graphics.RenderNode("entry")
+                    node.setPosition(0, 0, width, height)
+                    val canvas = node.beginRecording()
+                    try { drawChild(canvas, row, drawingTime) } finally { node.endRecording() }
+                }
+            }
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 600))
+            })
+            view.layoutNowForTest(600)
+            view.playbackPositionReader = { 200L }
+            view.setSong(longSong(lineCount = 32), 200L, true)
+            view.layoutNowForTest(600)
+            val row = view.row(2)
+            assertTrue(row.top in 0 until view.height)
+            row.translationY = (view.height + 10 - row.top).toFloat()
+            view.record(row)
+            assertTrue(row.drawingDeferred)
+            assertTrue(LyricInkView::class.java.getDeclaredField("prewarmed").apply { isAccessible = true }.getBoolean(row))
+            ShadowSystemClock.advanceBy(Duration.ofMillis(900))
+            view.runSingleFrameForTest()
+            assertFalse(row.drawingDeferred)
+            view.previewSeek(4_100L, dragging = true)
+            row.translationY = view.height.toFloat()
+            view.record(row)
+            assertFalse(row.drawingDeferred)
+        }
+    }
+
+    @Test
     fun suspendedViewportLaysOutAndBlursRowsWithoutReadingTheClockUntilResumed() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get(), applyViewportFade = false)
@@ -113,6 +194,43 @@ class NativeLyricsViewTest {
     }
 
     @Test
+    fun wordLeadChangesOnlyTheSweepAfterApplyingTheMediaOffset() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            val main = LyricVoice(tokens = listOf(LyricToken(1_000, 5_000, "光", pronunciation = "guāng")))
+            view.wordLeadMs = 50L
+            view.lyricOffsetMs = 300L
+            view.setSong(LyricSong("Word", lines = listOf(LyricLine(1_000, 5_000, main))), 1_280L, false)
+            view.layoutForTest()
+            val row = view.row()
+            assertEquals(980L, row.position)
+            assertEquals(1_030L, row.sweepPosition)
+            assertFalse(row.glowInRange)
+            view.syncPlayback(1_320L, false)
+            view.runSingleFrameForTest()
+            assertTrue(row.glowInRange)
+            view.wordLeadMs = -80L
+            view.runSingleFrameForTest()
+            assertEquals(1_020L, row.position)
+            assertEquals(940L, row.sweepPosition)
+            assertTrue(row.glowInRange)
+            view.wordLeadMs = 50L
+            view.lyricOffsetMs = 1_350L
+            view.runSingleFrameForTest()
+            assertEquals(0L, row.position)
+            assertEquals(20L, row.sweepPosition)
+            view.lyricOffsetMs = -130L
+            view.runSingleFrameForTest()
+            assertEquals(1_450L, row.position)
+            assertEquals(1_500L, row.sweepPosition)
+            var target = -1L
+            view.onSeek = { target = it }
+            assertTrue(row.performClick())
+            assertEquals(870L, target)
+        }
+    }
+
+    @Test
     fun pausedOffsetRefreshesInkAndTapAndLongPressUseMediaTime() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
@@ -144,6 +262,77 @@ class NativeLyricsViewTest {
     }
 
     @Test
+    fun draggingUsesTheLatestPositionWithNoBlurOrOvershootAndResumesOnRelease() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport(600)
+            view.onSeek = { error("Scrubbing cannot request playback") }
+            view.lyricOffsetMs = 300L
+            view.setSong(longSong(lineCount = 40), 500L, false)
+            view.layoutForTest(600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            assertTrue(view.blurRadiusTenthsAt(1) > 0)
+            view.previewSeek(42_400, dragging = true)
+            view.previewSeek(8_400, dragging = true)
+            view.syncPlayback(510L, false)
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(600)
+            assertTrue(view.isScrubbing)
+            assertEquals(4, view.focusedAdapterPositionForTest())
+            assertEquals(8_100L, view.row(4).position)
+            assertEquals(0, view.blurRadiusTenthsAt(3))
+            assertEquals(LyricSpring.scrub, view.scrollParametersForTest())
+            ShadowSystemClock.advanceBy(Duration.ofMillis(80))
+            view.runSingleFrameForTest()
+            view.previewSeek(2_500L, dragging = true)
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(600)
+            val target = view.row(1)
+            val origin = target.translationY
+            assertTrue(origin < 0f)
+            var last = origin
+            repeat(35) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(16))
+                view.runSingleFrameForTest()
+                assertTrue(target.translationY in last..0f)
+                last = target.translationY
+            }
+            assertEquals(0f, last, .1f)
+            assertEquals(0, view.blurRadiusTenthsAt(2))
+            view.previewSeek(2_500L)
+            view.confirmSeek(2_540L, false, 2_500L)
+            view.layoutForTest(600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertFalse(view.isScrubbing)
+            assertEquals(2_240L, view.row(1).position)
+            assertTrue(view.blurRadiusTenthsAt(2) > 0)
+        }
+    }
+
+    @Test
+    fun scrubbingEveryFrameKeepsThePreviewVisibleAcrossFastReversals() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport(600)
+            view.setFocusCenter(300f)
+            view.setSong(longSong(lineCount = 120), 200L)
+            view.layoutForTest(600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.resetFrameWorkCountersForTest()
+            val path = (1..20) + listOf(80, 119, 30, 60) + (59 downTo 40)
+            for (index in path) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(8))
+                view.previewSeek(2_000L * index + 200L, dragging = true)
+                view.runSingleFrameForTest()
+                view.layoutNowForTest(600)
+                val row = view.row(index)
+                assertEquals(index, view.focusedAdapterPositionForTest())
+                assertTrue("Row $index at ${row.y}, height ${row.height}", row.y >= 0f && row.y + row.height <= view.height)
+            }
+            val work = view.frameWorkCountersForTest()
+            assertTrue("extra layout=${work.maxExtraLayoutPixels}", work.maxExtraLayoutPixels <= view.height / 3)
+        }
+    }
+
+    @Test
     fun seekPreviewIgnoresStaleSamplesAndSurvivesSameSongReplacement() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
@@ -167,6 +356,14 @@ class NativeLyricsViewTest {
             view.confirmSeek(1_730L, false, requestedPositionMs = 1_700L)
             view.layoutForTest()
             assertEquals(1_730L, view.row().position)
+
+            view.previewSeek(1_950L, dragging = true)
+            view.replaceSong(song("static").copy(timing = "None"))
+            assertFalse(view.isScrubbing)
+            view.syncPlayback(1_260L, false, discontinuity = true)
+            view.replaceSong(song("timed again"))
+            view.layoutForTest()
+            assertEquals(1_260L, view.row().position)
         }
     }
 
@@ -216,6 +413,35 @@ class NativeLyricsViewTest {
             org.robolectric.shadows.ShadowSystemClock.advanceBy(Duration.ofMillis(100))
             view.runSingleFrameForTest()
             assertEquals(1_610L, view.row().position)
+        }
+    }
+
+    @Test
+    fun lyricsStayVisibleAndAcceptTheFirstTapAfterTheFinalLine() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            val seeks = mutableListOf<Long>()
+            view.onSeek = { seeks += it }
+            val song = longSong().copy(duration = 40_000L)
+            view.setSong(song, 19_500L, playing = false)
+            view.layoutForTest()
+            for (position in listOf(20_000L, 24_000L, 40_000L)) {
+                view.syncPlayback(position, playing = false)
+                view.layoutForTest()
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+                val last = view.row(9)
+                assertEquals(1f, last.wrapperOpacity, 0f)
+                assertEquals(0f, last.currentAlpha(SystemClock.uptimeMillis()), .001f)
+            }
+
+            val at = SystemClock.uptimeMillis()
+            val y = view.row(9).let { it.y + it.height / 2f }
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val event = MotionEvent.obtain(at, at, action, 180f, y, 0)
+                try { view.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            view.layoutForTest()
+            assertEquals(listOf(18_000L), seeks)
         }
     }
 
@@ -437,15 +663,16 @@ class NativeLyricsViewTest {
     }
 
     @Test
-    fun annotationRebuildAnchorsTheInterludeWhileTheLyricGroupsEnter() {
+    fun annotationTogglePreservesTheInterludeAndTheFollowingRow() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
-            val view = NativeLyricsView(host.get())
-            host.get().setContentView(view)
+            val view = host.get().lyricsViewport()
             view.showAnnotations(translation = false, pronunciation = false)
             val future = LyricLine(12_000L, 14_000L, LyricVoice("future", translation = "translation"))
             view.setSong(LyricSong(timing = "Line", duration = 14_000L, lines = listOf(future)), 4_000L)
             view.layoutForTest()
 
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val start = view.row(1).y
             view.showAnnotations(translation = true, pronunciation = false)
             view.measure(
                 View.MeasureSpec.makeMeasureSpec(680, View.MeasureSpec.EXACTLY),
@@ -457,7 +684,7 @@ class NativeLyricsViewTest {
             val next = checkNotNull(view.findViewHolderForAdapterPosition(1)).itemView
             assertTrue(dots is LyricInterludeView)
             assertEquals(0f, dots.translationY, 0.001f)
-            assertEquals(2f * maxOf(view.height, view.rootView.height), next.top + next.translationY, 0.5f)
+            assertEquals(start, next.y, 1f)
             assertEquals(view.interludeMargin(LyricMotion.karaokeRowTopPaddingDp), next.top - dots.bottom)
 
             view.syncPlayback(10_000L, playing = false)
@@ -465,7 +692,8 @@ class NativeLyricsViewTest {
             assertTrue(view.findViewHolderForAdapterPosition(0)?.itemView is LyricInterludeView)
             view.showAnnotations(translation = false, pronunciation = false)
             view.layoutForTest()
-            assertTrue(view.findViewHolderForAdapterPosition(0)?.itemView is LyricInkView)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            assertTrue(view.findViewHolderForAdapterPosition(0)?.itemView === dots)
         }
     }
 
@@ -597,7 +825,108 @@ class NativeLyricsViewTest {
     }
 
     @Test
-    fun scrollStaggerDoesNotDelayMainScale() {
+    fun naturalHandoffHoldsThenFadesWhileBlurWaitsForTheOutgoingInk() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            view.setFocusCenter(320f)
+            view.setSong(longSong(), 1_600L, playing = false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val old = view.row(0)
+            val next = view.row(1)
+            view.syncPlayback(2_000L, playing = false)
+            val now = SystemClock.uptimeMillis()
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(1_000)
+            assertEquals(now + 200L, old.blurNotBefore)
+            // The original halo still holds 80 ms and fades over 150 ms. The
+            // new row's 200 ms mask starts with its own staggered entrance.
+            assertEquals(1f, old.haloMaskAt(now + 80L), 0f)
+            assertEquals(1f - AmllWordMotion.rowEase(.5f), old.haloMaskAt(now + 155L), .001f)
+            assertEquals(0f, old.haloMaskAt(now + 230L), 0f)
+            val start = view.staggerAt(1)
+            assertEquals(0f, next.haloMaskAt(start), 0f)
+            assertEquals(1f, next.haloMaskAt(start + 200L), 0f)
+            assertEquals(0f, next.currentAlpha(start), 0f)
+            assertTrue(next.currentAlpha(start + 50L) in .01f..0.2f)
+            fun radiusAt(delta: Long): Int {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(delta))
+                view.runSingleFrameForTest()
+                return view.blurRadiusTenthsAt(0)
+            }
+            assertEquals(0, radiusAt(100))
+            assertEquals(0, radiusAt(100))
+            val half = radiusAt(210)
+            val full = radiusAt(210)
+            assertTrue(half in 1 until full)
+            assertEquals(full * AmllWordMotion.rowEase(.5f), half.toFloat(), 1f)
+            assertEquals(full, radiusAt(100))
+        }
+    }
+
+    @Test
+    fun cancellingADelayedExitKeepsTheHaloAndResumesFromTheCurrentBrightness() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val row = LyricInkView(host.get())
+            row.bind(longSong().lines.first(), "Word", "", "", false, false, false, 0)
+            row.setLinePresentation(true, true, 0)
+            row.setLinePresentation(false, false, 100, animationDelayMs = 20)
+            assertEquals(320L, row.blurNotBefore)
+            assertEquals(1f, row.haloMaskAt(200L), 0f)
+            val interrupted = row.currentAlpha(200L)
+            row.setLinePresentation(true, false, 200)
+            assertEquals(0L, row.blurNotBefore)
+            assertEquals(interrupted, row.currentAlpha(200L), .00001f)
+            assertEquals(1f, row.haloMaskAt(400L), 0f)
+            row.setLinePresentation(false, false, 500)
+            val midway = row.haloMaskAt(655L)
+            val focus = row.currentAlpha(655L)
+            row.setLinePresentation(true, false, 655)
+            assertEquals(focus, row.currentAlpha(655L), .00001f)
+            assertEquals(midway, row.haloMaskAt(655L), 0f)
+            assertTrue(row.haloMaskAt(705L) > midway)
+            row.setLinePresentation(false, false, 900, seeking = true)
+            assertEquals(0L, row.blurNotBefore)
+            assertTrue(row.haloMaskAt(940L) < 1f)
+            assertEquals(0f, row.haloMaskAt(1_050L), 0f)
+            assertEquals(0f, row.currentAlpha(2_500L), 0f)
+        }
+    }
+
+    @Test
+    fun tallViewportCapsStaggerBeforeTheNewFocus() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport(1_600)
+            view.setFocusCenter(850f)
+            view.setSong(longSong(lineCount = 18), 9_100L, playing = false)
+            view.layoutForTest(1_600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            // A pending layout must use the new stagger for both the blur and the spring.
+            view.requestLayout()
+            view.syncPlayback(10_100L, playing = false)
+            val now = SystemClock.uptimeMillis()
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(1_600)
+
+            assertEquals(LyricSpring.position(.86, 1.15), view.scrollParametersForTest())
+            assertTrue(view.row(0).bottom > 0)
+            assertEquals(now + 220L, view.row(4).blurNotBefore)
+            assertEquals(1f, view.row(4).haloMaskAt(now + 100L), 0f)
+            val focus = view.row(5)
+            val initial = focus.translationY
+            assertTrue(initial > 0f)
+            // Four older rows contribute at most 20 ms, then the previous row adds 50 ms.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(70))
+            view.runSingleFrameForTest()
+            assertEquals(initial, focus.translationY, .001f)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(16))
+            view.runSingleFrameForTest()
+            assertTrue(focus.translationY < initial)
+        }
+    }
+
+    @Test
+    fun scrollStaggerStartsTheRowScaleAndFocusBrightnessOnTheSameSpring() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = LyricInkView(host.get())
             view.bind(
@@ -612,9 +941,15 @@ class NativeLyricsViewTest {
                 emphasized = true, snap = false, now = 1_000L, animationDelayMs = 200L,
             )
 
-            assertEquals(restingScale, view.scaleAt(1_000L), .001f)
-            assertTrue(view.scaleAt(1_016L) > restingScale)
-            assertTrue(view.alphaAt(1_016L) > 0f)
+            for (at in listOf(1_000L, 1_016L, 1_199L, 1_200L)) {
+                assertEquals(restingScale, view.scaleAt(at), .00001f)
+                assertEquals(0f, view.alphaAt(at), .00001f)
+            }
+            for (at in listOf(1_216L, 1_260L, 1_375L, 1_490L)) {
+                val fraction = (view.scaleAt(at) - restingScale) / (1f - restingScale)
+                assertTrue(fraction > 0f)
+                assertEquals(fraction.coerceIn(0f, 1f), view.alphaAt(at), .0001f)
+            }
         }
     }
 
@@ -630,20 +965,20 @@ class NativeLyricsViewTest {
             assertEquals(expected, actual.toDouble(), .001)
         }
 
-        assertCritical(LyricSpring.scroll(false, 300L))
+        assertCritical(LyricSpring.scrub)
         assertCritical(LyricSpring.background)
     }
 
     @Test
     fun requeuedStaggerDropsAnObsoleteFutureTarget() {
-        val running = LyricSpring(100f, 0f, 0L, LyricSpring.scroll(false, 100L))
+        val running = LyricSpring(100f, 0f, 0L, LyricSpring.position(.82, 1.19))
         val first = DeferredLyricSpring(
             running, baseShift = 40f, switchAtMs = 100L,
-            parameters = LyricSpring.scroll(false, 500L),
+            parameters = LyricSpring.position(.86, 1.15),
         )
         val next = DeferredLyricSpring(
             first.runningAt(50L), baseShift = 25f, switchAtMs = 150L,
-            parameters = LyricSpring.scroll(false, 700L),
+            parameters = LyricSpring.position(1.2, 1.0),
         )
 
         val expected = running.sample(120L).offset + 65f
@@ -772,6 +1107,28 @@ class NativeLyricsViewTest {
         assertEquals(setOf(2, 3), nextGroup.highlightedLineIndices)
         assertEquals(2, nextGroup.scrollToIndex)
         assertEquals(2, timeline.sync(2_266L).scrollToIndex)
+    }
+
+    @Test
+    fun aShortWordTailNeverKeepsTheOldRowBrightWhenScrubbingAcrossTheHandoff() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            for (overlap in listOf(49L, 50L)) {
+                view.setSong(longSong(firstLineEnd = 2_000 + overlap), 1_900L, playing = false)
+                view.layoutForTest()
+                assertEquals(1f, view.row(0).currentAlpha(SystemClock.uptimeMillis()), 0f)
+                for (time in listOf(2_001L, 2_300L, 2_010L)) {
+                    view.previewSeek(time, dragging = true)
+                    view.runSingleFrameForTest()
+                    view.layoutNowForTest(1_000)
+                    val now = SystemClock.uptimeMillis()
+                    assertEquals(if (overlap == 50L) 0 else 1, view.focusedAdapterPositionForTest())
+                    assertEquals(if (overlap == 50L) 1f else 0f, view.row(0).currentAlpha(now), 0f)
+                    assertEquals(1f, view.row(1).currentAlpha(now), 0f)
+                }
+                view.confirmSeek(2_010L, playing = false)
+            }
+        }
     }
 
     @Test
@@ -1129,6 +1486,119 @@ class NativeLyricsViewTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun overlappingRowsAndBackingClearTheirHalosOnScrubAndSongChange() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            var samples = 0
+            var light = 0f
+            val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {
+                override fun backdropLuminanceAt(x: Float, y: Float): Float {
+                    samples++
+                    return light
+                }
+            }
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1_000))
+            })
+            view.setDistanceBlur(false, 0)
+            view.setFocusCenter(350f)
+            fun voice(at: Long, text: String) = LyricVoice(tokens = listOf(LyricToken(at, 6_000, text)))
+            val song = LyricSong("Word", lines = listOf(
+                LyricLine(1_000, 6_000, voice(1_000, "Echo"), background = voice(1_200, "(Oh)")),
+                LyricLine(1_500, 6_000, voice(1_500, "光"), duetRightAligned = true),
+                LyricLine(7_000, 7_400, LyricVoice(tokens = listOf(LyricToken(7_000, 7_400, "end")))),
+            ))
+            fun frame(brightness: Float, expectedSamples: Int): Bitmap {
+                light = brightness
+                samples = 0
+                val frame = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                view.draw(Canvas(frame))
+                assertEquals(expectedSamples, samples)
+                return frame
+            }
+            view.setSong(song, 3_800, false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            assertTrue(view.row(0).glowInRange && view.row(1).glowInRange)
+            val dark = frame(0f, 3)
+            val white = frame(1f, 3)
+            fun energy(index: Int, right: Boolean): Long {
+                val row = view.row(index)
+                val first = if (right) view.width / 2 else 0
+                var sum = 0L
+                for (y in row.top until row.bottom) for (x in first until first + view.width / 2) {
+                    sum += Color.alpha(dark.getPixel(x, y)) - Color.alpha(white.getPixel(x, y))
+                }
+                return sum
+            }
+            assertTrue(energy(0, false) > 0 && energy(1, true) > 0)
+            assertTrue(dark.sameAs(frame(0f, 3)))
+            view.previewSeek(7_100, dragging = true)
+            view.layoutForTest()
+            assertTrue(frame(0f, 0).sameAs(frame(1f, 0)))
+            view.previewSeek(3_800, dragging = true)
+            view.layoutForTest()
+            assertFalse(frame(0f, 3).sameAs(frame(1f, 3)))
+            view.confirmSeek(3_800, playing = false)
+            view.setLightweightMode(true)
+            view.layoutForTest()
+            assertTrue(frame(0f, 0).sameAs(frame(1f, 0)))
+            view.setLightweightMode(false)
+            view.setSong(song.copy(lines = song.lines.takeLast(1)), 7_100L, false)
+            view.layoutForTest()
+            assertTrue(frame(0f, 0).sameAs(frame(1f, 0)))
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aBrightBackdropAttenuatesOnlyTheAnimatedHalo() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            var light = 0f
+            var samples = 0
+            val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {
+                override fun backdropLuminanceAt(x: Float, y: Float): Float {
+                    assertTrue(x in 0f..width.toFloat() && y in 0f..height.toFloat())
+                    samples++
+                    return light
+                }
+            }
+            host.get().setContentView(view)
+            val voice = LyricVoice(tokens = listOf(LyricToken(1_000L, 6_000L, "Shine")))
+            view.setSong(LyricSong("Word", lines = listOf(LyricLine(1_000, 6_000, voice))), 3_500L, false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val row = view.row()
+            fun pixels(value: Float): IntArray {
+                light = value
+                val bitmap = Bitmap.createBitmap(row.width, row.height + 60, Bitmap.Config.ARGB_8888)
+                row.draw(Canvas(bitmap).apply { translate(0f, 30f) })
+                val pixels = IntArray(bitmap.width * bitmap.height)
+                bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                return IntArray(pixels.size) { Color.alpha(pixels[it]) }
+            }
+            val dark = pixels(.1f)
+            assertEquals(1, samples)
+            assertTrue(pixels(.2f).contentEquals(dark))
+            val twilight = pixels(.4f)
+            assertTrue(twilight.indices.all { twilight[it] <= dark[it] })
+            assertTrue(twilight.indices.any { twilight[it] < dark[it] })
+            val bright = pixels(.9f)
+            assertTrue(dark.any { it == 255 })
+            assertTrue(dark.indices.all { bright[it] <= dark[it] })
+            val outside = 0 until 30 * row.width
+            assertTrue(outside.sumOf { dark[it] } > 0)
+            assertTrue(outside.sumOf { bright[it] } < outside.sumOf { dark[it] } / 2)
+            assertTrue(pixels(1f).contentEquals(bright))
+            assertTrue(bright.any { it == 255 })
+            view.setLightweightMode(true)
+            samples = 0
+            assertTrue(pixels(0f).contentEquals(pixels(1f)))
+            assertEquals(0, samples)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun wordSweepSeparatesSungInkFromRestingInkOnALightBackground() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = NativeLyricsView(host.get())
@@ -1182,13 +1652,185 @@ class NativeLyricsViewTest {
                 ShadowSystemClock.advanceBy(Duration.ofMillis(200))
                 view.runSingleFrameForTest()
                 assertTrue(row.wrapperOpacity > .2f && row.wrapperOpacity < .85f)
-                ShadowSystemClock.advanceBy(Duration.ofMillis(200))
+                val spring = view.scrollParametersForTest()
+                val expected = LyricSpring(from - to, 0f, 0L, spring).sample(200).offset + to
+                assertEquals(expected, row.wrapperOpacity, .0001f)
+                ShadowSystemClock.advanceBy(Duration.ofMillis(1_400))
                 view.runSingleFrameForTest()
                 assertEquals(to, row.wrapperOpacity, 0f)
             }
 
             moveTo(1_500L, from = .2f, to = .85f)
             moveTo(3_500L, from = .85f, to = .2f)
+        }
+    }
+
+    @Test
+    fun forwardTapsClearTheUpperRowsAndReverseTapsStartAtTheDestination() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            view.setFocusCenter(480f)
+            view.setSong(longSong(lineCount = 40), 20_100L)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val requests = mutableListOf<Long>()
+            view.onSeek = { requests += it }
+            fun tap(target: Int, upward: Boolean) {
+                val row = view.row(target)
+                val old = row.y
+                assertTrue(row.performClick())
+                view.runSingleFrameForTest()
+                view.layoutNowForTest(1000)
+                assertEquals(target, view.focusedAdapterPositionForTest())
+                assertEquals(old, view.row(target).y, 1f)
+                val delays = (target - 1..target + 1).map { view.staggerAt(it) - SystemClock.uptimeMillis() }
+                if (upward) {
+                    assertTrue("tap $target: $delays", delays[0] in 0L..70L && delays[1] in 1L..80L)
+                    assertTrue(delays[0] < delays[1])
+                    assertEquals(delays[1] + 40L, delays[2])
+                } else {
+                    assertEquals(listOf(0L, 0L, 40L), delays)
+                }
+                val start = view.staggerAt(target)
+                view.confirmSeek(target * 2_000L, false, target * 2_000L)
+                view.runSingleFrameForTest()
+                assertEquals(start, view.staggerAt(target))
+            }
+            tap(12, upward = true)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            tap(10, upward = false)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100))
+            view.runSingleFrameForTest()
+            tap(14, upward = true)
+            view.previewSeek(16_100L, dragging = true)
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(1000)
+            val focus = view.focusedAdapterPositionForTest()
+            assertEquals(8, focus)
+            assertEquals(view.staggerAt(focus), view.staggerAt(focus + 1))
+            assertEquals(view.row(focus).translationY, view.row(focus + 1).translationY, 0f)
+            assertEquals(listOf(24_000L, 20_000L, 28_000L), requests)
+        }
+    }
+
+    @Test
+    fun receiptBeforeFirstFrameKeepsTheTapCascadeAndItsFocusTracks() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            view.setFocusCenter(480f)
+            var time = 20_100L
+            view.playbackPositionReader = { time }
+            view.setSong(longSong(lineCount = 40), time, playing = false)
+            view.layoutForTest()
+            view.syncPlayback(time, playing = true)
+            view.runSingleFrameForTest()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(2))
+            view.runSingleFrameForTest()
+            view.onSeek = {
+                time = it
+                view.confirmSeek(time, true, it)
+            }
+            val destination = view.row(12)
+            val from = destination.y
+            assertTrue(destination.performClick())
+            val start = SystemClock.uptimeMillis()
+            view.runSingleFrameForTest()
+            view.layoutNowForTest(1_000)
+            val delay = view.staggerAt(12) - start
+            assertTrue("lost click before first frame: $delay", delay in 1..80)
+            assertEquals(delay + 40L, view.staggerAt(13) - start)
+            val travel = from - destination.top
+            assertTrue(travel > 0f)
+            repeat(40) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(8))
+                view.runSingleFrameForTest()
+                val now = SystemClock.uptimeMillis()
+                val progress = (from - destination.y) / travel
+                val scale = (destination.scaleAt(now) - LyricMotion.normalScale) / (1f - LyricMotion.normalScale)
+                assertEquals(progress, scale, .001f)
+                assertEquals(progress.coerceIn(0f, 1f), destination.currentAlpha(now), .001f)
+            }
+            view.setMotionPaused(true)
+        }
+    }
+
+    @Test
+    fun aSecondReverseTapFreezesTheFollowersAtTheirVisiblePositions() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            view.setFocusCenter(480f)
+            view.setSong(longSong(lineCount = 40), 20_100L, playing = false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.onSeek = {}
+            fun tap(index: Int) {
+                assertTrue(view.row(index).performClick())
+                view.runSingleFrameForTest()
+                view.layoutNowForTest(1000)
+            }
+            fun tick(ms: Long) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+                view.runSingleFrameForTest()
+            }
+            tap(8)
+            val origin = (8..10).map { view.row(it).y }
+            tick(30)
+            assertTrue(view.row(8).y > origin[0])
+            assertEquals(origin[1], view.row(9).y, .01f)
+            assertEquals(origin[2], view.row(10).y, .01f)
+            tick(40)
+            assertTrue(view.row(9).y > origin[1])
+            assertEquals(origin[2], view.row(10).y, .01f)
+            tick(70)
+            val moving = (7..10).map { view.row(it).y }
+            tap(7)
+            tick(30)
+            assertTrue(view.row(7).y > moving.first())
+            for (i in 8..10) assertEquals(moving[i - 7], view.row(i).y, .02f)
+        }
+    }
+
+    @Test
+    fun tallTapCascadesCapTheLeadAndTailIndependently() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val height = 4_000
+            val view = host.get().lyricsViewport(height)
+            view.setFocusCenter(1_400f)
+            view.setSong(longSong(lineCount = 90), 60_100L, playing = false)
+            view.layoutForTest(height)
+            view.onSeek = {}
+            fun tap(index: Int) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+                assertTrue(view.row(index).performClick())
+                view.runSingleFrameForTest()
+                view.layoutNowForTest(height)
+                view.confirmSeek(index * 2_000L, false, index * 2_000L)
+            }
+            fun delay(i: Int) = view.staggerAt(i) - SystemClock.uptimeMillis()
+            tap(34)
+            assertEquals(70L, delay(33))
+            assertEquals(80L, delay(34))
+            assertEquals(120L, delay(35))
+            assertEquals(550L, delay(48))
+            tap(32)
+            assertEquals(0L, delay(32))
+            assertEquals(40L, delay(33))
+            assertEquals(600L, delay(48))
+
+            // Over a much greater distance this same 40 ms lead would let
+            // the focus pass straight through the next row. Preserve order.
+            tap(20)
+            assertEquals(0L, delay(20))
+            assertTrue(delay(21) in 1..39)
+            repeat(150) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(8))
+                view.runSingleFrameForTest()
+                for (index in 20..34) {
+                    val current = view.row(index)
+                    val next = view.row(index + 1)
+                    assertTrue("row $index collided at frame $it", next.y >= current.y + current.height - 6f)
+                }
+            }
         }
     }
 
@@ -1404,27 +2046,162 @@ class NativeLyricsViewTest {
     }
 
     @Test
-    fun annotationRestartSeedsEveryBoundRowAtTwiceTheViewport() {
+    fun reflowKeepsTheOutgoingEdgesAndInsertsNewRowsOutsideTheirNeighbors() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
-            val view = NativeLyricsView(host.get())
-            host.get().setContentView(view)
-            view.showAnnotations(translation = false, pronunciation = false)
-            view.setSong(song("expanded translation"), 1_100L, playing = false)
-            view.layoutForTest()
-
-            view.showAnnotations(translation = true, pronunciation = false)
-            view.measure(
-                View.MeasureSpec.makeMeasureSpec(680, View.MeasureSpec.EXACTLY),
-                View.MeasureSpec.makeMeasureSpec(1000, View.MeasureSpec.EXACTLY),
-            )
-            view.layout(0, 0, 680, 1000)
-
-            val absoluteStart = 2f * maxOf(view.height, view.rootView.height)
-            assertTrue(view.childCount > 0)
-            for (index in 0 until view.childCount) {
-                val child = view.getChildAt(index)
-                assertEquals(absoluteStart, child.top + child.translationY, .5f)
+            val view = host.get().lyricsViewport(900)
+            val song = longSong(lineCount = 32).let { song ->
+                song.copy(lines = song.lines.map { it.copy(main = it.main.copy(translation = "line one\nline two")) })
             }
+            view.setFocusCenter(380f)
+            view.showAnnotations(false, false)
+            view.setSong(song, 28_800L)
+            view.layoutForTest(900)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val body = view.row(14).height
+            val inside = (0 until view.childCount).map { view.getChildAt(it) }
+                .filter { it.top > 90 && it.bottom < 810 }.map(view::getChildAdapterPosition)
+            fun step(ms: Long) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(ms))
+                view.runSingleFrameForTest()
+                if (view.isLayoutRequested) view.layoutNowForTest(900)
+            }
+            view.showAnnotations(true, false)
+            view.layoutNowForTest(900)
+            repeat(3) { step(16) }
+            val present = (0 until view.childCount).map { view.getChildAdapterPosition(view.getChildAt(it)) }
+            assertTrue("outgoing $inside, retained $present", present.containsAll(inside))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.showAnnotations(false, false)
+            step(150)
+            repeat(12) {
+                step(16)
+                val visible = (0 until view.childCount).map { view.getChildAt(it) }
+                    .filter { it.y + body > 0 && it.y < view.height }
+                assertTrue("new rows overlap at ${visible.map { it.y }}", visible.zipWithNext().all { (a, b) ->
+                    a.y + body <= b.y + 1f
+                })
+            }
+        }
+    }
+
+    @Test
+    fun largeReflowPrioritizesFocusKeepsCompleteRowsAndCoalescesChanges() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport(1_600)
+            val song = longSong(lineCount = 80).let { song ->
+                song.copy(lines = song.lines.map { it.copy(main = it.main.copy(translation = "translation")) })
+            }
+            view.setFocusCenter(700f)
+            view.showAnnotations(false, false)
+            view.setSong(song, 60_100L)
+            view.layoutForTest(1_600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val original = (24..38).associateWith { view.row(it).height }
+            view.showAnnotations(true, false)
+            view.layoutNowForTest(1_600)
+            val shown = original.keys.filter { view.row(it).contentDescription.contains("translation") }
+            assertTrue("first batch $shown", 30 in shown && shown.size <= 4)
+            for ((index, height) in original) {
+                val row = view.row(index)
+                assertTrue(row.contentDescription.startsWith("line $index"))
+                if (index in shown) assertTrue(row.height > height) else assertEquals(height, row.height)
+            }
+            // Two changes arrive before another frame. Only the latest metrics may win.
+            view.setTypography(LyricTypography(mainTextSizeSp = 24f))
+            view.setTypography(LyricTypography(mainTextSizeSp = 40f))
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.layoutNowForTest(1_600)
+            val focus = view.row(30)
+            assertEquals(700f, focus.y + focus.height * .5f, 1f)
+            for (i in 0 until view.childCount) {
+                val row = view.getChildAt(i) as LyricInkView
+                assertTrue(row.contentDescription.contains("translation"))
+                assertEquals(focus.height, row.height)
+            }
+            view.setFontWeight(600)
+            view.showAnnotations(false, false)
+            view.setSong(longSong(lineCount = 3), 100L)
+            view.layoutForTest(1_600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            assertEquals(3, view.adapter!!.itemCount)
+            assertFalse(view.row(0).contentDescription.contains("translation"))
+            assertEquals(100L, view.row().position)
+        }
+    }
+
+    @Test
+    fun interruptedReflowCompletesAfterReattachingAndDoesNotDelayAScrub() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport(1_600)
+            val parent = view.parent as FrameLayout
+            val song = longSong(lineCount = 80).let { song ->
+                song.copy(lines = song.lines.map { it.copy(main = it.main.copy(translation = "translation")) })
+            }
+            view.showAnnotations(false, false)
+            view.setSong(song, positionMs = 60_100L)
+            view.layoutForTest(1_600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            view.showAnnotations(true, false)
+            view.layoutNowForTest(1_600)
+            parent.removeView(view)
+            parent.addView(view)
+            view.layoutForTest(1_600)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            for (i in 0 until view.childCount) {
+                val row = view.getChildAt(i)
+                assertTrue("stale row ${row.contentDescription}", row.contentDescription.contains("translation"))
+            }
+            view.setFontWeight(600)
+            view.previewSeek(120_100L, dragging = true)
+            view.layoutForTest(1_600)
+            assertTrue(view.isScrubbing)
+            assertEquals(60, view.focusedAdapterPositionForTest())
+            assertEquals(120_100L, view.row(60).position)
+            assertTrue(view.row(60).contentDescription.contains("translation"))
+        }
+    }
+
+    @Test
+    fun annotationToggleMovesFromTheVisiblePositionsWithoutRestartingTheLine() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = host.get().lyricsViewport()
+            val model = longSong().let { song ->
+                song.copy(lines = song.lines.map { it.copy(main = it.main.copy(translation = "第二行")) })
+            }
+            view.showAnnotations(false, false)
+            view.setSong(model, 1_100L, playing = false)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val focus = view.row(0)
+            val first = focus.y
+            val next = view.row(1).y
+            val plain = focus.height
+            view.showAnnotations(true, false)
+            view.layoutNowForTest(1_000)
+            assertEquals(first, focus.y, 1f)
+            assertEquals(next, view.row(1).y, 1f)
+            assertTrue(focus.height > plain)
+            assertEquals(1_100L, focus.position)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(96))
+            view.runSingleFrameForTest()
+            val shifted = view.row(1).y
+            assertTrue("top $next to ${view.row(1).top}, y=$shifted, alpha=${view.translationOpacity}",
+                shifted > next && shifted < view.row(1).top)
+            view.showAnnotations(false, false)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(32))
+            view.runSingleFrameForTest()
+            val fading = view.translationOpacity
+            assertTrue(fading > 0f)
+            view.showAnnotations(true, false)
+            assertEquals(fading, view.translationOpacity, .001f)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertTrue(focus.height > plain)
+            assertEquals(view.row(1).top.toFloat(), view.row(1).y, 1f)
+            view.showAnnotations(false, false)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            assertEquals(plain, focus.height)
+            assertEquals(next, view.row(1).y, 1f)
+            assertEquals(1_100L, focus.position)
         }
     }
 
@@ -1468,6 +2245,26 @@ class NativeLyricsViewTest {
     }
 
     @Test
+    fun rebindBeforeThePendingBrowseLayoutDoesNotRestoreTheOldRow() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val height = 260
+            val view = host.get().lyricsViewport(height)
+            view.setTypography(LyricTypography(lineSpacingDp = 140f))
+            view.setSong(browseOverlapSong(), positionMs = 1_000L)
+            view.layoutForTest(height)
+            view.browseToForTest(1)
+            val layout = view.layoutManager as LinearLayoutManager
+            layout.scrollToPositionWithOffset(4, 0)
+            // Use the same rebind path as a late word-break result, before
+            // RecyclerView has applied the pending position.
+            view.setFontWeight(600)
+            view.layoutForTest(height)
+            assertEquals(4, layout.findFirstVisibleItemPosition())
+            assertEquals(view.paddingTop, view.row(4).top)
+        }
+    }
+
+    @Test
     fun overlapBrowseReturnFromEarlierRowsMovesDirectlyToTheLatestHighlight() {
         assertDistantOverlapBrowseReturn(browsePosition = 4, fallback = .65f)
     }
@@ -1494,7 +2291,7 @@ class NativeLyricsViewTest {
             val focused = view.row(8)
             assertEquals(previousTop, focused.y, 1f)
             assertTrue(focused.translationY > 10f)
-            assertEquals(LyricSpring.scroll(true, null), view.scrollParametersForTest())
+            assertEquals(2.0 * sqrt(.9 * 90), view.scrollParametersForTest().damping, 1e-9)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
             assertEquals(135f, focused.y + focused.height * .5f, 1f)
             assertEquals(0f, view.row(7).alphaAt(SystemClock.uptimeMillis()), .001f)
@@ -1523,7 +2320,7 @@ class NativeLyricsViewTest {
             assertEquals(3, view.focusedAdapterPositionForTest())
             view.layoutNowForTest(view.height)
             assertTrue(view.row(3).translationY < 0f)
-            assertEquals(LyricSpring.scroll(true, null), view.scrollParametersForTest())
+            assertEquals(2.0 * sqrt(.9 * 90), view.scrollParametersForTest().damping, 1e-9)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
             assertEquals(1L, view.frameWorkCountersForTest().focusUpdates)
             assertEquals(3, view.focusedAdapterPositionForTest())
@@ -1588,7 +2385,7 @@ class NativeLyricsViewTest {
                 }
             }
             assertEquals(fallback * height, view.row(8).translationY, 1f)
-            assertEquals(LyricSpring.scroll(true, null), view.scrollParametersForTest())
+            assertEquals(2.0 * sqrt(.9 * 90), view.scrollParametersForTest().damping, 1e-9)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
             assertEquals(1L, view.frameWorkCountersForTest().focusUpdates)
             assertEquals(view.paddingTop.toFloat(), view.row(8).y, 1f)
@@ -1663,6 +2460,9 @@ class NativeLyricsViewTest {
             view.layout(0, 0, 680, 1000)
 
             val focusedBeforeSettle = checkNotNull(view.findViewHolderForAdapterPosition(expectedFocus)).itemView
+            val delays = (expectedFocus..expectedFocus + 2).map { view.staggerAt(it) - SystemClock.uptimeMillis() }
+            assertTrue("return $expectedFocus: $delays", delays.all { it in 0..180 } &&
+                delays.zipWithNext().all { (a, b) -> if (expectPositiveTranslation) a < b else a > b })
             val initialTranslation = focusedBeforeSettle.translationY
             if (expectPositiveTranslation) {
                 assertTrue("expected entry from below (+translationY), got $initialTranslation", initialTranslation > 100f)
@@ -1671,7 +2471,23 @@ class NativeLyricsViewTest {
             }
 
             view.syncPlayback(nextLineTimeMs, playing = false)
-            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val direction = if (expectPositiveTranslation) 1f else -1f
+            val previous = FloatArray(3) { direction * view.row(expectedFocus + it).translationY }
+            repeat(130) {
+                ShadowSystemClock.advanceBy(Duration.ofMillis(16))
+                view.runSingleFrameForTest()
+                for (offset in previous.indices) {
+                    val row = view.row(expectedFocus + offset)
+                    val distance = direction * row.translationY
+                    assertTrue("overshot on frame $it, row $offset at $distance", distance >= 0f)
+                    assertTrue("reversed at $distance", distance <= previous[offset] + .01f)
+                    if (offset > 0) {
+                        val above = view.row(expectedFocus + offset - 1)
+                        assertTrue("rows crossed on frame $it", above.y + above.height <= row.y + .5f)
+                    }
+                    previous[offset] = distance
+                }
+            }
             val focusedAfterSettle = checkNotNull(view.findViewHolderForAdapterPosition(expectedFocus)).itemView
             assertEquals(view.paddingTop.toFloat(), focusedAfterSettle.top + focusedAfterSettle.translationY, 1f)
         }
@@ -1839,10 +2655,12 @@ class NativeLyricsViewTest {
             .filterIsInstance<LyricInkView>()
             .first { view.getChildAdapterPosition(it) != view.focusedAdapterPositionForTest() }
 
-    private fun LyricInkView.alphaAt(time: Long): Float = javaClass
-        .getDeclaredMethod("currentAlpha", java.lang.Long.TYPE)
-        .apply { isAccessible = true }
-        .invoke(this, time) as Float
+    private fun LyricInkView.alphaAt(time: Long): Float = currentAlpha(time)
+
+    private fun LyricInkView.haloMaskAt(time: Long): Float {
+        val mask = javaClass.getDeclaredField("mainInk").apply { isAccessible = true }.get(this)
+        return (mask as LyricMotion.Transition).sample(time)
+    }
 
     private fun LyricInkView.scaleAt(time: Long): Float = javaClass
         .getDeclaredMethod("currentScale", java.lang.Long.TYPE)
@@ -1862,6 +2680,11 @@ class NativeLyricsViewTest {
         .getDeclaredMethod("fadeOverlapsVisibleContent")
         .apply { isAccessible = true }
         .invoke(this) as Boolean
+
+    private fun NativeLyricsView.staggerAt(position: Int): Long {
+        val holder = checkNotNull(findViewHolderForAdapterPosition(position))
+        return holder.javaClass.getDeclaredField("staggerUntil").apply { isAccessible = true }.getLong(holder)
+    }
 
     private fun NativeLyricsView.blurRadiusTenthsAt(position: Int): Int {
         val holder = checkNotNull(findViewHolderForAdapterPosition(position))
@@ -1889,7 +2712,7 @@ class NativeLyricsViewTest {
         .getBoolean(this)
 
     private fun NativeLyricsView.runSingleFrameForTest() {
-        javaClass.getDeclaredMethod("updateFrame", Boolean::class.javaPrimitiveType)
+        NativeLyricsView::class.java.getDeclaredMethod("updateFrame", Boolean::class.javaPrimitiveType)
             .apply { isAccessible = true }
             .invoke(this, false)
     }

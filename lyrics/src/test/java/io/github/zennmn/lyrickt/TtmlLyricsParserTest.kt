@@ -6,6 +6,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -14,6 +15,36 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class TtmlLyricsParserTest {
+    @Test
+    fun mixedOffsetUnitsPreserveWordAndBackingTimes() = runBlocking {
+        val mixed = FIXTURE.replace("dur=\"12\"", "dur=\"0.2m\"")
+            .replace("begin=\"1\"", "begin=\"1000ms\"")
+            .replace("end=\"3.2\"", "end=\"3.2s\"")
+            .replace("begin=\"1.6\"", "begin=\"0:01.600\"")
+            .replace("begin=\"2.1\"", "begin=\"2100ms\"")
+            .replace("begin=\"2.2\"", "begin=\"2.2s\"")
+        assertEquals(TtmlLyricsParser.parse(FIXTURE), TtmlLyricsParser.parse(mixed))
+        val parsed = parseNativeTtml("""
+            <tt><head><metadata><iTunesMetadata><audio role="main" lyricOffset="-120ms"/></iTunesMetadata></metadata></head>
+              <body dur="0.01h"><div begin="0s" end="36s">
+                <p begin=" 1.5s " end="2500.5ms">line</p>
+              </div></body>
+            </tt>
+        """.trimIndent(), "en")
+        assertEquals(36_000L, parsed.duration)
+        assertEquals(1_500L, parsed.lines.single().begin)
+        assertEquals(2_501L, parsed.lines.single().end)
+        assertEquals(-120L, parsed.audioOffsets["main"])
+    }
+
+    @Test
+    fun timeUnitsCannotBeStackedOrAppendedToAClock() = runBlocking {
+        for (time in listOf("1:02s", "1ss", "2mss", "-3ms", "ms", "1.2.3s")) {
+            val result = runCatching { TtmlLyricsParser.parse(FIXTURE.replace("dur=\"12\"", "dur=\"$time\"")) }
+            assertTrue(time, result.exceptionOrNull() is IllegalArgumentException)
+        }
+    }
+
     @Test
     fun explicitBreaksSurviveInLyricsAndAnnotations() = runBlocking {
         val song = TtmlLyricsParser.parse("""

@@ -377,6 +377,52 @@ class LyricHostLifecycleTest {
         }
     }
 
+    @Test fun draggingRestoresActualOrPendingPositionAndCommitsOnlyTheFinalCoordinates() {
+        val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
+        val song = NativeLyricsView.prepareSong(LyricSong(timing = "Line",
+            lines = listOf(LyricLine(0, 8_000, LyricVoice("line")))))
+        val commands = mutableListOf<Long>()
+        val seek = LyricSeek { commands += it }
+        var clockReads = 0
+        val clock = object : StandalonePlayerClock {
+            override fun positionMs(): Long { clockReads++; return 700L }
+            override fun durationMs() = 10_000L
+        }
+        val preview = NativeLyricsView::class.java.getDeclaredField("seekPreview").apply { isAccessible = true }
+        fun drag(target: Long?) {
+            seek.dragPositionMs = target
+            view.updateDrag(target, seek, clock, playing = false)
+        }
+        try {
+            view.install(song, 7L, { 500L }, false)
+            drag(2_000L)
+            assertTrue(view.isScrubbing)
+            assertEquals(2_000L, preview.get(view))
+            assertNull(seek.framePosition { error("Cannot sample playback during a drag") })
+            drag(null)
+            assertFalse(view.isScrubbing)
+            assertNull(preview.get(view))
+            assertEquals(1, clockReads)
+            assertTrue(commands.isEmpty())
+            drag(3_000L)
+            val request = seek.request(3_100L, 700L, 0L)
+            drag(null)
+            assertSame(request, view.previewedRequest)
+            assertEquals(3_100L, preview.get(view))
+            assertFalse(view.isScrubbing)
+            drag(4_000L)
+            drag(null)
+            assertEquals(3_100L, preview.get(view))
+            assertEquals(1, clockReads)
+            assertEquals(listOf(3_100L), commands)
+            view.install(song, 8L, { 0L }, false)
+            assertNull(preview.get(view))
+            assertNull(view.previewedRequest)
+        } finally {
+            view.release()
+        }
+    }
+
     @Test fun preloadedPortraitLyricsInstallWithoutReadingPlaybackOrEnablingInput() {
         val view = LyricHost(RuntimeEnvironment.getApplication(), DefaultLyricInkTheme)
         val song = NativeLyricsView.prepareSong(LyricSong(timing = "Line",

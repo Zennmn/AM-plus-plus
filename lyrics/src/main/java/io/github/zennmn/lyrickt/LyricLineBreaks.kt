@@ -91,6 +91,7 @@ internal class LyricWordBreaks private constructor(private val text: String, han
     class Prepared(
         val vocals: Map<String, LyricWordBreaks>,
         val translations: Map<String, LyricWordBreaks>,
+        val range: IntRange,
     )
 
     companion object {
@@ -106,11 +107,15 @@ internal class LyricWordBreaks private constructor(private val text: String, han
         // Layout must never initialize or wait for a model, including cache misses.
         fun forLayout(text: String): LyricWordBreaks =
             cache.get(text to Locale.ROOT) ?: LyricWordBreaks(text, null)
-
-        fun prepare(song: LyricSong, checkActive: () -> Unit = {}): Prepared {
+        fun prepare(
+            song: LyricSong,
+            range: IntRange = song.lines.indices,
+            seed: Prepared? = null,
+            checkActive: () -> Unit = {},
+        ): Prepared {
             val locale = PhraseModels.hanLocale(song.language)
-            val vocals = mutableMapOf<String, LyricWordBreaks>()
-            val translations = if (locale == Locale.ROOT) vocals else mutableMapOf<String, LyricWordBreaks>()
+            val vocals = seed?.vocals?.toMutableMap() ?: mutableMapOf()
+            val translations = if (locale == Locale.ROOT) vocals else seed?.translations?.toMutableMap() ?: mutableMapOf()
             fun add(text: String, translation: Boolean = false) {
                 if (text.isBlank()) return
                 val target = if (translation) translations else vocals
@@ -135,12 +140,14 @@ internal class LyricWordBreaks private constructor(private val text: String, han
                     if (token.pronunciation.length > 1) add(token.pronunciation.trim())
                 }
             }
-            for (line in song.lines) {
+            for (index in range) {
+                if (seed != null && index in seed.range) continue
                 checkActive()
+                val line = song.lines[index]
                 voice(line.main)
                 voice(line.background)
             }
-            return Prepared(vocals, translations)
+            return Prepared(vocals, translations, range)
         }
     }
 

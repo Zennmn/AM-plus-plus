@@ -24,6 +24,50 @@ class LyricSweepMathTest {
     }
 
     @Test
+    fun onlyStartedOverlappingSyllablesLeaveInkToFinishAtTheAuthoredEnd() {
+        val track = track(word(1_000L, 1_800L, 40f), word(1_500L, 2_000L, 60f))
+        assertEquals(0L, track.remainingAfter(999L))
+        assertEquals(300L, track.remainingAfter(2_000L))
+        assertEquals(0L, track.remainingAfter(2_300L))
+        assertEquals(100f, track.sample(2_300L).distance, .001f)
+    }
+
+    @Test
+    fun shortPausesPredictOneContinuousBoundedMaskAndStayOnTheWordClock() {
+        for (gap in listOf(0L, 30L, 31L, 80L, 180L, 300L, 301L, 900L)) {
+            val next = 1_500L + gap
+            val words = listOf(word(1_000, 1_500, 40f), word(next, next + 400, 120f))
+            val track = checkNotNull(LyricSweepTrack.compile(words, feather = 20f))
+            val reading = track(word(1_000, 1_500, 12f), word(next, next + 400, 35f))
+            val enabled = gap in 31L..300L
+            var prior = 40f
+            for (ms in 1_500L..next + 400) {
+                val sample = track.sample(ms, anticipate = true)
+                val center = body.center(sample)
+                val ahead = center - body.center(track.sample(ms))
+                assertTrue("gap=$gap at $ms delta=$ahead", ahead in -.0001f..5.0001f)
+                assertTrue(center >= prior && center - prior < .4f)
+                if (!enabled) assertEquals(track.sample(ms), sample)
+                val projected = reading.sample(ms, follow = sample)
+                assertEquals((sample.distance - 40f) / 120, (projected.distance - 12f) / 35, .0001f)
+                prior = center
+            }
+            assertEquals(enabled, track.sample(next, anticipate = true).distance > 40f)
+            assertEquals(track.sample(next + 400), track.sample(next + 400, anticipate = true))
+            assertEquals(next.toDouble(), track.firstTimeAt(40f, 20f)!!, .001)
+        }
+    }
+
+    @Test
+    fun predictedSweepLeavesRubyGapsAndMissingSyllablesAlone() {
+        val ruby = LyricSweepTrack.Word(1_000, 2_000, listOf(60f), listOf(
+            LyricSweepTrack.Segment(1_000, 1_400, 20f), LyricSweepTrack.Segment(1_500, 2_000, 40f)))
+        val words = listOf(ruby, word(2_000, 2_100), word(2_200, 2_800, 60f))
+        val track = checkNotNull(LyricSweepTrack.compile(words, feather = 20f))
+        for (ms in 950L..2_800L) assertEquals(track.sample(ms), track.sample(ms, anticipate = true))
+    }
+
+    @Test
     fun preservesOneFeatherAcrossWrappedRowsAndTheDocumentedHandoff() {
         // Start/end of the wrap handoff when short text follows a wrapped span.
         val track = track(word(41_493L, 44_457L, 160f), word(44_457L, 44_700L, 32f))
@@ -156,6 +200,29 @@ class LyricSweepMathTest {
         assertEquals(20 to 102, alphas(1f, backing = true))
         val solid = LyricSweepPalette(.5f, backing = false, solid = true)
         assertEquals(255 to 255, solid.dark to solid.bright)
+    }
+
+    @Test
+    fun wordBrightnessDoesNotChangeTheHaloOrRestingInk() {
+        for (backing in listOf(false, true)) {
+            for (step in 0..100) {
+                val mask = step / 100f
+                val dim = LyricSweepPalette(mask, backing, focus = .3f, highlight = 0f)
+                val lit = LyricSweepPalette(mask, backing, focus = .3f, highlight = 1f)
+                assertEquals(dim.dark, lit.dark)
+                assertEquals(dim.rowBright, lit.rowBright)
+                assertEquals(dim.maskBright, lit.maskBright)
+                assertEquals(dim.maskDark, lit.maskDark)
+                assertEquals(dim.dark, dim.bright)
+                assertEquals(if (backing) 102 else 255, lit.bright)
+                assertTrue(lit.needsSweep)
+            }
+        }
+        val pending = LyricSweepPalette(0f, backing = false, focus = 0f, highlight = 1f)
+        assertEquals(0, pending.maskBright)
+        assertEquals(51, pending.rowBright)
+        val settled = LyricSweepPalette(1f, backing = false)
+        assertTrue(settled.sharedMask)
     }
 
     private fun word(begin: Long, end: Long, vararg widths: Float) =

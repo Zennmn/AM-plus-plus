@@ -1,5 +1,7 @@
 package io.github.zennmn.lyrickt
 
+import kotlin.math.exp
+
 /** Host typography and common render interpolation helpers. */
 internal object LyricMotion {
     const val staticMainSp = 20f
@@ -30,6 +32,55 @@ internal object LyricMotion {
     const val karaokeTranslationMarginDp = 10f
     const val backgroundTranslationMarginDp = 2f
     const val normalScale = .97f
+
+    /** Retarget from the displayed value, including while a delayed exit is waiting. */
+    class Transition(private val riseTimeConstantMs: Int = 0) {
+        private var from = 0f
+        var target = 0f
+            private set
+        var start = 0L
+            private set
+        private var duration = 0L
+
+        fun sample(now: Long): Float {
+            if (!moving(now)) return target
+            if (now <= start) return from
+            if (riseTimeConstantMs > 0 && target > from) {
+                // Closed form of MelismaKit's exponential approach. Sampling a
+                // skipped frame or reversing a fade preserves the same curve.
+                return target - (target - from) * exp((start - now).toDouble() / riseTimeConstantMs).toFloat()
+            }
+            val t = fraction(now - start, duration)
+            return from + (target - from) * AmllWordMotion.rowEase(t)
+        }
+
+        fun snap(value: Float) {
+            from = value
+            target = value
+            duration = 0L
+        }
+
+        fun set(value: Float, now: Long, durationMs: Long, delayMs: Long = 0L): Boolean {
+            if (target == value) return false
+            from = sample(now)
+            target = value
+            start = now + delayMs
+            duration = durationMs
+            return true
+        }
+
+        fun settledAt(value: Float) = from == value && target == value
+
+        fun moving(now: Long) = duration > 0L && from != target && now < start + duration
+    }
+
+    /** Once the last word ends, every vertical offset in that voice settles together. */
+    fun remainingLift(elapsed: Long, cadence: Double): Float {
+        if (elapsed <= 0L) return 1f
+        val duration = 2_400.0 * cadence
+        if (elapsed >= duration) return 0f
+        return 1f - AmllWordMotion.rowEase((elapsed / duration).toFloat())
+    }
 
     fun fraction(elapsed: Long, duration: Long): Float =
         if (duration <= 0) { if (elapsed >= 0) 1f else 0f } else (elapsed.toFloat() / duration).coerceIn(0f, 1f)

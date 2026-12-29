@@ -9,6 +9,7 @@ import androidx.compose.ui.unit.IntSize
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.random.Random
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -17,6 +18,14 @@ internal const val MeshRestOverscan = .25f
 internal fun meshOverscan(pinchMix: Float): Float {
     val resting = 1f - pinchMix
     return MeshRestOverscan * resting * resting
+}
+
+// Flattening the grid already enlarges the artwork. Account for this in
+// texture space so a pause has the same zoom with or without lyrics.
+internal fun meshTextureScale(pinch: Float, relax: Float): Float {
+    if (relax == 0f) return 1f
+    return (1f + meshOverscan(backgroundDetail(pinch, relax))) /
+        ((1f + meshOverscan(pinch)) * backgroundZoom(relax))
 }
 
 internal fun meshMidpointWeight(warpMix: Float): Float {
@@ -38,12 +47,53 @@ internal class PlayerMeshGeometry(
     // The fading albums share one field. Only the drawing thread updates its positions.
     var viewport by mutableStateOf<PlayerMeshViewport?>(null)
         private set
+    private var upcoming: PlayerMeshViewport? = null
+    private var lastTurn = 0L
 
     suspend fun prepareViewport(size: IntSize, hardware: Boolean = false) {
         if (size.width <= 0 || size.height <= 0) return
         val retained = hardware && Build.VERSION.SDK_INT >= 34
-        if (viewport?.let { it.size == size && it.prepareMesh == retained } == true) return
-        viewport = withContext(Dispatchers.Default) { PlayerMeshViewport(this@PlayerMeshGeometry, size, retained) }
+        val current = viewport
+        if (current != null && current.size == size && current.prepareMesh == retained) return
+        val wide = size.width > size.height
+        val prior = current?.takeIf { it.wide == wide }
+        val variant = prior?.variant ?: if (wide) wideVariant else compactVariant
+        viewport = withContext(Dispatchers.Default) {
+            PlayerMeshViewport(this@PlayerMeshGeometry, size, retained, variant, prior?.startVariant ?: variant)
+        }
+        upcoming = null
+    }
+
+    /** Prepare at most one successor and leave the active HWUI buffers untouched. */
+    suspend fun prepareNext() {
+        val current = viewport ?: return
+        if (upcoming != null) return
+        val chosen = when {
+            current.bridge -> current.startVariant
+            current.wide -> (current.variant + Random.nextInt(1, WideMeshVariantCount)) % WideMeshVariantCount
+            else -> {
+                var candidate: Int
+                do { candidate = CompactMeshDraws.random() } while (candidate == current.variant)
+                candidate
+            }
+        }
+        // Wide folds already share their first field. Compact ones need a
+        // half-cycle from the old peak to the new trough before changing peaks.
+        val end = if (current.wide || current.bridge) chosen else current.variant
+        val prepared = withContext(Dispatchers.Default) {
+            PlayerMeshViewport(this@PlayerMeshGeometry, current.size, current.prepareMesh, end, chosen)
+        }
+        if (viewport === current) upcoming = prepared
+    }
+
+    fun advance(nanos: Long, unfolded: Boolean) {
+        val turn = meshTurn(nanos)
+        val crossed = turn == lastTurn + 1
+        lastTurn = turn
+        val next = upcoming ?: return
+        if (!unfolded && (!crossed || next.bridge != (turn % 2L == 1L))) return
+        viewport = next
+        upcoming = null
     }
 
     val cells = subdivision.coerceIn(4, 50)
@@ -65,7 +115,15 @@ internal class PlayerMeshGeometry(
 }
 
 /** Authored deformation fields over a grid that continues to cover the viewport. */
-internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSize, val prepareMesh: Boolean = false) {
+internal class PlayerMeshViewport(
+    geometry: PlayerMeshGeometry,
+    val size: IntSize,
+    val prepareMesh: Boolean,
+    val variant: Int,
+    val startVariant: Int,
+) {
+    val wide = size.width > size.height
+    val bridge = startVariant != variant
     val indices = geometry.indices
     private val side = geometry.cells + 1
     val flatPositions = FloatArray(side * side * 2)
@@ -83,19 +141,15 @@ internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSiz
     init {
         val width = size.width.toFloat()
         val height = size.height.toFloat()
-        val wide = width > height
         val textureSide = maxOf(width, height)
         val textureWidth = width / textureSide
         val textureHeight = height / textureSide
-        val (first, last) = if (wide) {
-            WideStart to WideEnds[geometry.wideVariant]
-        } else {
-            CompactFolds[geometry.compactVariant]
-        }
-        val midpointRegions = if (wide) {
-            WideMidpointRegions[geometry.wideVariant]
-        } else {
-            CompactMidpointRegions[geometry.compactVariant]
+        val first = if (wide) WideStart else CompactFolds[startVariant].first
+        val last = if (wide) WideEnds[variant] else CompactFolds[variant].second
+        val midpointRegions = when {
+            bridge -> null
+            wide -> WideMidpointRegions[variant]
+            else -> CompactMidpointRegions[variant]
         }
 
         for (row in 0..geometry.cells) {
@@ -136,6 +190,46 @@ internal class PlayerMeshViewport(geometry: PlayerMeshGeometry, val size: IntSiz
             lastPinchMix = pinchMix
         }
         return output
+    }
+
+    /** Estimate the source UV under one word without materializing all the
+     * vertices of a GPU-retained mesh. Interpolate across the two adjacent
+     * grid lines so a moving fold doesn't step at cell boundaries. */
+    fun textureAt(x: Float, y: Float, warp: Float, pinch: Float): Offset {
+        val middle = meshMidpointWeight(warp)
+        val scale = 1f + meshOverscan(pinch)
+        val cells = side - 1
+        fun axis(horizontal: Boolean, cross: Float, target: Float): Float {
+            val row = cross.toInt().coerceIn(0, cells - 1)
+            val across = if (horizontal) side * 2 else 2
+            val along = if (horizontal) 2 else side * 2
+            val origin = row * across + if (horizontal) 0 else 1
+            val extent = if (horizontal) size.width else size.height
+            fun displacement(i: Int) = firstOffset[i] + (lastOffset[i] - firstOffset[i]) * warp +
+                midpointCorrection[i] * middle
+            fun at(index: Int): Float {
+                val i = origin + index * along
+                val a = displacement(i)
+                val d = a + (displacement(i + across) - a) * (cross - row)
+                return .5f + (index.toFloat() / cells - .5f) * scale + d * pinch / extent
+            }
+            var lo = 0
+            var hi = cells
+            while (hi - lo > 1) {
+                val mid = (lo + hi) / 2
+                if (at(mid) < target) lo = mid else hi = mid
+            }
+            val left = at(lo)
+            return lo + ((target - left) / (at(hi) - left).coerceAtLeast(.0001f)).coerceIn(0f, 1f)
+        }
+        var u = x * cells
+        var v = y * cells
+        repeat(2) {
+            u = axis(true, v, x)
+            v = axis(false, u, y)
+        }
+        val extent = maxOf(size.width, size.height)
+        return Offset(.5f + (u / cells - .5f) * size.width / extent, .5f + (v / cells - .5f) * size.height / extent)
     }
 
     private fun writePositions(output: FloatArray, warpMix: Float, pinchMix: Float) {

@@ -43,6 +43,15 @@ scrolling, lyric entry and highlighting, and line-breaking rules. AMLL Core is
 licensed under AGPL-3.0-only. The full license is available in
 [host-applemusic/src/main/assets/licenses/AMLL.txt](host-applemusic/src/main/assets/licenses/AMLL.txt).
 
+The cadence-dependent scroll springs, highlight and blur transitions,
+directional scrolling, synchronized row motion, non-bouncing return to
+playback, in-place annotation transitions, progressive layout,
+sweep anticipation and completion, coordinated line descent, glyph prefetch,
+background motion easing and mesh transitions are adapted from
+[MelismaKit](https://github.com/kmgcc/melismakit/tree/a8313e30cb41cde2d37487edbbe121c6defaf6fc)
+(Copyright (C) 2026 the MelismaKit contributors, AGPL-3.0-only).
+See the [upstream notices](https://github.com/kmgcc/melismakit/blob/a8313e30cb41cde2d37487edbbe121c6defaf6fc/NOTICE).
+
 `AmllWordMotion.kt` adapts the cubic Bézier inverse solver from
 [bezier-easing 3.2.0](https://github.com/gre/bezier-easing/tree/6b423c61f5d7c4464061afc724cd951b7c22cae2)
 under the MIT License.

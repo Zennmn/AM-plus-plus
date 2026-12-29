@@ -73,7 +73,7 @@ class XbgCollapseTest {
         assertTrue(opacity > 0f && opacity < 1f)
         assertEquals(0f, row.backingRevealAt(exit), 0f)
 
-        row.setLinePresentation(emphasized = false, snap = false, now = exit, deferBackingSlide = true)
+        row.setLinePresentation(emphasized = false, snap = false, now = exit, deferMotion = true)
         assertEquals(opacity, row.backingAlphaAt(exit), 0f)
         assertEquals(0f, row.backingRevealAt(start + 240L), 0f)
         assertEquals(0f, row.backingAlphaAt(exit + 250L), 0f)

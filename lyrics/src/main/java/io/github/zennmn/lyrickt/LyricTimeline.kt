@@ -29,6 +29,8 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
         val sweepTailEnd: Long,
         val hasBackground: Boolean,
         val backgroundAbove: Boolean,
+        val motionScale: Double = 1.0,
+        val dampingScale: Double = 1.0,
     )
 
     data class Interlude(
@@ -60,7 +62,7 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
 
     private data class DraftLine(
         val line: Line,
-        var entryAt: Long = line.originalBegin,
+        var entryAt: Long = 0L,
         var activeEnd: Long = line.originalEnd,
     ) {
         val songIndex: Int get() = line.songIndex
@@ -279,33 +281,26 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
 
     private fun advance(time: Long) {
         if (lines.isEmpty()) return
-        if (time >= maxEnd) {
-            playing.clear()
-            highlighted.clear()
-            playbackCursor = playbackLines.size
-            return
-        }
-
-        playing.removeAll { index ->
-            val line = lines[index]
-            time < line.entryAt || time >= line.activeEnd
-        }
-        val expired = highlighted.filter { it !in playing }
-
-        var entered = false
-        while (playbackCursor < playbackLines.size) {
-            val line = playbackLines[playbackCursor]
-            if (line.entryAt > time) break
-            if (time < line.activeEnd && playing.add(line.songIndex)) entered = true
+        val firstNew = playbackCursor
+        while (playbackCursor < playbackLines.size && playbackLines[playbackCursor].entryAt <= time) {
             playbackCursor++
         }
-
-        if (entered) {
-            for (index in expired) highlighted.remove(index)
-            highlighted.addAll(playing)
+        val anchor = compiled.anchorsBefore[playbackCursor]
+        if (anchor >= firstNew) {
+            // Decide the foreground at the cue, even if one slow frame skipped
+            // the entire overlap. Seeking to the same time uses this boundary too.
+            val boundary = playbackLines[anchor].entryAt
+            highlighted.removeAll { lines[it].activeEnd <= boundary }
+            for (i in firstNew..anchor) {
+                val line = playbackLines[i]
+                if (line.activeEnd > boundary) highlighted.add(line.songIndex)
+            }
             scrollLineIndex = firstLine(highlighted) ?: firstSongIndex
+            playing.clear()
+            highlighted.filterTo(playing) { lines[it].activeEnd > time }
+        } else {
+            playing.removeAll { lines[it].activeEnd <= time }
         }
-        if (currentInterlude != null && playing.isEmpty()) highlighted.clear()
     }
 
     private fun rebuild(time: Long) {
@@ -343,16 +338,6 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
         if (currentInterlude != null && playing.isEmpty()) highlighted.clear()
         // Use the same earliest highlighted group as the last entry during playback.
         scrollLineIndex = playbackLines[firstHighlighted].songIndex
-    }
-
-    private inline fun List<Line>.upperBound(time: Long, startOf: (Line) -> Long): Int {
-        var low = 0
-        var high = size
-        while (low < high) {
-            val middle = (low + high) ushr 1
-            if (startOf(this[middle]) <= time) low = middle + 1 else high = middle
-        }
-        return low
     }
 
     private fun resolveInterlude(time: Long, seek: Boolean): Interlude? {
@@ -420,17 +405,53 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
 
     private companion object {
         const val INTERLUDE_MINIMUM = 7_000L
+        const val PARALLEL_MINIMUM_MS = 50L
+
+        private inline fun <T> List<T>.upperBound(time: Long, startOf: (T) -> Long): Int {
+            var low = 0
+            var high = size
+            while (low < high) {
+                val middle = (low + high) ushr 1
+                if (startOf(this[middle]) <= time) low = middle + 1 else high = middle
+            }
+            return low
+        }
 
         fun compile(song: LyricSong, usePlaybackOrder: Boolean): Compiled {
             val ordered = song.lines.mapIndexed(::measureLine).sortedBy { it.originalBegin }
             val drafts = ordered.mapIndexed { index, line ->
                 DraftLine(if (usePlaybackOrder && index != line.songIndex) line.copy(songIndex = index) else line)
             }
-            cleanUnintentionalOverlaps(drafts)
+            prepareHandoffs(drafts)
             advanceVisualEntries(drafts)
-            val playback = drafts.map { draft ->
-                val activeEnd = if (song.timing == "Word") draft.originalEnd else draft.activeEnd
-                draft.line.copy(entryAt = draft.entryAt, activeEnd = activeEnd)
+            // A duet with a shared onset is one cue. Keep the last sounding voice
+            // across overlaps so a short harmony cannot invent a pause.
+            val playback = ArrayList<Line>(drafts.size)
+            var previousEntry = 0L
+            var sungUntil = 0L
+            var index = 0
+            while (index < drafts.size) {
+                val start = drafts[index].originalBegin
+                var next = index + 1
+                while (next < drafts.size && drafts[next].originalBegin == start) next++
+                // As in MelismaKit, cue spacing follows the prepared entries,
+                // but silence is measured from the authored vocal bounds.
+                val entry = drafts[index].entryAt
+                val outgoing = if (next == drafts.size) Long.MAX_VALUE else drafts[next].entryAt - entry
+                val interval = minOf(entry - previousEntry, outgoing)
+                val t = ((interval - 450L) / 1_150.0).coerceIn(0.0, 1.0)
+                val regular = t * t * (3.0 - 2.0 * t)
+                val rest = ((start - sungUntil - 200L) / 550.0).coerceIn(0.0, 1.0)
+                val scale = if (index == 0) 1.0 else .82 + regular * (.04 + .34 * rest)
+                val damping = if (index == 0) 1.0 else 1.19 - regular * (.04 + .15 * rest)
+                for (i in index until next) {
+                    val draft = drafts[i]
+                    playback += draft.line.copy(entryAt = draft.entryAt, activeEnd = draft.activeEnd,
+                        motionScale = scale, dampingScale = damping)
+                    sungUntil = maxOf(sungUntil, draft.originalEnd)
+                }
+                previousEntry = entry
+                index = next
             }
             return Compiled(if (usePlaybackOrder) playback else playback.sortedBy { it.songIndex },
                 playback, calculateInterludes(drafts))
@@ -484,21 +505,17 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
         private fun explicitBounds(begin: Long?, end: Long?): Pair<Long, Long>? =
             if (begin != null && end != null && begin >= 0L && end >= begin) begin to end else null
 
-        private fun cleanUnintentionalOverlaps(drafts: List<DraftLine>) {
-            for (position in 0 until drafts.lastIndex) {
-                val line = drafts[position]
-                for (laterPosition in position + 1 until drafts.size) {
-                    val later = drafts[laterPosition]
-                    val overlap = line.originalEnd - later.originalBegin
-                    if (overlap <= 0L) break
-                    val laterDuration = (later.originalEnd - later.originalBegin).coerceAtLeast(0L)
-                    val intentional = overlap >= 500L ||
-                        (overlap > 100L && overlap * 10L > laterDuration)
-                    if (!intentional) {
-                        line.activeEnd = later.originalBegin
-                        break
-                    }
-                }
+        private fun prepareHandoffs(drafts: List<DraftLine>) {
+            // The first cue with less than 50 ms left in this voice must take
+            // over. Keep its lead-in from reintroducing an overlap through a
+            // third, longer voice. The actual word times are never trimmed.
+            for (i in 0 until drafts.lastIndex) {
+                val line = drafts[i]
+                val lastParallelStart = line.originalEnd - PARALLEL_MINIMUM_MS
+                val next = if (drafts[i + 1].originalBegin > lastParallelStart) drafts[i + 1]
+                    else drafts.getOrNull(drafts.upperBound(lastParallelStart, DraftLine::originalBegin)) ?: continue
+                line.activeEnd = minOf(line.originalEnd, next.originalBegin)
+                next.entryAt = maxOf(next.entryAt, line.activeEnd)
             }
         }
 
@@ -521,11 +538,17 @@ internal class LyricTimeline private constructor(private val compiled: Compiled)
                     safeBoundary = previousGroupEnd
                 } else {
                     val overlap = previousEnd - line.originalBegin
-                    advance = if (overlap < 400L) overlap * 7L / 10L else 400L
+                    // Keep close handoffs on the original beat, even for a valid duet.
+                    advance = when {
+                        overlap <= 100L -> 0L
+                        overlap < 400L -> overlap * 7L / 10L
+                        else -> 400L
+                    }
                     safeBoundary = previousStart
                 }
                 // A longer overlapping voice can extend the group past this line's start.
-                line.entryAt = maxOf(safeBoundary, line.originalBegin - advance).coerceIn(0L, line.originalBegin)
+                line.entryAt = maxOf(line.entryAt, safeBoundary, line.originalBegin - advance)
+                    .coerceAtMost(line.originalBegin)
 
                 if (position > 0 && line.originalBegin < previousGroupEnd && line.activeEnd > previousGroupStart) {
                     previousGroupStart = minOf(previousGroupStart, line.originalBegin)

@@ -7,6 +7,46 @@ import org.junit.Test
 
 class AmllWordMotionTest {
     @Test
+    fun cadenceChangesTheEmphasisEnvelopeWithoutMovingItsOnsetOrPeakStrength() {
+        fun timing(scale: Double) = AmllWordMotion.emphasisTiming(1_000, 3_000, 0, 2, 0, false, scale)
+        val fast = timing(.82)
+        val slow = timing(1.20)
+        assertEquals(1_820.0, fast.durationMs, 1e-9)
+        assertEquals(2_200.0, slow.durationMs, 1e-9)
+        assertEquals(fast.wordDelayMs, slow.wordDelayMs, 0.0)
+        assertTrue(fast.spacingMs < slow.spacingMs)
+        assertTrue(fast.floatDurationMs < slow.floatDurationMs)
+        fun sample(t: AmllWordMotion.EmphasisTiming, progress: Double) =
+            AmllWordMotion.emphasis(1_000.0 + progress * t.durationMs, t, 0, 2, false)
+        assertEquals(0f, sample(fast, 0.0).glowAlpha, 0f)
+        assertEquals(sample(fast, .5).glowAlpha, sample(slow, .5).glowAlpha, .00001f)
+        assertEquals(sample(fast, .5).glowRadiusEm, sample(slow, .5).glowRadiusEm, .00001f)
+        assertEquals(sample(fast, .5).scale, sample(slow, .5).scale, .00001f)
+        assertEquals(0f, sample(fast, 1.0).glowAlpha, 0f)
+        assertEquals(0f, sample(slow, 1.0).glowAlpha, 0f)
+    }
+
+    @Test
+    fun lineReturnScalesWithCadenceAndOnlyChangesTheVerticalPose() {
+        for (cadence in listOf(.82, 1.0, 1.2)) {
+            val duration = (2_400 * cadence).toLong()
+            assertEquals(1f, LyricMotion.remainingLift(0, cadence), 0f)
+            assertEquals(1f - AmllWordMotion.rowEase(.5f), LyricMotion.remainingLift(duration / 2, cadence), .001f)
+            assertEquals(0f, LyricMotion.remainingLift(duration, cadence), .001f)
+            val timing = AmllWordMotion.emphasisTiming(1_000, 3_000, 0, 2, 0, true, cadence)
+            for (i in 0..1) for (step in 0..40) {
+                val time = 3_000.0 + step * 25.0
+                val original = AmllWordMotion.emphasis(time, timing, i, 2, false)
+                val released = AmllWordMotion.emphasis(time, timing, i, 2, false, 3_000.0)
+                val atEnd = AmllWordMotion.emphasis(3_000.0, timing, i, 2, false)
+                assertEquals(atEnd.floatYEm, released.floatYEm, 0f)
+                assertEquals(atEnd.translateYEm, released.translateYEm, 0f)
+                assertEquals(original.copy(floatYEm = atEnd.floatYEm, translateYEm = atEnd.translateYEm), released)
+            }
+        }
+    }
+
+    @Test
     fun matchesCssAndBezierEasingReferenceValues() {
         assertEquals(.05197072f, AmllWordMotion.lineEaseOut(.03125f), 1e-6f)
         assertEquals(.37813813f, AmllWordMotion.lineEaseOut(.25f), 1e-6f)
@@ -112,6 +152,32 @@ class AmllWordMotionTest {
         assertEquals(80.0, ruby.spacingMs, 0.0)
         assertEquals(.12f, ruby.amount, 1e-6f)
         assertEquals(.02777778f, ruby.blur, 1e-7f)
+    }
+
+    @Test
+    fun weakHaloProtectionStaysSubtleAndKeepsTheOriginalPeakOrder() {
+        for (last in listOf(false, true)) {
+            var previousDark = 0f
+            var previousLight = 0f
+            for (ms in 1_000L..3_000L step 10L) {
+                val timing = AmllWordMotion.emphasisTiming(0, ms, 0, 1, 0, last)
+                val dark = timing.blur * timing.glowGain(0f)
+                val light = timing.blur * timing.glowGain(1f)
+                assertTrue(dark >= previousDark && light >= previousLight)
+                assertTrue(light < dark)
+                if (ms == 1_000L) {
+                    assertTrue(dark in 0.09f..0.13f)
+                    assertTrue(light in 0.04f..0.06f)
+                    assertTrue(light / dark > .4f)
+                }
+                if (ms >= (if (last) 2_000L else 2_300L)) {
+                    assertEquals(timing.blur, dark, 0f)
+                    assertEquals(timing.blur * .3f, light, .000001f)
+                }
+                previousDark = dark
+                previousLight = light
+            }
+        }
     }
 
     @Test

@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.regular.recordTransitionGlassWarmup
 import dev.amenhancer.module.i18n.ModuleText
+import dev.amenhancer.player.background.LyricBackdrop
 import dev.amenhancer.player.background.PlayerBackgroundMotion
 import dev.amenhancer.player.background.PlayerFluidBackground
 import dev.amenhancer.player.background.readBitmap
@@ -140,6 +141,7 @@ internal class PlayerUi(
     val onTitleNavigation: (Long, PlayerTitleMenuAnchor) -> Unit,
     val hostVisible: Boolean = foreground,
     val editorialReady: Boolean = false,
+    val lyricBackdrop: LyricBackdrop? = null,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
@@ -343,11 +345,15 @@ fun StandalonePlayerRoot(
     SideEffect { trackSwipe.reconcile(state.queue) }
     LaunchedEffect(trackSwipe, layout, expanded, focused, state.page.overlay) { trackSwipe.reset() }
     val lyricSeek = remember(clock, actions, state.lyricsPlaybackId) { LyricSeek(actions::seekTo) }
-    LaunchedEffect(lyricSeek, lyricSeek.latestRequest, lyricSeek.pollingLyrics, state.isPlaying) {
-        while (lyricSeek.pollOutsideLyrics(state.isPlaying, SystemClock.uptimeMillis(), clock::positionMs)) {
+    LaunchedEffect(lyricSeek, lyricSeek.latestRequest, lyricSeek.pendingRail, lyricSeek.pollingLyrics, state.isPlaying) {
+        while (lyricSeek.pendingRail == null &&
+            lyricSeek.pollOutsideLyrics(state.isPlaying, SystemClock.uptimeMillis(), clock::positionMs)) {
             delay(LyricSeekPollMs)
         }
     }
+    val lyricBackdrop = if (detail == PlayerDetail.Lyrics && lyricsAvailable && !lyrics.lightweight) {
+        remember(host.size, surround, tabletArt) { LyricBackdrop(host.size, surround, tabletArt) }
+    } else null
     val ui = PlayerUi(uiState, actions, clock, lyricSeek, locale, if (lyricsAvailable) lyrics else lastLyrics,
         lyricsEnabled && state.page.lyrics != LyricsAvailability.Missing, queueEnabled, detail, artwork, focused,
         { childTouchActive = it }, { progressPressed = it },
@@ -356,7 +362,7 @@ fun StandalonePlayerRoot(
                 titleAnchor = anchor
                 actions.openTitleNavigation(queueId)
             }
-        }, hostVisible = visible, editorialReady = editorialPlayer?.ready == true)
+        }, hostVisible = visible, editorialReady = editorialPlayer?.ready == true, lyricBackdrop = lyricBackdrop)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     var dismissTitle by remember(titleOpen) { mutableStateOf(false) }
@@ -433,7 +439,7 @@ fun StandalonePlayerRoot(
                 active = backgroundActive, autoMix = mix,
                 pauseMotion = covered || playerBackgroundPauseMotion(sheet.transitioning, focused, immersiveSource != null,
                     expanded, detail, detailSettled),
-                opacity = if (covered) ({ 0f }) else opacity, motion = backgroundMotion)
+                opacity = if (covered) ({ 0f }) else opacity, motion = backgroundMotion, lyricBackdrop = lyricBackdrop)
             if (!narrowSwipe) {
                 if (immersiveSource != null) {
                     PortraitArtwork(poster, artwork, portraitProgress, opacity = {

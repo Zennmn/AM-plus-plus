@@ -29,7 +29,7 @@ internal fun meshWorkingSize(size: IntSize): IntSize {
 /** Compiled and bound on the artwork worker, then owned by the drawing thread. */
 @RequiresApi(33)
 internal class MeshGradientRenderer(
-    val textures: BackgroundTextures,
+    override val textures: BackgroundTextures,
     private val geometry: PlayerMeshGeometry,
 ) : BackgroundRenderer {
     private fun sampler(bitmap: Bitmap) =
@@ -53,7 +53,7 @@ internal class MeshGradientRenderer(
     private var resting: RestingMeshQuad? = null
     private var recordedFrame: Frame? = null
 
-    private data class Frame(val size: IntSize, val nanos: Long, val pinch: Float)
+    private data class Frame(val size: IntSize, val nanos: Long, val pinch: Float, val relax: Float)
 
     private val layerDelegate = lazy {
         RenderNode("Player mesh").apply {
@@ -123,23 +123,24 @@ internal class MeshGradientRenderer(
         val warmed = AtomicBoolean()
     }
 
-    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, retainFrame: Boolean) {
+    override fun draw(canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float,
+        retainFrame: Boolean, relax: Float) {
         val work = if (canvas.isHardwareAccelerated) meshWorkingSize(size) else size
-        val mesh = if (pinch == 0f) null else geometry.viewport?.takeIf { it.size == work }
+        val mesh = if (pinch == 0f || relax == 1f) null else geometry.viewport?.takeIf { it.size == work }
         if ((!retainFrame && work == size) || !canvas.isHardwareAccelerated) {
-            render(canvas, size, nanos, pinch, opacity, mesh)
+            render(canvas, size, nanos, pinch, opacity, mesh, relax)
             return
         }
         // Force rasterization before scaling. A canvas transform alone still shades every display pixel.
         layer.setPosition(0, 0, work.width, work.height)
         layer.scaleX = size.width.toFloat() / work.width
         layer.scaleY = size.height.toFloat() / work.height
-        val frame = if (retainFrame && (pinch == 0f || mesh != null)) Frame(work, nanos, pinch) else null
+        val frame = if (retainFrame && (pinch == 0f || relax == 1f || mesh != null)) Frame(work, nanos, pinch, relax) else null
         if (frame == null || frame != recordedFrame || !layer.hasDisplayList()) {
             val recording = layer.beginRecording()
             try {
                 if (retainFrame) recording.drawColor(PlayerBackgroundBase.toArgb())
-                render(recording, work, nanos, pinch, if (retainFrame) 1f else opacity, mesh)
+                render(recording, work, nanos, pinch, if (retainFrame) 1f else opacity, mesh, relax)
             } finally {
                 layer.endRecording()
             }
@@ -151,19 +152,21 @@ internal class MeshGradientRenderer(
 
     private fun render(
         canvas: Canvas, size: IntSize, nanos: Long, pinch: Float, opacity: Float, mesh: PlayerMeshViewport? = null,
+        relax: Float = 0f,
     ) {
         // Composite the incoming mesh over the still-animating outgoing album.
         paint.alpha = (255 * opacity).toInt()
-        shader.setFloatUniform("textureMix", pinch)
-        updateArtworkUniforms(shader, meshMotionSeconds(nanos, DefaultMeshFlowSpeed), pinch)
+        val detail = backgroundDetail(pinch, relax)
+        shader.setFloatUniform("textureMix", detail)
+        updateArtworkUniforms(shader, meshMotionSeconds(nanos, DefaultMeshFlowSpeed), pinch, relax)
         if (mesh == null) {
             val quad = resting?.takeIf { it.size == size } ?: RestingMeshQuad(size).also { resting = it }
             drawTriangles(canvas, quad.positions, quad.textureCoordinates, RestingMeshQuad.Indices)
         } else {
             val phase = meshCreasePhase(nanos, DefaultMeshFlowSpeed)
             if (Build.VERSION.SDK_INT >= 34 && canvas.isHardwareAccelerated &&
-                mesh.retained?.draw(canvas, paint, phase, pinch) == true) return
-            drawTriangles(canvas, mesh.positions(phase, pinch), mesh.textureCoordinates, mesh.indices)
+                mesh.retained?.draw(canvas, paint, phase, detail) == true) return
+            drawTriangles(canvas, mesh.positions(phase, detail), mesh.textureCoordinates, mesh.indices)
         }
     }
 
@@ -174,7 +177,7 @@ internal class MeshGradientRenderer(
         )
     }
 
-    private fun updateArtworkUniforms(shader: RuntimeShader, time: Double, lyrics: Float) {
+    private fun updateArtworkUniforms(shader: RuntimeShader, time: Double, lyrics: Float, relax: Float) {
         val primaryAngle = meshArtworkOrbitAngle(time, PrimaryArtworkOrbitBaseSeconds)
         val upperAngle = meshArtworkOrbitAngle(time, 70.0) + .64f
         val lowerAngle = primaryAngle + meshArtworkOrbitAngle(time, LowerArtworkOrbitBaseSeconds) - .41f
@@ -191,7 +194,7 @@ internal class MeshGradientRenderer(
             -.10f * primaryCos + .13f * primarySin, .10f * primarySin + .13f * primaryCos,
         )
 
-        shader.setFloatUniform("toneAndZoom", 1f, 1f - 0.12f * lyrics, 1f)
+        shader.setFloatUniform("toneAndZoom", backgroundContrast(relax), 1f - .12f * lyrics, meshTextureScale(lyrics, relax))
     }
 
     private class RestingMeshQuad(val size: IntSize) {

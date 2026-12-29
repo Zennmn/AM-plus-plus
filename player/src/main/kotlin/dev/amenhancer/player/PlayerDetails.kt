@@ -15,6 +15,8 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.*
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.*
@@ -23,6 +25,7 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.amenhancer.module.hook.*
 import dev.amenhancer.module.i18n.ModuleText.*
+import dev.amenhancer.player.background.LyricBackdrop
 import dev.amenhancer.player.contract.*
 import io.github.zennmn.lyrickt.LyricInkTheme
 import io.github.zennmn.lyrickt.LyricSong
@@ -39,14 +42,20 @@ internal class LyricSeek(private val seek: (Long) -> Unit) {
     var latestRequest by mutableStateOf<PendingLyricSeek?>(null)
         private set
     var pollingLyrics by mutableStateOf(false)
+    var dragPositionMs by mutableStateOf<Long?>(null)
+    // The progress control owns the buffering deadline and checks duration,
+    // command availability and target together. Do not accept an earlier transient
+    // sample in the lyric poller while that control is still holding its target.
+    var pendingRail by mutableStateOf<PendingSeek?>(null)
     // Completing a request must not restart polling before its position is drawn.
     private var awaiting = false
     private var supersededRequest: PendingLyricSeek? = null
     val receipt get() = if (awaiting) latestRequest else null
 
-    fun request(position: Long, from: Long, now: Long): PendingLyricSeek {
+    fun request(position: Long, from: Long, now: Long, rail: PendingSeek? = null): PendingLyricSeek {
         supersededRequest = receipt?.takeUnless { it.expired(now) || it.targetMs == position }
         val request = PendingLyricSeek(position, from, now)
+        pendingRail = rail
         awaiting = true
         latestRequest = request
         seek(position)
@@ -73,12 +82,13 @@ internal class LyricSeek(private val seek: (Long) -> Unit) {
         return false
     }
 
-    inline fun framePosition(read: () -> Long): Long? = if (receipt == null) read() else null
+    inline fun framePosition(read: () -> Long): Long? = if (receipt == null && dragPositionMs == null) read() else null
 
     inline fun pollOutsideLyrics(playing: Boolean, now: Long, read: () -> Long): Boolean =
         !pollingLyrics && receipt != null && pending(read().coerceAtLeast(0L), playing, now)
 
     fun positionForInstall(now: Long, read: () -> Long): Long? {
+        pendingRail?.let { return it.railTime.first }
         if (receipt?.expired(now) == false) return null
         awaiting = false
         return read()
@@ -91,6 +101,11 @@ internal fun lyricsMotionActive(foreground: Boolean, sheet: PlayerSheetStatus) =
 internal class LyricHost(context: Context, theme: LyricInkTheme, private val focusClearancePx: Float? = null) :
     NativeLyricsView(context, theme, applyViewportFade = false) {
     init { wordLeadMs = 50L }
+
+    var backdrop: LyricBackdrop? = null
+    var origin = Offset.Zero
+    override fun backdropLuminanceAt(x: Float, y: Float): Float =
+        backdrop?.luminance(x + origin.x, y + origin.y) ?: 0f
 
     // Read by the fade brush only. Use the measured group, including translations and readings.
     var focusTopPx by mutableFloatStateOf(0f)
@@ -152,6 +167,21 @@ internal class LyricHost(context: Context, theme: LyricInkTheme, private val foc
 
     fun hasInstalledSong(playbackId: Any?): Boolean = installed != null && installedPlaybackId == playbackId
 
+    var previewedRequest: PendingLyricSeek? = null
+
+    fun updateDrag(target: Long?, seek: LyricSeek, clock: StandalonePlayerClock, playing: Boolean) {
+        if (target != null) {
+            previewSeek(target, dragging = true)
+        } else if (isScrubbing || seek.pendingRail != null) {
+            // A commit can end at a different coordinate than the last MOVE. On
+            // cancellation restore the outstanding seek, or the current host clock.
+            val pending = seek.receipt
+            previewedRequest = pending
+            if (pending != null) previewSeek(pending.targetMs)
+            else confirmSeek(clock.positionMs(), playing)
+        }
+    }
+
     fun updateInput(enabled: Boolean, playbackId: Any?) {
         acceptsInput = enabled && playbackId != null && hasInstalledSong(playbackId)
         importantForAccessibility = if (acceptsInput) IMPORTANT_FOR_ACCESSIBILITY_AUTO
@@ -180,7 +210,10 @@ internal class LyricHost(context: Context, theme: LyricInkTheme, private val foc
             playbackActive = active
         }
         if (installed === prepared && installedPlaybackId == playbackId) return false
-        if (!sameTrack || prepared == null) updateInput(false, null)
+        if (!sameTrack || prepared == null) {
+            previewedRequest = null
+            updateInput(false, null)
+        }
         when {
             prepared == null -> setSong(null)
             sameTrack -> replacePreparedSong(prepared)
@@ -204,6 +237,8 @@ internal class LyricHost(context: Context, theme: LyricInkTheme, private val foc
         onSeek = null
         onLyricLongPress = null
         playbackPositionReader = null
+        backdrop = null
+        previewedRequest = null
         setSong(null)
         installed = null
         installedPlaybackId = null
@@ -292,7 +327,11 @@ internal fun PlayerUi.LyricsPage(
     val prepared = key(playbackId) {
         produceState<Pair<LyricSong, NativeLyricsView.PreparedSong>?>(null, song) {
             if (song != null) {
-                value = withContext(Dispatchers.Default) { song to NativeLyricsView.prepareSong(song) }
+                val hint = if (active && song.timing != "None") {
+                    val media = lyricSeek.dragPositionMs ?: lyricSeek.receipt?.targetMs ?: clock.positionMs()
+                    (media - lyrics.offsetMs).coerceAtLeast(0L)
+                } else 0L
+                value = withContext(Dispatchers.Default) { song to NativeLyricsView.prepareSong(song, hint) }
             }
         }.value
     }
@@ -340,9 +379,9 @@ internal fun PlayerUi.LyricsPage(
             } else handset.viewport(bounds.height.toInt())
         }
         val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
-        var tapRequest by remember(host, lyricSeek) { mutableStateOf<PendingLyricSeek?>(null) }
         AndroidView(
             modifier = Modifier.fillMaxSize()
+                .onGloballyPositioned { host?.origin = it.positionInRoot() }
                 .playerAdditiveLayer { LayerOutsets(left = 8.dp, right = 8.dp) }
                 .viewportFade(topFade, tablet, fade, if (narrowTimed) ({ host }) else null),
             factory = { context ->
@@ -355,11 +394,12 @@ internal fun PlayerUi.LyricsPage(
             },
             update = { view ->
                 view.touch = onChildTouch
+                view.backdrop = lyricBackdrop
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = if (!active) null else { { lyricSeek.framePosition(clock::positionMs) } }
                 view.lyricOffsetMs = lyrics.offsetMs
                 view.onSeek = if (caps.canSeek) { target ->
-                    if (view.acceptsInput) tapRequest = lyricSeek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
+                    if (view.acceptsInput) view.previewedRequest = lyricSeek.request(target, clock.positionMs(), SystemClock.uptimeMillis())
                 } else null
                 view.onLyricLongPress = lyrics.onLyricLongPress?.let { press -> { view.acceptsInput && press(it) } }
                 val extraTop = with(density) { lyricInset.roundToPx() }
@@ -374,6 +414,19 @@ internal fun PlayerUi.LyricsPage(
                 view.updateInput(pageInput && available, playbackId)
             },
         )
+        // Observe only this gesture. Pointer movement must not run the whole AndroidView update.
+        val previewEnabled = selected && active && available
+        val pendingRail = lyricSeek.pendingRail
+        LaunchedEffect(host, prepared, lyricSeek, clock, playing, previewEnabled, pendingRail) {
+            val view = host ?: return@LaunchedEffect
+            if (!previewEnabled) {
+                if (view.isScrubbing) view.updateDrag(null, lyricSeek, clock, playing)
+                return@LaunchedEffect
+            }
+            snapshotFlow { lyricSeek.dragPositionMs }.collect { target ->
+                view.updateDrag(target, lyricSeek, clock, playing)
+            }
+        }
         DisposableEffect(host, lyrics.observeTypeface) {
             val observation = host?.let { view -> lyrics.observeTypeface?.invoke { view.refreshTypeface() } }
             onDispose { observation?.close() }
@@ -382,17 +435,18 @@ internal fun PlayerUi.LyricsPage(
             lyricSeek.pollingLyrics = true
             onDispose { lyricSeek.pollingLyrics = false }
         }
-        LaunchedEffect(host, clock, playing, active, prepared, lyricSeek, lyricSeek.latestRequest) {
-            if (!active || prepared == null) return@LaunchedEffect
+        LaunchedEffect(host, clock, playing, active, prepared, lyricSeek, lyricSeek.latestRequest, pendingRail) {
+            if (!active || prepared == null || pendingRail != null) return@LaunchedEffect
             val view = host ?: return@LaunchedEffect
-            while (lyricSeek.pollingLyrics) {
-                if (view.hasInstalledSong(playbackId)) {
+            while (lyricSeek.pollingLyrics && lyricSeek.pendingRail == null) {
+                if (view.hasInstalledSong(playbackId) && !view.isScrubbing && lyricSeek.dragPositionMs == null) {
                     val position = clock.positionMs().coerceAtLeast(0)
                     val request = lyricSeek.receipt
                     if (request == null) {
                         view.syncPlayback(position, playing)
                     } else if (!lyricSeek.pending(position, playing, SystemClock.uptimeMillis())) {
-                        view.confirmSeek(position, playing, request.targetMs.takeIf { request === tapRequest })
+                        view.confirmSeek(position, playing, request.targetMs.takeIf { request === view.previewedRequest })
+                        view.previewedRequest = null
                     }
                 }
                 delay(if (lyricSeek.receipt != null) LyricSeekPollMs else 500L)

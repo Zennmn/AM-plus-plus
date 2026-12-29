@@ -61,6 +61,30 @@ class LyricWrappingTest {
     }
 
     @Test
+    fun deepInstallationPreparesTheFocusBeforeFinishingDistantRows() {
+        val song = LyricSong(timing = "Word", language = "ja", lines = List(120) { index ->
+            val start = index * 2_000L
+            LyricLine(start, start + 1_800L, LyricVoice(text = "歌詞 $index", translation = "translation $index"))
+        })
+        val task = java.util.concurrent.FutureTask { NativeLyricsView.prepareSong(song, 160_100L) }
+        Thread(task).start()
+        val prepared = task.get()
+        val first = checkNotNull(prepared.breaks)
+        assertTrue(first.range.contains(80))
+        assertTrue(first.range.count() <= 20)
+        assertEquals("歌詞 80", prepared.document.lines[80].main.text)
+        assertTrue("歌詞 0" !in first.vocals && "歌詞 119" !in first.vocals)
+        val warm = first.vocals.getValue("歌詞 80")
+        var extra = 0
+        val full = LyricWordBreaks.prepare(prepared.document, seed = first) { extra++ }
+        assertEquals(song.lines.size - first.range.count(), extra)
+        assertSame(warm, full.vocals.getValue("歌詞 80"))
+        assertTrue("translation 119" in full.translations)
+        assertTrue("translation 119" !in first.translations)
+        assertEquals(80, prepared.timeline.newCursor().sync(160_100L).scrollToIndex)
+    }
+
+    @Test
     fun songLanguageDisambiguatesHanWithoutLeakingIntoTranslationOrAnotherSong() {
         val text = "東京夜景"
         val line = LyricLine(1, 20, LyricVoice(text = text, translation = "one\n$text"))

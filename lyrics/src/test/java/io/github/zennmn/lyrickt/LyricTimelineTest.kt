@@ -9,6 +9,56 @@ import org.junit.Test
 
 class LyricTimelineTest {
     @Test
+    fun cadenceLooksAheadWithoutChangingCueOrSweepTimes() {
+        val lead = line(0, 1_800)
+        val middle = line(2_000, 2_320)
+        fun cue(before: LyricLine, nextAt: Long) =
+            LyricTimeline(song(before, middle, line(nextAt, nextAt + 900))).lines[1]
+        val regular = cue(lead, 4_000L)
+        val fast = cue(lead, 2_400L)
+        val afterRest = cue(line(0, 900), 4_000L)
+        assertEquals(.86, regular.motionScale, 1e-6)
+        assertEquals(1.15, regular.dampingScale, 1e-6)
+        assertTrue(fast.motionScale < regular.motionScale)
+        assertTrue(afterRest.motionScale > regular.motionScale)
+        assertTrue(fast.dampingScale > regular.dampingScale)
+        assertTrue(afterRest.dampingScale < regular.dampingScale)
+        assertEquals(regular, fast.copy(motionScale = regular.motionScale, dampingScale = regular.dampingScale))
+        assertSame(middle, afterRest.line)
+        fun offset(line: LyricTimeline.Line) =
+            LyricSpring(100f, 0f, 0L, LyricSpring.position(line.motionScale, line.dampingScale)).sample(200).offset
+        assertTrue(offset(fast) < offset(regular))
+        assertTrue(offset(afterRest) > offset(regular))
+    }
+
+    @Test
+    fun cadenceUsesVisualCueSpacingAndTheRealVocalGap() {
+        val dense = LyricTimeline(song(line(0, 2_000), line(2_000, 2_300), line(2_750, 3_900))).lines[1]
+        assertEquals(.82, dense.motionScale, 1e-9)
+        assertEquals(1.19, dense.dampingScale, 1e-9)
+        // The next entrance is at 2,650 ms, 1,025 ms after this one. The actual pause is 475 ms.
+        val middle = LyricTimeline(song(line(0, 1_625), line(2_100, 2_400), line(3_250, 4_000))).lines[1]
+        assertEquals(.925, middle.motionScale, 1e-9)
+        assertEquals(1.1325, middle.dampingScale, 1e-9)
+        val relaxed = LyricTimeline(song(line(0, 1_600), line(2_700, 4_000))).lines[1]
+        assertEquals(1.2, relaxed.motionScale, 1e-9)
+        assertEquals(1.0, relaxed.dampingScale, 1e-9)
+    }
+
+    @Test
+    fun unisonAndLongBackingTailsDoNotLookLikeFastCuesOrRests() {
+        val voices = song(line(0, 400, voice(0, 4_000)), line(2_000, 2_400),
+            line(2_000, 2_700), line(4_000, 5_000))
+        val timeline = LyricTimeline(voices)
+        assertEquals(1.0, timeline.lines.first().motionScale, 1e-6)
+        for (cue in timeline.lines.drop(1)) {
+            assertEquals(.86, cue.motionScale, 1e-6)
+            assertEquals(1.15, cue.dampingScale, 1e-6)
+        }
+        assertEquals(timeline.sync(4_350L), timeline.newCursor().sync(4_350L, forceSeek = true))
+    }
+
+    @Test
     fun stableFramesShareLineSetsWhileTimeAndSeekContinueToAdvance() {
         val timeline = LyricTimeline(song(line(1_000, 3_000), line(4_000, 5_000)))
         timeline.sync(399)
@@ -454,8 +504,8 @@ class LyricTimelineTest {
     fun shortOverlapSeekKeepsTheEarliestHighlightedGroupWhenSongIndicesAreUnsorted() {
         val lyrics = song(
             line(0, 1_000),
-            line(951, 2_200),
-            line(950, 2_000),
+            line(950, 2_200),
+            line(949, 2_000),
         )
         val timeline = LyricTimeline(lyrics)
 
@@ -506,20 +556,55 @@ class LyricTimelineTest {
     }
 
     @Test
-    fun oneMillisecondOfOverlapHighlightsBothWordTimedGroupsButTouchingEdgesHandOff() {
-        val overlapping = song(line(0, 1_000), line(999, 4_000), line(5_000, 6_000))
-        val timeline = LyricTimeline(overlapping)
-        assertEquals(setOf(0), timeline.sync(998).highlightedLineIndices)
-        assertEquals(setOf(0, 1), timeline.sync(999).highlightedLineIndices)
-        assertEquals(setOf(0, 1), timeline.sync(1_015).highlightedLineIndices)
-        assertEquals(setOf(0, 1), timeline.sync(3_999, forceSeek = true).highlightedLineIndices)
-        assertEquals(setOf(0, 1), timeline.sync(4_399).highlightedLineIndices)
-        assertEquals(setOf(2), timeline.sync(4_400).highlightedLineIndices)
+    fun onlyFiftyMillisecondsOfSungOverlapOrMoreHoldsTwoHighlights() {
+        for (mode in listOf("Word", "Line")) for (overlap in listOf(0L, 1L, 49L, 50L, 51L)) {
+            val start = 1_000L - overlap
+            val fixture = song(line(0, 1_000), line(start, 8_000), line(10_000, 11_000)).copy(timing = mode)
+            val playback = LyricTimeline(fixture)
+            val expected = if (overlap >= 50L) setOf(0, 1) else setOf(1)
+            val cue = playback.lines[1].entryAt
+            assertEquals(setOf(0), playback.sync(cue - 1).highlightedLineIndices)
+            for (time in listOf(cue, start, 1_001L, 8_500L)) {
+                val result = playback.sync(time)
+                assertEquals("$mode $overlap at $time", expected, result.highlightedLineIndices)
+                assertEquals(expected.first(), result.scrollToIndex)
+                assertEquals(expected, LyricTimeline(fixture).sync(time, forceSeek = true).highlightedLineIndices)
+            }
+            // A slow frame may skip both the entry and the end of the old voice.
+            val skipped = LyricTimeline(fixture)
+            skipped.sync(750L)
+            val after = skipped.sync(1_010L)
+            assertEquals(setOf(1), after.playingLineIndices)
+            assertEquals(expected, after.highlightedLineIndices)
+            assertEquals(setOf(2), playback.sync(9_400).highlightedLineIndices)
+            assertEquals(1_000L, playback.lines.first().mainEnd)
+        }
+    }
 
-        val touching = LyricTimeline(song(line(0, 1_000), line(1_000, 4_000)))
-        assertEquals(setOf(0), touching.sync(999).highlightedLineIndices)
-        assertEquals(setOf(1), touching.sync(1_000).highlightedLineIndices)
-        assertEquals(setOf(1), LyricTimeline(overlapping.copy(timing = "Line")).sync(999).highlightedLineIndices)
+    @Test
+    fun subThresholdTailsDoNotHoldTheGroupOrReenterOnALaterLeadIn() {
+        val timeline = LyricTimeline(song(line(0, 1_000), line(951, 2_200), line(950, 2_000)))
+        assertEquals(setOf(0, 2), timeline.sync(950).highlightedLineIndices)
+        val next = timeline.sync(951)
+        assertEquals(setOf(1, 2), next.highlightedLineIndices)
+        assertEquals(2, next.scrollToIndex)
+        assertEquals(setOf(0), next.sweepTailLineIndices)
+        assertTrue(timeline.sync(1_000).sweepTailLineIndices.isEmpty())
+        assertEquals(setOf(1, 2), timeline.sync(1_600, forceSeek = true).highlightedLineIndices)
+    }
+
+    @Test
+    fun aBackingOnlyOverlapUsesTheSameFiftyMillisecondBoundary() {
+        val first = LyricLine(0, 2_000, voice(0, 1_000), voice(0, 2_000))
+        for (overlap in listOf(49L, 50L)) {
+            val t = LyricTimeline(song(first, line(2_000 - overlap, 4_000)))
+            t.sync(1_900)
+            val after = t.sync(1_980)
+            assertEquals(overlap >= 50, 0 in after.highlightedLineIndices)
+            assertEquals(overlap >= 50, 0 in after.expandedBackgroundLineIndices)
+            assertTrue(after.sweepTailLineIndices.isEmpty())
+            assertEquals(2_000L, t.lines.first().originalEnd)
+        }
     }
 
     @Test
