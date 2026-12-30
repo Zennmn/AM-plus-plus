@@ -124,7 +124,7 @@ The release APK is written to `app/build/outputs/apk/release/app-release.apk`.
 Licensed under the [GNU Affero General Public License v3.0](LICENSE). Full third-party attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 Built on top of great open-source work:
-[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [Miuix](https://github.com/compose-miuix-ui/miuix) · [HyperLyrics-Enhanced](https://github.com/juren233/HyperLyrics-Enhanced)
+[AndroidLiquidGlass / Backdrop](https://github.com/Kyant0/AndroidLiquidGlass) · [Glasmio](https://github.com/NEORUAA/Glasmio) · [AMLL Core](https://github.com/amll-dev/applemusic-like-lyrics) · [MelismaKit](https://github.com/kmgcc/melismakit) · [Miuix](https://github.com/compose-miuix-ui/miuix) · [HyperLyrics-Enhanced](https://github.com/juren233/HyperLyrics-Enhanced)
 
 ## Star History
 
