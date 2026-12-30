@@ -42,8 +42,11 @@ import dev.amenhancer.player.contract.PlayerSheetStatus
 
 internal data class EditorialArtworkSource(val queueId: Long, val url: String, val portrait: Boolean)
 
-internal fun PlaybackEditorialArtwork.source(queueId: Long): EditorialArtworkSource? =
-    (tallUrl ?: squareUrl)?.let { EditorialArtworkSource(queueId, it, portrait = tallUrl != null) }
+internal fun PlaybackEditorialArtwork.source(queueId: Long, preferTall: Boolean = true): EditorialArtworkSource? {
+    val tall = tallUrl
+    if (preferTall && tall != null) return EditorialArtworkSource(queueId, tall, portrait = true)
+    return (squareUrl ?: tall)?.let { EditorialArtworkSource(queueId, it, portrait = false) }
+}
 
 internal enum class EditorialArtworkTarget { Released, Paused, Playing }
 
@@ -80,8 +83,9 @@ internal class EditorialSelection(val preferred: EditorialArtworkSource) {
     private var rejectedAlternate: String? = null
 
     fun refresh(art: PlaybackEditorialArtwork): Boolean {
-        val replacement = if (preferred.portrait) art.updatedTallUrl else art.updatedSquareUrl
-        val other = art.updatedSquareUrl
+        val preferredTall = preferred.portrait || art.squareUrl == null
+        val replacement = if (preferredTall) art.updatedTallUrl else art.updatedSquareUrl
+        val other = if (preferredTall) art.updatedSquareUrl else art.updatedTallUrl
         when {
             rejectedPreferred != null && replacement != null && replacement != rejectedPreferred -> {
                 current = preferred.copy(url = replacement)
@@ -107,10 +111,11 @@ internal class EditorialSelection(val preferred: EditorialArtworkSource) {
             if (refresh(art)) return 0
             if (retries < 2) return 500L shl retries++
         }
-        val square = art.squareUrl
-        if (!usedAlternate && preferred.portrait && square != null && art.tallUrl != square) {
+        if (!usedAlternate && art.tallUrl != null && art.squareUrl != null && art.tallUrl != art.squareUrl) {
             usedAlternate = true
-            current = EditorialArtworkSource(preferred.queueId, art.updatedSquareUrl ?: square, false)
+            val tall = preferred.url != art.tallUrl
+            val url = if (tall) art.updatedTallUrl ?: art.tallUrl else art.updatedSquareUrl ?: art.squareUrl
+            current = EditorialArtworkSource(preferred.queueId, checkNotNull(url), portrait = false)
             retries = 0
             return 0
         }
@@ -152,8 +157,14 @@ class EditorialArtworkPlayer(
         if (phase == EditorialPhase.Loading) phase = EditorialPhase.TimedOut
     }
 
-    fun warm(queueId: Long?, artwork: PlaybackEditorialArtwork?, layout: PlayerLayout?) {
-        val preferred = queueId?.let { artwork?.source(it) }
+    fun warm(
+        queueId: Long?,
+        artwork: PlaybackEditorialArtwork?,
+        layout: PlayerLayout?,
+        immersiveLandscape: Boolean = true,
+    ) {
+        val preferTall = layout == PlayerLayout.Portrait || immersiveLandscape
+        val preferred = queueId?.let { artwork?.source(it, preferTall) }
         this.artwork = artwork
         val selected = selection?.current?.url
         if (selection?.preferred != preferred || selected != null && artwork != null && !artwork.containsUrl(selected)) {

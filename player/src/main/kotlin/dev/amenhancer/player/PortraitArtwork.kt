@@ -368,14 +368,13 @@ internal fun portraitVideoBlurVisible(fullActive: Boolean, progress: Float, need
 internal fun EditorialOverlay(
     player: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, artwork: SheetArtwork,
     titleTop: Float, color: Int?, progress: State<Float>?, fade: State<Float>, surround: LandscapeSurround? = null,
-    tablet: TabletArtwork? = null,
+    tablet: TabletArtwork? = null, immersive: Boolean = source?.portrait == true || tablet != null,
 ) {
-    val portrait = source?.portrait == true || tablet != null
-    val slot = Modifier.zIndex(if (portrait || source == null) -1f else 1f).fillMaxSize()
-    val modifier = if (portrait && progress == null) {
+    val slot = Modifier.zIndex(if (immersive || source == null) -1f else 1f).fillMaxSize()
+    val modifier = if (immersive && progress == null) {
         val layer = slot.graphicsLayer { alpha = editorialTextureAlpha(player.needsSurface, fade.value) }
         if (tablet != null) layer.then(tablet.imageModifier) else layer.landscapeImage(surround, color, video = true)
-    } else if (portrait) {
+    } else if (immersive) {
         // Blur in viewport coordinates. Only the inner TextureView is measured at 3:4.
         slot.graphicsLayer {
             portraitFrame(artwork, progress?.value ?: 0f)

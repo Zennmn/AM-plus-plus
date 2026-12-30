@@ -100,6 +100,8 @@ data class ModuleSettings(
     val customLyricsManifest: CustomLyricsManifest = CustomLyricsManifest.empty(),
     val schemaVersion: Int = ModuleConstants.CONFIG_SCHEMA_VERSION,
     val trimArtworkBlackBarsEnabled: Boolean = false,
+    /** Blend animated artwork into the backdrop on tablets and landscape phones. */
+    val immersiveLandscapeArtworkEnabled: Boolean = true,
     val llmLyricsApiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
     val llmLyricsGeminiThinkingEffort: LlmLyricsThinkingEffort = LlmLyricsThinkingEffort.DEFAULT,
 ) {

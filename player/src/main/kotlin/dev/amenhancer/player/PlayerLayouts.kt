@@ -172,7 +172,7 @@ internal fun SheetArtwork.coverTargetAspect(
 private fun PlayerUi.Cover(
     modifier: Modifier, pausedScale: Float = .75f, entry: State<Float>? = null,
     shiftX: Dp = 0.dp, shiftY: Dp = 0.dp, header: Dp = 0.dp, queue: QueuePosition? = null,
-    captured: Boolean = false, immersive: Boolean = portraitArtworkVisible,
+    captured: Boolean = false, immersive: Boolean = immersiveArtworkVisible,
 ) {
     if (state.isVideo) {
         MusicVideoCover(modifier, entry, shiftX, shiftY, header, queue)
@@ -274,7 +274,7 @@ internal fun PlayerUi.PortraitPlayer(
         val atCover by remember(motion) { derivedStateOf { motion.value == 0f } }
         val atHeader by remember(motion) { derivedStateOf { motion.value == 1f } }
         val openLyrics = coverGesturesEnabled && detail == null && atCover && lyricsEnabled && !state.isVideo
-        val tall = portraitArtworkVisible || mixArtwork?.outgoing?.portrait == true
+        val tall = immersiveArtworkVisible || mixArtwork?.outgoing?.portrait == true
         val lyricsLabel = text(COMPACT_LYRICS)
         val openLyricsClick = Modifier.semantics { contentDescription = lyricsLabel }
             .playerClick { actions.selectDetail(PlayerDetail.Lyrics) }
@@ -567,7 +567,7 @@ internal fun PlayerUi.TabletPlayerLayout(pane: State<Float>) = with(LocalDensity
             Handle(Modifier.align(Alignment.TopCenter)
                 .offset(y = g.thumbCenterY.toDp() - handleTarget / 2).size(104.dp, handleTarget),
                 g.thumbWidth.toDp(), g.thumbHeight.toDp())
-            Cover(Modifier.offset(y = g.coverTop.toDp()).size(cover), immersive = editorialSource != null)
+            Cover(Modifier.offset(y = g.coverTop.toDp()).size(cover))
             TitleRow(Modifier.offset(y = g.metadataTop.toDp()).fillMaxWidth().heightIn(min = title)
                 .playerAdditiveLayer { LayerOutsets(28.dp, 4.dp, 28.dp, 4.dp) },
                 g.metadataFontPx.toDp().toSp().value.roundToInt(), minOf(g.menuSize.toDp(), title),

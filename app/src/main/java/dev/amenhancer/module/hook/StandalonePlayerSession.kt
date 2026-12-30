@@ -649,6 +649,7 @@ internal class StandalonePlayerSession(
                         visible = started, onBackHandlerChanged = { back = it },
                         editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork,
                         trimBlackBars = settings.trimArtworkBlackBarsEnabled,
+                        immersiveLandscapeArtwork = settings.immersiveLandscapeArtworkEnabled,
                         nativeMiniAspect = nativeMini.displayedAspect,
                         lyricsGlassEnabled = settings.phoneLiquidGlassEnabled && !plainMaterial,
                         hostResourceContext = activity)
@@ -975,7 +976,7 @@ internal class StandalonePlayerSession(
         val artwork = state.editorialPlaybackArtwork
         val queueId = artwork?.queueId.takeIf { layout != null && started && !closed && !failing && !isVideo }
         if (ownership.owned && !isVideo) playback.ownEditorialArtwork(true)
-        editorialPlayer.warm(queueId, artwork?.editorialArtwork, layout)
+        editorialPlayer.warm(queueId, artwork?.editorialArtwork, layout, settings.immersiveLandscapeArtworkEnabled)
     }
 
     private fun canPlayEditorialArtwork(): Boolean =
@@ -1208,6 +1209,7 @@ internal class StandalonePlayerSession(
         if (settings != latest) geometryDirty = true
         settings = latest
         syncNativeMini()
+        refreshEditorialArtwork()
         playback.refresh()
         root.invalidate()
     }
@@ -1215,6 +1217,7 @@ internal class StandalonePlayerSession(
     fun updateMaterial(settings: ModuleSettings) {
         this.settings = settings
         geometryDirty = true
+        refreshEditorialArtwork()
         layer.invalidate()
     }
 

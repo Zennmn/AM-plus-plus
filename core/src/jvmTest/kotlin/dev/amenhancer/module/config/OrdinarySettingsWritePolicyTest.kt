@@ -103,6 +103,7 @@ class OrdinarySettingsWritePolicyTest {
             mapOf(
                 "dual_pane_hide_status_bar_enabled" to true,
                 "trim_artwork_black_bars_enabled" to false,
+                "immersive_landscape_artwork_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to false,
                 "phone_liquid_glass_bottom_gap_dp" to 16,

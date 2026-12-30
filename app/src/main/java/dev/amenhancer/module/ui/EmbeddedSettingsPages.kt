@@ -943,6 +943,12 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsCategory(
             EmbeddedSettingsSection(title = localizedText(ModuleText.PLAYER)) {
                 EmbeddedSettingsGroup {
                     Setting(
+                        ModuleText.IMMERSIVE_LANDSCAPE_ARTWORK,
+                        ModuleText.IMMERSIVE_LANDSCAPE_ARTWORK_SUMMARY,
+                        settings.immersiveLandscapeArtworkEnabled,
+                    ) { value -> onEdit { it.copy(immersiveLandscapeArtworkEnabled = value) } }
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Setting(
                         ModuleText.TRIM_ARTWORK_BLACK_BARS,
                         ModuleText.TRIM_ARTWORK_BLACK_BARS_SUMMARY,
                         settings.trimArtworkBlackBarsEnabled,
@@ -1106,6 +1112,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             add(ModuleText.BOTTOM_BAR_COLLAPSE to ModuleText.BOTTOM_BAR_COLLAPSE_SUMMARY)
             add(ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS to ModuleText.BOTTOM_BAR_ANIMATION_SETTINGS_SUMMARY)
             add(ModuleText.GLASS_APPEARANCE to ModuleText.GLASS_APPEARANCE_SUMMARY)
+            add(ModuleText.IMMERSIVE_LANDSCAPE_ARTWORK to ModuleText.IMMERSIVE_LANDSCAPE_ARTWORK_SUMMARY)
             add(ModuleText.TABLET_HIDE_STATUS_BAR to ModuleText.TABLET_HIDE_STATUS_BAR_SUMMARY)
             add(ModuleText.TRIM_ARTWORK_BLACK_BARS to ModuleText.TRIM_ARTWORK_BLACK_BARS_SUMMARY)
         }

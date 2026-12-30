@@ -153,6 +153,27 @@ class EditorialArtworkTest {
         assertNotEquals(covers.source(4), covers.source(5))
     }
 
+    @Test fun cardFallbackPrefersSquareAndKeepsNonPortraitModeOnRetry() {
+        val covers = PlaybackEditorialArtwork("tall.m3u8", "square.mp4")
+        assertEquals(EditorialArtworkSource(4, "square.mp4", false), covers.source(4, preferTall = false))
+        assertEquals(EditorialArtworkSource(4, "tall.m3u8", false), covers.copy(squareUrl = null).source(4, preferTall = false))
+        val choice = EditorialSelection(covers.source(4, preferTall = false)!!)
+        assertEquals(0L, choice.retry(covers, incompatible = true))
+        assertEquals(EditorialArtworkSource(4, "tall.m3u8", false), choice.current)
+        assertNull(choice.retry(covers, incompatible = true))
+        assertTrue(choice.exhausted)
+        val refreshedSquare = covers.copy(updatedSquareUrl = "square-v2.mp4")
+        assertTrue(choice.refresh(refreshedSquare))
+        assertEquals(EditorialArtworkSource(4, "square-v2.mp4", false), choice.current)
+        assertFalse(choice.exhausted)
+
+        val tallOnly = PlaybackEditorialArtwork("tall.m3u8", null)
+        val tallOnlyChoice = EditorialSelection(tallOnly.source(7, preferTall = false)!!)
+        assertNull(tallOnlyChoice.retry(tallOnly, incompatible = true))
+        assertTrue(tallOnlyChoice.refresh(tallOnly.copy(updatedTallUrl = "tall-v2.m3u8")))
+        assertEquals(EditorialArtworkSource(7, "tall-v2.m3u8", false), tallOnlyChoice.current)
+    }
+
     @Test fun collapsedAndMovingSheetsWarmWhileBackgroundAndMusicVideoRelease() {
         fun target(
             status: PlayerSheetStatus = PlayerSheetStatus.EXPANDED, transitioning: Boolean = false,

@@ -77,6 +77,25 @@ class ModuleSettingsSchemaTest {
     }
 
     @Test
+    fun immersiveLandscapeArtworkDefaultsOnAndRoundTrips() {
+        assertEquals(true, ModuleSettings().immersiveLandscapeArtworkEnabled)
+        assertEquals(true, ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).immersiveLandscapeArtworkEnabled)
+        assertEquals(
+            true,
+            ModuleSettingsSchema.decodeOrdinarySettings(
+                mapOf("immersive_landscape_artwork_enabled" to "false"),
+            ).immersiveLandscapeArtworkEnabled,
+        )
+        for (enabled in listOf(false, true)) {
+            val values = ModuleSettingsSchema.encodeOrdinarySettings(
+                ModuleSettings(immersiveLandscapeArtworkEnabled = enabled),
+            )
+            assertEquals(enabled, values["immersive_landscape_artwork_enabled"])
+            assertEquals(enabled, ModuleSettingsSchema.decodeOrdinarySettings(values).immersiveLandscapeArtworkEnabled)
+        }
+    }
+
+    @Test
     fun `dual pane status bar hiding defaults off and round trips`() {
         assertFalse(ModuleSettings().dualPaneHideStatusBarEnabled)
         assertFalse(ModuleSettingsSchema.decode(emptyMap<String, Any>()).dualPaneHideStatusBarEnabled)
@@ -159,6 +178,7 @@ class ModuleSettingsSchemaTest {
             mapOf(
                 "dual_pane_hide_status_bar_enabled" to true,
                 "trim_artwork_black_bars_enabled" to false,
+                "immersive_landscape_artwork_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,
@@ -227,6 +247,7 @@ class ModuleSettingsSchemaTest {
             mapOf(
                 "dual_pane_hide_status_bar_enabled" to true,
                 "trim_artwork_black_bars_enabled" to false,
+                "immersive_landscape_artwork_enabled" to true,
                 "phone_liquid_glass_enabled" to true,
                 "glass_adaptive_foreground_enabled" to true,
                 "phone_liquid_glass_bottom_gap_dp" to 16,

@@ -142,10 +142,10 @@ internal class PlayerUi(
     val hostVisible: Boolean = foreground,
     val editorialReady: Boolean = false,
     val lyricBackdrop: LyricBackdrop? = null,
+    val immersiveArtworkVisible: Boolean = false,
 ) {
     val caps get() = state.capabilities
     val controlsActive get() = foreground && artwork.fullActive
-    val portraitArtworkVisible get() = editorialSource?.portrait == true
     fun text(key: ModuleText) = key.text(locale = locale)
 }
 
@@ -180,6 +180,7 @@ fun StandalonePlayerRoot(
     hostResourceContext: Context = LocalContext.current,
     loadEditorialPreview: suspend (String) -> Bitmap? = { null },
     trimBlackBars: Boolean = false,
+    immersiveLandscapeArtwork: Boolean = true,
     nativeMiniAspect: Float? = null,
 ) {
     val chrome = sheet.geometry
@@ -306,9 +307,15 @@ fun StandalonePlayerRoot(
     val editorialSource = editorialPlayer?.source?.takeIf {
         editorialTarget != EditorialArtworkTarget.Released && it.queueId == editorialArt?.queueId
     }
-    val immersiveSource = editorialSource?.takeIf { it.portrait || tablet }
+    val immersiveSource = editorialSource?.takeIf {
+        when (layout) {
+            PlayerLayout.Portrait -> it.portrait
+            PlayerLayout.Narrow -> immersiveLandscapeArtwork && it.portrait
+            PlayerLayout.Tablet -> immersiveLandscapeArtwork
+        }
+    }
     val portraitProgress = if (layout == PlayerLayout.Portrait) detailProgress(detail) else null
-    val previewUrl = editorialArt?.editorialArtwork?.tallPreviewUrl.takeIf { editorialSource?.portrait == true }
+    val previewUrl = editorialArt?.editorialArtwork?.tallPreviewUrl.takeIf { immersiveSource?.portrait == true }
     val preview by key(if (tablet) immersiveSource?.url else immersiveSource) {
         produceState<Bitmap?>(null, previewUrl) {
             if (previewUrl != null) loadEditorialPreview(previewUrl)?.let { value = it }
@@ -362,7 +369,8 @@ fun StandalonePlayerRoot(
                 titleAnchor = anchor
                 actions.openTitleNavigation(queueId)
             }
-        }, hostVisible = visible, editorialReady = editorialPlayer?.ready == true, lyricBackdrop = lyricBackdrop)
+        }, hostVisible = visible, editorialReady = editorialPlayer?.ready == true, lyricBackdrop = lyricBackdrop,
+        immersiveArtworkVisible = immersiveSource != null)
     val page by rememberUpdatedState(state.page)
     var dismissMore by remember(moreOpen, state.moreActions) { mutableStateOf(false) }
     var dismissTitle by remember(titleOpen) { mutableStateOf(false) }
@@ -462,7 +470,7 @@ fun StandalonePlayerRoot(
                 EditorialOverlay(editorialPlayer, editorialSource,
                     editorialTarget == EditorialArtworkTarget.Playing && detailSettled && !narrowSwipe, artwork,
                     titleTop, portraitColor, portraitProgress, if (narrowSwipe) rememberUpdatedState(0f) else editorialFade,
-                    surround = surround, tablet = tabletArt)
+                    surround = surround, tablet = tabletArt, immersive = immersiveSource != null)
             }
             Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                 when (layout) {

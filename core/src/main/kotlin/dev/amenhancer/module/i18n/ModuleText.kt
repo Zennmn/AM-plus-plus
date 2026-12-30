@@ -231,6 +231,11 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     ),
     TABLET_HIDE_STATUS_BAR("Hide status bar on tablets", "平板隐藏状态栏"),
     TABLET_HIDE_STATUS_BAR_SUMMARY("Hidden while the two-column player is open", "双栏播放页展开时隐藏，收起后恢复"),
+    IMMERSIVE_LANDSCAPE_ARTWORK("Full-bleed landscape artwork", "横屏全幅动态封面"),
+    IMMERSIVE_LANDSCAPE_ARTWORK_SUMMARY(
+        "Extend animated artwork into the background on tablets and landscape phones",
+        "平板和手机横屏时铺入背景，关闭后以方形显示",
+    ),
     TRIM_ARTWORK_BLACK_BARS("Trim artwork black bars (Experimental)", "裁切封面黑边（实验性）"),
     TRIM_ARTWORK_BLACK_BARS_SUMMARY(
         "Detect and trim matching black bars on opposite edges of square artwork",
