@@ -404,12 +404,11 @@ internal class LyricInkView(
     private val rowFocus = ScalarSpring(0f)
     private val lineScale = ScalarSpring(LyricMotion.normalScale)
     private val backingLineScale = ScalarSpring(.75f)
-    // The halo keeps its staggered AMLL envelope. Only the ink behind
-    // each voice's moving feather has MelismaKit's 50/s response.
-    private val mainInk = LyricMotion.Transition()
-    private val backingInk = LyricMotion.Transition()
-    private val mainWordBrightness = LyricMotion.Transition(riseTimeConstantMs = 20)
-    private val backingWordBrightness = LyricMotion.Transition(riseTimeConstantMs = 20)
+    // Both word masks use the same attack. The text brightness can still snap independently on a seek.
+    private val mainInk = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
+    private val backingInk = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
+    private val mainWordBrightness = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
+    private val backingWordBrightness = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
     internal var blurNotBefore = 0L
         private set
     private var mainRetirement: WordRetirement? = null
@@ -784,10 +783,11 @@ internal class LyricInkView(
             mainWordBrightness.highlight(mainRenderActive, now, shouldSnap, 0L, mainExit)
             if (hasBackground) backingWordBrightness.highlight(backingRenderActive, now, shouldSnap, 0L, backingExit)
         }
-        val mainInkChanged = mainInk.highlight(mainRenderActive, now, shouldSnap, animationDelayMs, mainExit)
+        val inkEnterDelay = if (isWord) 0L else animationDelayMs
+        val mainInkChanged = mainInk.highlight(mainRenderActive, now, shouldSnap, inkEnterDelay, mainExit)
         if (shouldSnap || mainRenderActive || seeking) blurNotBefore = 0L
         else if (mainInkChanged) blurNotBefore = now + maxOf(animationDelayMs + AmllWordMotion.BLUR_EXIT_DELAY_MS, hold)
-        val backingInkChanged = backingInk.highlight(backingRenderActive, now, shouldSnap, animationDelayMs, backingExit)
+        val backingInkChanged = backingInk.highlight(backingRenderActive, now, shouldSnap, inkEnterDelay, backingExit)
         if (shouldSnap) {
             rowFocus.set(focusTarget)
             lineScale.set(target)
@@ -2599,6 +2599,7 @@ internal class LyricInkView(
     private companion object {
         const val KARAOKE_ROW_MARGIN_DP = 20f
         const val INK_OVERFLOW_EM = .5f
+        const val WORD_INK_RISE_MS = 20
         const val STATIC_LINE_HEIGHT_SP = 26f
         const val WORD_FADE_WIDTH = .5f
         const val INLINE_READING_PADDING_EM = .15f

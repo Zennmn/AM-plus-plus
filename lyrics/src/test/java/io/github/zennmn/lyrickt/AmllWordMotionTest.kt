@@ -155,7 +155,7 @@ class AmllWordMotionTest {
     }
 
     @Test
-    fun weakHaloProtectionStaysSubtleAndKeepsTheOriginalPeakOrder() {
+    fun haloGainProtectsWeakPeaksOnBrightArtworkAndPreservesTheirOrder() {
         for (last in listOf(false, true)) {
             var previousDark = 0f
             var previousLight = 0f
@@ -166,18 +166,22 @@ class AmllWordMotionTest {
                 assertTrue(dark >= previousDark && light >= previousLight)
                 assertTrue(light < dark)
                 if (ms == 1_000L) {
-                    assertTrue(dark in 0.09f..0.13f)
-                    assertTrue(light in 0.04f..0.06f)
-                    assertTrue(light / dark > .4f)
+                    assertTrue(dark in 0.25f..0.27f)
+                    assertTrue(light in 0.17f..0.19f)
                 }
-                if (ms >= (if (last) 2_000L else 2_300L)) {
-                    assertEquals(timing.blur, dark, 0f)
-                    assertEquals(timing.blur * .3f, light, .000001f)
+                assertTrue(light <= .34f)
+                if (last) {
+                    val ordinary = AmllWordMotion.emphasisTiming(0, ms, 0, 1, 0, false)
+                    assertTrue(dark >= ordinary.blur * ordinary.glowGain(0f))
+                    assertTrue(light >= ordinary.blur * ordinary.glowGain(1f))
                 }
                 previousDark = dark
                 previousLight = light
             }
         }
+        val strong = AmllWordMotion.emphasisTiming(0, 4_000L, 0, 1, 0, true)
+        assertEquals(1f, strong.glowGain(0f), 0f)
+        assertTrue(strong.blur * strong.glowGain(1f) < .35f)
     }
 
     @Test

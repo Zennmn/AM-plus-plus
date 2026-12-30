@@ -184,12 +184,9 @@ internal class LyricSweepPalette(
     val rowBright = if (solid) dark else sweptAlpha(focus)
     val bright = if (solid || highlight == focus) rowBright else sweptAlpha(highlight)
 
-    // AMLL excludes the resting copy from the shadow. Once that copy
-    // rounds to zero it used the focused text mask. Preserve both cases
-    // even when a newly sung word has already reached full brightness.
-    private val fullMask = alpha(RESTING_OPACITY * (1f - inkAmount)) == 0
-    val maskDark = if (fullMask) dark else alpha(RESTING_OPACITY * inkAmount)
-    val maskBright = if (fullMask) rowBright else alpha(inkAmount)
+    // Keep the shadow on the animated copy's own mask, including when the row focus lags behind it.
+    val maskDark = if (solid) dark else alpha(RESTING_OPACITY * inkAmount)
+    val maskBright = alpha(inkAmount)
     val sharedMask = maskBright == bright && maskDark == dark
     val needsSweep = maskBright != 0 || bright != dark
 

@@ -449,7 +449,7 @@ class LyricInkViewTest {
     }
 
     @Test
-    fun veryShortWordCanRetireAndReenterWhileItsHaloIsStillWaiting() {
+    fun veryShortWordCanRetireAndReenterBeforeItsRowStartsMoving() {
         val view = row()
         val start = SystemClock.uptimeMillis()
         view.setLinePresentation(false, true, start)

@@ -44,12 +44,13 @@ internal object AmllWordMotion {
         private val backdropDimming: Float
 
         init {
-            // blur is the original peak, including the last-word boost.
-            // Ease into unchanged AMLL output at .22 (about 2.28 s, or 2 s
-            // at a line end) without flattening the differences below it.
-            val weak = (1f - blur / .22f).coerceAtLeast(0f)
-            peakGain = if (blur > 0f) 1f + .11f * weak * sqrt(weak) / blur else 1f
-            backdropDimming = .70f - .18f * weak
+            // Lift weak peaks with a smooth knee. Compress the brighter halos on light artwork
+            // while preserving the peak order, including the last-word boost.
+            val weak = (1f - blur / .60f).coerceAtLeast(0f)
+            val peak = blur + .25f * weak * weak
+            peakGain = if (blur > 0f) peak / blur else 1f
+            val compression = 1.5f * peak * (1f + peak)
+            backdropDimming = compression / (1f + compression)
         }
 
         fun glowGain(luminance: Float): Float {

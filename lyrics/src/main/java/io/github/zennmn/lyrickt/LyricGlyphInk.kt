@@ -40,7 +40,7 @@ internal class LyricGlyphInk private constructor(
     // A shared minimum footprint keeps a short emphasis visible outside
     // the glyph even at small sizes. Ordinary glyphs still have no halo.
     private val haloKey = if (shadowRadius > 0f) {
-        HaloKey(shape, maxOf(shadowRadius, shape.size * .06f, 1.5f))
+        HaloKey(shape, maxOf(shadowRadius, shape.size * .10f, 1.5f))
     } else null
     private var haloQueued = false
     private var retainedBody: Texture? = null

@@ -89,7 +89,11 @@ internal class LyricBackdrop(size: Size, surround: LandscapeSurround?, tablet: T
         if (incomingWeight > 0f) incoming?.let { value += it.sample(u, v) * incomingWeight }
         val oldWeight = 1f - currentWeight - incomingWeight
         if (oldWeight > 0f) outgoing?.let { value += it.sample(u, v) * oldWeight }
-        return (value * contrast + .5f * (1f - contrast)) * edge
+        if (!meshMode) return value
+        val toned = value * contrast + .5f * (1f - contrast)
+        // Estimate the mesh shader's bright-color rolloff from luminance for the local light probe.
+        val highlight = ((toned - .53f) / .47f).coerceIn(0f, 1f)
+        return toned * (1f - .13f * highlight * highlight * (3f - 2f * highlight)) * edge
     }
 
     private fun mirror(value: Float) = 1f - abs(1f - abs(value))

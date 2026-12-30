@@ -217,6 +217,11 @@ class LyricSweepMathTest {
                 assertEquals(if (backing) 102 else 255, lit.bright)
                 assertTrue(lit.needsSweep)
             }
+            val entrance = listOf(.95f, .97f, .99f, .995f, 1f).map { ink ->
+                LyricSweepPalette(ink, backing, focus = .1f, highlight = 1f).maskBright
+            }
+            assertTrue("halo mask dropped while focus lagged: $entrance", entrance == entrance.sorted())
+            assertEquals(if (backing) 102 else 255, entrance.last())
         }
         val pending = LyricSweepPalette(0f, backing = false, focus = 0f, highlight = 1f)
         assertEquals(0, pending.maskBright)

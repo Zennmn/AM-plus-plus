@@ -79,7 +79,11 @@ class BackgroundFadeTest {
         probe.record(frames, BackgroundTier.Mesh, null, 0L, 1f, 1f, 0f, 1f)
         assertEquals(.04f, probe.luminance(80f, 100f), .001f)
         probe.record(frames, BackgroundTier.Mesh, null, 0L, 1f, 1f, 0f, 0f)
-        assertEquals(1f, probe.luminance(80f, 100f), .001f)
+        assertEquals(.87f, probe.luminance(80f, 100f), .001f)
+        val gray = Color.rgb(191, 191, 191)
+        frames.install(mesh(gray, gray), false)
+        probe.record(frames, BackgroundTier.Mesh, null, 0L, 1f, 1f, 0f)
+        assertEquals(.705f, probe.luminance(80f, 100f), .001f)
     }
 
     @Test fun meshAppliesTheIncomingMixBeforeFadingInTheAlbum() {
