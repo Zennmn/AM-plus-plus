@@ -701,9 +701,10 @@ internal class StandalonePlayerSession(
         if (!isVideo) playback.ownEditorialArtwork(true)
         val artworkView by lazy(LazyThreadSafetyMode.NONE) { snapshot.miniContent?.let(::miniArtwork) }
         if (sheet.p == 0f) captureMini(snapshot.miniContent) { artworkView }
-        val pressed = sheet.geometry
         if (sheet.p == 0f && Build.VERSION.SDK_INT >= 33 && settings.phoneLiquidGlassEnabled) {
-            // Keep the return slot unpressed, including the content and artwork matrices.
+            val pressed = sheet.geometry
+            // Taking ownership clears the lens and native content transforms before we measure the return slot.
+            syncGlass(true)
             updateGeometry(snapshot, returning = true) { artworkView }
             sheet.releaseMiniPress(pressed)
         }

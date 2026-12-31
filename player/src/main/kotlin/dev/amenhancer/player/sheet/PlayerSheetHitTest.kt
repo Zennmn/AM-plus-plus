@@ -5,8 +5,7 @@ import dev.amenhancer.player.contract.PlayerSheetStatus
 import kotlin.math.abs
 
 /** Matches the rounded shell drawn by PlayerSheetContainer, including its animated radius. */
-internal fun PlayerSheetState.shellCornerRadiusPx(): Float {
-    val source = miniMaterial.height / 2f
+internal fun PlayerSheetState.shellCornerRadiusPx(source: Float = miniMaterial.height / 2f): Float {
     val target = geometry.screenCornerRadiusPx
     return if (transitioning && closing) mix(source, target, morphProgress.coerceIn(0f, 1f))
         else playerContainerCornerRadius(source, target, morphProgress)

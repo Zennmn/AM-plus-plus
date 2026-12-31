@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import dev.amenhancer.player.contract.PlayerMotionBridge
 import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
@@ -96,6 +97,15 @@ class PlayerSheetState(
 
     internal val frame by derivedStateOf(structuralEqualityPolicy()) { motionFrame() }
 
+    // The native lens samples before the press transform. A moving navigation slot is real motion.
+    internal val unpressedGlassBounds: Rect?
+        get() {
+            val start = pressedMini ?: return null
+            if (rigidStart != null || release != null || start.collapseHorizontal != geometry.collapseHorizontal ||
+                start.collapseVertical != geometry.collapseVertical) return null
+            return playerContainerRect(geometry.miniMaterialBounds, geometry.hostBounds, p)
+        }
+
     private fun motionFrame(): PlayerSheetMotionFrame {
         release?.frame?.let { return it }
         val start = rigidStart
@@ -136,7 +146,7 @@ class PlayerSheetState(
         }
     }
 
-    /** Adopt a native endpoint before acquiring ownership, without starting a spring. */
+    /** Adopt an endpoint without starting a spring. */
     fun reset(expanded: Boolean) {
         pressMotion?.cancel()
         pressedMini = null
@@ -179,6 +189,11 @@ class PlayerSheetState(
     fun endDrag(velocityY: Float, cancelled: Boolean = false) {
         if (!dragging || predictiveStart != null) return
         val opens = if (cancelled) targetOpen else playerDragOpens(velocityY, lastDeltaY, targetOpen)
+        if (opens && targetOpen && p == 1f && frame.bounds == geometry.hostBounds) {
+            reset(expanded = true)
+            onFrame(p, status)
+            return
+        }
         settle(opens, if (cancelled) 0f else velocityY)
     }
 

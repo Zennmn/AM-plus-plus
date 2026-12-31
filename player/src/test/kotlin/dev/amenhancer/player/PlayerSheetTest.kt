@@ -36,9 +36,10 @@ internal class TestFrameClock : MonotonicFrameClock {
     }
 }
 
-internal suspend fun awaitSettled(state: PlayerSheetState) {
+internal suspend fun awaitSettled(state: PlayerSheetState, onFrame: () -> Unit = {}) {
     repeat(300) {
         if (!state.transitioning) return
+        onFrame()
         yield()
     }
     error("Sheet did not settle")
@@ -243,6 +244,7 @@ class PlayerSheetTest {
             collapseHorizontal = 1f, collapseVertical = 1f, collapseContent = 1f)
         sheet.updateGeometry(updated)
         assertEquals(before, sheet.frame.bounds)
+        assertNull(sheet.unpressedGlassBounds)
         assertEquals(folded.size, sheet.materialReferenceSize)
 
         sheet.endDrag(900f)
@@ -421,10 +423,14 @@ class PlayerSheetTest {
         assertEquals(pressed.miniContentBounds, sheet.miniContent)
         assertEquals(pressed.nativeArtwork, sheet.miniArtwork)
         assertEquals(28f, sheet.shellCornerRadiusPx(), 0f)
+        assertEquals(rest.miniMaterialBounds, sheet.unpressedGlassBounds)
+        assertEquals(26f, sheet.shellCornerRadiusPx(sheet.materialReferenceSize.height / 2f), 0f)
         sheet.dragBy(-1f)
         assertTrue(pressed.miniMaterialBounds.top - sheet.frame.bounds.top in 0f..2f)
+        assertEquals(playerContainerRect(rest.miniMaterialBounds, rest.hostBounds, sheet.p), sheet.unpressedGlassBounds)
         sheet.endDrag(80f, cancelled = true)
         awaitSettled(sheet)
+        assertNull(sheet.unpressedGlassBounds)
         assertEquals(rest.miniMaterialBounds, sheet.frame.bounds)
         assertEquals(rest.miniContentBounds, sheet.miniContent)
         assertEquals(rest.nativeArtwork, sheet.miniArtwork)
@@ -518,6 +524,24 @@ class PlayerSheetTest {
         val returning = playerReleaseFrame(start, geometry.hostBounds, true, .3f, 130f)
         assertEquals(1f, returning.morphProgress, 0f)
         assertEquals(start.bounds.size, returning.bounds.size)
+    }
+
+    @Test fun upwardFlingCannotLiftTheExpandedPagePastTheViewport() = runBlocking(TestFrameClock()) {
+        for (pull in listOf(0f, 48f, 128f)) {
+            val sheet = PlayerSheetState(this, geometry, initiallyExpanded = true)
+            sheet.beginDrag()
+            sheet.dragBy(pull)
+            sheet.dragBy(-48f)
+            val start = sheet.frame
+            sheet.endDrag(-5800f)
+            assertEquals(start, sheet.frame)
+            if (start.bounds == geometry.hostBounds) assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+            awaitSettled(sheet) {
+                assertTrue(sheet.frame.bounds.top >= geometry.hostBounds.top)
+            }
+            assertEquals(PlayerSheetStatus.EXPANDED, sheet.status)
+            assertEquals(geometry.hostBounds, sheet.frame.bounds)
+        }
     }
 
     @Test fun reversalAndPredictiveCancelRestoreTheOpenSheet() = runBlocking(TestFrameClock()) {

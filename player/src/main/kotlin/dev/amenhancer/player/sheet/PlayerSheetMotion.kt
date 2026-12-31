@@ -61,7 +61,10 @@ internal class PlayerSheetRelease(
     private val returning: Boolean,
 ) {
     private val morph = Animatable(1f)
-    private val top = Animatable(start.bounds.top)
+    private val top = Animatable(start.bounds.top).apply {
+        // A fast reversal can reach the top before the spring settles. Only the Mini may overshoot.
+        if (returning) updateBounds(lowerBound = target.top)
+    }
     var isRunning by mutableStateOf(false)
         private set
     val frame get() = playerReleaseFrame(start, target, returning, morph.value, top.value)

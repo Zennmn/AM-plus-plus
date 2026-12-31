@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -30,9 +31,11 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -147,7 +150,7 @@ internal fun PlayerSheetContainer(
     Box(modifier.fillMaxSize().clipToBounds()) {
         // Paint the morph in viewport coordinates, outside the clipped content layer.
         if (transitioning && glassAvailable) {
-            Box(Modifier.fillMaxSize().transitionGlass(
+            Box(Modifier.fillMaxSize().miniGlassPress(state).transitionGlass(
                 backdrop = backdrop,
                 materialReferenceSize = state.materialReferenceSize,
                 diffusion = chrome.diffusion,
@@ -155,8 +158,8 @@ internal fun PlayerSheetContainer(
                 isDark = chrome.isDark,
                 darkFraction = darkFraction,
                 backgroundAlpha = backgroundOpacity,
-                bounds = { state.frame.bounds },
-                cornerRadius = state::shellCornerRadiusPx,
+                bounds = { state.unpressedGlassBounds ?: state.frame.bounds },
+                cornerRadius = { state.shellCornerRadiusPx(source.height / 2f) },
             ))
         } else if (transitioning) {
             if (sampling) Box(Modifier.fillMaxSize().fallbackMaterial(state, chrome.isDark) { state.frame.bounds.pixelBounds() })
@@ -276,6 +279,20 @@ internal fun PlayerSheetContainer(
     }
 }
 
+/** Stretch the finished glass, keeping the backdrop fixed under the pressed Mini. */
+private fun Modifier.miniGlassPress(state: PlayerSheetState) = drawWithContent {
+    val base = state.unpressedGlassBounds?.pixelBounds()
+    if (base == null) {
+        drawContent()
+        return@drawWithContent
+    }
+    val visual = state.frame.bounds.pixelBounds()
+    withTransform({
+        translate(visual.left - base.left, visual.top - base.top)
+        scale(visual.width / base.width, visual.height / base.height, base.topLeft)
+    }) { this@drawWithContent.drawContent() }
+}
+
 private fun Modifier.fallbackMaterial(
     state: PlayerSheetState, isDark: Boolean, bounds: (() -> Rect)? = null,
 ): Modifier = drawBehind {
@@ -355,22 +372,26 @@ private fun Modifier.sheetGestures(
             val tracker = VelocityTracker()
             tracker.addPointerInputChange(down)
             var active = false
-            try {
-                val start = awaitVerticalTouchSlopOrCancellation(down.id) { change, over ->
-                    if (!canDrag() || state.transitioning) return@awaitVerticalTouchSlopOrCancellation
-                    change.consume()
+            fun drag(change: PointerInputChange, deltaY: Float) {
+                if (!active && (!canDrag() || state.transitioning)) return
+                change.consume()
+                if (!active) {
+                    // Consume an upward swipe without leaving fullscreen. A reversal can still start a pull.
+                    if (state.status == PlayerSheetStatus.EXPANDED && deltaY <= 0f) return
                     state.beginDrag()
                     active = true
-                    state.dragBy(over)
-                } ?: return@awaitEachGesture
+                }
+                state.dragBy(deltaY)
+            }
+            try {
+                val start = awaitVerticalTouchSlopOrCancellation(down.id, ::drag) ?: return@awaitEachGesture
                 tracker.addPointerInputChange(start)
                 val released = verticalDrag(start.id) { change ->
                     tracker.addPointerInputChange(change)
                     light.move(change.position + localOrigin())
-                    state.dragBy(change.positionChange().y)
-                    change.consume()
+                    drag(change, change.positionChange().y)
                 }
-                if (released) {
+                if (released && active) {
                     tracker.addPointerInputChange(currentEvent.changes.first())
                     state.endDrag(tracker.calculateVelocity().y)
                     active = false

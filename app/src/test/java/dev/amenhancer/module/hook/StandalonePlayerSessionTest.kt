@@ -54,6 +54,16 @@ class StandalonePlayerSessionTest {
         }
     }
 
+    @Test fun takeOverResetsGlassBetweenThePressedSnapshotAndTheReturnMeasurement() {
+        val takeOver = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
+            .substringAfter("private fun takeOver(").substringBefore("private fun showPlayer(")
+        val pressed = takeOver.indexOf("val pressed = sheet.geometry")
+        val reset = takeOver.indexOf("syncGlass(true)")
+        val measure = takeOver.indexOf("updateGeometry(snapshot, returning = true)")
+        assertTrue(pressed >= 0 && pressed < reset && reset < measure)
+        assertTrue(measure < takeOver.indexOf("sheet.releaseMiniPress(pressed)"))
+    }
+
     @Test fun expandedOwnerKeepsUsableAnchorsUntilTheNextValidLayout() = runBlocking {
         val host = Rect(0f, 0f, 400f, 800f)
         val initial = StandalonePlayerChromeGeometry(host, Rect(16f, 640f, 384f, 683f), 640f, 32f)
