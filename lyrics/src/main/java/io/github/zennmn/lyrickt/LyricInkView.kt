@@ -387,6 +387,8 @@ internal class LyricInkView(
     private var wrapDirection = 0
     private var lyricFontWeight = 0
     private var preparedBreaks: LyricWordBreaks.Prepared? = null
+    var needsPhraseBreaks = false
+        private set
 
     fun usePreparedBreaks(value: LyricWordBreaks.Prepared?, unchanged: Boolean = false) {
         if (preparedBreaks === value) return
@@ -396,7 +398,10 @@ internal class LyricInkView(
 
     private fun breaksFor(text: String, flow: LyricFlow = LyricFlow.MAIN): LyricWordBreaks {
         val prepared = if (flow == LyricFlow.TRANSLATION) preparedBreaks?.translations else preparedBreaks?.vocals
-        return prepared?.get(text) ?: LyricWordBreaks.forLayout(text)
+        prepared?.get(text)?.let { return it }
+        // Both layout paths skip this call when the complete line already fits.
+        if (!needsPhraseBreaks && PhraseModels.canSegment(text)) needsPhraseBreaks = true
+        return LyricWordBreaks.forLayout(text)
     }
 
     var protectedPhrases: Set<String> = emptySet()
@@ -1790,6 +1795,7 @@ internal class LyricInkView(
         } else null
         animateReflow = false
         builtWidth = width
+        needsPhraseBreaks = false
         prewarmed = false
         releaseGlyphTextures()
         blocks.clear()

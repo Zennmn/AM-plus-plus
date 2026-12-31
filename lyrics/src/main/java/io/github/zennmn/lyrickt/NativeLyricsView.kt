@@ -337,7 +337,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var document: LyricSong? = null
     private var preparedBreaks: LyricWordBreaks.Prepared? = null
     private var breakJob: Job? = null
-    private var pendingBreakReflow = false
+    private var pendingBreakWindow: IntRange? = null
     private var displayLines = emptyList<LyricLine>()
     private var timeline: LyricTimeline? = null
     private var snapshot: LyricTimeline.Snapshot? = null
@@ -639,10 +639,6 @@ open class NativeLyricsView @JvmOverloads constructor(
             gapDismissal = null
             updateFrame(keepBrowse = true)
         } else {
-            if (pendingBreakReflow) {
-                pendingBreakReflow = false
-                rebindLayout(TypographyChange)
-            }
             scheduleClickPreviewExpiry()
             scheduleFrame()
         }
@@ -971,40 +967,86 @@ open class NativeLyricsView @JvmOverloads constructor(
         if (motionPaused) updateFrame() else scheduleFrame()
     }
 
-    // Direct UI-thread setSong callers get an immediate ICU layout. Do not retain a
-    // detached view or install the result of an earlier song after replacement.
-    private fun prepareMissingBreaks() {
+    // While browsing, the visible rows can be far from the playhead. Finish those
+    // before publishing a replacement so the current document stays on screen.
+    suspend fun prepareVisibleReplacement(value: PreparedSong): PreparedSong {
+        val window = missingBreakWindow(value.document, value.breaks, replacing = true) ?: return value
+        return withContext(Dispatchers.Default) {
+            val breaks = LyricWordBreaks.prepare(value.document, window, value.breaks) { ensureActive() }
+            PreparedSong(value.document, value.timeline, value.rows, value.credits, value.attribution, breaks)
+        }
+    }
+
+    private fun missingBreakWindow(
+        song: LyricSong, ready: LyricWordBreaks.Prepared?, replacing: Boolean,
+    ): IntRange? {
+        if (ready?.range == song.lines.indices || !isAttachedToWindow) return null
+        var first = Int.MAX_VALUE
+        var last = -1
+        for (i in 0 until childCount) {
+            val child = getChildAt(i) as? LyricInkView ?: continue
+            if (!replacing && !child.needsPhraseBreaks) continue
+            if (!isInViewport(child, ignoreTranslation = true, bottom = visibleBottom)) continue
+            val line = rows.getOrNull(getChildAdapterPosition(child))?.line ?: continue
+            if (line !in song.lines.indices || ready != null && line in ready.range) continue
+            first = minOf(first, line)
+            last = maxOf(last, line)
+        }
+        if (last < 0) return null
+        // A different wrap can bring the neighbour just beyond either edge into view.
+        return (first - 1).coerceAtLeast(0)..(last + 1).coerceAtMost(song.lines.lastIndex)
+    }
+
+    // The playback hint can be stale after a seek or a parked preload. Check the measured
+    // destination, excluding RecyclerView's offscreen buffer, before starting the entrance.
+    private fun viewportBreaksReady(): Boolean {
+        val song = document ?: return true
+        val window = missingBreakWindow(song, preparedBreaks, replacing = false) ?: return true
+        val waiting = pendingBreakWindow
+        if (waiting == null || window.first !in waiting || window.last !in waiting) {
+            pendingBreakWindow = window
+            prepareMissingBreaks(window)
+        }
+        return false
+    }
+
+    private fun prepareMissingBreaks(priority: IntRange? = null) {
         val song = document ?: return
         val initial = preparedBreaks
-        if (initial?.range == song.lines.indices || !isAttachedToWindow || breakJob?.isActive == true) return
+        if (initial?.range == song.lines.indices || !isAttachedToWindow) return
+        if (priority == null && breakJob?.isActive == true) return
+        breakJob?.cancel()
         breakJob = CoroutineScope(Dispatchers.Main).launch {
-            val result = withContext(Dispatchers.Default) {
-                LyricWordBreaks.prepare(song, seed = initial) { ensureActive() }
-            }
-            if (document !== song) return@launch
-            preparedBreaks = result
-            // Rows measured with the first batch already have the final model.
-            // Completing distant rows must not restart the visible window.
-            if (initial != null) {
-                var needsLayout = false
-                for (i in 0 until childCount) {
-                    val view = getChildAt(i) as? LyricInkView ?: continue
-                    val index = rows.getOrNull(getChildAdapterPosition(view))?.line ?: continue
-                    if (index in initial.range) view.usePreparedBreaks(result, unchanged = true)
-                    else needsLayout = true
+            if (priority != null) {
+                val visible = withContext(Dispatchers.Default) {
+                    LyricWordBreaks.prepare(song, priority, initial) { ensureActive() }
                 }
-                if (!needsLayout) return@launch
+                if (document !== song) return@launch
+                applyPreparedBreaks(visible)
             }
-            // A parked player may already have a measured first frame. A late
-            // model result should not wake it just to rebind invisible rows.
-            if (motionPaused) pendingBreakReflow = true else rebindLayout(TypographyChange)
+            val seed = preparedBreaks
+            if (seed?.range == song.lines.indices) return@launch
+            val result = withContext(Dispatchers.Default) {
+                LyricWordBreaks.prepare(song, seed = seed) { ensureActive() }
+            }
+            if (document === song) applyPreparedBreaks(result)
         }
+    }
+
+    private fun applyPreparedBreaks(result: LyricWordBreaks.Prepared) {
+        preparedBreaks = result
+        for (i in 0 until childCount) {
+            val view = getChildAt(i) as? LyricInkView ?: continue
+            val index = rows.getOrNull(getChildAdapterPosition(view))?.line ?: continue
+            view.usePreparedBreaks(result, unchanged = !view.needsPhraseBreaks || index !in result.range)
+        }
+        if (pendingBreakWindow != null) requestLayout()
     }
 
     private fun updateDocumentText(value: PreparedSong?) {
         breakJob?.cancel()
         document = value?.document
-        pendingBreakReflow = false
+        pendingBreakWindow = null
         preparedBreaks = value?.breaks
         prepareMissingBreaks()
         displayLines = value?.document?.lines.orEmpty()
@@ -1548,6 +1590,8 @@ open class NativeLyricsView @JvmOverloads constructor(
                 if (delta.roundToInt() != 0) scrollBy(0, delta.roundToInt())
             }
         }
+        if (!viewportBreaksReady()) return
+        pendingBreakWindow = null
         if (motionPaused) {
             // Newly attached rows need their final blur and ink before an offscreen capture.
             updateFrame()
@@ -1856,6 +1900,7 @@ open class NativeLyricsView @JvmOverloads constructor(
         gapDismissal = null
         finishMoves()
         breakJob?.cancel()
+        pendingBreakWindow = null
         super.onDetachedFromWindow()
     }
 
@@ -1934,6 +1979,7 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     override fun dispatchDraw(canvas: Canvas) {
+        if (pendingBreakWindow != null) return
         traced("LyricKt.composite") {
             val bottom = visibleBottom
             if (bottom <= 0f) return@traced

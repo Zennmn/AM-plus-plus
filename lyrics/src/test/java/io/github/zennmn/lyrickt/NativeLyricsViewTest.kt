@@ -39,6 +39,68 @@ import kotlin.math.sqrt
 class NativeLyricsViewTest {
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun measuredViewportGetsFinalBreaksBeforeDrawingAfterAStalePreload() {
+        val song = LyricSong(timing = "Line", language = "ja", lines = List(100) { i ->
+            LyricLine(i * 2000L, i * 2000L + 1800L,
+                LyricVoice(text = "画面に収まらない長い文章を折り返して表示するテスト $i"))
+        })
+        val task = java.util.concurrent.FutureTask { NativeLyricsView.prepareSong(song, 0L) }
+        Thread(task).start()
+        val prepared = task.get()
+        assertFalse(70 in checkNotNull(prepared.breaks).range)
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {
+                var painted = 0
+                override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
+                    if (child is LyricInkView && child.bottom > 0 && child.top < height) {
+                        assertFalse("temporary wrap reached the display", child.needsPhraseBreaks)
+                        painted++
+                    }
+                    return false
+                }
+                fun drawRows(): Int {
+                    painted = 0
+                    dispatchDraw(Canvas())
+                    return painted
+                }
+            }
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 760))
+            })
+            view.setMotionPaused(true)
+            view.setFocusCenter(320f)
+            view.setPreparedSong(prepared, 100L)
+            view.layoutNowForTest(760)
+            assertTrue("the prepared first screen should draw immediately", view.drawRows() > 0)
+            view.confirmSeek(140_100L, false)
+            view.layoutNowForTest(760)
+            assertTrue(view.row(70).needsPhraseBreaks)
+            assertEquals(0, view.drawRows())
+            val looper = shadowOf(Looper.getMainLooper())
+            val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+            while (view.drawRows() == 0 && System.nanoTime() < deadline) {
+                looper.idleFor(Duration.ofMillis(16))
+                if (view.isLayoutRequested) view.layoutNowForTest(760)
+                Thread.yield()
+            }
+            assertTrue("visible window did not resume", view.drawRows() > 0)
+            assertFalse(view.row(70).needsPhraseBreaks)
+            val focus = view.row(70)
+            assertEquals(320f, focus.top + focus.height * .5f, 1f)
+            // A same-track update may be prepared around the playhead while the user
+            // is looking elsewhere. Reuse the prepared first batch on the new model.
+            val replacement = kotlinx.coroutines.runBlocking { view.prepareVisibleReplacement(prepared) }
+            val breaks = checkNotNull(replacement.breaks)
+            assertTrue(70 in breaks.range)
+            assertTrue(song.lines[0].main.text in breaks.vocals)
+            assertTrue(song.lines[70].main.text in breaks.vocals)
+            assertFalse(song.lines[45].main.text in breaks.vocals)
+            assertTrue(view.drawRows() > 0)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun nextMeasuredRowWarmsOutsideTheViewportThenDrawsWhenItEnters() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = object : NativeLyricsView(host.get(), applyViewportFade = false) {

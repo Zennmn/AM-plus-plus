@@ -51,6 +51,20 @@ internal object PhraseModels {
         else -> 0
     }
 
+    // Only adjacent characters from a modelled run can have a phrase boundary.
+    fun canSegment(text: String): Boolean {
+        var i = 0
+        var previous = 0
+        while (i < text.length) {
+            val point = text.codePointAt(i)
+            val kind = family(point)
+            if (kind != 0 && kind == previous) return true
+            previous = kind
+            i += Character.charCount(point)
+        }
+        return false
+    }
+
     fun interiors(text: String, hanLocale: Locale = Locale.ROOT): BooleanArray {
         val inside = BooleanArray(text.length + 1)
         var start = 0

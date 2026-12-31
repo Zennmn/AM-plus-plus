@@ -325,6 +325,7 @@ internal fun PlayerUi.LyricsPage(
     val playbackId = state.lyricsPlaybackId
     val available = state.page.lyrics == LyricsAvailability.Available
     val song = lyrics.song.takeIf { available }
+    var host by remember { mutableStateOf<LyricHost?>(null) }
     val prepared = key(playbackId) {
         produceState<Pair<LyricSong, NativeLyricsView.PreparedSong>?>(null, song) {
             if (song != null) {
@@ -332,7 +333,9 @@ internal fun PlayerUi.LyricsPage(
                     val media = lyricSeek.dragPositionMs ?: lyricSeek.receipt?.targetMs ?: clock.positionMs()
                     (media - lyrics.offsetMs).coerceAtLeast(0L)
                 } else 0L
-                value = withContext(Dispatchers.Default) { song to NativeLyricsView.prepareSong(song, hint) }
+                val next = withContext(Dispatchers.Default) { NativeLyricsView.prepareSong(song, hint) }
+                val current = host?.takeIf { it.hasInstalledSong(playbackId) }
+                value = song to (current?.prepareVisibleReplacement(next) ?: next)
             }
         }.value
     }
@@ -341,7 +344,6 @@ internal fun PlayerUi.LyricsPage(
     val gestures = !tablet && pageInput && available && playbackId != null && prepared != null
     val controls = if (gestures) Modifier.lyricsControls(actions, state.page.controlsVisible, controlsHeightPx) else Modifier
     BoxWithConstraints(modifier.then(controls), contentAlignment = Alignment.Center) {
-        var host by remember { mutableStateOf<LyricHost?>(null) }
         val document = prepared?.first ?: song
         if (prepared == null) {
             BasicText(text(if (song == null && state.page.lyrics == LyricsAvailability.Missing)
