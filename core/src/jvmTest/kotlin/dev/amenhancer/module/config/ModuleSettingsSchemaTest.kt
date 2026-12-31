@@ -16,13 +16,11 @@ import org.junit.Test
 class ModuleSettingsSchemaTest {
     @Test fun hdrGlowIsOptInAndIndependentOfLightweightMode() {
         assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).lyricsHdrGlow)
-        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).lyricsHdrReference)
         val values = ModuleSettingsSchema.encodeOrdinarySettings(
-            ModuleSettings(lyricsHdrGlow = true, lyricsHdrReference = true, lyricsLightweightMode = true))
+            ModuleSettings(lyricsHdrGlow = true, lyricsLightweightMode = true))
         assertEquals(true, values["lyrics_hdr_glow"])
         val restored = ModuleSettingsSchema.decodeOrdinarySettings(values)
         assertEquals(true, restored.lyricsHdrGlow)
-        assertEquals(true, restored.lyricsHdrReference)
         assertEquals(true, restored.lyricsLightweightMode)
     }
 
@@ -35,6 +33,7 @@ class ModuleSettingsSchemaTest {
             "navigation_compensation_enabled" to true,
             "cjk_karaoke_animation_enabled" to false,
             "lyric_effects_optimization_enabled" to false,
+            "lyrics_hdr_reference" to true,
         )
         assertEquals(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()),
             ModuleSettingsSchema.decodeOrdinarySettings(retired))
@@ -204,7 +203,6 @@ class ModuleSettingsSchemaTest {
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
                 "lyrics_hdr_glow" to false,
-                "lyrics_hdr_reference" to false,
                 "hide_chinese_pronunciation" to false,
                 "auto_mix_enabled" to false,
                 "auto_mix_algorithm" to "core27",
@@ -275,7 +273,6 @@ class ModuleSettingsSchemaTest {
                 "future_blur_enabled" to true,
                 "lyrics_lightweight_mode" to false,
                 "lyrics_hdr_glow" to false,
-                "lyrics_hdr_reference" to false,
                 "hide_chinese_pronunciation" to false,
                 "auto_mix_enabled" to false,
                 "auto_mix_algorithm" to "core27",

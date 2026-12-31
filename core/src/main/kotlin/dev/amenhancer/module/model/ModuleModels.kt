@@ -55,7 +55,6 @@ data class ModuleSettings(
     val futureBlurEnabled: Boolean = true,
     val lyricsLightweightMode: Boolean = false,
     val lyricsHdrGlow: Boolean = false,
-    val lyricsHdrReference: Boolean = false,
     val hideChinesePronunciation: Boolean = false,
     val autoMixEnabled: Boolean = false,
     val autoMixAlgorithm: AutoMixAlgorithm = AutoMixAlgorithm.CORE27,

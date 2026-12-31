@@ -1048,7 +1048,6 @@ internal class StandalonePlayerSession(
                 song = it.song, typography = settings.lyricsTypography,
                 theme = playback.lyricsTheme, observeTypeface = playback::observeTypeface,
                 lightweight = settings.lyricsLightweightMode, pronunciationAsPrimary = it.pronunciationAsPrimary,
-                showHdrReference = settings.lyricsHdrGlow && settings.lyricsHdrReference,
                 distanceBlur = settings.futureBlurEnabled, blurOffsetPx = settings.lyricBlurRadiusOffsetPx,
                 translation = it.translation, pronunciation = it.pronunciation, offsetMs = it.offsetMs,
             )

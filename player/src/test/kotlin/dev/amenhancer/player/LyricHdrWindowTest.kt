@@ -20,23 +20,6 @@ import org.robolectric.annotation.GraphicsMode
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class LyricHdrWindowTest {
-    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun bothReferenceRowsTrackTheAvailableRange() {
-        val chart = LyricHdrReference(null, "Direct", "Lyrics")
-        val out = Bitmap.createBitmap(244, 80, Bitmap.Config.RGBA_F16, true,
-            ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
-        val canvas = object : Canvas(out) { override fun isHardwareAccelerated() = true }
-        for (headroom in listOf(3f, 1.7f, 1f, 2f)) {
-            chart.drawRow(canvas, true, headroom)
-            chart.drawRow(canvas, false, headroom)
-            for (y in listOf(34, 60)) {
-                for ((i, level) in listOf(1f, 1.5f, 2f, 3f).withIndex()) {
-                    assertEquals(minOf(level, headroom), out.getColor(79 + 44 * i, y).red(), .004f)
-                }
-            }
-        }
-    }
-
     @Test fun restoresWindowAndRespectsHostLimitsAndChanges() {
         Robolectric.buildActivity(Activity::class.java).setup().use { activity ->
             val window = activity.get().window

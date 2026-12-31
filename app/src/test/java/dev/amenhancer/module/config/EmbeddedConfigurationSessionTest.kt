@@ -22,6 +22,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EmbeddedConfigurationSessionTest {
+    @Test fun removingTheHdrComparisonPreservesTheGlowPreference() {
+        val storage = InMemoryEmbeddedStorage(mapOf(
+            "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,
+            "lyrics_hdr_glow" to true,
+            "lyrics_hdr_reference" to true,
+        ))
+        val session = EmbeddedConfigurationSession(storage)
+        assertTrue(session.settings().lyricsHdrGlow)
+        assertFalse(storage.values().containsKey("lyrics_hdr_reference"))
+        assertTrue(session.saveSettings(session.settings()))
+        assertFalse(storage.values().containsKey("lyrics_hdr_reference"))
+        assertTrue(EmbeddedConfigurationSession(storage).settings().lyricsHdrGlow)
+    }
+
     @Test fun removesBothFormerPlayerSwitchesFromAnAlreadyCurrentStore() {
         val storage = InMemoryEmbeddedStorage(mapOf(
             "schema_version" to ModuleConstants.CONFIG_SCHEMA_VERSION,

@@ -1,7 +1,6 @@
 package dev.amenhancer.player
 
 import android.content.Context
-import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -382,18 +381,10 @@ internal fun PlayerUi.LyricsPage(
         }
         val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
         val hdr = if (selected && active) LocalLyricHdr.current else null
-        val layer = Modifier.playerAdditiveLayer(lyricHighlights = hdr != null) { LayerOutsets(left = 8.dp, right = 8.dp) }
-        val composite = if (Build.VERSION.SDK_INT >= 36 && selected && active && lyrics.showHdrReference &&
-            !lyrics.lightweight && document?.timing == "Word") {
-            val chart = remember(hdr, locale) {
-                LyricHdrReference(hdr, text(LYRICS_HDR_DIRECT), text(LYRICS_HDR_BLENDED))
-            }
-            chart.outside.then(layer).then(chart.inside)
-        } else layer
         AndroidView(
             modifier = Modifier.fillMaxSize()
                 .onGloballyPositioned { host?.origin = it.positionInRoot() }
-                .then(composite)
+                .playerAdditiveLayer(lyricHighlights = hdr != null) { LayerOutsets(left = 8.dp, right = 8.dp) }
                 .viewportFade(topFade, tablet, fade, if (narrowTimed) ({ host }) else null),
             factory = { context ->
                 val clearance = if (layout == PlayerLayout.Narrow) with(density) { NarrowLyricsFocusClearance.toPx() } else null

@@ -273,25 +273,15 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     BIDIRECTIONAL_LYRIC_BLUR("Bidirectional lyric blur", "双向歌词模糊"),
     BIDIRECTIONAL_LYRIC_BLUR_SUMMARY("Blur lyrics away from the current line", "模糊远离当前高亮行的歌词"),
     LYRICS_LIGHTWEIGHT_MODE("Lightweight lyrics mode", "歌词轻量模式"),
-    LYRICS_HDR_GLOW("HDR lyric glow (experimental)", "HDR 歌词辉光（实验性）"),
-    LYRICS_HDR_GLOW_SUMMARY(
-        "Boost the sweep and glow of sustained notes up to 3× SDR white. Unavailable in lightweight mode. May increase power use.",
-        "提亮长音扫光和光晕，高光上限为普通白的 3 倍。轻量模式下暂停生效，可能增加耗电。",
-    ),
-    LYRICS_HDR_REFERENCE("Show HDR comparison", "显示 HDR 对照条"),
-    LYRICS_HDR_REFERENCE_SUMMARY(
-        "Compare direct rendering (top) with lyric blending (bottom) at 1×, 1.5×, 2× and 3×. The readout shows available headroom.",
-        "上排直接绘制，下排经过歌词混合层。四档依次为 1、1.5、2、3 倍白，左侧显示当前可用余量。",
-    ),
-    LYRICS_HDR_DIRECT("Direct", "直绘"),
-    LYRICS_HDR_BLENDED("Lyrics", "歌词"),
-    LYRICS_HDR_UNAVAILABLE(
-        "Requires Android 16 or later and an HDR display that reports its brightness range.",
-        "需要 Android 16 及以上系统，且当前屏幕支持 HDR 并能报告亮度余量。",
-    ),
     LYRICS_LIGHTWEIGHT_MODE_SUMMARY(
         "Keeps word-by-word highlighting; reduces scroll, backing vocal animations, glow and blur",
         "保留逐字高亮，减少滚动、和声动画、辉光与模糊",
+    ),
+    LYRICS_HDR_GLOW("HDR lyric glow (experimental)", "HDR 歌词辉光（实验性）"),
+    LYRICS_HDR_GLOW_SUMMARY("Shows glowing lyrics in HDR. May use more power.", "将辉光歌词以hdr显示，可能造成耗电"),
+    LYRICS_HDR_UNAVAILABLE(
+        "Requires Android 16 or later and a compatible HDR display",
+        "需要 Android 16 及以上系统和兼容的 HDR 屏幕",
     ),
     HIDE_CHINESE_PRONUNCIATION("Hide pronunciation for Chinese songs", "中文歌曲不显示音译"),
     HIDE_CHINESE_PRONUNCIATION_SUMMARY(

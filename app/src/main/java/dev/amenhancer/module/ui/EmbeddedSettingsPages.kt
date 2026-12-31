@@ -1104,7 +1104,6 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                 ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
                 ModuleText.LYRICS_HDR_GLOW to ModuleText.LYRICS_HDR_GLOW_SUMMARY,
-                ModuleText.LYRICS_HDR_REFERENCE to ModuleText.LYRICS_HDR_REFERENCE_SUMMARY,
                 ModuleText.HIDE_CHINESE_PRONUNCIATION to ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY,
                 ModuleText.LYRICS_TYPOGRAPHY to ModuleText.LYRICS_TYPOGRAPHY_SUMMARY,
                 ModuleText.LYRICS_OFFSET_TITLE to ModuleText.LYRICS_OFFSET_HELP,
