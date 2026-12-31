@@ -11,6 +11,7 @@ import android.widget.FrameLayout
 import androidx.recyclerview.widget.RecyclerView
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +27,125 @@ import java.time.Duration
 @Config(sdk = [35])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LyricAnnotationsTest {
+    @Test
+    fun lateTranslationAndReadingReflowWithoutRestartingTheOtherTrack() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            val line = annotationSong().lines.single()
+            val base = line.copy(main = line.main.copy(translation = "", pronunciation = ""))
+            val translated = base.copy(key = "ampp-llm-line-1", main = base.main.copy(translation = "TRANSLATION"))
+            val withReading = translated.copy(main = translated.main.copy(pronunciation = "READING"))
+            view.showAnnotations(false, false)
+            view.setFocusCenter(320f)
+            view.setSong(annotationSong().copy(lines = listOf(base)), 1_500L)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200))
+            val row = view.firstRow()
+            val top = row.y
+            val height = row.height
+            var resets = 0
+            view.adapter!!.registerAdapterDataObserver(object : RecyclerView.AdapterDataObserver() {
+                override fun onChanged() { resets++ }
+            })
+            view.showAnnotations(true, false)
+            view.replacePreparedSong(NativeLyricsView.prepareSong(
+                annotationSong().copy(lines = listOf(translated), translationAutomatic = true)))
+            view.layoutImmediately()
+            assertEquals(0f, view.translationOpacity, .001f)
+            assertSame(row, view.firstRow())
+            assertEquals(top, row.y, 1f)
+            assertTrue(row.height > height)
+            assertTrue(row.contentDescription.contains("TRANSLATION"))
+            assertEquals(2, view.adapter!!.itemCount)
+            view.advanceFrame(125)
+            val midway = view.translationOpacity
+            assertTrue(midway > 0f && midway < 1f)
+            view.showAnnotations(true, true)
+            view.replacePreparedSong(NativeLyricsView.prepareSong(
+                annotationSong().copy(lines = listOf(withReading), translationAutomatic = true, pronunciationAutomatic = true)))
+            view.layoutImmediately()
+            assertEquals(midway, view.translationOpacity, .001f)
+            assertEquals(0f, view.readingOpacity, .001f)
+            view.advanceFrame(100)
+            assertTrue(view.translationOpacity > midway)
+            assertTrue(view.readingOpacity > 0f && view.readingOpacity < 1f)
+            assertTrue(row.contentDescription.contains("READING"))
+            assertEquals(1_500L, row.position)
+            assertEquals(0, resets)
+        }
+    }
+
+    @Test
+    fun lateWordReadingsStartWithTheExistingInkWhenTheSwitchWasAlreadyOn() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            val tokens = listOf(LyricToken(1_000L, 1_300L, "朝"), LyricToken(1_300L, 1_800L, "風"))
+            fun song(words: List<LyricToken>) = LyricSong("Word", lines = listOf(
+                LyricLine(1_000L, 2_000L, LyricVoice(tokens = words))))
+            view.showAnnotations(false, true)
+            view.setSong(song(tokens), 1_500L)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+            val row = view.firstRow()
+            val height = row.height
+            fun image() = Bitmap.createBitmap(row.width, height + 100, Bitmap.Config.ARGB_8888)
+                .also { row.draw(Canvas(it)) }
+            fun readingInk(pixels: IntArray) = (row.width * height until pixels.size).sumOf { Color.alpha(pixels[it]) }
+            val before = image().pixels()
+            view.replaceSong(song(listOf(tokens[0].copy(pronunciation = "asa"), tokens[1].copy(pronunciation = "kaze"))))
+            view.layoutImmediately()
+            assertSame(row, view.firstRow())
+            val first = image().pixels()
+            // Projecting the sweep onto wider columns can round its alpha by one 8-bit step.
+            assertTrue(before.indices.all { kotlin.math.abs(Color.alpha(before[it]) - Color.alpha(first[it])) <= 1 })
+            assertEquals(0, readingInk(first))
+            view.advanceFrame(130)
+            val partial = readingInk(image().pixels())
+            view.advanceFrame(550)
+            assertTrue(partial in 1 until readingInk(image().pixels()))
+            assertEquals(1_500L, row.position)
+        }
+    }
+
+    @Test
+    fun changedLyricsEnterFromBelowAtTheCurrentPlaybackPosition() {
+        Robolectric.buildActivity(Activity::class.java).setup().use { host ->
+            val view = NativeLyricsView(host.get())
+            host.get().setContentView(FrameLayout(host.get()).apply {
+                addView(view, FrameLayout.LayoutParams(680, 1000))
+            })
+            fun lines(step: Long) = LyricSong("Line", duration = 30_000L, lines = List(15) {
+                LyricLine(it * step, (it + 1) * step, LyricVoice("row $it"))
+            })
+            var clock = 6_900L
+            view.playbackPositionReader = { clock }
+            view.setSong(lines(1_000L), clock)
+            view.layoutForTest()
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_200))
+            view.syncPlayback(clock, playing = true)
+            clock = 7_200L
+            view.advanceFrame(32)
+            view.replaceSong(lines(2_000L))
+            view.layoutImmediately()
+            view.syncPlayback(clock, playing = false)
+            val lead = checkNotNull(view.findViewHolderForAdapterPosition(3)).itemView as LyricInkView
+            val next = checkNotNull(view.findViewHolderForAdapterPosition(4)).itemView
+            assertEquals(7_200L, lead.position)
+            assertTrue("no entrance: ${lead.translationY}", lead.translationY > 0f)
+            view.advanceFrame(96)
+            assertTrue("rows should enter in order", next.translationY > lead.translationY)
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1_500))
+            assertEquals(0f, lead.translationY, 1f)
+            assertEquals(7_200L, lead.position)
+        }
+    }
+
     @Test
     fun bothAnnotationTogglesFadeInPlaceWithoutRebindingTheList() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->

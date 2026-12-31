@@ -23,6 +23,7 @@ internal interface EmbeddedSettingsController {
     fun saveGlobalLyricsOffset(offsetMs: Int): Boolean = false
     fun saveDeviceLyricsOffset(key: String, offset: LyricsDeviceOffset?): Boolean = false
     fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean = false
+    fun saveFallbackLyricsEnabled(enabled: Boolean): Boolean = false
     fun saveAutomaticLyricsSourceOrder(order: List<String>): Boolean = false
 
     fun currentSongDetails(): CurrentSongDetails? = null

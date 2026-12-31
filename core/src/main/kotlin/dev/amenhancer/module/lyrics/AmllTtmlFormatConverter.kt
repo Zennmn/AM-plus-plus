@@ -117,7 +117,7 @@ object AmllTtmlFormatConverter {
     private fun quoteRawAttributeValue(value: String): String =
         if ('"' in value) "'$value'" else "\"$value\""
 
-    fun toAppleFormat(ttml: String): TtmlFormatConversion {
+    fun toAppleFormat(ttml: String, vocalStartMs: Long? = null): TtmlFormatConversion {
         if (ttml.isEmpty()) return TtmlFormatConversion(ttml, false)
         // Judged per kind, so a head that already declares one track does not
         // hide the other kind still sitting inline. An `<iTunesMetadata>` on its
@@ -126,7 +126,7 @@ object AmllTtmlFormatConverter {
         // The head already speaks for every kind the body carries, so this is
         // Apple's own document; only its timeline needs formatting.
         if (declared.any && !hasUndeclaredInlineTrack(ttml, declared)) {
-            val formatted = formatTimeline(ttml)
+            val formatted = formatTimeline(ttml, vocalStartMs)
             return TtmlFormatConversion(formatted, formatted != ttml)
         }
         val migrated = migrateAuxiliaryTracks(ttml, declared)
@@ -135,7 +135,7 @@ object AmllTtmlFormatConverter {
             migrated,
             wordTimed = body != null && hasTimedSpan(migrated, body),
         )
-        val result = formatTimeline(normalized)
+        val result = formatTimeline(normalized, vocalStartMs)
         return TtmlFormatConversion(result, result != ttml)
     }
 
@@ -425,21 +425,26 @@ object AmllTtmlFormatConverter {
     }
 
     /** Sort lines and head entries together, retaining simultaneous voices. */
-    private fun formatTimeline(ttml: String): String {
+    private fun formatTimeline(ttml: String, vocalStartMs: Long?): String {
         val body = nextElement(ttml, "body", 0) ?: return ttml
         val root = TimelineSection(body, "", "")
         val lines = mutableListOf<TimelineLine>()
         if (!collectTimeline(ttml, root, emptyList(), lines) || lines.isEmpty()) return ttml
-        val ordered = lines.sortedBy(TimelineLine::begin)
+        val sorted = lines.sortedBy(TimelineLine::begin)
+        val cutoff = vocalStartMs?.takeIf { it > 0 }?.let { BigDecimal.valueOf(it, 3) }
+        val ordered = if (cutoff != null && sorted.last().begin >= cutoff) {
+            sorted.dropWhile { it.begin < cutoff }
+        } else sorted
         val edits = mutableListOf<Edit>()
         if (ordered != lines) {
             edits += Edit(body.contentStart, body.contentEnd, renderTimeline(ttml, root, ordered))
         }
 
         // Without unique keys a head entry cannot be associated unambiguously.
-        val keys = ordered.map { attribute(it.element.attributes, KEY_ATTRIBUTE)?.takeIf(String::isNotBlank) }
+        val keys = sorted.map { attribute(it.element.attributes, KEY_ATTRIBUTE)?.takeIf(String::isNotBlank) }
         if ((keys.any { it == null } || keys.distinct().size != keys.size) && declaredTracks(ttml).any) return ttml
         if (keys.all { it != null } && keys.distinct().size == keys.size) {
+            val removedKeys = keys.take(sorted.size - ordered.size).toSet()
             val metadata = nextElement(ttml, "metadata", 0)
             if (metadata != null) {
                 listOf("translations" to "translation", "transliterations" to "transliteration")
@@ -448,7 +453,7 @@ object AmllTtmlFormatConverter {
                             ?.takeIf { it.end <= metadata.contentEnd } ?: return@forEach
                         childElements(ttml, container).filter { isElement(ttml, it.start, itemName) }
                             .forEach { track ->
-                                val formatted = formatTrack(ttml, track, ordered, containerName == "translations")
+                                val formatted = formatTrack(ttml, track, ordered, containerName == "translations", removedKeys)
                                     ?: return ttml
                                 formatted.edit?.let(edits::add)
                             }
@@ -541,13 +546,14 @@ object AmllTtmlFormatConverter {
         track: Element,
         lines: List<TimelineLine>,
         merge: Boolean,
+        removedKeys: Set<String?>,
     ): TrackFormatting? {
         val entries = childElements(ttml, track)
         if (entries.isEmpty()) return TrackFormatting(null)
         if (entries.any { !isElement(ttml, it.start, "text") }) return null
         val keys = lines.map { requireNotNull(attribute(it.element.attributes, KEY_ATTRIBUTE)) }
         val byKey = entries.associateBy { attribute(it.attributes, FOR_ATTRIBUTE) }
-        if (byKey.size != entries.size || byKey.keys.any { it !in keys }) return null
+        if (byKey.size != entries.size || byKey.keys.any { it !in keys && it !in removedKeys }) return null
         val texts = keys.map { key ->
             byKey[key]?.let { content(ttml, it) }?.takeIf(String::isNotBlank) ?: ABSENT_TEXT
         }.toMutableList()

@@ -8,6 +8,7 @@ import android.widget.TextView
 import dev.amenhancer.module.ModuleConstants
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.config.TitleCorrectionMode
+import dev.amenhancer.module.model.LyricsTextMatch
 
 /** Apple Music composition; the application supplies configuration and automatic-lyric services. */
 object AppleMusicHostFactory {
@@ -79,6 +80,11 @@ object AppleMusicHostFactory {
                     runCatching { runtime.installArtwork() }
                         .onFailure { ModernXposedRuntime.log("Apple Music artwork continuity installation failed", it) }
                 }
+        }
+        currentSong.lyricsCorrection = { id ->
+            if (config.settings().titleCorrectionEnabled) {
+                metadataRuntime?.effectiveAlias(id.toString())?.let { LyricsTextMatch(it.title, it.artist) }
+            } else null
         }
         val standaloneLyrics = run {
             runCatching { RetiredFragmentPane.install(classLoader, profile) }.onFailure {

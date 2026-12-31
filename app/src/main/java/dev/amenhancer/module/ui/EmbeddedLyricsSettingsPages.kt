@@ -8,9 +8,11 @@ import android.os.Handler
 import android.os.Looper
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
@@ -45,6 +47,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -297,9 +300,21 @@ internal fun EmbeddedSettingsHost.EmbeddedAutomaticLyricsPage(
                 if (saved) pageRefresh?.invoke()
             },
         )
+        EmbeddedSettingSwitch(
+            title = localizedText(ModuleText.FALLBACK_LYRICS),
+            summary = localizedText(ModuleText.FALLBACK_LYRICS_SUMMARY),
+            checked = settings.fallbackLyricsEnabled,
+            enabled = settings.customLyricsEnabled,
+            onCheckedChange = { enabled ->
+                applySettings(controller.saveFallbackLyricsEnabled(enabled)) {
+                    it.copy(fallbackLyricsEnabled = enabled)
+                }
+            },
+        )
     }
     AutomaticLyricsSourceOrderEditor(
         order = settings.automaticLyricsSourceOrder,
+        fallbackEnabled = settings.fallbackLyricsEnabled,
         localize = { key, arguments -> localizedText(key, *arguments) },
         onOrderChanged = { nextOrder ->
             applySettings(controller.saveAutomaticLyricsSourceOrder(nextOrder)) {
@@ -314,16 +329,17 @@ internal fun EmbeddedSettingsHost.EmbeddedAutomaticLyricsPage(
 @Composable
 internal fun AutomaticLyricsSourceOrderEditor(
     order: List<String>,
+    fallbackEnabled: Boolean,
     localize: (ModuleText, Array<out Any?>) -> String,
     onOrderChanged: (List<String>) -> Boolean,
     onReset: (() -> Unit)? = null,
     compact: Boolean = false,
 ) {
     fun localizedText(key: ModuleText, vararg arguments: Any?) = localize(key, arguments)
-    val normalizedOrder = remember(order) {
-        ModuleSettings.normalizeAutomaticLyricsSourceOrder(order)
+    val normalizedOrder = remember(order, fallbackEnabled) {
+        ModuleSettings.normalizeAutomaticLyricsSourceOrder(order, fallbackEnabled)
     }
-    var visibleSources by remember { mutableStateOf(normalizedOrder) }
+    var visibleSources by remember(fallbackEnabled) { mutableStateOf(normalizedOrder) }
     var dragStartOrder by remember { mutableStateOf<List<String>?>(null) }
     var dragStartCenters by remember { mutableStateOf<Map<String, Float>>(emptyMap()) }
     var draggingSource by remember { mutableStateOf<String?>(null) }
@@ -334,7 +350,10 @@ internal fun AutomaticLyricsSourceOrderEditor(
     val sourceCenters = remember { mutableStateMapOf<String, Float>() }
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val orderChanged by rememberUpdatedState(onOrderChanged)
+    val orderChanged by rememberUpdatedState<(List<String>) -> Boolean>({ next ->
+        // Reordering the four visible sources must not change the hidden pair.
+        onOrderChanged(if (fallbackEnabled) next else next + order.filter { it in CustomLyricsSources.FALLBACKS })
+    })
 
     LaunchedEffect(normalizedOrder, dragStartOrder, dragSettleJob) {
         if (dragStartOrder == null && dragSettleJob == null) {
@@ -364,7 +383,9 @@ internal fun AutomaticLyricsSourceOrderEditor(
         if (draggingSource != source || dragSettleJob != null) return
         val order = dragStartOrder ?: return
         val sourceCenter = dragStartCenters[source] ?: return
-        val centers = order.mapNotNull(dragStartCenters::get).sorted()
+        val isFallback = source in CustomLyricsSources.FALLBACKS
+        val centers = order.filter { (it in CustomLyricsSources.FALLBACKS) == isFallback }
+            .mapNotNull(dragStartCenters::get).sorted()
         if (centers.isEmpty()) return
         dragDistancePx = (dragDistancePx + deltaY).coerceIn(
             minimumValue = centers.first() - sourceCenter,
@@ -460,7 +481,7 @@ internal fun AutomaticLyricsSourceOrderEditor(
 
     fun resetSourceOrder() {
         if (dragStartOrder != null || dragSettleJob != null) return
-        val nextOrder = ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER
+        val nextOrder = ModuleSettings.normalizeAutomaticLyricsSourceOrder(emptyList(), fallbackEnabled)
         if (!orderChanged(nextOrder)) return
         visibleSources = nextOrder
         onReset?.invoke()
@@ -514,33 +535,73 @@ internal fun AutomaticLyricsSourceOrderEditor(
         }
     }
 
-    val sourceRows: @Composable ColumnScope.() -> Unit = {
-        visibleSources.forEachIndexed { index, source ->
-            key(source) {
-                val isDragging = draggingSource == source
-                AutomaticLyricsSourceRow(
-                    source = source,
-                    sourceName = automaticLyricsSourceName(source) { localizedText(it) },
-                    localize = localize,
-                    compact = compact,
-                    position = index,
-                    dragging = isDragging,
-                    released = dragSettleJob != null,
-                    offsetY = if (isDragging) dragDistancePx else dragYieldOffset(index),
-                    animateOffset = dragStartOrder != null && !isDragging,
-                    showDivider = index < visibleSources.lastIndex,
-                    canMoveUp = canMoveSource(index, index - 1),
-                    canMoveDown = canMoveSource(index, index + 1),
-                    onCenterPositioned = { center -> sourceCenters[source] = center },
-                    onStartDrag = { startDrag(source) },
-                    onDrag = { deltaY -> dragBy(source, deltaY) },
-                    onFinishDrag = ::finishDrag,
-                    onMoveForAccessibility = { offset -> moveForAccessibility(source, offset) },
-                )
+    @Composable
+    fun sourceGroup(range: IntRange) {
+        val rows: @Composable ColumnScope.() -> Unit = {
+            for (index in range) {
+                val source = visibleSources[index]
+                key(source) {
+                    val isDragging = draggingSource == source
+                    AutomaticLyricsSourceRow(
+                        source = source,
+                        sourceName = automaticLyricsSourceName(source) { localizedText(it) },
+                        localize = localize,
+                        compact = compact,
+                        position = index,
+                        dragging = isDragging,
+                        released = dragSettleJob != null,
+                        offsetY = if (isDragging) dragDistancePx else dragYieldOffset(index),
+                        animateOffset = dragStartOrder != null && !isDragging,
+                        showDivider = index < range.last,
+                        canMoveUp = canMoveSource(index, index - 1),
+                        canMoveDown = canMoveSource(index, index + 1),
+                        onCenterPositioned = { center -> sourceCenters[source] = center },
+                        onStartDrag = { startDrag(source) },
+                        onDrag = { deltaY -> dragBy(source, deltaY) },
+                        onFinishDrag = ::finishDrag,
+                        onMoveForAccessibility = { offset -> moveForAccessibility(source, offset) },
+                    )
+                }
             }
         }
+        if (compact) {
+            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+                .background(MiuixTheme.colorScheme.background), content = rows)
+        } else EmbeddedSettingsGroup(content = rows)
     }
-    val footnote = localizedText(ModuleText.LUNABEAT_AFTER_NATIVE)
+
+    @Composable
+    fun orderHint(message: ModuleText) {
+        if (compact) EmbeddedDialogText(localizedText(message))
+        else EmbeddedSettingsNotice(localizedText(message))
+    }
+
+    @Composable
+    fun sourceRows() {
+        val primaryCount = ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER.size
+        sourceGroup(0 until primaryCount)
+        orderHint(ModuleText.LUNABEAT_AFTER_NATIVE)
+        if (visibleSources.size > primaryCount) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = if (compact) 0.dp else 16.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    localizedText(ModuleText.FALLBACK_LYRICS_ORDER),
+                    modifier = Modifier.weight(1f),
+                    style = MiuixTheme.textStyles.body2,
+                )
+                Text(
+                    localizedText(ModuleText.FALLBACK_LYRICS_SWAP),
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    style = MiuixTheme.textStyles.body2,
+                )
+            }
+            sourceGroup(primaryCount..visibleSources.lastIndex)
+            orderHint(ModuleText.FALLBACK_LYRICS_ORDER_HINT)
+        }
+    }
     val resetLabel = localizedText(ModuleText.RESET_DEFAULT)
     if (compact) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -553,8 +614,7 @@ internal fun AutomaticLyricsSourceOrderEditor(
                 EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder)
             }
             EmbeddedDialogText(localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL))
-            Column(content = sourceRows)
-            EmbeddedDialogText(footnote)
+            sourceRows()
         }
     } else {
         EmbeddedSettingsSection(
@@ -563,8 +623,7 @@ internal fun AutomaticLyricsSourceOrderEditor(
                 localizedText(ModuleText.DRAG_TO_REORDER),
             endAction = { EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder) },
         ) {
-            EmbeddedSettingsGroup(content = sourceRows)
-            EmbeddedSettingsNotice(footnote)
+            Column(Modifier.fillMaxWidth().animateContentSize(tween(200))) { sourceRows() }
         }
     }
 }
@@ -883,14 +942,14 @@ private fun AutomaticLyricsSourceRow(
                     }
                 },
                 insideMargin = PaddingValues(
-                    horizontal = if (compact) 0.dp else 16.dp,
-                    vertical = 4.dp,
+                    horizontal = if (compact) 12.dp else 16.dp,
+                    vertical = if (compact) 0.dp else 4.dp,
                 ),
             )
         }
         // Keep the row footprint stable while the lifted row temporarily hides its separator.
         Box(Modifier.graphicsLayer { alpha = if (showDivider && !lifted) 1f else 0f }) {
-            if (compact) HorizontalDivider() else SettingsDivider()
+            if (compact) HorizontalDivider(Modifier.padding(horizontal = 12.dp)) else SettingsDivider()
         }
     }
 }
@@ -1048,6 +1107,8 @@ internal fun automaticLyricsSourceName(source: String, localizedText: (ModuleTex
     CustomLyricsSources.AMLL -> localizedText(ModuleText.LYRICS_SOURCE_AMLL)
     CustomLyricsSources.AM_LYRICS -> localizedText(ModuleText.LYRICS_SOURCE_AM_LYRICS)
     CustomLyricsSources.LUNABEAT -> localizedText(ModuleText.LYRICS_SOURCE_LUNABEAT)
+    CustomLyricsSources.QQ_MUSIC -> localizedText(ModuleText.LYRICS_SOURCE_QQ)
+    CustomLyricsSources.NETEASE -> localizedText(ModuleText.LYRICS_SOURCE_NETEASE)
     CustomLyricsSources.AM_NATIVE -> localizedText(ModuleText.AM_NATIVE)
     else -> localizedText(ModuleText.MANUAL_TTML)
 }

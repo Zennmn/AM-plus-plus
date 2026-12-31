@@ -25,6 +25,7 @@ internal class CurrentItemIdentitySeam(
     private var currentItemGetPersistentId: Method? = null
     private var currentItemGetTitle: Method? = null
     private var currentItemGetArtistName: Method? = null
+    private var playbackDuration: Method? = null
 
     /** The verified current item field resolution summary, or null before resolve. */
     var fieldSummary: String? = null
@@ -39,7 +40,7 @@ internal class CurrentItemIdentitySeam(
      * diagnostic when the contract cannot be established, or null once the
      * seam is ready to read identities.
      */
-    fun resolve(installMethod: Method): String? {
+    fun resolve(installMethod: Method, playbackType: Class<*>? = null): String? {
         val currentItemResolution = symbols.resolve(AppleMusicSymbols.LyricsCurrentItemField)
         val currentItemFieldValue = currentItemResolution.valueOrNull()
             ?: return currentItemResolution.summary
@@ -56,6 +57,8 @@ internal class CurrentItemIdentitySeam(
                 .takeIf { it.returnType == Long::class.javaPrimitiveType }
                 ?.apply { isAccessible = true }
         }.getOrNull()
+        // BasePlaybackItem reports seconds. Older or library-only objects may omit the value.
+        playbackDuration = runCatching { playbackType?.getMethod("getPlaybackDuration") }.getOrNull()
         currentItemGetTitle = resolveStringGetter(currentItemFieldValue.type, "getTitle")
         currentItemGetArtistName = resolveStringGetter(currentItemFieldValue.type, "getArtistName")
         fieldSummary = currentItemResolution.summary
@@ -114,6 +117,8 @@ internal class CurrentItemIdentitySeam(
                 appleMusicId = appleMusicId,
                 title = invokeStringGetter(currentItemGetTitle, item),
                 artist = invokeStringGetter(currentItemGetArtistName, item),
+                durationMs = runCatching { (playbackDuration?.invoke(item) as? Number)?.toLong() }
+                    .getOrNull()?.takeIf { it > 0L }?.times(1_000L),
             )
         }.getOrNull()
     }

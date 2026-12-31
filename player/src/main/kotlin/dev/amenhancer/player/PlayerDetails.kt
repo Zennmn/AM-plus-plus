@@ -410,7 +410,9 @@ internal fun PlayerUi.LyricsPage(
                 view.setFontWeight(lyrics.typography.fontWeight)
                 view.setLightweightMode(lyrics.lightweight)
                 view.setDistanceBlur(lyrics.distanceBlur, blurOffset)
-                view.showAnnotations(lyrics.translation, lyrics.pronunciation)
+                // The old song stays on screen during background preparation. Don't spend the new
+                // document's annotation transition on rows that don't contain those annotations yet.
+                if (prepared?.first == song) view.showAnnotations(lyrics.translation, lyrics.pronunciation)
                 view.install(prepared?.second, playbackId, {
                     lyricSeek.positionForInstall(SystemClock.uptimeMillis(), clock::positionMs)
                 }, playing, active)

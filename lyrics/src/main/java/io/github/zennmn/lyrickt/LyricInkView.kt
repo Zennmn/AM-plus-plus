@@ -78,7 +78,9 @@ internal class LyricInkView(
         var liftStart: Double,
         var liftDuration: Double,
         val ink: LyricGlyphInk,
-    )
+    ) {
+        var reflowLiftEm = 0f
+    }
     private class Band(val top: Float, val bottom: Float, val baseline: Float) {
         val glyphs = ArrayList<Glyph>()
         var inkBounds = InkBounds(0f, 0f)
@@ -89,6 +91,7 @@ internal class LyricInkView(
     private class Block(
         val text: String, val paint: TextPaint, val layout: StaticLayout, val x: Float, val y: Float,
         val scaleX: Float = 1f, rightAligned: Boolean? = null,
+        val sourceOffset: Int = 0, val ruby: Boolean = false,
     ) {
         val bands = ArrayList<Band>()
         var backing = false
@@ -106,6 +109,12 @@ internal class LyricInkView(
         var reflowX = 0f
         var reflowY = 0f
         var entering = false
+        val reflowKey get() = Triple(backing, sourceOffset, when {
+            translation -> LyricFlow.TRANSLATION
+            pronunciation -> LyricFlow.READING
+            ruby -> null
+            else -> LyricFlow.MAIN
+        })
     }
 
     private class TimedCell(
@@ -481,13 +490,7 @@ internal class LyricInkView(
         if (!sameLine || wordModeChanged) {
             mainRetirement = null
             backingRetirement = null
-            val voices = listOfNotNull(line?.main, line?.background)
-            hasTranslation = voices.any { it.hasDistinctTranslation() }
-            hasPronunciation = voices.any { voice ->
-                voice.pronunciation.isNotBlank() || timing == "Word" &&
-                    voice.tokens.any { it.isTimed && it.text.isNotBlank() } &&
-                    voice.tokens.any { it.pronunciation.isNotBlank() }
-            }
+            readAnnotations(line, timing == "Word")
         }
         if (!structuralLayoutChanged) {
             setAnnotations(translation, pronunciation)
@@ -539,10 +542,28 @@ internal class LyricInkView(
         invalidateLayout()
     }
 
-    fun setAnnotations(translation: Boolean, pronunciation: Boolean, animate: Boolean = false): Boolean {
+    private fun readAnnotations(value: LyricLine?, wordTimed: Boolean) {
+        fun LyricVoice.hasReading() = pronunciation.isNotBlank() || wordTimed &&
+            tokens.any { it.isTimed && it.text.isNotBlank() } && tokens.any { it.pronunciation.isNotBlank() }
+        hasTranslation = value != null && (value.main.hasDistinctTranslation() || value.background.hasDistinctTranslation())
+        hasPronunciation = value != null && (value.main.hasReading() || value.background.hasReading())
+    }
+
+    fun setAnnotations(
+        translation: Boolean, pronunciation: Boolean, animate: Boolean = false, updated: LyricLine? = null,
+    ): Boolean {
+        val old = line
+        val updatedContent = updated != null && updated !== old &&
+            (updated.main != old?.main || updated.background != old.background)
+        if (updated != null && updated !== old) {
+            line = updated
+            if (updatedContent) readAnnotations(updated, isWord)
+        }
         val nextTranslation = hasTranslation && translation
         val nextPronunciation = hasPronunciation && pronunciation
-        if (nextTranslation == showTranslation && nextPronunciation == showPronunciation) return false
+        if (nextTranslation == showTranslation && nextPronunciation == showPronunciation &&
+            !(updatedContent && (nextTranslation || nextPronunciation || typography.pronunciationAsPrimary))
+        ) return false
         animateReflow = animate && builtWidth > 0
         showTranslation = nextTranslation
         showPronunciation = nextPronunciation
@@ -1495,7 +1516,8 @@ internal class LyricInkView(
                         else -> column.mainSource
                     }
                     val block = Block(sourceText, layout.paint, layout, cellLeft,
-                        baseline - layout.getLineBaseline(0), scaleX = column.scale, rightAligned = rightAligned).apply {
+                        baseline - layout.getLineBaseline(0), scaleX = column.scale, rightAligned = rightAligned,
+                        sourceOffset = column.offset, ruby = ruby).apply {
                         this.backing = backing
                         this.pronunciation = reading || pronunciation
                     }
@@ -1720,21 +1742,44 @@ internal class LyricInkView(
         val dy = reflowRemaining(now, true)
         reflowStart = -1L
         wrapDirection = 0
-        var index = 0
+        // A reading can group several CJK characters into one cell. Match each
+        // track by text offset so the existing translation keeps its position.
+        val retained = previous.associateBy { it.reflowKey }
         for (block in blocks) {
-            val old = previous.getOrNull(index)
-            if (old == null || block.translation != old.translation || block.pronunciation != old.pronunciation) {
+            val old = retained[block.reflowKey]
+            if (old == null || ((block.translation || block.pronunciation) && old.text != block.text)) {
                 block.entering = block.translation || block.pronunciation
                 if (block.entering) reflowStart = now
                 continue
             }
-            index++
-            if (block.backing != old.backing || block.text != old.text) continue
             block.reflowX = old.x + old.reflowX * dx - block.x
             block.reflowY = old.y + old.reflowY * dy - block.y
+            if (isWord && !block.pronunciation && !block.translation) retainGlyphLift(old, block, dy, now)
             if (block.reflowX != 0f || block.reflowY != 0f) reflowStart = now
             if (abs(block.reflowY) >= block.paint.textSize && !block.translation && !block.pronunciation) {
                 wrapDirection = if (block.reflowY < 0f) 1 else -1
+            }
+        }
+    }
+
+    // Inline readings change the sweep geometry. Preserve the pose of a glyph already
+    // floating, then let it settle onto the new curve without changing the media clock.
+    private fun retainGlyphLift(old: Block, block: Block, remaining: Float, now: Long) {
+        val retirement = if (block.backing) backingRetirement else mainRetirement
+        if (retirement == null && !(if (block.backing) backingHighlighted else emphasized)) return
+        val sweep = if (block.backing) backingSweep else mainSweep
+        val rise = minOf(retirement?.mediaTime ?: position, sweep?.vocalEnd ?: Long.MAX_VALUE)
+        for (bandIndex in block.bands.indices) {
+            val from = old.bands.getOrNull(bandIndex)?.glyphs ?: continue
+            val to = block.bands[bandIndex].glyphs
+            if (from.size != to.size) continue
+            for (i in to.indices) {
+                val a = from[i]
+                val b = to[i]
+                if (a.emphasis != null || b.emphasis != null) continue
+                if (a.liftStart == b.liftStart && a.liftDuration == b.liftDuration && a.reflowLiftEm == 0f) continue
+                b.reflowLiftEm = a.liftAt(rise, block.backing) + a.reflowLiftEm * remaining - b.liftAt(rise, block.backing)
+                if (b.reflowLiftEm != 0f) reflowStart = now
             }
         }
     }
@@ -2392,8 +2437,13 @@ internal class LyricInkView(
         val opening = owner != null && reflowStart >= 0L && now - reflowStart < 700L && !reduceMotion && !motionPaused
         val next = if (opening) owner.getChildAt(owner.indexOfChild(this) + 1) else null
         val room = if (next == null) Float.POSITIVE_INFINITY else next.y - y
+        val translation = if (opening) blocks.firstOrNull { it.translation && !it.entering } else null
         val revealText = if (opening && wrapDirection > 0)
             LyricMotion.fraction(now - reflowStart - 165L, 150L) else 1f
+        // A partial or late track can add cells while its visibility switch is already on.
+        val entryOpacity = if (opening) AmllWordMotion.rowEase(
+            LyricMotion.fraction(now - reflowStart - LyricMotion.annotationDelayMs, LyricMotion.annotationFadeMs)
+        ) else 1f
         var reflowing = reflowX > 0f || reflowY > 0f
         var hasRetiringMotion = false
         for (blockIndex in blocks.indices) {
@@ -2407,10 +2457,12 @@ internal class LyricInkView(
                 else -> 1f
             }
             if (opening && block.entering) {
-                val free = room - block.y - block.layout.height
+                val bottom = if (block.pronunciation && translation != null && translation.backing == block.backing &&
+                    translation.y > block.y) minOf(room, translation.y + translation.reflowY * reflowY) else room
+                val free = bottom - block.y - block.layout.height
                 val available = minOf(revealText, (free / dp(10f)).coerceIn(0f, 1f))
-                if (available < 1f) reflowing = true
-                opacity *= available
+                if (available < 1f || entryOpacity < 1f) reflowing = true
+                opacity = minOf(opacity, entryOpacity) * available
             }
             if (opacity <= 0f) continue
             // Main-XBG build order can put either voice first, so both switches must unwind the prior scope.
@@ -2454,7 +2506,7 @@ internal class LyricInkView(
                 for (bandIndex in block.bands.indices) {
                     hasRetiringMotion = paintBand(canvas, block, block.bands[bandIndex], sample, palette,
                         active, retirement, now, if (block.backing) backingRise else mainRise,
-                        if (block.backing) backingLift else mainLift, opacity, blockX,
+                        if (block.backing) backingLift else mainLift, reflowY, opacity, blockX,
                         blockY + backgroundAboveShift + if (block.backing) backingTranslation else 0f) ||
                         hasRetiringMotion
                 }
@@ -2484,6 +2536,12 @@ internal class LyricInkView(
         }
     }
 
+    private fun Glyph.liftAt(riseUntil: Long, backing: Boolean): Float {
+        if (riseUntil <= liftStart) return 0f
+        val lifted = liftStart + (riseUntil - liftStart) / motionScale
+        return AmllWordMotion.normalFloatYEm(lifted, liftStart, liftDuration, backing)
+    }
+
     private fun paintBand(
         canvas: Canvas,
         block: Block,
@@ -2495,6 +2553,7 @@ internal class LyricInkView(
         now: Long,
         riseUntil: Long,
         remainingLift: Float,
+        reflowY: Float,
         opacity: Float,
         blockX: Float,
         blockY: Float,
@@ -2550,9 +2609,8 @@ internal class LyricInkView(
                 AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count,
                     block.backing, riseUntil.toDouble())
             } else null
-            val lift = if (emphasis == null && animationEnabled && remainingLift > 0f && riseUntil > glyph.liftStart) {
-                val lifted = glyph.liftStart + (riseUntil - glyph.liftStart) / motionScale
-                AmllWordMotion.normalFloatYEm(lifted, glyph.liftStart, glyph.liftDuration, block.backing)
+            val lift = if (emphasis == null && animationEnabled && remainingLift > 0f) {
+                glyph.liftAt(riseUntil, block.backing) + glyph.reflowLiftEm * reflowY
             } else 0f
             val scale = if (emphasisFrame == null) 1f else 1f + (emphasisFrame.scale - 1f) * expansion
             val shiftX = if (emphasisFrame == null) 0f else

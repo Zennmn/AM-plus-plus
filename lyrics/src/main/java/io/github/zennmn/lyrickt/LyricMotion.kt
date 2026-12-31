@@ -32,6 +32,8 @@ internal object LyricMotion {
     const val karaokeTranslationMarginDp = 10f
     const val backgroundTranslationMarginDp = 2f
     const val normalScale = .97f
+    const val annotationFadeMs = 280L
+    const val annotationDelayMs = 40L
 
     /** Retarget from the displayed value, including while a delayed exit is waiting. */
     class Transition(private val riseTimeConstantMs: Int = 0) {

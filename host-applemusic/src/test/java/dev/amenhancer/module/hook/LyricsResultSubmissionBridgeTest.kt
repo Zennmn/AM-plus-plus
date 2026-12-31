@@ -31,6 +31,15 @@ import org.robolectric.annotation.LooperMode
 class LyricsResultSubmissionBridgeTest {
     private enum class PronunciationLayout { LYRICS, TRANSLITERATION, PRONUNCIATION }
 
+    private fun awaitMain(ready: () -> Boolean) {
+        val deadline = System.nanoTime() + 3_000_000_000L
+        while (!ready() && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
+        assertTrue(ready())
+    }
+
     @Test
     fun `device overrides global before source and local ec3 compensation`() {
         assertEquals(150L, componentOffsetMs(true, true, -250L, true, 400L, 300, 0))
@@ -93,12 +102,16 @@ class LyricsResultSubmissionBridgeTest {
                 load(4) {}
                 main.idle()
                 assertSame(PlaybackLyrics.Pending, state())
+                assertTrue(fixture.bridge.awaitingNative(SONG_ID))
+                assertFalse(fixture.bridge.awaitingNative(SONG_ID + 1))
                 load(5) { fixture.submit(original) }
                 main.idle()
+                assertFalse(fixture.bridge.awaitingNative(SONG_ID))
                 assertTrue(available().song.lines.isNotEmpty())
                 load(6) { fixture.submit(null) }
                 main.idle()
                 assertSame(PlaybackLyrics.Missing, state())
+                assertFalse(fixture.bridge.awaitingNative(SONG_ID))
                 assertTrue(fixture.fragment.installs.isEmpty())
                 val unmodifiedNative = model.result.getValue()
                 val retiredWrite = fixture.standaloneLoad()
@@ -112,20 +125,119 @@ class LyricsResultSubmissionBridgeTest {
         }
     }
 
+    @Test fun firstFrameStripsCreditsForAutomaticAndExplicitPlatformSources() {
+        val details = CurrentSongDetails(SONG_ID, "Day", "Singer")
+        val xml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
+            <body><div><p begin="0" end="1">Day - Singer</p><p begin="1" end="2">作词：甲</p>
+            <p begin="2" end="3">作曲：乙</p><p begin="17.638" end="18"><span begin="17.638" end="18">Day</span></p></div></body></tt>"""
+        val original = Pointer(SONG_ID)
+        val observations = TtmlTimingObservationRegistry()
+        observations.record(original, TtmlTimingPolicy.metadataOf(xml), SONG_ID, xml)
+        val document = OpaqueTtmlParser.Document(xml, runBlocking { TtmlLyricsParser.parse(xml) })
+        LookupFixture { _, native -> LyricsDocumentSelection(native, false) }.use { fixture ->
+            fixture.cache.publish(Any(), details)
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            var updates = 0
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, observations, { false }, { updates++ }).use { receiver ->
+                fun show(source: String, automatic: Boolean): PlaybackLyrics.Available {
+                    val native = source == CustomLyricsSources.AM_NATIVE
+                    val selection = LyricsDocumentSelection(if (native) original else fixture.replacement,
+                        false, source, automatic)
+                    receiver.accept(SONG_ID, selection, document.takeUnless { native }, original, true)
+                    awaitMain { receiver.hasDocument }
+                    return receiver.state(SONG_ID, null) as PlaybackLyrics.Available
+                }
+                for (source in listOf(CustomLyricsSources.AM_NATIVE, CustomLyricsSources.AMLL)) {
+                    val shown = show(source, automatic = true).song
+                    assertEquals("Day", shown.lines.single().main.text)
+                    assertEquals(17638L, shown.lines.single().begin)
+                    assertEquals(4, show(source, automatic = false).song.lines.size)
+                    assertEquals(1, show(source, automatic = true).song.lines.size)
+                }
+                assertSame(document.song, show(CustomLyricsSources.MANUAL, automatic = false).song)
+                for (source in listOf(CustomLyricsSources.NETEASE, CustomLyricsSources.QQ_MUSIC)) {
+                    receiver.reset()
+                    val first = show(source, automatic = false).song
+                    assertEquals("Day", first.lines.single().main.text)
+                    assertEquals(17638L, first.lines.single().begin)
+                    assertSame(first, show(source, automatic = true).song)
+                    assertSame(first, show(source, automatic = false).song)
+                }
+                assertEquals(4, document.song.lines.size)
+                val displayed = (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song
+                val refreshedXml = xml.removeRange(xml.indexOf("<p begin=\"0\""), xml.indexOf("<p begin=\"17.638\""))
+                val refreshed = OpaqueTtmlParser.Document(refreshedXml, runBlocking { TtmlLyricsParser.parse(refreshedXml) })
+                val before = updates
+                val selection = LyricsDocumentSelection(fixture.replacement, false, CustomLyricsSources.QQ_MUSIC)
+                receiver.accept(SONG_ID, selection, refreshed, original, true)
+                assertTrue(receiver.hasDocument)
+                awaitMain { updates > before }
+                assertSame(displayed, (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song)
+                val changedXml = refreshedXml.replace(">Day</span>", ">New</span>")
+                val changed = OpaqueTtmlParser.Document(changedXml, runBlocking { TtmlLyricsParser.parse(changedXml) })
+                receiver.accept(SONG_ID, selection, changed, original, true)
+                assertTrue(receiver.hasDocument)
+                awaitMain { (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song.lines.single().main.text == "New" }
+            }
+        }
+    }
+
+    @Test fun automaticUpgradeKeepsThePreviousSongVisibleUntilTheReplacementIsReady() {
+        fun document(body: String): OpaqueTtmlParser.Document {
+            val text = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+                <p begin="1" end="3">$body</p></div></body></tt>"""
+            return OpaqueTtmlParser.Document(text, runBlocking { TtmlLyricsParser.parse(text) })
+        }
+        LookupFixture { _, native -> LyricsDocumentSelection(native, false) }.use { fixture ->
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, TtmlTimingObservationRegistry(),
+                { false }, {}).use { receiver ->
+                val cached = LyricsDocumentSelection(fixture.replacement, false, CustomLyricsSources.QQ_MUSIC, true)
+                val next = cached.copy(source = CustomLyricsSources.AM_LYRICS)
+                val first = document("First")
+                val second = document("Second")
+                fun visible() = (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song
+                receiver.accept(SONG_ID, cached, first, null, true)
+                awaitMain { receiver.hasDocument }
+                val original = visible()
+                receiver.accept(SONG_ID, next, second, null, true)
+                assertSame(original, visible())
+                awaitMain { visible().lines.single().main.text == "Second" }
+                receiver.accept(SONG_ID + 1, cached, first, null, true)
+                assertFalse(receiver.hasDocument)
+            }
+        }
+    }
+
+    @Test fun sameSourceKeepsTheVisibleLyricsUntilNewAnnotationsAreReady() {
+        val xml = """<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+            <p begin="1" end="3">Morning</p></div></body></tt>"""
+        val updated = xml.replace("Morning", """Morning<span xmlns:ttm="http://www.w3.org/ns/ttml#metadata" ttm:role="x-translation">清晨</span>""")
+        fun document(text: String) = OpaqueTtmlParser.Document(text, runBlocking { TtmlLyricsParser.parse(text) })
+        LookupFixture { _, native -> LyricsDocumentSelection(native, false) }.use { fixture ->
+            val activity = Robolectric.buildActivity(Activity::class.java).create().get()
+            StandaloneLyricsReceiver(activity, fixture.bridge, null, TtmlTimingObservationRegistry(),
+                { false }, {}).use { receiver ->
+                val selection = LyricsDocumentSelection(fixture.replacement, false, CustomLyricsSources.MANUAL)
+                val original = document(xml)
+                val enhanced = document(updated)
+                receiver.accept(SONG_ID, selection, original, null, true)
+                awaitMain { receiver.hasDocument }
+                receiver.accept(SONG_ID, selection, enhanced, null, true)
+                assertTrue(receiver.hasDocument)
+                assertSame(original.song, (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song)
+                awaitMain { receiver.availableAnnotations(false).translation }
+                assertEquals("清晨", (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song.lines.single().main.translation)
+            }
+        }
+    }
+
     @Test fun standaloneKeepsPrimaryPronunciationWhenHidingOriginalAndDiscardsTheOldPreferenceRead() {
         val initial = LyricSelection(translation = true, pronunciation = true, layout = PronunciationLayout.PRONUNCIATION)
         val persisted = AtomicReference(initial)
         val delayRead = AtomicBoolean(false)
         val readStarted = CountDownLatch(1)
         val releaseRead = CountDownLatch(1)
-        fun awaitMain(ready: () -> Boolean) {
-            val deadline = System.nanoTime() + 3_000_000_000L
-            while (!ready() && System.nanoTime() < deadline) {
-                shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(5)
-            }
-            assertTrue(ready())
-        }
         LookupFixture { _, native ->
             LyricsDocumentSelection(native, false)
         }.use { fixture ->

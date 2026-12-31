@@ -6,6 +6,10 @@ import dev.amenhancer.module.hook.AutoLyricsCandidate
 import dev.amenhancer.module.hook.EmbeddedLyricsPlaybackRuntime
 import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.lyrics.FileLlmLyricsCache
+import dev.amenhancer.module.lyrics.source.LyricHttpTransport
+import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
+import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.lyrics.CustomLyricsBackupEncodeResult
 import dev.amenhancer.module.lyrics.CustomLyricsBatchSaveResult
 import dev.amenhancer.module.lyrics.CustomLyricsMultiIdDraft
@@ -389,6 +393,76 @@ class EmbeddedContentManagerTest {
         assertEquals("Current", target.listLyrics().single().displayName)
     }
 
+    @Test fun platformBindingsSurviveCacheClearAndCanBeRemovedIndependently() {
+        val storage = MemoryStorage()
+        fun store() = EmbeddedContentManager(EmbeddedConfigurationSession(storage), sequenceFileIds("recording")).sourceCache
+        val qq = CustomLyricsSources.QQ_MUSIC
+        val ncm = CustomLyricsSources.NETEASE
+        val song = PlatformSong("123", "Title", "Artist", "Album", 90_000)
+        val other = song.copy(id = "001234567890ab")
+        val source = store()
+        assertTrue(source.setPreferredSource(42, qq, qq, other))
+        assertTrue(source.setPreferredSource(42, ncm, ncm, song))
+        assertTrue(source.writeCandidate(42, AutoLyricsCandidate(ncm, ttml("abc"), platformId = "123")))
+        val reopened = store()
+        assertEquals("123", reopened.readCandidate(42, ncm)?.platformId)
+        assertEquals(ncm, reopened.preferredSource(42))
+        assertEquals(song, reopened.matchedSong(42, ncm))
+        assertTrue(reopened.clear())
+        assertTrue(reopened.entries().isEmpty())
+        assertTrue(reopened.setPreferredSource(42, null, qq, null))
+        assertEquals(null, store().matchedSong(42, qq))
+        assertEquals(song, store().matchedSong(42, ncm))
+        assertEquals(null, store().matchedSong(43, ncm))
+    }
+
+    @Test fun manualRecordingSelectionOnlyCommitsPlayableCurrentResults() {
+        val storage = MemoryStorage()
+        val manager = EmbeddedContentManager(EmbeddedConfigurationSession(storage), sequenceFileIds("match"))
+        val inline = java.util.concurrent.Executor { it.run() }
+        var enabled = true
+        var answer = """{"code":200,"lrc":{"lyric":"[00:01]Test"}}"""
+        var requests = 0
+        val http = object : LyricHttpTransport {
+            override fun get(url: String): String {
+                requests++
+                return answer
+            }
+        }
+        val ncm = CustomLyricsSources.NETEASE
+        val runtime = EmbeddedLyricsPlaybackRuntime(manager, {
+            ModuleSettings(customLyricsEnabled = true, fallbackLyricsEnabled = enabled)
+        }, inline, { _, _ -> error("wrong path") }, { _, _ -> emptyMap() },
+            FileLlmLyricsCache(java.io.File("unused")), inline, PlatformLyricsClient(http, { enabled }))
+        val song = PlatformSong("7", "Title", "Singer", "Album", 180_000)
+        runtime.onSongChanged(42)
+        runtime.bind({ _, _ -> Any() }, { true }, {})
+        runtime.matchSong(42, ncm, song)
+        assertEquals(ncm, runtime.preferredSource(42))
+        assertEquals(song, runtime.matchedSong(42, ncm))
+        storage.failMatch = true
+        runtime.matchSong(42, ncm, song.copy(id = "8"))
+        assertEquals(song, runtime.matchedSong(42, ncm))
+        assertEquals(song.id, manager.sourceCache.readCandidate(42, ncm)?.platformId)
+        storage.failMatch = false
+        answer = """{"code":200,"uncollected":true}"""
+        runtime.matchSong(42, ncm, song.copy(id = "8"))
+        assertEquals(song, runtime.matchedSong(42, ncm))
+        enabled = false
+        runtime.onSettingsChanged()
+        assertEquals(null, runtime.preferredSource(42))
+        assertEquals(LyricsPlaybackSources.AUTOMATIC, runtime.snapshot(42).preferredSource)
+        runtime.selectSource(42, ncm)
+        assertEquals(3, requests)
+        enabled = true
+        runtime.onSettingsChanged()
+        assertEquals(ncm, runtime.preferredSource(42))
+        runtime.matchSong(42, ncm, null)
+        assertEquals(null, runtime.matchedSong(42, ncm))
+        assertEquals(null, manager.sourceCache.readCandidate(42, ncm))
+        runtime.close()
+    }
+
     private fun validFontBytes(marker: Int): ByteArray = byteArrayOf(0, 1, 0, 0, marker.toByte())
 
     private fun ttml(text: String): String =
@@ -407,6 +481,7 @@ class EmbeddedContentManagerTest {
         val files = linkedMapOf<String, ByteArray>()
         val events = mutableListOf<String>()
         var failFontPublish = false
+        var failMatch = false
 
         override fun values(): Map<String, *> = storedValues.toMap()
 
@@ -422,6 +497,7 @@ class EmbeddedContentManagerTest {
                 else -> "values"
             }
             if (isFontPublish && failFontPublish) return false
+            if (failMatch && "lyrics_platform_matches" in values) return false
             storedValues.putAll(values)
             return true
         }

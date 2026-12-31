@@ -165,6 +165,7 @@ class HookEntry : XposedModule() {
                             application,
                             session,
                             currentSong = { currentSong.current()?.details },
+                            lyricsDetails = currentSong::lyricsDetails,
                         )
                         // Freeze the enabled versions before installation. Plugin code still starts after settings.
                         val plugins = runCatching {

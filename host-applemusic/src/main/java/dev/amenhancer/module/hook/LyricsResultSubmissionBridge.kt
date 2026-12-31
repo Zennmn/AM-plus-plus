@@ -11,6 +11,7 @@ internal data class LyricsDocumentSelection(
     val document: Any?,
     val waitingForSource: Boolean,
     val source: String = CustomLyricsSources.AM_NATIVE,
+    val automatic: Boolean = false,
 )
 
 /** Isolates the independent player's requests on the Activity's shared lyrics ViewModel. */
@@ -79,6 +80,8 @@ internal class LyricsResultSubmissionBridge private constructor(
 
     fun activityOf(player: Any) = standalone.activityOf(player)
     fun hasStandalone(id: Long) = request?.id == id
+    fun awaitingNative(id: Long) = request?.let { it.id == id && !it.observed } == true
+    fun lyricsDetails(id: Long) = currentSong.lyricsDetails(id)
 
     fun detach(receiver: StandaloneLyricsReceiver) {
         if (request?.receiver === receiver) request = null

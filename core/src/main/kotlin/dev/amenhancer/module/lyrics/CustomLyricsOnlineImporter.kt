@@ -1,8 +1,9 @@
 package dev.amenhancer.module.lyrics
 
 import dev.amenhancer.module.i18n.ModuleText
-
+import dev.amenhancer.module.lyrics.source.AutoLyricsSource
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsTextMatch
 
 sealed interface CustomLyricsOnlineImportResult {
     data class Imported(
@@ -10,6 +11,8 @@ sealed interface CustomLyricsOnlineImportResult {
         val source: String,
         /** True when the AMLL TTML format was rewritten into the Apple Music format. */
         val reformatted: Boolean = false,
+        val platformId: String? = null,
+        val textMatch: LyricsTextMatch? = null,
     ) : CustomLyricsOnlineImportResult
 
     data class Failed(val message: String) : CustomLyricsOnlineImportResult
@@ -17,42 +20,39 @@ sealed interface CustomLyricsOnlineImportResult {
 
 /** User-triggered online imports. Playback hooks never call this class. */
 class CustomLyricsOnlineImporter(
-    private val fetchAmll: (Long) -> String?,
-    private val fetchAmLyrics: (Long) -> String?,
-    private val fetchLunabeat: (Long) -> String?,
+    sources: List<AutoLyricsSource>,
+    private val names: List<LyricsTextMatch> = emptyList(),
 ) {
-    fun importAmll(appleMusicId: Long): CustomLyricsOnlineImportResult {
-        if (appleMusicId <= 0L) return CustomLyricsOnlineImportResult.Failed(ModuleText.MUSIC_ID_POSITIVE_REQUIRED.text())
-        val fetched = runCatching { fetchAmll(appleMusicId) }.getOrNull()
-            ?: return CustomLyricsOnlineImportResult.Failed(ModuleText.AMLL_TTML_MISSING.text())
-        // AMLL serves its own TTML format; reformat it before Apple's parser sees it.
-        val conversion = AmllTtmlFormatConverter.toAppleFormat(fetched)
-        val ttml = conversion.ttml.takeIf(TtmlInputPolicy::isAcceptable)
-            ?: return CustomLyricsOnlineImportResult.Failed(ModuleText.AMLL_TTML_MISSING.text())
-        return CustomLyricsOnlineImportResult.Imported(
-            ttml = ttml,
-            source = CustomLyricsSources.AMLL,
-            reformatted = conversion.converted,
-        )
-    }
+    private val sources = sources.associateBy { it.name }
 
-    fun importAmLyrics(appleMusicId: Long): CustomLyricsOnlineImportResult {
-        if (appleMusicId <= 0L) return CustomLyricsOnlineImportResult.Failed(
-            ModuleText.MUSIC_ID_POSITIVE_REQUIRED.text(),
-        )
-        val ttml = runCatching { fetchAmLyrics(appleMusicId) }.getOrNull()
-            ?.takeIf(TtmlInputPolicy::isAcceptable)
-            ?: return CustomLyricsOnlineImportResult.Failed(ModuleText.GITHUB_TTML_MISSING.text())
-        return CustomLyricsOnlineImportResult.Imported(ttml, CustomLyricsSources.AM_LYRICS)
-    }
+    constructor(fetchAmll: (Long) -> String?, fetchAmLyrics: (Long) -> String?, fetchLunabeat: (Long) -> String?) :
+        this(listOf(
+            AutoLyricsSource(CustomLyricsSources.AMLL, fetch = fetchAmll),
+            AutoLyricsSource(CustomLyricsSources.AM_LYRICS, fetch = fetchAmLyrics),
+            AutoLyricsSource(CustomLyricsSources.LUNABEAT, fetch = fetchLunabeat),
+        ))
 
-    fun importLunabeat(appleMusicId: Long): CustomLyricsOnlineImportResult {
-        if (appleMusicId <= 0L) return CustomLyricsOnlineImportResult.Failed(
-            ModuleText.MUSIC_ID_POSITIVE_REQUIRED.text(),
-        )
-        val ttml = runCatching { fetchLunabeat(appleMusicId) }.getOrNull()
-            ?.takeIf(TtmlInputPolicy::isAcceptable)
-            ?: return CustomLyricsOnlineImportResult.Failed(ModuleText.LUNABEAT_TTML_MISSING.text())
-        return CustomLyricsOnlineImportResult.Imported(ttml, CustomLyricsSources.LUNABEAT)
+    fun importAmll(appleMusicId: Long) =
+        importSource(appleMusicId, CustomLyricsSources.AMLL, ModuleText.AMLL_TTML_MISSING)
+
+    fun importAmLyrics(appleMusicId: Long) =
+        importSource(appleMusicId, CustomLyricsSources.AM_LYRICS, ModuleText.GITHUB_TTML_MISSING)
+
+    fun importLunabeat(appleMusicId: Long) =
+        importSource(appleMusicId, CustomLyricsSources.LUNABEAT, ModuleText.LUNABEAT_TTML_MISSING)
+
+    private fun importSource(id: Long, source: String, missing: ModuleText): CustomLyricsOnlineImportResult {
+        if (id <= 0L) return CustomLyricsOnlineImportResult.Failed(ModuleText.MUSIC_ID_POSITIVE_REQUIRED.text())
+        val client = sources.getValue(source)
+        var match: LyricsTextMatch? = null
+        val raw = runCatching {
+            client.fetch(id) ?: names.firstNotNullOfOrNull { query ->
+                client.fetchByText?.invoke(query)?.also { match = query }
+            }
+        }.getOrNull() ?: return CustomLyricsOnlineImportResult.Failed(missing.text())
+        val conversion = if (source == CustomLyricsSources.AMLL) AmllTtmlFormatConverter.toAppleFormat(raw) else null
+        val ttml = (conversion?.ttml ?: raw).takeIf(TtmlInputPolicy::isAcceptable)
+            ?: return CustomLyricsOnlineImportResult.Failed(missing.text())
+        return CustomLyricsOnlineImportResult.Imported(ttml, source, conversion?.converted == true, textMatch = match)
     }
 }

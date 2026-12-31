@@ -198,7 +198,7 @@ internal class EmbeddedContentManager(
         val source = CustomLyricsManifestPolicy.canonicalSource(draft.source)
         val written = sourceCache.writeCandidates(
             draft.appleMusicIds,
-            AutoLyricsCandidate(source, draft.ttml, draft.displayName),
+            AutoLyricsCandidate(source, draft.ttml, draft.displayName, draft.textMatch, draft.platformId),
             enabled = draft.enabled,
         )
         if (!written) {

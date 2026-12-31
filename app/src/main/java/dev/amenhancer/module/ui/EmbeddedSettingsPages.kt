@@ -1088,6 +1088,7 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
         )
         EmbeddedSettingsPage.AUTOMATIC_LYRICS -> listOf(
             ModuleText.AUTO_LYRICS_ENABLED to ModuleText.AUTO_LYRICS_SUMMARY,
+            ModuleText.FALLBACK_LYRICS to ModuleText.FALLBACK_LYRICS_SUMMARY,
             ModuleText.AUTO_LYRICS_SOURCE_ORDER to ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL,
         )
         EmbeddedSettingsPage.CACHED_LYRICS -> listOf(

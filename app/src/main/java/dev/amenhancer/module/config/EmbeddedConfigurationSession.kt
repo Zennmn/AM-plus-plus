@@ -112,6 +112,9 @@ internal class EmbeddedConfigurationSession(
         return writeValues(ModuleSettingsSchema.encodeDeviceLyricsOffsets(next))
     }
 
+    fun saveFallbackLyricsEnabled(enabled: Boolean): Boolean =
+        writeValues(ModuleSettingsSchema.encodeFallbackLyricsEnabled(enabled))
+
     fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean =
         writeValues(ModuleSettingsSchema.encodeAutomaticLyricsEnabled(enabled))
 

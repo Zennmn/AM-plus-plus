@@ -1,0 +1,141 @@
+package dev.amenhancer.module.lyrics.source
+
+import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+
+class TimedLyricsTtmlTest {
+    private fun parse(
+        raw: String,
+        qq: Boolean = true,
+        trans: String? = null,
+        reading: String? = null,
+        start: Long? = null,
+    ): Document {
+        val xml = requireNotNull(TimedLyricsTtml.convert(raw, trans, reading, qq, start))
+        return DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.byteInputStream())
+    }
+
+    private fun Document.spans(parent: String = "p", index: Int = 0): List<String> {
+        val children = (getElementsByTagName(parent).item(index) as Element).getElementsByTagName("span")
+        return (0 until children.length).map {
+            val span = children.item(it) as Element
+            "${span.getAttribute("begin")}-${span.getAttribute("end")} ${span.textContent}"
+        }
+    }
+
+    @Test fun punctuationFollowsItsWordAndDoesNotMoveTheVocalClock() {
+        val doc = parse("[1000,1100]「(1000,10)甲(1010,400)，(1410,15)“(1425,0)乙(1425,400)？(1825,40)”(1865,0)」")
+        assertEquals(listOf("1.010-1.410 「甲，", "1.425-1.825 “乙？”」"), doc.spans())
+        val yrc = parse("[0,800]（(0,300,0)한(300,10,0)、『(310,490,0)글』）", qq = false)
+        assertEquals(listOf("0.000-0.300 （한、", "0.310-0.800 『글』）"), yrc.spans())
+    }
+
+    @Test fun transfersMisplacedPunctuationButKeepsWordInternalApostrophesAndSpaces() {
+        val doc = parse("[0,1000]甲(0,300)，乙『(300,300)丙』(600,400)")
+        assertEquals(listOf("0.000-0.300 甲，", "0.300-0.600 乙", "0.600-1.000 『丙』"), doc.spans())
+        val english = parse("[0,1000](0,300,0)Say: (300,300,0)\"don't(600,400,0) stop!\"", qq = false)
+        assertEquals(listOf("0.000-0.300 Say: ", "0.300-0.600 \"don't ", "0.600-1.000 stop!\""), english.spans())
+    }
+
+    @Test fun shortBoundaryIsInclusiveAndTiesPreferPrevious() {
+        for (duration in listOf(99, 100, 101)) {
+            val doc = parse("[0,900]甲(0,300)乙(300,$duration)丙(${300 + duration},400)")
+            val end = 300 + duration
+            val expected = if (duration <= 100) listOf("0.000-0.$end 甲乙", "0.$end-0.${end + 400} 丙")
+                else listOf("0.000-0.300 甲", "0.300-0.401 乙", "0.401-0.801 丙")
+            assertEquals("duration=$duration", expected, doc.spans())
+        }
+    }
+
+    @Test fun joinsTheCloserSideAndKeepsIndependentReadingsAndWordTiming() {
+        val doc = parse("[1000,600]あ(1000,100)い(1100,500)", reading = "[1000,600]a(1000,100)i(1100,500)")
+        assertEquals("Word", doc.documentElement.getAttribute("itunes:timing"))
+        assertEquals(listOf("1.000-1.600 あい"), doc.spans())
+        assertEquals(listOf("1.000-1.100 a", "1.100-1.600 i"), doc.spans("text"))
+        val yrc = parse("[0,900](0,300,0)한(350,100,0)글(450,450,0)씨", qq = false)
+        assertEquals(listOf("0.000-0.300 한", "0.350-0.900 글씨"), yrc.spans())
+    }
+
+    @Test fun qqReadingOverrunsAreClippedOnlyOnTheReadingTrack() {
+        val main = "[1000,1000]朝(1000,600)庭(1600,400)"
+        val reading = "[1000,1000]a(990,310)sa(1300,310)ni(1599,201)wa(1800,201)"
+        val doc = parse(main, trans = reading, reading = reading)
+        assertEquals(listOf("1.000-1.600 朝", "1.600-2.000 庭"), doc.spans())
+        assertEquals(listOf("0.990-1.300 a", "1.300-1.610 sa", "1.599-1.800 ni", "1.800-2.001 wa"),
+            doc.spans("text"))
+        assertEquals(listOf("1.000-1.300 a", "1.300-1.600 sa", "1.600-1.800 ni", "1.800-2.000 wa"),
+            doc.spans("text", 1))
+    }
+
+    @Test fun qqMatchesTheMergedVocalWithoutChangingItsInternalReadings() {
+        val doc = parse("[1000,1000]朝(1000,500)の(1500,100)庭(1600,400)",
+            reading = "[1001,1000]asa(1001,500)no(1501,100)niwa(1601,400)")
+        assertEquals(listOf("1.000-1.600 朝の", "1.600-2.000 庭"), doc.spans())
+        assertEquals(listOf("1.001-1.501 asa", "1.501-1.600 no", "1.601-2.000 niwa"), doc.spans("text"))
+    }
+
+    @Test fun qqFirstReadingCanStartSlightlyEarlyOnlyWhenItsWordClocksMatch() {
+        val main = "[1000,1000]朝(1000,600)庭(1600,400)"
+        val fitted = parse(main, trans = "[00:00.999]credit",
+            reading = "[999,1000]asa(999,600)niwa(1599,400)", start = 1000)
+        assertEquals(listOf("1.000-1.599 asa", "1.600-1.999 niwa"), fitted.spans("text"))
+        assertFalse(fitted.documentElement.textContent.contains("credit"))
+        for (reading in listOf("[999,1]credit(999,1)", "[00:00.999]credit",
+            "[989,1000]credit(989,600)note(1589,400)", "[999,1000]credit(999,1000)")) {
+            val doc = parse(main, reading = reading, start = 1000)
+            assertEquals(0, doc.getElementsByTagName("transliteration").length)
+        }
+    }
+
+    @Test fun uncertainQqClocksAndOtherSourcesRemainUntouched() {
+        val main = "[1000,1000]朝(1000,600)庭(1600,400)"
+        val drift = parse(main, reading = "[1001,1010]asa(1001,600)niwa(1601,410)")
+        assertEquals(listOf("1.001-1.601 asa", "1.601-2.011 niwa"), drift.spans("text"))
+        val tied = parse(main, reading = "[1000,1000]x(1595,10)")
+        assertEquals(listOf("1.595-1.605 x"), tied.spans("text"))
+        val overlap = parse("[1000,1000]朝(1000,620)庭(1600,400)", reading = "[1000,1000]a(999,601)")
+        assertEquals(listOf("0.999-1.600 a"), overlap.spans("text"))
+        val simultaneous = parse(main + main, reading = "[1000,1000]a(999,601)")
+        assertEquals(listOf("0.999-1.600 a"), simultaneous.spans("text"))
+        val yrc = parse("[1000,1000](1000,600,0)朝(1600,400,0)庭", qq = false,
+            reading = "[1001,1000](1001,600,0)asa(1601,400,0)niwa")
+        assertEquals(listOf("1.001-1.601 asa", "1.601-2.001 niwa"), yrc.spans("text"))
+    }
+
+    @Test fun noJoinsAcrossLinesPausesPunctuationSpacesOverlapsOrLatinText() {
+        val doc = parse("[0,700]甲(0,100)乙(200,100)，(300,0)丙(300,100) (400,0)丁(400,100)戊(480,100)" +
+            "[580,500]己(580,100)A(680,60)2(740,40)")
+        assertEquals(listOf("0.000-0.100 甲", "0.200-0.300 乙，", "0.300-0.400 丙 ",
+            "0.400-0.500 丁", "0.480-0.580 戊"), doc.spans())
+        assertEquals(listOf("0.580-0.680 己", "0.680-0.740 A", "0.740-0.780 2"), doc.spans(index = 1))
+    }
+
+    @Test fun rapidRunsStayInGroups() {
+        val doc = parse("[0,600]甲(0,100)乙(100,100)丙(200,100)丁(300,100)戊(400,100)己(500,100)")
+        assertEquals(listOf("0.000-0.200 甲乙", "0.200-0.400 丙丁", "0.400-0.600 戊己"), doc.spans())
+    }
+
+    @Test fun shortLastCharacterJoinsPreviousAndKeepsFinalPunctuation() {
+        val doc = parse("[0,500]𠮷(0,400)野(400,100)！")
+        assertEquals(listOf("0.000-0.500 𠮷野！"), doc.spans())
+        assertEquals(listOf("0.000-0.400 字音"), parse("[0,400]字(0,0)音(0,400)").spans())
+    }
+
+    @Test fun lyricContentEndsBeforeAnotherAttributeAndPreservesLiteralQuotes() {
+        val doc = parse("""<Lyric_1 LyricContent="[00:01.00]A "B" &amp; C" LyricType="1"/>""")
+        assertEquals("A \"B\" & C", doc.getElementsByTagName("p").item(0).textContent)
+    }
+
+    @Test fun preVocalAnnotationsCannotAttachToFirstLineAcrossCutoff() {
+        val doc = parse("[17638,700]甲(17638,100)乙(17738,600)[18500,500]丙(18500,500)",
+            trans = "[00:17.30]credit\n[00:17.638]//\n[00:18.50]next", start = 17638)
+        assertFalse(doc.documentElement.textContent.contains("credit"))
+        assertEquals(" ", doc.getElementsByTagName("text").item(0).textContent)
+        assertEquals("next", doc.getElementsByTagName("text").item(1).textContent)
+        assertEquals(listOf("17.638-18.338 甲乙"), doc.spans())
+    }
+}

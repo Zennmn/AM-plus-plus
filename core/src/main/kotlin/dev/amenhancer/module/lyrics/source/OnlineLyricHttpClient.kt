@@ -16,6 +16,8 @@ enum class LyricFetchFailure { NOT_FOUND, REQUEST, INVALID }
 interface LyricHttpTransport {
     fun get(url: String): String?
 
+    fun get(url: String, referer: String): String? = get(url)
+
     /** Raw response bytes for callers that must verify remote size and hash. */
     fun getBytes(url: String): ByteArray? = get(url)?.toByteArray(Charsets.UTF_8)
 
@@ -41,13 +43,16 @@ class HttpLyricTransport(
         getResponse(url)?.takeIf { it.statusCode == HttpURLConnection.HTTP_OK }
             ?.body?.toString(Charsets.UTF_8)
 
+    override fun get(url: String, referer: String): String? =
+        requestResponse(url, null, referer)?.body?.toString(Charsets.UTF_8)
+
     override fun getBytes(url: String): ByteArray? =
         getResponse(url)?.takeIf { it.statusCode == HttpURLConnection.HTTP_OK }?.body
 
     override fun getResponse(url: String, ifNoneMatch: String?): LyricHttpResponse? =
         requestResponse(url, ifNoneMatch)
 
-    private fun requestResponse(url: String, ifNoneMatch: String?): LyricHttpResponse? = runCatching {
+    private fun requestResponse(url: String, ifNoneMatch: String?, referer: String? = null): LyricHttpResponse? = runCatching {
         val connection = URL(url).openConnection() as HttpURLConnection
         try {
             connection.requestMethod = "GET"
@@ -56,6 +61,7 @@ class HttpLyricTransport(
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", USER_AGENT)
             connection.setRequestProperty("Accept", "text/plain, application/json;q=0.9, */*;q=0.5")
+            if (referer != null) connection.setRequestProperty("Referer", referer)
             if (!ifNoneMatch.isNullOrBlank()) {
                 connection.setRequestProperty("If-None-Match", ifNoneMatch)
             }

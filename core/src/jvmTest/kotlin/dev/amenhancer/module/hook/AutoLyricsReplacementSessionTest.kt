@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.ModuleSettings
 import java.util.ArrayDeque
 import java.util.concurrent.Executor
 import java.util.concurrent.RejectedExecutionException
@@ -12,6 +13,88 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoLyricsReplacementSessionTest {
+    @Test
+    fun untranslatedNativeWordsSkipOnlySupplementalSources() {
+        val native = CustomLyricsSources.AM_NATIVE
+        val amll = CustomLyricsSources.AMLL
+        val amLyrics = CustomLyricsSources.AM_LYRICS
+        val luna = CustomLyricsSources.LUNABEAT
+        val pair = listOf(CustomLyricsSources.NETEASE, CustomLyricsSources.QQ_MUSIC)
+        val settings = ModuleSettings(customLyricsEnabled = true, automaticLyricsEnabled = true,
+            fallbackLyricsEnabled = true, automaticLyricsSourceOrder = listOf(amll, native, luna, amLyrics) + pair)
+        val primaries = listOf(amll, luna, amLyrics)
+        val foreign = TtmlDocumentMetadata(TtmlTimingMode.WORD, "ja", false)
+        fun plan(meta: TtmlDocumentMetadata?, available: Boolean = true) =
+            automaticLyricsLookupSources(settings, available, meta)
+
+        assertEquals(primaries, plan(foreign))
+        assertEquals(primaries, plan(foreign, available = false))
+        assertEquals(primaries, automaticLyricsLookupSources(settings.copy(fallbackLyricsEnabled = false), true, foreign))
+        assertEquals(listOf(amll), plan(foreign.copy(hasTranslation = true)))
+        assertEquals(listOf(amll), plan(foreign.copy(language = "zh-Hans")))
+        assertEquals(listOf(amll), plan(null))
+        assertEquals(primaries + pair, plan(foreign.copy(timingMode = TtmlTimingMode.NON_WORD)))
+        assertEquals(primaries + pair, plan(null, available = false))
+    }
+
+    @Test
+    fun lateUntranslatedWordResultRetiresThePlatformPlanAndItsCache() {
+        val settings = ModuleSettings(customLyricsEnabled = true, automaticLyricsEnabled = true, fallbackLyricsEnabled = true)
+        val words = TtmlDocumentMetadata(TtmlTimingMode.WORD, "en", false)
+        val all = automaticLyricsLookupSources(settings, false, null)
+        val eligible = automaticLyricsLookupSources(settings, true, words)
+        val queued = QueuedExecutor()
+        val reads = mutableListOf<String>()
+        val requests = mutableListOf<String>()
+        val cache = object : AutoLyricsCache by MemoryCache() {
+            override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? {
+                reads += source
+                return if (source in CustomLyricsSources.FALLBACKS) AutoLyricsCandidate(source, WORD_TTML) else null
+            }
+        }
+        val session = session(queued, cache, fetch = { _, source ->
+            requests += source
+            if (source in CustomLyricsSources.FALLBACKS) AutoLyricsCandidate(source, WORD_TTML) else null
+        }, parse = { Pointer() }, sources = all)
+        session.ensureRequested(42)
+        queued.runNext()
+        assertEquals(all.first { it in CustomLyricsSources.FALLBACKS }, session.candidateFor(42)?.source)
+        assertTrue(session.hasPendingLookup(42))
+        reads.clear()
+        session.configureSources(42, eligible)
+        session.ensureRequested(42)
+        queued.runAll()
+        assertEquals(eligible, requests)
+        assertTrue(reads.none { it in CustomLyricsSources.FALLBACKS })
+        assertNull(session.readyReplacementFor(42))
+        assertTrue(session.hasLookupMiss(42))
+    }
+
+    @Test
+    fun nativeWordsRetireAnAlreadyDisplayedPlatformButStillAllowLunabeat() {
+        val settings = ModuleSettings(customLyricsEnabled = true, fallbackLyricsEnabled = true)
+        val words = TtmlDocumentMetadata(TtmlTimingMode.WORD, "ja", false)
+        val known = automaticLyricsLookupSources(settings, true, words)
+        for (platform in CustomLyricsSources.FALLBACKS) {
+            val queued = QueuedExecutor()
+            var available = platform
+            val session = session(queued, fetch = { _, source ->
+                if (source == available) AutoLyricsCandidate(source, WORD_TTML) else null
+            }, parse = { Pointer() }, sources = automaticLyricsLookupSources(settings, false, null))
+            session.ensureRequested(42)
+            queued.runAll()
+            assertEquals(platform, session.candidateFor(42)?.source)
+
+            available = CustomLyricsSources.LUNABEAT
+            session.configureSources(42, known)
+            assertNull(session.readyReplacementFor(42))
+            session.refreshCached(42, platform)
+            session.ensureRequested(42)
+            queued.runAll()
+            assertEquals(CustomLyricsSources.LUNABEAT, session.candidateFor(42)?.source)
+        }
+    }
+
     @Test
     fun `cold lookup keeps original path until a validated candidate publishes`() {
         val queued = QueuedExecutor()
@@ -84,7 +167,6 @@ class AutoLyricsReplacementSessionTest {
         val pointer = Pointer()
         val settled = mutableListOf<Long>()
         val fetched = mutableListOf<Long>()
-        var now = 0L
         val session = session(
             queued = cacheWorker,
             networkExecutor = networkWorker,
@@ -92,7 +174,6 @@ class AutoLyricsReplacementSessionTest {
             fetch = { id, _ -> fetched += id; null },
             parse = { pointer },
             onSettled = { settled += it },
-            lookupTimeMs = { now },
         )
         session.ensureRequested(42L)
         cacheWorker.runNext()
@@ -102,9 +183,7 @@ class AutoLyricsReplacementSessionTest {
         session.onSongChanged(43L)
         session.configureSources(43L, listOf(source))
         assertNull(session.replacementFor(43L))
-        assertTrue(session.shouldHoldNative(43L) { _, _ -> error("Cache queue scheduled a timeout") })
-        now += 1_600L
-        assertTrue(session.shouldHoldNative(43L) { _, _ -> error("Cache queue scheduled a timeout") })
+        assertTrue(session.hasPendingLookup(43L))
         cacheWorker.runNext()
 
         assertSame(pointer, session.readyReplacementFor(43L))
@@ -118,14 +197,14 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
-    fun `network phase uses the remaining request budget and can finish after timeout`() {
+    fun `a first lookup holds native for at most 1500 ms including cache time`() {
         val cacheWorker = QueuedExecutor()
         val networkWorker = QueuedExecutor()
         val cache = MemoryCache()
         val pointer = Pointer()
         val settled = mutableListOf<Long>()
         var now = 1_000L
-        lateinit var fallbackIsCurrent: () -> Boolean
+        lateinit var current: () -> Boolean
         val session = session(
             queued = cacheWorker,
             networkExecutor = networkWorker,
@@ -136,25 +215,109 @@ class AutoLyricsReplacementSessionTest {
             lookupTimeMs = { now },
         )
         session.ensureRequested(42L)
-        assertTrue(session.shouldHoldNative(42L) { _, _ -> error("Cache queue scheduled a timeout") })
         now += 400L
-        cacheWorker.runNext()
-
-        assertEquals(listOf(42L), settled)
-        assertTrue(session.hasPendingLookup(42L))
         assertTrue(session.shouldHoldNative(42L) { delay, isCurrent ->
             assertEquals(1_100L, delay)
-            fallbackIsCurrent = isCurrent
+            current = isCurrent
         })
+        cacheWorker.runNext()
+        assertTrue(settled.isEmpty())
+        assertTrue(session.hasPendingLookup(42L))
+        assertNull(session.readyReplacementFor(42L))
         now += 1_100L
-        assertTrue(fallbackIsCurrent())
-        assertFalse(session.shouldHoldNative(42L) { _, _ -> error("Expired request scheduled a timeout") })
+        assertTrue(current())
+        assertFalse(session.shouldHoldNative(42L) { _, _ -> error("budget exhausted") })
         networkWorker.runNext()
 
         assertSame(pointer, session.readyReplacementFor(42L))
         assertEquals(WORD_TTML, cache.values[42L to CustomLyricsSources.AMLL]?.ttml)
-        assertEquals(listOf(42L, 42L), settled)
-        assertFalse(fallbackIsCurrent())
+        assertEquals(listOf(42L), settled)
+        assertFalse(session.hasPendingLookup(42L))
+        assertFalse(current())
+    }
+
+    @Test fun cacheHitEndsNativeWaitBeforeHigherSourcesFinish() {
+        val queued = QueuedExecutor()
+        val high = CustomLyricsSources.AM_LYRICS
+        val saved = AutoLyricsCandidate(CustomLyricsSources.QQ_MUSIC, WORD_TTML, platformId = "001234567890ab")
+        val cache = MemoryCache(mapOf((42L to saved.source) to saved))
+        val session = session(queued, cache, { _, source -> AutoLyricsCandidate(source, WORD_TTML) },
+            { Pointer() }, sources = listOf(high, saved.source, CustomLyricsSources.NETEASE))
+        session.ensureRequested(42)
+        lateinit var timer: () -> Boolean
+        assertTrue(session.shouldHoldNative(42) { _, check -> timer = check })
+        queued.runNext()
+        assertSame(saved, session.candidateFor(42))
+        assertTrue(session.hasPendingLookup(42))
+        assertFalse(timer())
+        assertFalse(session.shouldHoldNative(42) { _, _ -> error("cache already available") })
+        queued.runNext()
+        assertEquals(high, session.candidateFor(42)?.source)
+        assertSame(saved, cache.values[42L to saved.source])
+    }
+
+    @Test fun firstVisitBudgetSurvivesReplanningAndDoesNotDelayAReplay() {
+        val queued = QueuedExecutor()
+        var now = 100L
+        val amll = CustomLyricsSources.AMLL
+        val session = session(queued, fetch = { _, _ -> null }, parse = { Pointer() }, lookupTimeMs = { now })
+        session.ensureRequested(42)
+        now += 900
+        session.configureSources(42, listOf(amll, CustomLyricsSources.LUNABEAT))
+        session.ensureRequested(42)
+        assertTrue(session.shouldHoldNative(42) { delay, _ -> assertEquals(600L, delay) })
+        queued.runAll()
+        session.onSongChanged(43)
+        session.onSongChanged(42)
+        session.configureSources(42, listOf(amll))
+        session.ensureRequested(42)
+        assertFalse(session.shouldHoldNative(42) { _, _ -> error("replay") })
+        queued.runAll()
+    }
+
+    @Test fun lowerSourcesDoNotHoldNativeAfterTheLastHigherNameMiss() {
+        val queued = QueuedExecutor()
+        val high = CustomLyricsSources.AM_LYRICS
+        val low = CustomLyricsSources.AMLL
+        val events = mutableListOf<String>()
+        lateinit var session: AutoLyricsReplacementSession
+        val resolver = dev.amenhancer.module.lyrics.source.AutoLyricsSourceResolver(
+            listOf(high, low).map { source ->
+                dev.amenhancer.module.lyrics.source.AutoLyricsSource(source, {
+                    events += "name $source"
+                    null
+                }) { events += "ID $source"; null }
+            })
+        session = AutoLyricsReplacementSession(
+            fetchCandidate = { id, sources, releaseNative, current ->
+                resolver.fetch(id, sources, dev.amenhancer.module.CurrentSongDetails(id, "Day", "A"),
+                    onFinalPass = { if (it == low) releaseNative() }, current = current)
+            },
+            cache = MemoryCache(), parseTtml = { null }, isAlive = { false }, verifyPtr = { false },
+            readAdamId = { null }, bindAdamId = { _, _ -> false }, executor = queued, logger = {},
+            onLookupSettled = { if (session.hasPendingLookup(it)) events += "native" },
+        )
+        session.onSongChanged(42)
+        session.configureSources(42, listOf(high, low))
+        session.ensureRequested(42)
+        lateinit var timer: () -> Boolean
+        assertTrue(session.shouldHoldNative(42) { _, check -> timer = check })
+        queued.runAll()
+        assertEquals(listOf("ID $high", "ID $low", "name $high", "native", "name $low"), events)
+        assertFalse(timer())
+    }
+
+    @Test fun nativeArrivalDoesNotEvictAHigherPriorityHit() {
+        val queued = QueuedExecutor()
+        val high = CustomLyricsSources.AM_LYRICS
+        val session = session(queued, fetch = { _, source -> AutoLyricsCandidate(source, WORD_TTML) },
+            parse = { Pointer() }, sources = listOf(high, CustomLyricsSources.AMLL, CustomLyricsSources.NETEASE))
+        session.ensureRequested(42)
+        queued.runAll()
+        val first = checkNotNull(session.readyReplacementFor(42))
+        session.configureSources(42, listOf(high))
+        assertSame(first, session.replacementFor(42))
+        assertFalse(session.hasPendingLookup(42))
     }
 
     @Test
@@ -400,7 +563,7 @@ class AutoLyricsReplacementSessionTest {
         nowMs: () -> Long = { System.currentTimeMillis() },
         sources: List<String> = listOf(CustomLyricsSources.AMLL),
         networkExecutor: Executor = queued,
-        lookupTimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
+        lookupTimeMs: () -> Long = { 0L },
     ): AutoLyricsReplacementSession {
         return AutoLyricsReplacementSession(
             fetchCandidate = { id, order, _, current ->
@@ -430,7 +593,7 @@ class AutoLyricsReplacementSessionTest {
     }
 
     @Test
-    fun `providerless cache is used after the requested providers miss`() {
+    fun `legacy cache appears before the search and stays on a miss`() {
         val queued = QueuedExecutor()
         val pointer = Pointer()
         val requested = mutableListOf<String>()
@@ -450,12 +613,57 @@ class AutoLyricsReplacementSessionTest {
         )
 
         assertNull(session.replacementFor(42L))
+        queued.runNext()
+        assertSame(pointer, session.readyReplacementFor(42L))
+        assertTrue(requested.isEmpty())
         queued.runAll()
+        assertFalse(session.hasLookupMiss(42L))
 
         assertEquals(listOf(CustomLyricsSources.AMLL, CustomLyricsSources.LUNABEAT), requested)
         assertEquals(candidate, session.candidateFor(42L))
         assertSame(pointer, session.readyReplacementFor(42L))
         assertEquals(0, fresh)
+    }
+
+    @Test
+    fun lateCorrectionRetriesOnlyAMissedSong() {
+        val queued = QueuedExecutor()
+        var calls = 0
+        val session = session(queued, fetch = { _, source ->
+            calls++
+            if (calls > 1) AutoLyricsCandidate(source, WORD_TTML) else null
+        }, parse = { Pointer() })
+        session.ensureRequested(42)
+        session.retryMiss(42)
+        queued.runAll()
+        assertEquals(1, calls)
+        assertTrue(session.hasLookupMiss(42))
+        session.retryMiss(42)
+        session.retryMiss(42)
+        queued.runAll()
+        assertEquals(2, calls)
+        assertTrue(session.readyReplacementFor(42) != null)
+        session.retryMiss(42)
+        queued.runAll()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun pinnedVersionCacheStillFollowsPrimarySearch() {
+        val queued = QueuedExecutor()
+        val qq = CustomLyricsSources.QQ_MUSIC
+        val cached = AutoLyricsCandidate(qq, WORD_TTML, platformId = "001234567890ab")
+        val primary = AutoLyricsCandidate(CustomLyricsSources.AMLL, WORD_TTML,
+            textMatch = dev.amenhancer.module.model.LyricsTextMatch("A", "B"))
+        val session = session(queued, MemoryCache(mapOf((42L to qq) to cached)),
+            fetch = { _, source -> primary.takeIf { it.source == source } },
+            parse = { Pointer() }, sources = listOf(primary.source, qq))
+        session.ensureRequested(42)
+        queued.runNext()
+        assertEquals(cached, session.candidateFor(42))
+        assertTrue(session.hasPendingLookup(42))
+        queued.runAll()
+        assertEquals(primary, session.candidateFor(42))
     }
 
     @Test
@@ -472,12 +680,14 @@ class AutoLyricsReplacementSessionTest {
             sources = listOf(exact.source, fallback.source),
         )
         session.ensureRequested(42)
+        queued.runNext()
+        assertEquals(fallback, session.candidateFor(42))
         queued.runAll()
         assertEquals(exact, session.candidateFor(42))
     }
 
     @Test
-    fun `later provider cache wins before any network fetch and is not fresh`() {
+    fun `later provider cache appears first and only higher ranked sources are queried`() {
         val queued = QueuedExecutor()
         val pointer = Pointer()
         val candidate = AutoLyricsCandidate(CustomLyricsSources.LUNABEAT, WORD_TTML, "Cached song")
@@ -508,11 +718,16 @@ class AutoLyricsReplacementSessionTest {
             listOf(CustomLyricsSources.AMLL, CustomLyricsSources.LUNABEAT),
         )
         session.ensureRequested(42)
-        queued.runAll()
+        queued.runNext()
         assertTrue(requested.isEmpty())
-        assertEquals(candidate, session.candidateFor(42))
         assertSame(pointer, session.readyReplacementFor(42))
         assertEquals(1, published)
+        queued.runAll()
+        assertEquals(listOf(CustomLyricsSources.AMLL), requested)
+        assertFalse(session.hasLookupMiss(42))
+        assertEquals(candidate, session.candidateFor(42))
+        assertSame(pointer, session.readyReplacementFor(42))
+        assertEquals(2, published)
         assertEquals(0, fresh)
     }
 

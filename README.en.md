@@ -55,7 +55,7 @@
 </p>
 
 - **Standalone lyrics renderer**: Bidirectional blur with adjustable radius, CJK tail glow and word-by-word sweep, duet alignment, Ruby furigana & romanization, fine-grained typography controls (size, spacing, weight), and custom TTF/OTF font import.
-- **Multi-source live completion**: Fetches word-synced lyrics from **AMLL**, **AM-Lyrics**, **Lunabeat**, or manual **TTML** in your preferred order with title/artist fallback matching, ZIP backup & restore, and cache management.
+- **Multi-source live completion** supports manual **TTML**, **AM-Lyrics**, **AMLL**, and **Lunabeat**. Title and artist searches try corrected names first. Turn on **QQ Music & NetEase** in the player’s Lyrics menu or under Lyrics management → Automatic live lyrics. Automatic lookup uses these two services only when Apple Music lacks word-synced lyrics and the other sources find none. You can also pick a recording from the lyrics menu. Includes ZIP backup, restore, and cache management.
 - **LLM translation & transliteration**: Connect any OpenAI-compatible API to generate translations for official lyrics and transliterations where missing, cached locally.
 - **In-player lyrics menu**: Switch lyrics source on the fly, monitor LLM status, and adjust millisecond timing offsets per track.
 

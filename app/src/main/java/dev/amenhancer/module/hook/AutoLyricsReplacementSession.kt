@@ -4,6 +4,8 @@ package dev.amenhancer.module.hook
 import dev.amenhancer.module.lyrics.source.LunabeatClient
 import dev.amenhancer.module.lyrics.source.HttpLyricTransport
 import dev.amenhancer.module.lyrics.source.AutoLyricsSourceResolver
+import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
+import dev.amenhancer.module.lyrics.source.lyricsQueries
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import android.app.Application
@@ -11,6 +13,7 @@ import dev.amenhancer.module.config.EmbeddedContentManager
 import dev.amenhancer.module.config.cachedSongDisplayName
 import dev.amenhancer.module.config.isCompleteCacheSongName
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
+import dev.amenhancer.module.lyrics.qqArtistKey
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.model.CustomLyricsSources
@@ -57,7 +60,14 @@ internal fun createAutoLyricsRuntime(
     )
     val amll = AmllTtmlClient(lyricTransport, indexTransport, catalogCache("amll"), onFailure = { failures.set(it) })
     val amLyrics = AmLyricsClient(lyricTransport, indexTransport, catalogCache("am-lyrics"), onFailure = { failures.set(it) })
+    val platforms = PlatformLyricsClient(
+        http = lyricTransport,
+        enabled = { configuration().let { it.customLyricsEnabled && it.fallbackLyricsEnabled } },
+        qqArtistKey = ::qqArtistKey,
+        binding = { id, source -> sourceStore.matchedSong(id, source)?.id },
+    )
     val resolver = AutoLyricsSourceResolver.fixed(
+        platforms = platforms,
         amll = amll,
         amLyrics = amLyrics,
         lunabeat = lunabeat,
@@ -144,8 +154,15 @@ internal fun createAutoLyricsRuntime(
         }
     }
     val cache = object : AutoLyricsCache {
-        override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? =
-            sourceStore.readCandidate(appleMusicId, source)
+        override fun readCandidate(appleMusicId: Long, source: String): AutoLyricsCandidate? {
+            val candidate = sourceStore.readCandidate(appleMusicId, source) ?: return null
+            val match = candidate.textMatch ?: return candidate
+            // A pinned recording is already verified by the store. Otherwise a cached
+            // name must still describe this song, including any active title correction.
+            if (source in CustomLyricsSources.FALLBACKS && sourceStore.matchedSong(appleMusicId, source) != null) return candidate
+            val queries = currentSong.lyricsDetails(appleMusicId)?.lyricsQueries().orEmpty()
+            return candidate.takeIf { queries.isEmpty() || match in queries }
+        }
         override fun writeCandidateIfCurrent(appleMusicId: Long, candidate: AutoLyricsCandidate, generation: Long): Boolean =
             sourceStore.writeCandidate(appleMusicId, candidate.withSongTitle(appleMusicId), generation)
         override fun generation(): Long = sourceStore.generation()
@@ -282,9 +299,10 @@ internal fun createAutoLyricsRuntime(
         content = content,
         settings = configuration,
         executor = playbackExecutor,
+        platforms = platforms,
         fetch = { id, source ->
             failures.remove()
-            val result = resolver.fetchSelected(id, source, currentSong.current()?.details) {
+            val result = resolver.fetchSelected(id, source, currentSong.lyricsDetails(id)) {
                 failures.set(dev.amenhancer.module.lyrics.source.LyricFetchFailure.INVALID)
             }
             result?.withSongTitle(id) to failures.get().also { failures.remove() }
@@ -320,13 +338,18 @@ internal fun createAutoLyricsRuntime(
         },
         refreshSong = refresh@{ appleMusicId, isCancelled ->
             val source = playback.snapshot(appleMusicId).activeSource?.takeIf {
-                it == CustomLyricsSources.AMLL || it == CustomLyricsSources.AM_LYRICS || it == CustomLyricsSources.LUNABEAT
+                it in CustomLyricsSources.REMOTE
             } ?: return@refresh null
             val previous = sourceStore.entryFor(appleMusicId, source) ?: return@refresh null
             if (!previous.enabled || isCancelled()) return@refresh null
             val epoch = sourceStore.generation()
-            val candidate = resolver.fetchSelected(appleMusicId, source, currentSong.current()?.details)
-                ?: return@refresh null
+            val details = currentSong.lyricsDetails(appleMusicId)
+            val candidate = if (source in CustomLyricsSources.FALLBACKS) {
+                val track = sourceStore.matchedSong(appleMusicId, source)?.id ?: previous.platformId ?: return@refresh null
+                platforms.fetch(source, track, details?.durationMs, requireWord = false) { !isCancelled() }
+                    ?.copy(textMatch = previous.textMatch)
+            } else resolver.fetchSelected(appleMusicId, source, details)
+            if (candidate == null) return@refresh null
             val current = playback.snapshot(appleMusicId)
             if (isCancelled() || !current.isCurrentSong || current.activeSource != source ||
                 (current.preferredSource == LyricsPlaybackSources.AUTOMATIC && !TtmlTimingPolicy.isWord(candidate.ttml))

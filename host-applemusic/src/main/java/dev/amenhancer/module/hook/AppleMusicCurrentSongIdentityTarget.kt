@@ -48,7 +48,7 @@ internal class AppleMusicCurrentSongIdentityTarget(
             )
         }
         val seam = CurrentItemIdentitySeam(symbols)
-        seam.resolve(installMethod)?.let { diagnostic ->
+        seam.resolve(installMethod, converterMethod.returnType)?.let { diagnostic ->
             return TargetCapabilityInstall.Degraded(diagnostic)
         }
         val hooked = runCatching {

@@ -7,6 +7,7 @@ import dev.amenhancer.module.hook.tabletmedia.LyricsAudioOutput
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsTextMatch
 import io.github.zennmn.lyrickt.LyricSong
 import io.github.zennmn.lyrickt.TtmlLyricsParser
 import java.util.Locale
@@ -43,8 +44,11 @@ internal class StandaloneLyricsReceiver(
 ) : AutoCloseable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var parse: Job? = null
+    private var documentId: Long? = null
     private var source: String? = null
+    private var displayedSource: String? = null
     private var xml: String? = null
+    private var introNames: List<LyricsTextMatch>? = null
     private var song: LyricSong? = null
     val hasDocument get() = song != null
     private var chinese = false
@@ -112,7 +116,7 @@ internal class StandaloneLyricsReceiver(
     fun state(id: Long, extras: Bundle?): PlaybackLyrics {
         val document = song ?: return empty
         val settings = TargetConfigClient.currentSettings()
-        val user = controls?.snapshot(id)?.takeIf { it.canAdjustTiming && it.activeSource == source }?.offsetMs ?: 0
+        val user = controls?.snapshot(id)?.takeIf { it.canAdjustTiming && it.activeSource == displayedSource }?.offsetMs ?: 0
         val ec3 = extras != null && !extras.containsKey("com.apple.android.music.IS_REMOTE_PLAYBACK") &&
             extras.getString("com.apple.android.music.playback.playbackstate.PLAYBACK_STATE_EXTRA_PLAYBACK_FORMAT_CODECS")
                 .equals("ec+3", ignoreCase = true)
@@ -142,14 +146,27 @@ internal class StandaloneLyricsReceiver(
             changed()
             return
         }
-        if (text == xml && selection.source == source) return
-        clear()
+        val platform = selection.source in CustomLyricsSources.FALLBACKS
+        val names = if (selection.automatic || platform) {
+            val match = if (platform) controls?.matchedSong(id, selection.source) else null
+            introCreditNames(bridge.lyricsDetails(id), match)
+        } else null
+        val sameSource = documentId == id && selection.source == source && names == introNames
+        if (text == xml && sameSource) return
+        // Keep the displayed rows during an automatic upgrade so the player can
+        // replace them at the current time without a Pending frame in between.
+        val previous = song?.takeIf { sameSource || (selection.automatic && documentId == id && introNames != null) }
+        if (previous != null) parse?.cancel() else clear()
+        documentId = id
         xml = text
         source = selection.source
+        introNames = names
         parse = scope.launch {
             val prepared = try {
                 withContext(Dispatchers.Default) {
-                    val lyrics = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
+                    val parsed = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
+                    val filtered = if (names != null) parsed.withoutIntroCredits(names) else parsed
+                    val lyrics = previous?.takeIf { it == filtered } ?: filtered
                     Triple(lyrics.takeIf { it.lines.isNotEmpty() }, ChineseLyricsPronunciation.shouldHide(text), lyrics.annotations())
                 }
             } catch (cancel: CancellationException) {
@@ -158,7 +175,9 @@ internal class StandaloneLyricsReceiver(
                 ModernXposedRuntime.log("Standalone TTML preparation failed", error)
                 null
             }
+            if (previous != null && prepared?.first == null) return@launch
             song = prepared?.first
+            displayedSource = selection.source
             chinese = prepared?.second == true
             if (prepared != null) annotations = prepared.third
             val ready = song
@@ -173,8 +192,11 @@ internal class StandaloneLyricsReceiver(
         parse = null
         if (song != null) controls?.onDisplayCleared(this)
         song = null
+        documentId = null
         source = null
+        displayedSource = null
         xml = null
+        introNames = null
         empty = PlaybackLyrics.Pending
     }
 

@@ -18,6 +18,8 @@ import dev.amenhancer.module.font.FontImportResult
 import dev.amenhancer.module.hook.FragmentContentRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
+import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
+import dev.amenhancer.module.lyrics.source.lyricsQueries
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
 import dev.amenhancer.module.lyrics.source.HttpLyricTransport
@@ -58,6 +60,7 @@ internal class EmbeddedRuntimeSettingsController(
     context: Context,
     private val session: EmbeddedConfigurationSession,
     private val currentSong: () -> CurrentSongDetails?,
+    private val lyricsDetails: (Long) -> CurrentSongDetails? = { id -> currentSong()?.takeIf { it.appleMusicId == id } },
 ) : EmbeddedSettingsController {
     private val appContext = context.applicationContext
     internal val content by lazy {
@@ -82,7 +85,8 @@ internal class EmbeddedRuntimeSettingsController(
         val nextMode = settings.titleCorrectionMode.takeIf { settings.titleCorrectionEnabled }
         if (previousMode != nextMode) onTitleCorrectionChanged(nextMode)
         if (before.hideChinesePronunciation != settings.hideChinesePronunciation ||
-            before.customLyricsEnabled != settings.customLyricsEnabled
+            before.customLyricsEnabled != settings.customLyricsEnabled ||
+            before.fallbackLyricsEnabled != settings.fallbackLyricsEnabled
         ) LyricsPlaybackRuntimeRegistry.onSettingsChanged()
         android.os.Handler(android.os.Looper.getMainLooper()).post { FragmentContentRuntime.refreshPlayers() }
         if (Build.VERSION.SDK_INT >= 33) appContext.mainExecutor.execute {
@@ -100,8 +104,11 @@ internal class EmbeddedRuntimeSettingsController(
     override fun saveAutomaticLyricsEnabled(enabled: Boolean): Boolean =
         session.saveAutomaticLyricsEnabled(enabled).also { if (it) LyricsPlaybackRuntimeRegistry.onSettingsChanged() }
 
+    override fun saveFallbackLyricsEnabled(enabled: Boolean): Boolean =
+        session.saveFallbackLyricsEnabled(enabled).also { if (it) LyricsPlaybackRuntimeRegistry.onSettingsChanged() }
+
     override fun saveAutomaticLyricsSourceOrder(order: List<String>): Boolean =
-        session.saveAutomaticLyricsSourceOrder(order)
+        session.saveAutomaticLyricsSourceOrder(order).also { if (it) LyricsPlaybackRuntimeRegistry.onSettingsChanged() }
 
     override fun currentSongDetails(): CurrentSongDetails? = currentSong()
 
@@ -225,11 +232,19 @@ internal class EmbeddedRuntimeSettingsController(
         source: EmbeddedOnlineSource,
         appleMusicId: Long,
     ): CustomLyricsOnlineImportResult {
-        val importer = createEmbeddedOnlineLyricsImporter(::catalogCache)
+        val importer by lazy {
+            createEmbeddedOnlineLyricsImporter(::catalogCache, lyricsDetails(appleMusicId)?.lyricsQueries().orEmpty())
+        }
         return when (source) {
             EmbeddedOnlineSource.AMLL -> importer.importAmll(appleMusicId)
             EmbeddedOnlineSource.AM_LYRICS -> importer.importAmLyrics(appleMusicId)
             EmbeddedOnlineSource.LUNABEAT -> importer.importLunabeat(appleMusicId)
+            EmbeddedOnlineSource.QQ_MUSIC, EmbeddedOnlineSource.NETEASE -> {
+                val candidate = LyricsPlaybackRuntimeRegistry.controls()?.previewLyrics(appleMusicId, source.id)
+                    ?: return CustomLyricsOnlineImportResult.Failed(ModuleText.ONLINE_IMPORT_FAILED.text())
+                CustomLyricsOnlineImportResult.Imported(candidate.ttml, source.id,
+                    platformId = candidate.platformId, textMatch = candidate.textMatch)
+            }
         }
     }
 
@@ -244,6 +259,9 @@ internal class EmbeddedRuntimeSettingsController(
         onProgress: (CustomLyricsUpdateProgress) -> Unit,
     ): CustomLyricsUpdateResult = runCatching {
         val transport = HttpLyricTransport()
+        val platforms = PlatformLyricsClient(transport, enabled = {
+            currentSettings().let { it.customLyricsEnabled && it.fallbackLyricsEnabled }
+        })
         val indexTransport = HttpLyricTransport(maxResponseBytes = LunabeatClient.INDEX_MAX_BYTES)
         val amll = AmllTtmlClient(transport, indexTransport, catalogCache("amll"))
         val amLyrics = AmLyricsClient(transport, indexTransport, catalogCache("am-lyrics"))
@@ -254,6 +272,13 @@ internal class EmbeddedRuntimeSettingsController(
         )
         content.updateLyrics(
             sources = CustomLyricsUpdateSources(
+                lookupNames = { id -> lyricsDetails(id)?.lyricsQueries().orEmpty() },
+                fetchPlatform = if (currentSettings().fallbackLyricsEnabled) { entry ->
+                    entry.platformId?.let { track ->
+                        platforms.fetch(entry.source, track, lyricsDetails(entry.appleMusicId)?.durationMs,
+                            current = { !isCancelled() })?.ttml
+                    }
+                } else null,
                 fetchAmll = amll::fetch,
                 amllTextFetcher = amll::textFetcher,
                 loadAmLyricsIndex = amLyrics::fetchIndex,

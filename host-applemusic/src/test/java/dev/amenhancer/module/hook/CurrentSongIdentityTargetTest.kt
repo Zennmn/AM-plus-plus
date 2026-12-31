@@ -4,6 +4,7 @@ import android.content.SharedPreferences
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.model.FeatureState
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Proxy
@@ -85,6 +86,27 @@ class CurrentSongIdentityTargetTest {
 
         assertNotNull(diagnostic)
         assertTrue(diagnostic!!.contains("not in the I2 fragment hierarchy"))
+    }
+
+    @Test
+    fun `lyrics lookup keeps the original identity and only uses same-song corrections`() {
+        val seam = CurrentItemIdentitySeam(resolver(SongFragment::class.java))
+        assertNull(seam.resolve(SongFragment.installMethod(), SongItem::class.java))
+        val item = SongItem("42")
+        val raw = requireNotNull(seam.detailsOfItem(item))
+        assertEquals(175_000L, raw.durationMs)
+        val cache = CurrentSongIdentityCache()
+        cache.publish(item, raw)
+        val names = LyricsTextMatch("Title", "Artist")
+        cache.lyricsCorrection = { id ->
+            assertEquals(42L, id)
+            names
+        }
+        assertNull(cache.lyricsDetails(43L))
+        assertEquals(raw.copy(corrected = names), cache.lyricsDetails(42L))
+        assertEquals(raw, cache.current()?.details)
+        cache.lyricsCorrection = null
+        assertEquals(raw, cache.lyricsDetails(42L))
     }
 
     @Test
@@ -196,6 +218,7 @@ private class SongItem(
     fun getId(): String = id
     fun getTitle(): String = title
     fun getArtistName(): String = artistName
+    fun getPlaybackDuration(): Long = 175L
 }
 
 private class SongFragment(item: SongItem?) {

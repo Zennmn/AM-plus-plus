@@ -63,24 +63,26 @@ data class AutoLyricsSource(
 
 /** Each lookup shares its lazy catalogs across both passes, never across songs. */
 class AutoLyricsSourceResolver private constructor(
+    private val platforms: PlatformLyricsClient?,
     private val providers: () -> List<AutoLyricsSource>,
 ) {
-    constructor(sources: List<AutoLyricsSource>) : this({ sources })
+    constructor(sources: List<AutoLyricsSource>, platforms: PlatformLyricsClient? = null) : this(platforms, { sources })
 
     fun fetch(
         appleMusicId: Long,
         sourceOrder: List<String> = providers().map { it.name },
         details: CurrentSongDetails? = null,
         cached: Map<String, AutoLyricsCandidate> = emptyMap(),
+        onFinalPass: ((String) -> Unit)? = null,
         current: () -> Boolean = { true },
-    ): AutoLyricsCandidate? = resolve(appleMusicId, sourceOrder, details, cached, current, true, null)
+    ): AutoLyricsCandidate? = resolve(appleMusicId, sourceOrder, details, cached, current, true, null, onFinalPass)
 
     fun fetchSelected(
         appleMusicId: Long,
         source: String,
         details: CurrentSongDetails? = null,
         onInvalid: (() -> Unit)? = null,
-    ): AutoLyricsCandidate? = resolve(appleMusicId, listOf(source), details, emptyMap(), { true }, false, onInvalid)
+    ): AutoLyricsCandidate? = resolve(appleMusicId, listOf(source), details, emptyMap(), { true }, false, onInvalid, null)
 
     private fun resolve(
         id: Long,
@@ -90,13 +92,19 @@ class AutoLyricsSourceResolver private constructor(
         current: () -> Boolean,
         requireWord: Boolean,
         onInvalid: (() -> Unit)?,
+        onFinalPass: ((String) -> Unit)?,
     ): AutoLyricsCandidate? {
         if (id <= 0L) return null
         val available = providers().associateBy { it.name }
-        val sources = order.filterNot { it == CustomLyricsSources.AM_NATIVE }.mapNotNull(available::get)
+        val sources = order.filterNot { it == CustomLyricsSources.AM_NATIVE || it in CustomLyricsSources.FALLBACKS }
+            .mapNotNull(available::get)
+        val song = details?.takeIf { it.appleMusicId == id }
+        val queries = song?.lyricsQueries().orEmpty()
         fun pass(query: LyricsTextMatch?): AutoLyricsCandidate? {
             for (source in sources) {
                 if (!current()) return null
+                // A provider remains eligible until its last name lookup (or its ID if no names).
+                if (query == queries.lastOrNull()) onFinalPass?.invoke(source.name)
                 val saved = cached[source.name]
                 if (query != null && saved?.textMatch == query) return saved
                 val ttml = try {
@@ -114,8 +122,17 @@ class AutoLyricsSourceResolver private constructor(
             return null
         }
         pass(null)?.let { return it }
-        val query = details?.takeIf { it.appleMusicId == id }?.textMatch()
-        return if (query != null) pass(query) else sources.firstNotNullOfOrNull { cached[it.name] }
+        for (query in queries) pass(query)?.let { return it }
+        if (queries.isEmpty()) sources.firstNotNullOfOrNull { cached[it.name] }?.let { return it }
+        // Even a manually matched platform ID is a last resort in automatic mode.
+        for (source in order) {
+            if (!current()) return null
+            if (source in CustomLyricsSources.FALLBACKS) {
+                onFinalPass?.invoke(source)
+                platforms?.resolve(id, source, song, cached[source], requireWord, current)?.let { return it }
+            }
+        }
+        return null
     }
 
     companion object {
@@ -123,11 +140,9 @@ class AutoLyricsSourceResolver private constructor(
             amll: AmllTtmlClient,
             amLyrics: AmLyricsClient,
             lunabeat: LunabeatClient,
+            platforms: PlatformLyricsClient? = null,
             onFailure: ((LyricFetchFailure) -> Unit)? = null,
-        ): AutoLyricsSourceResolver = AutoLyricsSourceResolver {
-            val fetchAmllByText = amll.textFetcher()
-            val index by lazy { amLyrics.fetchIndex() }
-            val catalog by lazy { lunabeat.loadCatalog() }
+        ): AutoLyricsSourceResolver = AutoLyricsSourceResolver(platforms) {
             fun convert(raw: String?): String? = raw?.let {
                 try {
                     AmllTtmlFormatConverter.toAppleFormat(it).ttml
@@ -136,9 +151,22 @@ class AutoLyricsSourceResolver private constructor(
                     null
                 }
             }
-            listOf(
-                AutoLyricsSource(CustomLyricsSources.AMLL, { convert(fetchAmllByText(it)) }) {
-                    convert(amll.fetch(it))
+            catalogSources(amll, amLyrics, lunabeat, ::convert)
+        }
+
+        /** Share the same ID and text lookups with the editor, which reports AMLL conversion itself. */
+        fun catalogSources(
+            amll: AmllTtmlClient,
+            amLyrics: AmLyricsClient,
+            lunabeat: LunabeatClient,
+            convertAmll: (String?) -> String? = { it },
+        ): List<AutoLyricsSource> {
+            val fetchAmllByText = amll.textFetcher()
+            val index by lazy { amLyrics.fetchIndex() }
+            val catalog by lazy { lunabeat.loadCatalog() }
+            return listOf(
+                AutoLyricsSource(CustomLyricsSources.AMLL, { convertAmll(fetchAmllByText(it)) }) {
+                    convertAmll(amll.fetch(it))
                 },
                 AutoLyricsSource(CustomLyricsSources.LUNABEAT, { catalog?.entryFor(it)?.let(lunabeat::fetch) }) {
                     lunabeat.fetch(it, catalog)

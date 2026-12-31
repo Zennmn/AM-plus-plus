@@ -601,7 +601,7 @@ private fun cacheSources(entries: List<LyricsCacheEntry>): List<String> {
         CustomLyricsSources.AMLL,
         CustomLyricsSources.AM_LYRICS,
         CustomLyricsSources.LUNABEAT,
-    )
+    ) + CustomLyricsSources.FALLBACKS
     return entries.map { it.entry.source }.distinct().sortedWith(
         compareBy<String> { known.indexOf(it).let { index -> if (index < 0) Int.MAX_VALUE else index } }
             .thenBy { it.lowercase() },

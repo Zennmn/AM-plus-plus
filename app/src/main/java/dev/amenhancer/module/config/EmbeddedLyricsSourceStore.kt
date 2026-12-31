@@ -5,6 +5,8 @@ import dev.amenhancer.module.lyrics.CustomLyricsFilePolicy
 import dev.amenhancer.module.lyrics.CustomLyricsInspection
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
+import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
+import dev.amenhancer.module.lyrics.source.PlatformSong
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.model.CustomLyricsManifest
@@ -86,6 +88,7 @@ internal class EmbeddedLyricsSourceStore(
         var manualManifest = CustomLyricsManifest.empty()
         var sourceManifest = CustomLyricsManifest.empty()
         val preferred = linkedMapOf<Long, String>()
+        val matches = linkedMapOf<Key, PlatformSong>()
         val offsets = linkedMapOf<Key, Int>()
         val lastUsed = linkedMapOf<Key, Long>()
         val pendingDeletes = linkedSetOf<String>()
@@ -286,8 +289,20 @@ internal class EmbeddedLyricsSourceStore(
         shared.preferred[appleMusicId]
     }
 
-    fun setPreferredSource(appleMusicId: Long, source: String?): Boolean {
+    fun matchedSong(appleMusicId: Long, source: String): PlatformSong? = synchronized(shared.stateLock) {
+        shared.matches[Key(appleMusicId, source)]
+    }
+
+    /** The source choice and an explicit recording choice share one preference commit. */
+    fun setPreferredSource(
+        appleMusicId: Long,
+        source: String?,
+        matchSource: String? = null,
+        match: PlatformSong? = null,
+    ): Boolean {
         if (!session.writable || appleMusicId <= 0L) return false
+        if (matchSource != null && matchSource !in CustomLyricsSources.FALLBACKS) return false
+        if (match != null && (matchSource == null || !PlatformLyricsClient.validId(matchSource, match.id))) return false
         val normalized = source
             ?.takeUnless { it == LyricsPlaybackSources.AUTOMATIC }
             ?.takeIf(CustomLyricsManifestPolicy::isUsableSourceId)
@@ -298,9 +313,21 @@ internal class EmbeddedLyricsSourceStore(
                     if (normalized == null) remove(appleMusicId) else put(appleMusicId, normalized)
                 }
             }
-            if (!persistPreferred(next)) return@withCustomLyricsMutation false
+            val values = linkedMapOf<String, Any>(PREFERRED_KEY to JSONObject(next.mapKeys { it.key.toString() }).toString())
+            val matches = matchSource?.let {
+                val key = Key(appleMusicId, it)
+                val copy = synchronized(shared.stateLock) { shared.matches.toMutableMap() }
+                if (match == null) copy.remove(key) else copy[key] = match
+                values[MATCHES_KEY] = encodeMatches(copy)
+                copy
+            }
+            if (!session.writeValues(values)) return@withCustomLyricsMutation false
             val changed = synchronized(shared.stateLock) {
-                if (shared.preferred == next) false
+                if (matches != null) {
+                    shared.matches.clear()
+                    shared.matches.putAll(matches)
+                }
+                if (shared.preferred == next && matches == null) false
                 else {
                     shared.preferred.clear()
                     shared.preferred.putAll(next)
@@ -351,6 +378,9 @@ internal class EmbeddedLyricsSourceStore(
             ?: readLegacyCandidate(appleMusicId, source)
             ?: return null
         val candidate = readCandidateBody(entry) ?: return null
+        if (source in CustomLyricsSources.FALLBACKS &&
+            !candidate.matchesRecording(matchedSong(appleMusicId, source)?.id)
+        ) return null
         if (snapshot != null) touch(entry)
         return candidate
     }
@@ -390,7 +420,8 @@ internal class EmbeddedLyricsSourceStore(
             val name = CustomLyricsManifestPolicy.sanitizeDisplayName(candidate.displayName ?: source)
             val existing = keys.mapNotNull(entries::get)
             if (existing.size == keys.size && existing.all {
-                it.textMatch == candidate.textMatch && it.sha256 == inspection.sha256 && it.displayName == name && it.enabled == enabled &&
+                it.textMatch == candidate.textMatch && it.platformId == candidate.platformId &&
+                    it.sha256 == inspection.sha256 && it.displayName == name && it.enabled == enabled &&
                     session.fileLength(it.fileId) != null
             }) {
                 return@withCustomLyricsMutation true
@@ -402,7 +433,8 @@ internal class EmbeddedLyricsSourceStore(
             }
             keys.forEach { key ->
                 entries[key] = CustomLyricsEntry(key.appleMusicId, name, fileId, inspection.bytes.size.toLong(),
-                    inspection.sha256, source, enabled, autoManaged = true, textMatch = candidate.textMatch)
+                    inspection.sha256, source, enabled, autoManaged = true, textMatch = candidate.textMatch,
+                    platformId = candidate.platformId)
             }
             val lastUsed = before.lastUsed.toMutableMap().apply {
                 val now = System.currentTimeMillis()
@@ -583,6 +615,7 @@ internal class EmbeddedLyricsSourceStore(
 
     private fun initialize() = session.withCustomLyricsMutation {
         shared.preferred.putAll(readPreferred())
+        shared.matches.putAll(readMatches())
         shared.offsets.putAll(readOffsets())
         shared.lastUsed.putAll(readLastUsed())
         shared.pendingDeletes.addAll(runCatching {
@@ -786,7 +819,7 @@ internal class EmbeddedLyricsSourceStore(
             session.readFileBytes(entry.fileId)?.toString(Charsets.UTF_8)
         if (ttml == null) return null
         if (!TtmlInputPolicy.isAcceptable(ttml)) return null
-        return AutoLyricsCandidate(entry.source, ttml, entry.displayName, entry.textMatch)
+        return AutoLyricsCandidate(entry.source, ttml, entry.displayName, entry.textMatch, entry.platformId)
     }
 
     private fun readLegacyCandidate(appleMusicId: Long, source: String): CustomLyricsEntry? {
@@ -927,11 +960,28 @@ internal class EmbeddedLyricsSourceStore(
         parse(JSONObject(raw))
     }.getOrNull()
 
-    private fun persistPreferred(values: Map<Long, String>): Boolean {
-        val root = JSONObject()
-        values.forEach { (id, source) -> root.put(id.toString(), source) }
-        return session.writeValues(mapOf(PREFERRED_KEY to root.toString()))
-    }
+    private fun readMatches(): Map<Key, PlatformSong> = readSourceMetadata(MATCHES_KEY) { root ->
+        buildMap {
+            root.keys().forEach { name ->
+                val id = name.substringBefore('/').toLongOrNull()?.takeIf { it > 0 } ?: return@forEach
+                val source = name.substringAfter('/')
+                val row = root.optJSONObject(name) ?: return@forEach
+                val track = row.optString("id")
+                if (PlatformLyricsClient.validId(source, track)) {
+                    put(Key(id, source), PlatformSong(track, row.optString("title"), row.optString("artist"),
+                        row.optString("album"), row.optLong("duration")))
+                }
+            }
+        }
+    } ?: emptyMap()
+
+    private fun encodeMatches(values: Map<Key, PlatformSong>) = JSONObject().apply {
+        values.forEach { (key, song) ->
+            put("${key.appleMusicId}/${key.source}", JSONObject()
+                .put("id", song.id).put("title", song.title).put("artist", song.artist)
+                .put("album", song.album).put("duration", song.durationMs))
+        }
+    }.toString()
 
     private fun persistOffsets(values: Map<Key, Int>): Boolean {
         val root = JSONObject()
@@ -976,6 +1026,7 @@ internal class EmbeddedLyricsSourceStore(
                         put("source", entry.source)
                         put("enabled", entry.enabled)
                         put("autoManaged", entry.autoManaged)
+                        entry.platformId?.let { put("platformId", it) }
                         entry.textMatch?.let {
                             put("matchTitle", it.title)
                             put("matchArtist", it.artist)
@@ -1029,6 +1080,7 @@ internal class EmbeddedLyricsSourceStore(
                 source = source,
                 enabled = raw.optBoolean("enabled", true),
                 autoManaged = raw.optBoolean("autoManaged", true),
+                platformId = (raw.opt("platformId") as? String)?.takeIf { PlatformLyricsClient.validId(source, it) },
                 textMatch = if (raw.has("matchTitle") || raw.has("matchArtist")) {
                     val title = raw.opt("matchTitle") as? String ?: return null
                     val artist = raw.opt("matchArtist") as? String ?: return null
@@ -1056,6 +1108,7 @@ internal class EmbeddedLyricsSourceStore(
 
     private companion object {
         const val PREFERRED_KEY = "lyrics_source_preferred"
+        const val MATCHES_KEY = "lyrics_platform_matches"
         const val OFFSETS_KEY = "lyrics_source_offsets"
         const val LAST_USED_KEY = "lyrics_source_last_used"
         const val PENDING_DELETE_KEY = "lyrics_source_pending_deletes"

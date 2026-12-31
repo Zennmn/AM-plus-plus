@@ -74,6 +74,8 @@ data class ModuleSettings(
     val customLyricsEnabled: Boolean = false,
     /** Enables background AMLL/Lunabeat/user-repository lyric completion. */
     val automaticLyricsEnabled: Boolean = true,
+    /** Allow external song searches only after the primary sources have missed. */
+    val fallbackLyricsEnabled: Boolean = false,
     /** Automatic provider priority, normalized against [DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER]. */
     val automaticLyricsSourceOrder: List<String> = DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER,
     /**
@@ -106,6 +108,9 @@ data class ModuleSettings(
     val llmLyricsApiFormat: LlmLyricsApiFormat = LlmLyricsApiFormat.OPENAI_COMPATIBLE,
     val llmLyricsGeminiThinkingEffort: LlmLyricsThinkingEffort = LlmLyricsThinkingEffort.DEFAULT,
 ) {
+    val activeLyricsSourceOrder: List<String>
+        get() = normalizeAutomaticLyricsSourceOrder(automaticLyricsSourceOrder, fallbackLyricsEnabled)
+
     val glassDiffusion: Float get() = normalizePhoneLiquidGlassDiffusionPercent(phoneLiquidGlassDiffusionPercent) / 100f
     val clearGlass: Boolean get() = phoneLiquidGlassMaterialStyle == GlassMaterialStyle.CLEAR
 
@@ -141,7 +146,10 @@ data class ModuleSettings(
             CustomLyricsSources.LUNABEAT,
         )
 
-        fun normalizeAutomaticLyricsSourceOrder(values: List<String>): List<String> {
+        fun normalizeAutomaticLyricsSourceOrder(
+            values: List<String>,
+            includeFallback: Boolean = values.any { it.trim() in CustomLyricsSources.FALLBACKS },
+        ): List<String> {
             val known = DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER.toSet()
             val normalized = values.map { it.trim() }.filter { it in known }.distinct()
             val ordered = (normalized + DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER.filterNot { it in normalized })
@@ -152,6 +160,10 @@ data class ModuleSettings(
                 // Correct old configurations without reordering the other providers.
                 ordered.removeAt(lunabeatIndex)
                 ordered.add(ordered.indexOf(CustomLyricsSources.AM_NATIVE) + 1, CustomLyricsSources.LUNABEAT)
+            }
+            if (includeFallback) {
+                val tail = CustomLyricsSources.FALLBACKS
+                ordered += (values.map(String::trim).filter { it in tail } + tail).distinct()
             }
             return ordered
         }
@@ -336,6 +348,7 @@ data class CustomLyricsEntry(
     /** True only when the automatic publisher owns this mapping; never inferred from [source]. */
     val autoManaged: Boolean = false,
     val textMatch: LyricsTextMatch? = null,
+    val platformId: String? = null,
 )
 
 data class LyricsTextMatch(val title: String, val artist: String)
@@ -355,6 +368,10 @@ object CustomLyricsSources {
     const val AMLL = "amll-ttml-db"
     const val AM_LYRICS = "am-lyrics"
     const val LUNABEAT = "lunabeat-ttml-hub"
+    const val QQ_MUSIC = "qq-music"
+    const val NETEASE = "netease-music"
+    val FALLBACKS = listOf(QQ_MUSIC, NETEASE)
+    val REMOTE = setOf(AMLL, AM_LYRICS, LUNABEAT) + FALLBACKS
     /** Native Apple Music selection placeholder; never a source for publishing or saving custom lyrics. */
     const val AM_NATIVE = "am-native"
 }

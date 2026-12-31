@@ -3,6 +3,7 @@
 
 package dev.amenhancer.module.hook
 
+import dev.amenhancer.module.lyrics.LyricsPlaybackChoice
 import dev.amenhancer.module.lyrics.LyricsPlaybackRuntime
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.source.AutoLyricsSourceResolver
@@ -21,7 +22,12 @@ data class AutoLyricsCandidate(
     val ttml: String,
     val displayName: String? = null,
     val textMatch: LyricsTextMatch? = null,
-)
+    val platformId: String? = null,
+) {
+    /** A manually selected recording remains usable only while its binding still exists. */
+    fun matchesRecording(boundId: String?): Boolean =
+        platformId != null && (if (boundId != null) platformId == boundId else textMatch != null)
+}
 
 /** Selects remote providers to query; AM_NATIVE itself is handled by the host. */
 fun automaticLyricsLookupSources(
@@ -30,15 +36,16 @@ fun automaticLyricsLookupSources(
     metadata: TtmlDocumentMetadata?,
 ): List<String> {
     if (!settings.customLyricsEnabled || !settings.automaticLyricsEnabled) return emptyList()
-    val order = ModuleSettings.normalizeAutomaticLyricsSourceOrder(settings.automaticLyricsSourceOrder)
-    val thirdParty = order.filterNot { it == CustomLyricsSources.AM_NATIVE }
-    // Source position never relaxes the existing native timing/translation policy.
-    // Unobserved live native pointers retain the same conservative handling.
-    val nativeMeetsPolicy = nativeAvailable &&
-        metadata?.timingMode != TtmlTimingMode.NON_WORD &&
+    val order = settings.activeLyricsSourceOrder
+    // Original providers still follow the native timing, language and translation rules.
+    if (nativeAvailable && metadata?.timingMode != TtmlTimingMode.NON_WORD &&
         metadata?.needsTranslationFallback != true
-    if (!nativeMeetsPolicy) return thirdParty
-    return order.takeWhile { it != CustomLyricsSources.AM_NATIVE }
+    ) {
+        return order.takeWhile { it != CustomLyricsSources.AM_NATIVE }
+    }
+    // A verified Word observation also covers the interval before the native pointer arrives.
+    val hasNativeWords = metadata?.timingMode == TtmlTimingMode.WORD
+    return order.filterNot { it == CustomLyricsSources.AM_NATIVE || hasNativeWords && it in CustomLyricsSources.FALLBACKS }
 }
 
 /** Persistent provider cache seam; candidate reads and writes run in the prepare worker. */
@@ -71,7 +78,7 @@ data class AutoLyricsRuntime(
  * bounded native-pointer cache and queues this session when it is cold.
  */
 class AutoLyricsReplacementSession(
-    private val fetchCandidate: (Long, List<String>, Map<String, AutoLyricsCandidate>, () -> Boolean) -> AutoLyricsCandidate?,
+    private val fetchCandidate: (Long, List<String>, () -> Unit, () -> Boolean) -> AutoLyricsCandidate?,
     private val cache: AutoLyricsCache,
     private val parseTtml: (String) -> Any?,
     private val isAlive: (Any?) -> Boolean,
@@ -93,13 +100,10 @@ class AutoLyricsReplacementSession(
         val sources: List<String>,
         val cacheGeneration: Long,
         val refreshSource: String?,
-        val nativeFallbackAtMs: Long,
     ) {
-        val textCache = mutableMapOf<String, AutoLyricsCandidate>()
         val isLookup: Boolean get() = refreshSource == null
-        var readingCache = isLookup
-        var nativeWaitingForCache = false
-        var fallbackScheduled = false
+        var reachedNative = false
+        var timeoutScheduled = false
     }
 
     private val pointers = object : LinkedHashMap<Long, Any>(CACHE_CAPACITY, 0.75f, true) {
@@ -116,6 +120,10 @@ class AutoLyricsReplacementSession(
     private var nextRequestStamp = 0L
     private var activeSongKnown = false
     private var activeAppleMusicId: Long? = null
+    // Keep only recent IDs, never native lyric bodies. A change of lookup plan
+    // during the same visit must not restart the first-play grace period.
+    private val recentLookups = linkedSetOf<Long>()
+    private var nativeDeadline: Long? = null
 
     /** Invalidates in-flight results and native pointers only when playback changes. */
     fun onSongChanged(appleMusicId: Long?) = synchronized(lock) {
@@ -124,6 +132,7 @@ class AutoLyricsReplacementSession(
         if (!sameSong) {
             activeSongKnown = appleMusicId != null
             activeAppleMusicId = appleMusicId
+            nativeDeadline = null
             pending.clear()
             failedUntil.clear()
             sourcePlans.clear()
@@ -137,12 +146,17 @@ class AutoLyricsReplacementSession(
     }
 
     /** Replaces one song's lookup plan without disturbing work for other songs. */
-    fun configureSources(appleMusicId: Long, sources: List<String>) {
+    fun configureSources(appleMusicId: Long, sources: List<String>, recordingChanged: Boolean = false) {
         if (appleMusicId <= 0L) return
         val plan = sources.toList()
         val wake = synchronized(lock) {
-            if (!isCurrentSongLocked(appleMusicId) || sourcePlans[appleMusicId] == plan) return
-            sourcePlans[appleMusicId] = plan
+            if (!isCurrentSongLocked(appleMusicId) || !recordingChanged && sourcePlans[appleMusicId] == plan) return
+            val previous = sourcePlans.put(appleMusicId, plan)
+            val displayed = candidates[appleMusicId]?.source
+            // A late native observation can exclude lower sources without affecting the
+            // displayed recording or any in-flight search above it.
+            if (!recordingChanged && displayed in plan &&
+                previous?.takeWhile { it != displayed } == plan.takeWhile { it != displayed }) return
             currentRequests.remove(appleMusicId)
             failedUntil.remove(appleMusicId)
             lookupMisses.remove(appleMusicId)
@@ -155,16 +169,29 @@ class AutoLyricsReplacementSession(
         if (wake) notifyLookupSettled(appleMusicId)
     }
 
+    /** A late catalog title may rescue a completed miss. Never preempt a running or successful lookup. */
+    fun retryMiss(appleMusicId: Long) {
+        synchronized(lock) {
+            val stamp = currentRequests[appleMusicId] ?: return
+            if (lookupMisses[appleMusicId] != stamp || sourcePlans[appleMusicId].isNullOrEmpty()) return
+            lookupMisses.remove(appleMusicId)
+            failedUntil.remove(appleMusicId)
+        }
+        ensureRequested(appleMusicId)
+    }
+
     /** Loads a changed cache body for the displayed provider without dropping the live lyrics. */
     fun refreshCached(appleMusicId: Long, source: String) {
         if (appleMusicId > 0L && isAllowed(appleMusicId)) request(appleMusicId, refreshSource = source)
     }
 
-    fun replacementFor(appleMusicId: Long): Any? {
+    fun replacementFor(appleMusicId: Long): Any? = replacementChoiceFor(appleMusicId)?.payload
+
+    fun replacementChoiceFor(appleMusicId: Long): LyricsPlaybackChoice? {
         if (appleMusicId <= 0L || !isCurrentSong(appleMusicId) || !isAllowed(appleMusicId)) return null
-        readyReplacementFor(appleMusicId)?.let { return it }
+        readyChoiceFor(appleMusicId)?.let { return it }
         request(appleMusicId)
-        return readyReplacementFor(appleMusicId)
+        return readyChoiceFor(appleMusicId)
     }
 
     fun ensureRequested(appleMusicId: Long) {
@@ -189,28 +216,25 @@ class AutoLyricsReplacementSession(
         request.isLookup && isCurrentRequestLocked(appleMusicId, request.generation)
     }
 
-    /** Cache queueing, reads and preparation all take precedence over the network wait budget. */
+    /** Only a cold first visit can defer a ready native document. A cache hit always wins immediately. */
     fun shouldHoldNative(
         appleMusicId: Long,
-        scheduleFallback: (delayMs: Long, isCurrent: () -> Boolean) -> Unit,
+        scheduleFallback: (Long, () -> Boolean) -> Unit,
     ): Boolean {
-        val (request, delayMs) = synchronized(lock) {
+        val (request, delay) = synchronized(lock) {
             val request = pending[appleMusicId] ?: return false
-            if (!request.isLookup || !isCurrentRequestLocked(appleMusicId, request.generation)) return false
-            if (request.readingCache) {
-                request.nativeWaitingForCache = true
-                return true
-            }
-            // Network queueing and fetches share the budget from request creation.
-            val delayMs = request.nativeFallbackAtMs - lookupTimeMs()
-            if (delayMs <= 0L) return false
-            if (request.fallbackScheduled) return true
-            request.fallbackScheduled = true
-            request to delayMs
+            if (!request.isLookup || request.reachedNative || candidates.containsKey(appleMusicId) ||
+                !isCurrentRequestLocked(appleMusicId, request.generation)) return false
+            val delay = (nativeDeadline ?: return false) - lookupTimeMs()
+            if (delay <= 0L) return false
+            if (request.timeoutScheduled) return true
+            request.timeoutScheduled = true
+            request to delay
         }
-        scheduleFallback(delayMs) {
+        scheduleFallback(delay) {
             synchronized(lock) {
-                pending[appleMusicId] === request && isCurrentRequestLocked(appleMusicId, request.generation)
+                pending[appleMusicId] === request && !request.reachedNative &&
+                    !candidates.containsKey(appleMusicId) && isCurrentRequestLocked(appleMusicId, request.generation)
             }
         }
         return true
@@ -227,6 +251,13 @@ class AutoLyricsReplacementSession(
             }
         }
         return null
+    }
+
+    // A promotion may complete between two reads. Keep the source and its document together.
+    fun readyChoiceFor(appleMusicId: Long): LyricsPlaybackChoice? = synchronized(lock) {
+        val pointer = readyReplacementFor(appleMusicId) ?: return null
+        val candidate = candidates[appleMusicId] ?: return null
+        LyricsPlaybackChoice(candidate.source, pointer, candidate.ttml)
     }
 
     fun candidateFor(appleMusicId: Long): AutoLyricsCandidate? = synchronized(lock) {
@@ -263,11 +294,16 @@ class AutoLyricsReplacementSession(
                 markLookupMissLocked(appleMusicId, requestGeneration)
                 null
             } else {
-                if (refreshSource == null) lookupMisses.remove(appleMusicId)
-                Request(
-                    requestGeneration, sources, cache.generation(), refreshSource,
-                    lookupTimeMs() + NATIVE_FALLBACK_WAIT_MS,
-                ).also {
+                if (refreshSource == null) {
+                    lookupMisses.remove(appleMusicId)
+                    if (nativeDeadline == null) {
+                        val replay = recentLookups.remove(appleMusicId)
+                        recentLookups.add(appleMusicId)
+                        if (recentLookups.size > CACHE_CAPACITY) recentLookups.remove(recentLookups.first())
+                        nativeDeadline = if (replay) 0L else lookupTimeMs() + NATIVE_FALLBACK_WAIT_MS
+                    }
+                }
+                Request(requestGeneration, sources, cache.generation(), refreshSource).also {
                     pending[appleMusicId] = it
                 }
             }
@@ -323,55 +359,46 @@ class AutoLyricsReplacementSession(
                 lookupMissed = true
                 return
             }
-            var fresh = false
-            var candidate: AutoLyricsCandidate? = null
             if (networkSources == null) {
-                for (source in requestedSources) {
+                // Publish the first usable recording immediately, including named matches
+                // and the two supplemental sources. A bad cache must not hide the next one.
+                var higher = requestedSources
+                for (source in requestedSources + CustomLyricsSources.AUTO_CACHE) {
                     if (!current()) return
-                    candidate = runCatching { cache.readCandidate(appleMusicId, source) }.getOrNull()?.takeIf {
-                        it.source == source && TtmlInputPolicy.isAcceptable(it.ttml) && TtmlTimingPolicy.isWord(it.ttml)
-                    }
-                    if (candidate != null) {
-                        if (candidate.textMatch == null) break
-                        request.textCache[source] = candidate
-                        candidate = null
-                    }
+                    val saved = runCatching { cache.readCandidate(appleMusicId, source) }.getOrNull() ?: continue
+                    if (saved.source != source || !TtmlInputPolicy.isAcceptable(saved.ttml) ||
+                        !TtmlTimingPolicy.isWord(saved.ttml)) continue
+                    if (preparePointer(saved, appleMusicId, requestGeneration, cacheGeneration) == null) continue
+                    higher = requestedSources.takeWhile { it != source }
+                    if (higher.isEmpty()) return
+                    notifyLookupSettled(appleMusicId)
+                    break
                 }
-                if (candidate == null) {
-                    val wake = synchronized(lock) {
-                        if (!current()) return
-                        request.readingCache = false
-                        request.nativeWaitingForCache || request.fallbackScheduled
-                    }
-                    if (wake) notifyLookupSettled(appleMusicId)
-                    // The network task or submission rejection now owns completion.
-                    handedOff = true
-                    submit(networkExecutor, appleMusicId, request) { prepare(appleMusicId, request, requestedSources) }
-                    return
-                }
-            } else {
-                candidate = runCatching {
-                    fetchCandidate(appleMusicId, networkSources, request.textCache, ::current)
-                }.getOrNull()
-                fresh = candidate != null && candidate != request.textCache[candidate.source]
-                if (candidate == null && current()) {
-                    // Keep the provider-less legacy slot as a cold fallback for a configured remote plan.
-                    candidate = runCatching {
-                        cache.readCandidate(appleMusicId, CustomLyricsSources.AUTO_CACHE)
-                    }.getOrNull()
-                }
+                if (!current()) return
+                handedOff = true
+                submit(networkExecutor, appleMusicId, request) { prepare(appleMusicId, request, higher) }
+                return
             }
+
+            // The resolver still checks exact IDs before titles, only within the
+            // sources that can improve on the cached result.
+            fun releaseNative() {
+                val wake = synchronized(lock) {
+                    if (pending[appleMusicId] !== request || request.reachedNative) return
+                    request.reachedNative = true
+                    request.timeoutScheduled
+                }
+                if (wake) notifyLookupSettled(appleMusicId)
+            }
+            val ready = runCatching { fetchCandidate(appleMusicId, networkSources, ::releaseNative, ::current) }
+                .getOrNull()?.takeIf { it.source in networkSources }
             if (!current()) return
-            val ready = candidate ?: run {
-                lookupMissed = true
-                return
-            }
-            val pointer = preparePointer(ready, appleMusicId, requestGeneration, cacheGeneration)
+            val pointer = ready?.let { preparePointer(it, appleMusicId, requestGeneration, cacheGeneration) }
             if (pointer == null) {
-                lookupMissed = true
+                lookupMissed = readyReplacementFor(appleMusicId) == null
                 return
             }
-            if (fresh && current()) {
+            if (current()) {
                 onFreshCandidate?.invoke(appleMusicId)
                 if (current()) runCatching { cache.writeCandidateIfCurrent(appleMusicId, ready, cacheGeneration) }
             }

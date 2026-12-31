@@ -3,9 +3,12 @@ package dev.amenhancer.module.hook
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.config.TargetConfigClient
+import io.github.proify.lyricon.amprovider.xposed.PlaybackManager
 import dev.amenhancer.module.lyrics.CustomLyricsFilePolicy
 import dev.amenhancer.module.lyrics.CustomLyricsFileReader
+import dev.amenhancer.module.lyrics.LyricsPlaybackChoice
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.util.concurrent.ArrayBlockingQueue
@@ -22,6 +25,7 @@ internal class AppleMusicCustomLyricsTarget(
     lateinit var standaloneBridge: LyricsResultSubmissionBridge
         private set
     @Volatile private var manualLookup: TargetCurrentSong? = null
+    @Volatile private var lastLookup: CurrentSongDetails? = null
 
     fun newStandaloneReceiver(activity: android.app.Activity, changed: () -> Unit, selection: () -> LyricSelection) =
         StandaloneLyricsReceiver(activity, standaloneBridge, autoLyricsRuntime?.playback, timingObservations,
@@ -131,12 +135,20 @@ internal class AppleMusicCustomLyricsTarget(
                 runtime.closeRefresh()
             } }
         }
+        fun retryCorrectedTitle(id: Long) {
+            val attempted = lastLookup?.takeIf { it.appleMusicId == id } ?: return
+            if (autoSession?.hasLookupMiss(id) != true) return
+            val corrected = currentSong.lyricsDetails(id)?.corrected ?: return
+            if (corrected != attempted.corrected) autoSession?.retryMiss(id)
+        }
         autoSession = autoLyricsRuntime?.let { runtime ->
             AutoLyricsReplacementSession(
-                fetchCandidate = { appleMusicId, sources, cached, current ->
-                    val details = currentSong.current()?.details?.takeIf { it.appleMusicId == appleMusicId }
-                    runtime.resolver.fetch(appleMusicId, sources, details, cached, current)?.let { candidate ->
-                        if (candidate === cached[candidate.source]) return@let candidate
+                fetchCandidate = { appleMusicId, sources, releaseNative, current ->
+                    val details = currentSong.lyricsDetails(appleMusicId)
+                    if (current()) lastLookup = details
+                    val beforeNative = config.settings().activeLyricsSourceOrder.takeWhile { it != CustomLyricsSources.AM_NATIVE }
+                    runtime.resolver.fetch(appleMusicId, sources, details, current = current,
+                        onFinalPass = { if (it !in beforeNative) releaseNative() })?.let { candidate ->
                         val displayName = listOfNotNull(
                             details?.title?.takeIf(String::isNotBlank),
                             details?.artist?.takeIf(String::isNotBlank),
@@ -153,6 +165,7 @@ internal class AppleMusicCustomLyricsTarget(
                 onLookupSettled = { appleMusicId ->
                     mainHandler.post {
                         if (registration.isActive) {
+                            retryCorrectedTitle(appleMusicId)
                             resultBridge.onReplacementPublished(appleMusicId)
                         }
                     }
@@ -166,6 +179,7 @@ internal class AppleMusicCustomLyricsTarget(
                 },
                 executor = runtime.executor,
                 networkExecutor = runtime.networkExecutor,
+                lookupTimeMs = SystemClock::uptimeMillis,
                 logger = ModernXposedRuntime::log,
                 onFreshCandidate = { id ->
                     mainHandler.post {
@@ -177,7 +191,6 @@ internal class AppleMusicCustomLyricsTarget(
                         }
                     }
                 },
-                lookupTimeMs = SystemClock::uptimeMillis,
             )
         }
         llmSession = autoLyricsRuntime?.llm?.let { runtime ->
@@ -231,46 +244,53 @@ internal class AppleMusicCustomLyricsTarget(
                 // A preferred source may finish between selection and the pending check.
                 explicit = playback?.select(id, native, nativeRaw, manual, manualRaw)
             }
-            val sources = automaticLyricsLookupSources(settings, native != null, metadata)
-            var automatic: Any? = null
+            // Until delivery, keep known word timing from the same song's parser observation.
+            // An explicit empty native result must allow all providers again.
+            val lookupMetadata = if (native == null && resultBridge.awaitingNative(id)) {
+                timingObservations.metadataOfAppleMusicId(id)
+            } else metadata
+            val sources = automaticLyricsLookupSources(settings, native != null, lookupMetadata)
+            var automatic: LyricsPlaybackChoice? = null
             var automaticPending = false
-            var waitingForAutomatic = false
+            var holdNative = false
             val activeAutoSession = autoSession
             if (explicit == null && manual == null && automaticEnabled && preferred == null && activeAutoSession != null) {
-                activeAutoSession.configureSources(id, sources)
+                // A version can be changed or unlinked while an auto-selected document is still live.
+                val cached = activeAutoSession.candidateFor(id)
+                val recordingChanged = cached != null && cached.source in CustomLyricsSources.FALLBACKS &&
+                    !cached.matchesRecording(playback?.matchedSong(id, cached.source)?.id)
+                activeAutoSession.configureSources(id, sources, recordingChanged)
                 if (sources.isNotEmpty()) {
-                    automatic = activeAutoSession.replacementFor(id)
-                    automaticPending = automatic == null && activeAutoSession.hasPendingLookup(id)
-                    waitingForAutomatic = automaticPending && (native == null ||
-                        activeAutoSession.shouldHoldNative(id) { delayMs, isCurrent ->
-                            resultBridge.onReplacementPublished(id, delayMs, isCurrent)
-                        })
-                    if (automatic == null && !waitingForAutomatic) automatic = activeAutoSession.readyReplacementFor(id)
+                    automatic = activeAutoSession.replacementChoiceFor(id)
+                    automaticPending = activeAutoSession.hasPendingLookup(id)
+                    if (automatic == null && native != null && automaticPending &&
+                        settings.activeLyricsSourceOrder.firstOrNull() != CustomLyricsSources.AM_NATIVE) {
+                        holdNative = activeAutoSession.shouldHoldNative(id) { delay, current ->
+                            resultBridge.onReplacementPublished(id, delay, current)
+                        }
+                    }
+                    if (automatic == null && !holdNative) automatic = activeAutoSession.readyChoiceFor(id)
                 }
             }
-            val candidate = autoSession?.candidateFor(id)
             val waitingForSource = explicit == null && manual == null && automatic == null &&
-                (waitingForAutomatic || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)
+                (holdNative || automaticPending && native == null || selectionPending && preferred != CustomLyricsSources.AM_NATIVE)
             val nativeSelected = explicit?.source == CustomLyricsSources.AM_NATIVE ||
                 (explicit == null && manual == null && automatic == null && native != null && !waitingForSource)
-            val base = explicit?.payload ?: manual ?: automatic ?: native.takeUnless { waitingForSource }
+            val base = explicit?.payload ?: manual ?: automatic?.payload ?: native.takeUnless { waitingForSource }
             val source = explicit?.source ?: when {
                 manual != null -> CustomLyricsSources.MANUAL
-                automatic != null -> candidate?.source ?: CustomLyricsSources.AUTO_CACHE
+                automatic != null -> automatic.source
                 else -> CustomLyricsSources.AM_NATIVE
             }
             val raw = when {
                 explicit != null -> explicit.ttml
-                manual != null || automatic != null -> base?.let(parser::documentOf)
+                manual != null -> manualRaw
+                automatic != null -> automatic.ttml
                 else -> nativeRaw
             }
             val sourceSelected = explicit != null || manual != null || automatic != null || nativeSelected
             if (base != null) playback?.onSelected(id, source, base, raw)
-            refreshSession?.onSongChanged(id, cacheReady = sourceSelected && source in setOf(
-                CustomLyricsSources.AMLL,
-                CustomLyricsSources.AM_LYRICS,
-                CustomLyricsSources.LUNABEAT,
-            ))
+            refreshSession?.onSongChanged(id, cacheReady = !automaticPending && sourceSelected && source in CustomLyricsSources.REMOTE)
             val translationEligible = nativeSelected && automaticEnabled &&
                 playback?.isSuppressed(id) != true &&
                 (explicit != null || (playback?.manualEntry(id)?.enabled != true &&
@@ -291,7 +311,10 @@ internal class AppleMusicCustomLyricsTarget(
                     })
                 else { llmSession?.onNativeInputUnavailable(id); null }
             } else { llmSession?.onHigherPriorityResult(id); null }
-            LyricsDocumentSelection(enhanced ?: base, waitingForSource, source)
+            // Include the native document shown while automatic lookup is still running.
+            val automaticSelection = automaticEnabled && base != null && explicit == null && manual == null &&
+                preferred == null && playback?.isSuppressed(id) != true
+            LyricsDocumentSelection(enhanced ?: base, waitingForSource, source, automaticSelection)
         }
         resultBridge = LyricsResultSubmissionBridge.create(
             symbols = symbols,
@@ -362,10 +385,19 @@ internal class AppleMusicCustomLyricsTarget(
         }, registration)
         if (!observing) return TargetCapabilityInstall.Degraded("Standalone native TTML observation unavailable")
 
+        val catalogSubscription = PlaybackManager.observeCatalogMetadata(
+            post = { mainHandler.post(it) },
+            matches = { currentSong.current()?.details?.appleMusicId?.toString() == it },
+            refresh = {
+                if (registration.isActive) currentSong.current()?.details?.appleMusicId?.let(::retryCorrectedTitle)
+            },
+        )
+        registration.onClose(catalogSubscription::close)
         session.start()
         val identitySubscription = currentSong.addListener { current ->
             val appleMusicId = current?.details?.appleMusicId
             if (observedManual?.appleMusicId != appleMusicId) observedManual = null
+            if (lastLookup?.appleMusicId != appleMusicId) lastLookup = null
             appleMusicId?.let(session::ensureRequested)
             if (appleMusicId != null && config.settings().customLyricsEnabled) {
                 // The serial executor finishes index lookup and parsing before this barrier, even on a miss.

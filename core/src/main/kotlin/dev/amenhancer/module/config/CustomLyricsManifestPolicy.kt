@@ -20,10 +20,7 @@ object CustomLyricsManifestPolicy {
     private val allowedSources = setOf(
         CustomLyricsSources.MANUAL,
         CustomLyricsSources.AUTO_CACHE,
-        CustomLyricsSources.AMLL,
-        CustomLyricsSources.AM_LYRICS,
-        CustomLyricsSources.LUNABEAT,
-    )
+    ) + CustomLyricsSources.REMOTE
 
     fun sanitize(manifest: CustomLyricsManifest): CustomLyricsManifest {
         val entries = linkedMapOf<Long, CustomLyricsEntry>()

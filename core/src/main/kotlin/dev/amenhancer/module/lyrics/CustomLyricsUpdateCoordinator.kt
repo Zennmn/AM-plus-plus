@@ -29,6 +29,8 @@ data class CustomLyricsUpdateSources(
     val fetchLunabeatTtml: (LunabeatSong) -> String?,
     val amllTextFetcher: (() -> (LyricsTextMatch) -> String?)? = null,
     val fetchAutoCache: ((Long) -> AutoLyricsCandidate?)? = null,
+    val fetchPlatform: ((CustomLyricsEntry) -> String?)? = null,
+    val lookupNames: (Long) -> List<LyricsTextMatch> = { emptyList() },
 )
 
 /**
@@ -104,7 +106,8 @@ class CustomLyricsUpdateCoordinator(
         selected.entries.forEach { entry ->
             if (cancelled()) return CustomLyricsUpdateResult.Cancelled
             if (requireWordTiming && !entry.enabled || entry.source == CustomLyricsSources.MANUAL ||
-                entry.source == CustomLyricsSources.AUTO_CACHE && sources.fetchAutoCache == null
+                entry.source == CustomLyricsSources.AUTO_CACHE && sources.fetchAutoCache == null ||
+                entry.source in CustomLyricsSources.FALLBACKS && (sources.fetchPlatform == null || entry.platformId == null)
             ) {
                 record(
                     entry,
@@ -115,7 +118,13 @@ class CustomLyricsUpdateCoordinator(
                     ),
                 )
             }
-            else if (entry.source == CustomLyricsSources.AUTO_CACHE) {
+            else if (entry.source in CustomLyricsSources.FALLBACKS) {
+                val ttml = runCatching { sources.fetchPlatform?.invoke(entry) }.getOrNull()
+                record(entry, if (ttml != null) compareTtml(entry, ttml) else CustomLyricsUpdateItem.Failed(
+                    entry.appleMusicId, entry.source, CustomLyricsUpdateFailureKind.NETWORK,
+                    ModuleText.LYRICS_SOURCE_REQUEST_FAILED.text(),
+                ))
+            } else if (entry.source == CustomLyricsSources.AUTO_CACHE) {
                 val candidate = runCatching { sources.fetchAutoCache?.invoke(entry.appleMusicId) }.getOrNull()
                 val validSource = candidate?.source in setOf(CustomLyricsSources.AMLL,
                     CustomLyricsSources.LUNABEAT, CustomLyricsSources.AM_LYRICS)
@@ -183,6 +192,9 @@ class CustomLyricsUpdateCoordinator(
         )
     }
 
+    private fun names(entry: CustomLyricsEntry): List<LyricsTextMatch> =
+        sources.lookupNames(entry.appleMusicId).ifEmpty { listOfNotNull(entry.textMatch) }
+
     private fun updateAmll(
         manifest: CustomLyricsManifest,
         decisions: MutableMap<Long, CustomLyricsUpdateItem>,
@@ -196,7 +208,7 @@ class CustomLyricsUpdateCoordinator(
         val completed = parallelForEach(
             keys = entries.map(CustomLyricsEntry::appleMusicId),
             fetch = { id ->
-                sources.fetchAmll(id) ?: entriesById.getValue(id).textMatch?.let { fetchByText?.invoke(it) }
+                sources.fetchAmll(id) ?: names(entriesById.getValue(id)).firstNotNullOfOrNull { fetchByText?.invoke(it) }
             },
             cancelled = cancelled,
         ) { id, raw ->
@@ -248,7 +260,7 @@ class CustomLyricsUpdateCoordinator(
         val changed = linkedMapOf<String, MutableList<Pair<CustomLyricsEntry, AmLyricsIndexEntry>>>()
         entries.forEach { entry ->
             if (cancelled()) return CustomLyricsUpdateResult.Cancelled
-            val remote = index.entryFor(entry.appleMusicId) ?: entry.textMatch?.let(index::entryFor)
+            val remote = index.entryFor(entry.appleMusicId) ?: names(entry).firstNotNullOfOrNull { index.entryFor(it) }
             if (remote == null) {
                 record(
                     entry,
@@ -335,7 +347,7 @@ class CustomLyricsUpdateCoordinator(
         val changed = linkedMapOf<String, MutableList<Pair<CustomLyricsEntry, LunabeatSong>>>()
         entries.forEach { entry ->
             if (cancelled()) return CustomLyricsUpdateResult.Cancelled
-            val song = catalog.entryFor(entry.appleMusicId) ?: entry.textMatch?.let(catalog::entryFor)
+            val song = catalog.entryFor(entry.appleMusicId) ?: names(entry).firstNotNullOfOrNull { catalog.entryFor(it) }
             if (song == null) {
                 record(
                     entry,

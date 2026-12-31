@@ -9,6 +9,8 @@ import dev.amenhancer.module.config.isCompleteCacheSongName
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.*
 import dev.amenhancer.module.lyrics.source.LyricFetchFailure
+import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
+import dev.amenhancer.module.lyrics.source.PlatformSong
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings
@@ -25,6 +27,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
     private val lookupCacheSongNames: (List<Long>, () -> Boolean) -> Map<Long, String>,
     private val llmCache: FileLlmLyricsCache,
     private val main: Executor = Handler(Looper.getMainLooper()).let { handler -> Executor { handler.post(it) } },
+    private val platforms: PlatformLyricsClient? = null,
 ) : LyricsPlaybackRuntime {
     private data class Binding(val prepare: (Long, String) -> Any?, val alive: (Any?) -> Boolean,
         val ready: (Long) -> Unit)
@@ -65,8 +68,22 @@ internal class EmbeddedLyricsPlaybackRuntime(
     fun onOffsetsChanged() = notifyChanged()
 
     override fun onSettingsChanged() {
+        val config = settings()
+        if (!config.customLyricsEnabled || !config.fallbackLyricsEnabled) synchronized(lock) {
+            if (pendingSource in CustomLyricsSources.FALLBACKS) {
+                generation++
+                pendingSource = null
+                pendingInteractive = false
+                preparingChoice = false
+            }
+            prepared.keys.removeAll(CustomLyricsSources.FALLBACKS)
+            if (selected?.source in CustomLyricsSources.FALLBACKS) selected = null
+        }
         notifyChanged(wake = true)
     }
+
+    private fun available(source: String) =
+        source !in CustomLyricsSources.FALLBACKS || settings().fallbackLyricsEnabled
 
     override fun onSongChanged(appleMusicId: Long?) {
         val changed = synchronized(lock) {
@@ -93,7 +110,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
 
     private fun preparePreferredSource(id: Long) {
         if (!settings().customLyricsEnabled) return
-        store.preferredSource(id)?.takeIf { it in REMOTE_SOURCES || it == CustomLyricsSources.MANUAL }?.let {
+        store.preferredSource(id)?.takeIf { available(it) && (it in REMOTE_SOURCES || it == CustomLyricsSources.MANUAL) }?.let {
             queueChoice(id, it, interactive = false)
         }
     }
@@ -150,7 +167,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
     }
 
     override fun snapshot(appleMusicId: Long): LyricsPlaybackSnapshot {
-        val preferred = store.preferredSource(appleMusicId) ?: LyricsPlaybackSources.AUTOMATIC
+        val preferred = store.preferredSource(appleMusicId)?.takeIf(::available) ?: LyricsPlaybackSources.AUTOMATIC
         val manual = store.manualEntry(appleMusicId)?.enabled == true
         val enabled = settings().customLyricsEnabled
         return synchronized(lock) {
@@ -168,7 +185,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
     override fun select(appleMusicId: Long, native: Any?, nativeTtml: String?, manual: Any?,
         manualTtml: String?): LyricsPlaybackChoice? {
         onSongChanged(appleMusicId)
-        val configured = store.preferredSource(appleMusicId)
+        val configured = store.preferredSource(appleMusicId)?.takeIf(::available)
         val enabled = configured == null || sourceEnabled(appleMusicId, configured)
         val version = configured?.let { sourceVersion(appleMusicId, it) }
         val currentBinding = synchronized(lock) { binding } ?: return null
@@ -201,47 +218,68 @@ internal class EmbeddedLyricsPlaybackRuntime(
 
     override fun selectSource(appleMusicId: Long, source: String) {
         if (source !in SOURCES || synchronized(lock) { songId != appleMusicId || closed }) return
-        if (!settings().customLyricsEnabled) return
-        if (source == LyricsPlaybackSources.AUTOMATIC) {
-            val epoch = store.generation()
-            val stamp = synchronized(lock) {
-                if (closed || clearingCache || songId != appleMusicId) return
-                generation++
-                pendingSource = LyricsPlaybackSources.AUTOMATIC
-                pendingInteractive = true
-                preparingChoice = true
-                failedPreferred = false
-                message = null
-                generation
-            }
-            notifyChanged(wake = true)
-            val failed: () -> Unit = {
-                if (choiceCurrent(appleMusicId, stamp, epoch)) {
-                    releaseChoice(appleMusicId, stamp, ModuleText.LYRICS_PREFERENCE_SAVE_FAILED.text())
-                }
-            }
-            execute(onRejected = failed) {
-                if (!choiceCurrent(appleMusicId, stamp, epoch)) return@execute
-                val committed = commitPreference(appleMusicId, stamp, epoch, null) {
-                    synchronized(lock) {
-                        if (!isCurrentLocked(appleMusicId, stamp)) false else {
-                            pendingSource = null
-                            pendingInteractive = false
-                            preparingChoice = false
-                            true
-                        }
-                    }
-                }
-                if (!committed) {
-                    if (choiceCurrent(appleMusicId, stamp, epoch)) failed()
-                    return@execute
-                }
-                notifyChanged(wake = true)
-            }
-        } else queueChoice(appleMusicId, source, interactive = true)
+        if (!settings().customLyricsEnabled || !available(source)) return
+        if (source == LyricsPlaybackSources.AUTOMATIC) selectAutomatic(appleMusicId)
+        else queueChoice(appleMusicId, source, interactive = true)
     }
 
-    private fun queueChoice(id: Long, source: String, interactive: Boolean) {
+    fun previewLyrics(id: Long, source: String): AutoLyricsCandidate? =
+        if (source in REMOTE_SOURCES && available(source)) fetch(id, source).first else null
+
+    override fun matchedSong(id: Long, source: String) = store.matchedSong(id, source)
+
+    override fun searchSongs(id: Long, source: String, query: String, current: () -> Boolean): List<PlatformSong>? =
+        platforms?.search(source, query) { current() && synchronized(lock) { songId == id && !closed } }
+
+    override fun matchSong(id: Long, source: String, song: PlatformSong?) {
+        if (source !in CustomLyricsSources.FALLBACKS || !settings().customLyricsEnabled || !available(source)) return
+        if (song == null) selectAutomatic(id, forget = source)
+        else queueChoice(id, source, interactive = true, match = song)
+    }
+
+    private fun selectAutomatic(appleMusicId: Long, forget: String? = null) {
+        val epoch = store.generation()
+        val stamp = synchronized(lock) {
+            if (closed || clearingCache || songId != appleMusicId) return
+            generation++
+            pendingSource = LyricsPlaybackSources.AUTOMATIC
+            pendingInteractive = true
+            preparingChoice = true
+            failedPreferred = false
+            message = null
+            generation
+        }
+        notifyChanged(wake = true)
+        val failed: () -> Unit = {
+            if (choiceCurrent(appleMusicId, stamp, epoch)) {
+                releaseChoice(appleMusicId, stamp, ModuleText.LYRICS_PREFERENCE_SAVE_FAILED.text())
+            }
+        }
+        execute(onRejected = failed) {
+            if (!choiceCurrent(appleMusicId, stamp, epoch)) return@execute
+            val retained = store.preferredSource(appleMusicId)?.takeIf { forget != null && it != forget }
+            val committed = commitPreference(appleMusicId, stamp, epoch, retained,
+                version = retained?.let { sourceVersion(appleMusicId, it) }, matchSource = forget) {
+                synchronized(lock) {
+                    if (!isCurrentLocked(appleMusicId, stamp)) false else {
+                        if (forget != null) prepared.remove(forget)
+                        pendingSource = null
+                        pendingInteractive = false
+                        preparingChoice = false
+                        true
+                    }
+                }
+            }
+            if (!committed) {
+                if (choiceCurrent(appleMusicId, stamp, epoch)) failed()
+                return@execute
+            }
+            notifyChanged(wake = true)
+        }
+    }
+
+    private fun queueChoice(id: Long, source: String, interactive: Boolean, match: PlatformSong? = null) {
+        if (!available(source)) return
         val epoch = store.generation()
         val (backend, native, stamp) = synchronized(lock) {
             if (closed || clearingCache || songId != id || (!interactive && pendingSource != null)) return
@@ -265,9 +303,9 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 return@execute
             }
             var failure: LyricFetchFailure? = null
-            var version = sourceVersion(id, source)
+            val version = sourceVersion(id, source)
             var downloaded: AutoLyricsCandidate? = null
-            val cached = when (source) {
+            val cached = if (match != null) null else when (source) {
                 CustomLyricsSources.AM_NATIVE -> null
                 CustomLyricsSources.MANUAL -> store.manualEntry(id)?.takeIf { it.enabled }
                     ?.let { content.readLyrics(id) }?.let { AutoLyricsCandidate(source, it) }
@@ -299,9 +337,18 @@ internal class EmbeddedLyricsPlaybackRuntime(
                     releaseChoice(id, stamp)
                     return@execute
                 }
-                val fetched = fetch(id, source)
-                downloaded = fetched.first
-                failure = fetched.second ?: failure
+                if (!available(source)) {
+                    releaseChoice(id, stamp)
+                    return@execute
+                }
+                if (match != null) {
+                    downloaded = platforms?.fetch(source, match.id, match.durationMs) { choiceCurrent(id, stamp, epoch) }
+                        ?.copy(displayName = listOf(match.title, match.artist).filter(String::isNotBlank).joinToString(" - "))
+                } else {
+                    val fetched = fetch(id, source)
+                    downloaded = fetched.first
+                    failure = fetched.second ?: failure
+                }
                 if (!choiceCurrent(id, stamp, epoch)) return@execute
                 choice = prepare(downloaded)
                 if (choice == null && interactive && cached?.textMatch != null) {
@@ -323,34 +370,18 @@ internal class EmbeddedLyricsPlaybackRuntime(
                 return@execute
             }
             val fresh = downloaded
-            if (fresh != null) {
-                // Use the same store mutation lock as imports, enable/disable and clear.
-                // Record our own write's version before another mutation can replace it.
-                val usable = store.writeIfCurrent(epoch) {
-                    val entry = store.entryFor(id, source)
-                    if (!isCurrent(id, stamp) || entry?.bodyVersion() != version ||
-                        (!interactive && !restoreAllowed())
-                    ) return@writeIfCurrent false
-                    if (store.writeCandidate(id, fresh, epoch, enabled = entry?.enabled ?: true)) {
-                        version = sourceVersion(id, source)
-                    }
-                    // A disk failure leaves the prepared lyrics usable for this visit.
-                    true
-                }
-                if (!usable) {
-                    releaseChoice(id, stamp)
-                    return@execute
-                }
-                if (!choiceCurrent(id, stamp, epoch)) return@execute
-            }
-            val readyVersion = version
-            val publish = {
-                val available = if (interactive) sourceEnabled(id, source) else restoreAllowed()
-                val unchanged = sourceVersion(id, source) == readyVersion
+            // Commit the preference before replacing this recording's cache. A failed save must leave
+            // the previous selection playable offline. The mutation lock also excludes imports and clears.
+            val publish = publish@{
+                val allowed = if (interactive) sourceEnabled(id, source) else restoreAllowed()
+                if (!allowed || !isCurrent(id, stamp) || sourceVersion(id, source) != version) return@publish false
+                // A failed disk write still leaves the prepared lyrics usable for this visit.
+                if (fresh != null) store.writeCandidate(id, fresh, epoch)
+                val publishedVersion = sourceVersion(id, source)
                 synchronized(lock) {
-                    if (!isCurrentLocked(id, stamp) || binding !== backend || !available || !unchanged) false
+                    if (!isCurrentLocked(id, stamp) || binding !== backend) false
                     else {
-                        prepared[source] = PreparedChoice(ready, readyVersion)
+                        prepared[source] = PreparedChoice(ready, publishedVersion)
                         pendingSource = null
                         pendingInteractive = false
                         preparingChoice = false
@@ -360,11 +391,12 @@ internal class EmbeddedLyricsPlaybackRuntime(
                     }
                 }
             }
-            val committed = if (interactive) commitPreference(id, stamp, epoch, source, readyVersion, publish)
+            val committed = if (interactive) commitPreference(id, stamp, epoch, source, version,
+                matchSource = match?.let { source }, match = match, publish = publish)
             else store.writeIfCurrent(epoch, publish)
             if (!committed) {
                 if (!choiceCurrent(id, stamp, epoch)) return@execute
-                if (!interactive || sourceVersion(id, source) != readyVersion) {
+                if (!interactive || sourceVersion(id, source) != version) {
                     releaseChoice(id, stamp)
                 } else {
                     releaseChoice(id, stamp, ModuleText.LYRICS_PREFERENCE_SAVE_FAILED.text())
@@ -382,7 +414,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
 
     private fun sourceEnabled(id: Long, source: String): Boolean = when (source) {
         CustomLyricsSources.MANUAL -> store.manualEntry(id)?.enabled == true
-        in REMOTE_SOURCES -> store.entryFor(id, source)?.enabled != false
+        in REMOTE_SOURCES -> available(source) && store.entryFor(id, source)?.enabled != false
         else -> true
     }
 
@@ -418,6 +450,8 @@ internal class EmbeddedLyricsPlaybackRuntime(
         epoch: Long,
         source: String?,
         version: Pair<String, String>? = null,
+        matchSource: String? = null,
+        match: PlatformSong? = null,
         publish: () -> Boolean,
     ): Boolean = synchronized(commitLock) {
         val current = {
@@ -430,8 +464,10 @@ internal class EmbeddedLyricsPlaybackRuntime(
 
         var committed = false
         try {
-            committed = persistAndPublish(epoch, source, { store.preferredSource(id) },
-                { store.setPreferredSource(id, it) }, current, publish)
+            committed = persistAndPublish(epoch, source to match,
+                { store.preferredSource(id) to matchSource?.let { store.matchedSong(id, it) } },
+                { (preference, recording) -> store.setPreferredSource(id, preference, matchSource, recording) },
+                current, publish)
             committed
         } finally {
             if (!committed && disabled != null && sourceVersion(id, disabled.source) == disabled.bodyVersion()) {
@@ -440,7 +476,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
         }
     }
 
-    /** Runs under the worker-only commit lock. The store gate wraps only in-memory checks. */
+    /** Serialize preference commits on the worker. Publish only while the cache generation is current. */
     private fun <T> persistAndPublish(
         epoch: Long,
         value: T,
@@ -489,6 +525,8 @@ internal class EmbeddedLyricsPlaybackRuntime(
         CustomLyricsSources.AMLL -> "AMLL"
         CustomLyricsSources.AM_LYRICS -> "AM-Lyrics"
         CustomLyricsSources.LUNABEAT -> "Lunabeat"
+        CustomLyricsSources.QQ_MUSIC -> ModuleText.LYRICS_SOURCE_QQ.text()
+        CustomLyricsSources.NETEASE -> ModuleText.LYRICS_SOURCE_NETEASE.text()
         CustomLyricsSources.AM_NATIVE -> "Apple Music"
         else -> "TTML"
     }
@@ -700,7 +738,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
     }
 
     private companion object {
-        val REMOTE_SOURCES = setOf(CustomLyricsSources.AMLL, CustomLyricsSources.AM_LYRICS, CustomLyricsSources.LUNABEAT)
+        val REMOTE_SOURCES = CustomLyricsSources.REMOTE
         val SOURCES = REMOTE_SOURCES + setOf(LyricsPlaybackSources.AUTOMATIC, CustomLyricsSources.AM_NATIVE, CustomLyricsSources.MANUAL)
     }
 }

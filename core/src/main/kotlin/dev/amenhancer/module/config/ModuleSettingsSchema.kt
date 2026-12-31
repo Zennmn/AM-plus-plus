@@ -120,6 +120,7 @@ object ModuleSettingsSchema {
         ),
         automaticLyricsEnabled = values.boolean(KEY_AUTOMATIC_LYRICS_ENABLED, default = true),
         automaticLyricsSourceOrder = values.automaticLyricsSourceOrder(),
+        fallbackLyricsEnabled = values.boolean(KEY_FALLBACK_LYRICS_ENABLED, default = false),
         llmLyricsEnabled = values.boolean(KEY_LLM_LYRICS_ENABLED, default = false),
         llmLyricsTransliterationEnabled = values.boolean(
             KEY_LLM_LYRICS_TRANSLITERATION_ENABLED,
@@ -203,6 +204,7 @@ object ModuleSettingsSchema {
             KEY_TITLE_CORRECTION_MODE to settings.titleCorrectionMode.storageValue,
             KEY_CUSTOM_LYRICS_ENABLED to settings.customLyricsEnabled,
             KEY_AUTOMATIC_LYRICS_ENABLED to settings.automaticLyricsEnabled,
+            KEY_FALLBACK_LYRICS_ENABLED to settings.fallbackLyricsEnabled,
             KEY_LLM_LYRICS_ENABLED to settings.llmLyricsEnabled,
             KEY_LLM_LYRICS_TRANSLITERATION_ENABLED to settings.llmLyricsTransliterationEnabled,
             KEY_LLM_LYRICS_BASE_URL to
@@ -269,6 +271,9 @@ object ModuleSettingsSchema {
         KEY_AUTOMATIC_LYRICS_SOURCE_ORDER to ModuleSettings.normalizeAutomaticLyricsSourceOrder(order).joinToString(","),
         KEY_SCHEMA_VERSION to ModuleConstants.CONFIG_SCHEMA_VERSION,
     )
+
+    fun encodeFallbackLyricsEnabled(enabled: Boolean): Map<String, Any> =
+        mapOf(KEY_FALLBACK_LYRICS_ENABLED to enabled)
 
     fun encodeAutomaticLyricsEnabled(enabled: Boolean): Map<String, Any> =
         mapOf(KEY_AUTOMATIC_LYRICS_ENABLED to enabled)
@@ -522,6 +527,7 @@ object ModuleSettingsSchema {
         KEY_DEVICE_LYRICS_OFFSETS,
         KEY_CUSTOM_LYRICS_ENABLED,
         KEY_AUTOMATIC_LYRICS_ENABLED,
+        KEY_FALLBACK_LYRICS_ENABLED,
         KEY_AUTOMATIC_LYRICS_PREFER_NATIVE,
         KEY_AUTOMATIC_LYRICS_SOURCE_ORDER,
         KEY_LLM_LYRICS_ENABLED,
@@ -606,6 +612,7 @@ object ModuleSettingsSchema {
     private const val KEY_GLOBAL_LYRICS_OFFSET = "global_lyrics_offset_ms"
     private const val KEY_DEVICE_LYRICS_OFFSETS = "device_lyrics_offsets"
     private const val KEY_CUSTOM_LYRICS_ENABLED = "custom_lyrics_enabled"
+    private const val KEY_FALLBACK_LYRICS_ENABLED = "fallback_lyrics_enabled"
     private const val KEY_AUTOMATIC_LYRICS_ENABLED = "automatic_lyrics_enabled"
     private const val KEY_AUTOMATIC_LYRICS_PREFER_NATIVE = "automatic_lyrics_prefer_native"
     private const val KEY_AUTOMATIC_LYRICS_SOURCE_ORDER = "automatic_lyrics_source_order"

@@ -1,8 +1,13 @@
 package dev.amenhancer.module.ui
-internal enum class EmbeddedOnlineSource {
-    AMLL,
-    AM_LYRICS,
-    LUNABEAT,
+
+import dev.amenhancer.module.model.CustomLyricsSources
+
+internal enum class EmbeddedOnlineSource(val id: String) {
+    AMLL(CustomLyricsSources.AMLL),
+    AM_LYRICS(CustomLyricsSources.AM_LYRICS),
+    LUNABEAT(CustomLyricsSources.LUNABEAT),
+    QQ_MUSIC(CustomLyricsSources.QQ_MUSIC),
+    NETEASE(CustomLyricsSources.NETEASE),
 }
 
 internal sealed interface EmbeddedActionResult {

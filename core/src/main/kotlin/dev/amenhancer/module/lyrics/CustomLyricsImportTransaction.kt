@@ -6,6 +6,7 @@ import dev.amenhancer.module.config.CustomLyricsManifestPolicy
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsManifest
 import dev.amenhancer.module.model.CustomLyricsSources
+import dev.amenhancer.module.model.LyricsTextMatch
 
 data class CustomLyricsDraft(
     val appleMusicId: Long,
@@ -23,6 +24,8 @@ data class CustomLyricsMultiIdDraft(
     val source: String = CustomLyricsSources.MANUAL,
     val enabled: Boolean = true,
     val autoManaged: Boolean = false,
+    val platformId: String? = null,
+    val textMatch: LyricsTextMatch? = null,
 )
 
 sealed interface CustomLyricsSaveResult {

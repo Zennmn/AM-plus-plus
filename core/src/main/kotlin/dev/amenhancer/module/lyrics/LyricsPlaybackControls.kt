@@ -1,5 +1,7 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.lyrics.source.PlatformSong
+
 /** Selection policy identifiers are independent of cached lyric bodies. */
 object LyricsPlaybackSources {
     const val AUTOMATIC = "automatic"
@@ -43,6 +45,10 @@ interface LyricsPlaybackControls {
     fun onDisplayCleared(owner: Any)
     fun snapshot(appleMusicId: Long): LyricsPlaybackSnapshot
     fun selectSource(appleMusicId: Long, source: String)
+    fun matchedSong(id: Long, source: String): PlatformSong?
+    /** Run on a worker. Null indicates a failed request, an empty list a completed search. */
+    fun searchSongs(id: Long, source: String, query: String, current: () -> Boolean): List<PlatformSong>?
+    fun matchSong(id: Long, source: String, song: PlatformSong?)
     fun setOffset(appleMusicId: Long, source: String, offsetMs: Int): Boolean
     /** Disk operations: callers must use their existing background worker. */
     fun cacheUsageBytes(): Long

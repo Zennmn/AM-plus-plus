@@ -56,6 +56,13 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
     var displayName by mutableStateOf(initialDisplayName)
     var ttml by mutableStateOf(initialTtml)
     var source by mutableStateOf(initialSource)
+    val platformsEnabled = controller.currentSettings().let { it.customLyricsEnabled && it.fallbackLyricsEnabled }
+    var online: CustomLyricsOnlineImportResult.Imported? = null
+
+    fun detachMatch() {
+        if (source in CustomLyricsSources.FALLBACKS) source = CustomLyricsSources.MANUAL
+        online = null
+    }
     var currentSong by mutableStateOf(host.controller.currentSongDetails())
     var idError by mutableStateOf<String?>(null)
     var ttmlError by mutableStateOf<String?>(null)
@@ -97,6 +104,8 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
             ttml = lyrics,
             source = source,
             enabled = entry?.enabled ?: true,
+            platformId = online?.platformId,
+            textMatch = online?.textMatch,
         )
         saveSubmitted = true
         closeEditor()
@@ -145,6 +154,7 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
             currentSong = latest
             onlineImportRevision += 1
             ttmlImportRevision += 1
+            if (latest.appleMusicId.toString() != appleMusicIds) detachMatch()
             appleMusicIds = latest.appleMusicId.toString()
             idError = null
             val capturedName = listOfNotNull(
@@ -192,6 +202,7 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
                             ttml = result.ttml
                             ttmlError = null
                             source = result.source
+                            online = result
                             val reformatNote = if (result.reformatted) {
                                 localizedText(ModuleText.CONVERTED_TO_AM_FORMAT)
                             } else {
@@ -229,6 +240,7 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
                         ttml = imported
                         ttmlError = null
                         source = CustomLyricsSources.MANUAL
+                        online = null
                         feedback = localizedText(ModuleText.TTML_IMPORTED)
                     }
                 }
@@ -278,6 +290,7 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
         GlassTextField(
             value = appleMusicIds,
             onValueChange = {
+                detachMatch()
                 appleMusicIds = it
                 idError = null
                 feedback = null
@@ -331,20 +344,26 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
             }
             OverlayIconDropdownMenu(
                 entry = DropdownEntry(
-                    items = listOf(
-                        DropdownItem(
+                    items = buildList {
+                        add(DropdownItem(
                             text = localizedText(ModuleText.IMPORT_FROM_AMLL),
                             onClick = { importOnline(EmbeddedOnlineSource.AMLL) },
-                        ),
-                        DropdownItem(
+                        ))
+                        add(DropdownItem(
                             text = localizedText(ModuleText.IMPORT_FROM_LUNABEAT),
                             onClick = { importOnline(EmbeddedOnlineSource.LUNABEAT) },
-                        ),
-                        DropdownItem(
+                        ))
+                        add(DropdownItem(
                             text = localizedText(ModuleText.IMPORT_FROM_AM_LYRICS),
                             onClick = { importOnline(EmbeddedOnlineSource.AM_LYRICS) },
-                        ),
-                    ),
+                        ))
+                        if (platformsEnabled && parsedIds?.singleOrNull() == currentSong?.appleMusicId && currentSong != null) {
+                            add(DropdownItem(text = localizedText(ModuleText.IMPORT_FROM_QQ),
+                                onClick = { importOnline(EmbeddedOnlineSource.QQ_MUSIC) }))
+                            add(DropdownItem(text = localizedText(ModuleText.IMPORT_FROM_NETEASE),
+                                onClick = { importOnline(EmbeddedOnlineSource.NETEASE) }))
+                        }
+                    },
                 ),
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 enabled = !saveSubmitted,
@@ -372,6 +391,7 @@ internal fun EmbeddedSettingsHost.showLyricsEditor(
         GlassTextField(
             value = ttml,
             onValueChange = {
+                detachMatch()
                 ttml = it
                 ttmlError = null
                 feedback = null
@@ -406,5 +426,7 @@ internal fun EmbeddedSettingsHost.embeddedLyricsSourceName(source: String): Stri
     CustomLyricsSources.AMLL -> localizedText(ModuleText.LYRICS_SOURCE_AMLL)
     CustomLyricsSources.AM_LYRICS -> localizedText(ModuleText.AM_LYRICS_REPOSITORY)
     CustomLyricsSources.LUNABEAT -> localizedText(ModuleText.LYRICS_SOURCE_LUNABEAT)
+    CustomLyricsSources.QQ_MUSIC -> localizedText(ModuleText.LYRICS_SOURCE_QQ)
+    CustomLyricsSources.NETEASE -> localizedText(ModuleText.LYRICS_SOURCE_NETEASE)
     else -> localizedText(ModuleText.MANUAL_TTML)
 }

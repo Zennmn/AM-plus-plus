@@ -1,6 +1,7 @@
 package dev.amenhancer.module.hook
 
 import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.util.ArrayDeque
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicReference
@@ -65,6 +66,15 @@ class CurrentSongIdentityCache {
     }
 
     fun current(): TargetCurrentSong? = current.get()
+
+    /** Read an already resolved title without changing the identity or triggering a catalog request. */
+    @Volatile var lyricsCorrection: ((Long) -> LyricsTextMatch?)? = null
+
+    fun lyricsDetails(appleMusicId: Long): CurrentSongDetails? {
+        val song = current.get()?.details?.takeIf { it.appleMusicId == appleMusicId } ?: return null
+        val corrected = lyricsCorrection?.invoke(appleMusicId) ?: return song
+        return song.copy(corrected = corrected)
+    }
 
     fun libraryItemWithoutAdamId(persistentId: Long): Any? = libraryItem?.takeIf { it.first == persistentId }?.second
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -471,7 +472,8 @@ private fun LlmLyricsStatusRow(
         )
         AnimatedContent(
             targetState = phase,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.weight(1f).wrapContentWidth(Alignment.End)
+                .semantics { liveRegion = LiveRegionMode.Polite },
             transitionSpec = {
                 (fadeIn(tween(140)) togetherWith fadeOut(tween(90)))
                     .using(SizeTransform(clip = true))
