@@ -14,6 +14,18 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ModuleSettingsSchemaTest {
+    @Test fun hdrGlowIsOptInAndIndependentOfLightweightMode() {
+        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).lyricsHdrGlow)
+        assertFalse(ModuleSettingsSchema.decodeOrdinarySettings(emptyMap<String, Any>()).lyricsHdrReference)
+        val values = ModuleSettingsSchema.encodeOrdinarySettings(
+            ModuleSettings(lyricsHdrGlow = true, lyricsHdrReference = true, lyricsLightweightMode = true))
+        assertEquals(true, values["lyrics_hdr_glow"])
+        val restored = ModuleSettingsSchema.decodeOrdinarySettings(values)
+        assertEquals(true, restored.lyricsHdrGlow)
+        assertEquals(true, restored.lyricsHdrReference)
+        assertEquals(true, restored.lyricsLightweightMode)
+    }
+
     @Test fun retiredPlayerKeysAreRemovedOnUpgradeAndIgnoredOnRead() {
         val retired = mapOf(
             "standalone_player_enabled" to false,
@@ -191,6 +203,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
+                "lyrics_hdr_glow" to false,
+                "lyrics_hdr_reference" to false,
                 "hide_chinese_pronunciation" to false,
                 "auto_mix_enabled" to false,
                 "auto_mix_algorithm" to "core27",
@@ -260,6 +274,8 @@ class ModuleSettingsSchemaTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to true,
                 "lyrics_lightweight_mode" to false,
+                "lyrics_hdr_glow" to false,
+                "lyrics_hdr_reference" to false,
                 "hide_chinese_pronunciation" to false,
                 "auto_mix_enabled" to false,
                 "auto_mix_algorithm" to "core27",

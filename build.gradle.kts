@@ -10,18 +10,19 @@ plugins {
 
 subprojects {
     // Match the @Config SDKs used by each Robolectric suite.
-    val robolectricSdkVersion = when (name) {
-        "app", "host-applemusic", "player" -> "13-robolectric-9030017-i7"
-        "lyrics" -> "15-robolectric-13954326-i7"
-        else -> null
-    }
-    if (robolectricSdkVersion != null) {
-        val robolectricSdk = configurations.detachedConfiguration(
-            dependencies.create("org.robolectric:android-all-instrumented:$robolectricSdkVersion"),
+    val robolectricSdks = buildList {
+        if (name in listOf("app", "host-applemusic", "player")) add("13-robolectric-9030017-i7")
+        if (name in listOf("lyrics", "player")) add("15-robolectric-13954326-i7")
+    }.map { version ->
+        // Resolve each separately so Gradle doesn't select just the newest Android runtime.
+        configurations.detachedConfiguration(
+            dependencies.create("org.robolectric:android-all-instrumented:$version"),
         ).apply { isTransitive = false }
+    }
+    if (robolectricSdks.isNotEmpty()) {
         val sdkDirectory = layout.buildDirectory.dir("robolectric-sdk")
         val prepareRobolectricSdk = tasks.register<Sync>("prepareRobolectricSdk") {
-            from(robolectricSdk)
+            from(robolectricSdks)
             into(sdkDirectory)
         }
         tasks.withType<Test>().configureEach {

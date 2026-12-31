@@ -688,6 +688,48 @@ class LyricInkViewTest {
     }
 
     @Test
+    fun splitLatinWordSharesOneEmphasisUpToAndIncluding300Ms() {
+        fun shared(vararg tokens: LyricToken) {
+            val groups = glyphEmphases(*tokens)
+            assertEquals(tokens.size, groups.size)
+            val first = groups.first().first()
+            assertTrue(first != null && groups.flatten().all { it === first })
+        }
+        shared(LyricToken(1000, 1300, "Hel"), LyricToken(1500, 3000, "lo"))
+        shared(LyricToken(1000, 2500, "Hel"), LyricToken(2700, 3000, "lo"))
+        shared(LyricToken(1000, 1300, "ca"), LyricToken(1599, 1949, "ri"), LyricToken(2249, 2599, "ño"))
+        shared(LyricToken(1000, 1600, "don"), LyricToken(1900, 2300, "’t"))
+        shared(LyricToken(1000, 1300, "Hel"), LyricToken(1600, 3100, "lo"))
+        val separate = glyphEmphases(LyricToken(1000, 1300, "Hel"), LyricToken(1601, 3101, "lo"))
+        assertTrue(separate.first().all { it == null } && separate.last().all { it != null })
+        val both = glyphEmphases(LyricToken(1000, 2100, "Hel"), LyricToken(2401, 3501, "lo"))
+        assertTrue(both.flatten().all { it != null } && both.first().first() !== both.last().first())
+        shared(LyricToken(1000, 1500, "사"), LyricToken(1600, 2200, "랑"))
+        val korean = glyphEmphases(LyricToken(1000, 1500, "사"), LyricToken(1601, 2201, "랑"))
+        assertTrue(korean.flatten().all { it == null })
+        for (left in listOf(LyricToken(1000, 1300, "Hel", spaceAfter = true),
+            LyricToken(1000, 1300, "Hel "), LyricToken(1000, 1300, "Hel\n"),
+            LyricToken(1000, 1300, "Hel,"), LyricToken(1000, 1300, "光"))) {
+            val parts = glyphEmphases(left, LyricToken(1500, 3000, "lo"))
+            assertTrue(left.text, parts.first().all { it == null } && parts.last().all { it != null })
+        }
+    }
+
+    @Test
+    fun gappedLatinWordKeepsPulsingWhileTheExactSweepWaitsForTheNextSpan() {
+        val word = row(LyricLine(1000, 3100, LyricVoice(tokens = listOf(
+            LyricToken(1000, 1300, "Hel"), LyricToken(1600, 3100, "lo"),
+        ))))
+        word.setLinePresentation(true, true, SystemClock.uptimeMillis(), playing = false)
+        assertFalse(word.frame(1300).sameAs(word.frame(1450)))
+        assertFalse(word.frame(1450).sameAs(word.frame(1600)))
+        // Isolate the authored mask from lift, scale, glow and predictive playback.
+        word.reduceMotion = true
+        assertTrue(word.frame(1300).sameAs(word.frame(1600)))
+        assertFalse(word.frame(1600).sameAs(word.frame(2300)))
+    }
+
+    @Test
     fun onlyTheLastOccurrenceOfARepeatedWordGetsTheFinalBoost() {
         val repeated = glyphEmphases(LyricToken(1_000L, 3_000L, "光"), LyricToken(3_000L, 5_000L, "光"))
         assertEquals(2, repeated.size)

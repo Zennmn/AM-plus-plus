@@ -56,6 +56,7 @@ import dev.amenhancer.module.model.LyricsFontManifest
 import dev.amenhancer.module.model.LyricsInlinePronunciationAlignment
 import dev.amenhancer.module.model.LyricsTypographyOverrides
 import dev.amenhancer.module.model.ModuleSettings
+import dev.amenhancer.player.supportsLyricHdr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
@@ -106,6 +107,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
     }
 
     val blurEffective = settings.futureBlurEnabled && !settings.lyricsLightweightMode
+    val hdrSupported = supportsLyricHdr(activity.window.decorView.display)
 
     EmbeddedSettingsSection(localizedText(ModuleText.LYRICS_VISUAL_EFFECTS)) {
         EmbeddedSettingsGroup {
@@ -121,6 +123,22 @@ internal fun EmbeddedSettingsHost.EmbeddedLyricsEffectsPage(
                 checked = settings.lyricsLightweightMode,
                 onCheckedChange = { value -> onEdit { it.copy(lyricsLightweightMode = value) } },
             )
+            EmbeddedSettingSwitch(
+                title = localizedText(ModuleText.LYRICS_HDR_GLOW),
+                summary = localizedText(if (hdrSupported) ModuleText.LYRICS_HDR_GLOW_SUMMARY else ModuleText.LYRICS_HDR_UNAVAILABLE),
+                checked = settings.lyricsHdrGlow,
+                enabled = hdrSupported && !settings.lyricsLightweightMode,
+                onCheckedChange = { value -> onEdit { it.copy(lyricsHdrGlow = value) } },
+            )
+            if (settings.lyricsHdrGlow && hdrSupported) {
+                EmbeddedSettingSwitch(
+                    title = localizedText(ModuleText.LYRICS_HDR_REFERENCE),
+                    summary = localizedText(ModuleText.LYRICS_HDR_REFERENCE_SUMMARY),
+                    checked = settings.lyricsHdrReference,
+                    enabled = !settings.lyricsLightweightMode,
+                    onCheckedChange = { value -> onEdit { it.copy(lyricsHdrReference = value) } },
+                )
+            }
             EmbeddedSettingSwitch(
                 title = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION),
                 summary = localizedText(ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY),

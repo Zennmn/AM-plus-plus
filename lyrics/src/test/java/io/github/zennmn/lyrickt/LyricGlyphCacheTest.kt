@@ -59,7 +59,7 @@ class LyricGlyphCacheTest {
         fun note(radius: Float) = cache.get("光", 0, 1, false, brush, 0f, 68f, 0f, 84f, 68f, radius)
         assertFalse(note(0f).hasHalo)
         val short = note(.38f)
-        val longerRadius = brush.textSize * .09f
+        val longerRadius = brush.textSize * .13f
         val longer = note(longerRadius)
         for (ink in listOf(short, longer)) {
             assertTrue(ink.hasHalo)
@@ -76,6 +76,9 @@ class LyricGlyphCacheTest {
         assertEquals(20, brush.alpha)
         assertEquals(warm.misses, cache.statsForTest().misses)
         assertEquals(warm.bytes, cache.statsForTest().bytes)
+        // A normal three-second note retains its own wider halo.
+        note(brush.textSize * .15f).drawBody(canvas, brush, 255, 1f, 0f, 0f, warmHalo = true)
+        assertEquals(2, pending.size)
     }
 
     @Test

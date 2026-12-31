@@ -646,6 +646,7 @@ internal class StandalonePlayerSession(
                 ) {
                     StandalonePlayerRoot(state, this, this, sheet, configuration.locales[0],
                         lyrics = lyrics, foreground = active,
+                        lyricHdrWindow = if (settings.lyricsHdrGlow) activity.window else null,
                         visible = started, onBackHandlerChanged = { back = it },
                         editorialPlayer = editorialPlayer, loadEditorialPreview = playback::editorialPreviewArtwork,
                         trimBlackBars = settings.trimArtworkBlackBarsEnabled,
@@ -1047,6 +1048,7 @@ internal class StandalonePlayerSession(
                 song = it.song, typography = settings.lyricsTypography,
                 theme = playback.lyricsTheme, observeTypeface = playback::observeTypeface,
                 lightweight = settings.lyricsLightweightMode, pronunciationAsPrimary = it.pronunciationAsPrimary,
+                showHdrReference = settings.lyricsHdrGlow && settings.lyricsHdrReference,
                 distanceBlur = settings.futureBlurEnabled, blurOffsetPx = settings.lyricBlurRadiusOffsetPx,
                 translation = it.translation, pronunciation = it.pronunciation, offsetMs = it.offsetMs,
             )

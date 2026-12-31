@@ -78,6 +78,7 @@ import dev.amenhancer.module.model.AutoMixAlgorithm
 import dev.amenhancer.module.model.EnhancementDefaults
 import dev.amenhancer.module.model.GlassMaterialStyle
 import dev.amenhancer.module.model.ModuleSettings
+import dev.amenhancer.player.supportsLyricHdr
 import java.lang.ref.WeakReference
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -761,6 +762,8 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsHome(
     val effectCount = listOf(
         settings.futureBlurEnabled && hasLyricsEffects && !settings.lyricsLightweightMode,
         hasLyricsEffects && settings.lyricsLightweightMode,
+        hasLyricsEffects && settings.lyricsHdrGlow && !settings.lyricsLightweightMode &&
+            supportsLyricHdr(activity.window.decorView.display),
     ).count { it }
     val lyricsEffectsSummary = if (hasLyricsEffects) {
         localizedText(ModuleText.SUMMARY_LYRICS_EFFECTS, effectCount, fontLabel)
@@ -1100,6 +1103,8 @@ private fun EmbeddedSettingsHost.showEmbeddedPageDetails(
             nativeBridge.supportsLyricsEffects(activity) -> listOf(
                 ModuleText.BIDIRECTIONAL_LYRIC_BLUR to ModuleText.BIDIRECTIONAL_LYRIC_BLUR_SUMMARY,
                 ModuleText.LYRICS_LIGHTWEIGHT_MODE to ModuleText.LYRICS_LIGHTWEIGHT_MODE_SUMMARY,
+                ModuleText.LYRICS_HDR_GLOW to ModuleText.LYRICS_HDR_GLOW_SUMMARY,
+                ModuleText.LYRICS_HDR_REFERENCE to ModuleText.LYRICS_HDR_REFERENCE_SUMMARY,
                 ModuleText.HIDE_CHINESE_PRONUNCIATION to ModuleText.HIDE_CHINESE_PRONUNCIATION_SUMMARY,
                 ModuleText.LYRICS_TYPOGRAPHY to ModuleText.LYRICS_TYPOGRAPHY_SUMMARY,
                 ModuleText.LYRICS_OFFSET_TITLE to ModuleText.LYRICS_OFFSET_HELP,

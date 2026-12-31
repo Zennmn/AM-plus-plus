@@ -1229,20 +1229,21 @@ internal class LyricInkView(
         }
     }
 
-    private fun wordEnd(tokens: List<LyricToken>, first: Int, maxGapMs: Long? = null): Int {
+    private fun wordEnd(tokens: List<LyricToken>, first: Int): Int {
         if (tokens[first].ruby.isNotEmpty() || AmllWordMotion.isAmllCjk(tokens[first].text.trim())) return first
-        if (maxGapMs != null && !tokens[first].isTimed) return first
         var last = first
-        var groupEnd = tokens[first].end
         while (last + 1 < tokens.size && !tokens[last].spaceAfter &&
             tokens[last].text.lastOrNull()?.let(::isSpace) == false &&
             tokens[last + 1].text.firstOrNull()?.let(::isSpace) == false &&
-            tokens[last + 1].ruby.isEmpty() && !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim()) &&
-            (maxGapMs == null || (tokens[last + 1].isTimed && tokens[last + 1].begin - groupEnd <= maxGapMs))) {
-            last++
-            if (tokens[last].end > groupEnd) groupEnd = tokens[last].end
-        }
+            tokens[last + 1].ruby.isEmpty() && !AmllWordMotion.isAmllCjk(tokens[last + 1].text.trim())) last++
         return last
+    }
+
+    private fun joinsLatinSyllables(left: String, right: String): Boolean {
+        fun base(c: Char) = c != '\'' && c != '’' && c.category != CharCategory.NON_SPACING_MARK
+        fun latin(c: Char?) = c != null && c.isLetter() &&
+            Character.UnicodeScript.of(c.code) == Character.UnicodeScript.LATIN
+        return latin(left.lastOrNull(::base)) && latin(right.firstOrNull(::base))
     }
 
     private fun graphemeCount(text: String, iterator: BreakIterator): Int {
@@ -1257,15 +1258,29 @@ internal class LyricInkView(
         val result = arrayOfNulls<Emphasis>(tokens.size)
         val iterator = BreakIterator.getCharacterInstance()
         val lastWord = tokens.indexOfLast { it.text.isNotBlank() }
+        var wordLast = -1
         var index = 0
         while (index < tokens.size) {
-            val first = index
-            val last = wordEnd(tokens, first, MAX_EMPHASIS_MERGE_GAP_MS)
-            index = last + 1
-            if (tokens[first].text.isBlank()) continue
+            val first = index++
+            val token = tokens[first]
+            if (!token.isTimed || token.text.isBlank()) continue
+            if (first > wordLast) wordLast = wordEnd(tokens, first)
+            var start = token.begin
+            var end = token.end
+            while (index <= wordLast) {
+                val next = tokens[index]
+                if (!next.isTimed) break
+                val gap = next.begin - end
+                // Only extend the grouping window inside a Latin word. Its pulse runs
+                // continuously on the media clock, independent of the per-span sweep.
+                if (gap > MAX_LATIN_GAP_MS) break
+                if (gap > MAX_CONTINUOUS_GAP_MS && !joinsLatinSyllables(tokens[index - 1].text, next.text)) break
+                start = minOf(start, next.begin)
+                end = maxOf(end, next.end)
+                index++
+            }
+            val last = index - 1
             val text = buildString { for (i in first..last) append(tokens[i].text.trim()) }
-            val start = (first..last).minOf { tokens[it].begin }
-            val end = (first..last).maxOf { tokens[it].end }
             val emphasized = (first..last).any { i ->
                 val word = tokens[i]
                 AmllWordMotion.shouldEmphasizeChunk(word.text, word.end - word.begin, word.pronunciation.isNotBlank())
@@ -2491,10 +2506,11 @@ internal class LyricInkView(
         val top = band.top - pad
         val right = band.inkBounds.left + band.inkBounds.width + pad
         val bottom = band.bottom + pad
-        val ordinaryTime = retirement?.mediaTime?.toDouble() ?: position.toDouble()
+        val emphasis = band.glyphs.first().emphasis
+        val mediaTime = (retirement?.mediaTime ?: position).toDouble()
         val returningFor = if (retirement == null) 0L else (now - retirement.startedAt).coerceAtLeast(0L)
         // Only the mask can catch up. A seek never starts a new emphasis on the outgoing row.
-        val emphasisTime = ordinaryTime + returningFor
+        val emphasisTime = mediaTime + returningFor
         // Do not let a long note keep an unlit row scaling for the remainder
         // of the song after a seek. Lit glyphs retain the full AMLL transform.
         val expansion = if (retirement == null) 1f else remainingLift + (1f - remainingLift) * palette.inkAmount
@@ -2506,7 +2522,7 @@ internal class LyricInkView(
         // The resting copy in AMLL has no shadow. Giving the glow its resting
         // alpha would keep a visible halo right up to the end of the fade.
         val glowAlpha = when {
-            !animated || band.glyphs.first().emphasis == null || palette.maskBright == 0 -> 0
+            !animated || emphasis == null || palette.maskBright == 0 -> 0
             palette.sharedMask -> {
                 glowPaint.shader = gradient
                 textureAlpha
@@ -2518,14 +2534,19 @@ internal class LyricInkView(
         canvas.clipRect(left, top, right, bottom)
         val pivotY = band.baseline + (block.paint.ascent() + block.paint.descent()) / 2f
         val warmHalo = canvas.isHardwareAccelerated && !reduceMotion
+        // Flat, partially swept and held glyphs must use the same SDR white in an HDR
+        // window. Switching between a tinted ALPHA_8 draw and AGSL at the feather
+        // boundaries can change the brightness of the entire run on device.
+        val host = parent as? NativeLyricsView
+        val hdr = if (warmHalo && isWord && Build.VERSION.SDK_INT >= 33) host?.hdrInk else null
         var glowGain = -1f
+        var hdrGain = 0f
         var hasRetiringMotion = false
         for (glyphIndex in band.glyphs.indices) {
             val glyph = band.glyphs[glyphIndex]
-            val emphasis = glyph.emphasis
             val animationEnabled = glyph.animated && animated
             val emphasisStart = emphasis?.timing?.delayForCharacter(glyph.index) ?: Double.POSITIVE_INFINITY
-            val emphasisFrame = if (emphasis != null && animationEnabled && ordinaryTime > emphasisStart) {
+            val emphasisFrame = if (emphasis != null && animationEnabled && mediaTime > emphasisStart) {
                 AmllWordMotion.emphasis(emphasisTime, emphasis.timing, glyph.index, emphasis.count,
                     block.backing, riseUntil.toDouble())
             } else null
@@ -2539,18 +2560,25 @@ internal class LyricInkView(
             val shiftY = if (emphasisFrame == null) em * lift * remainingLift else
                 pivotY * (1f - scale) + em * (emphasisFrame.floatYEm + emphasisFrame.translateYEm * scale) * remainingLift
             if (retirement != null && (shiftY != 0f || scale != 1f || shiftX != 0f)) hasRetiringMotion = true
-            if (emphasisFrame != null && emphasis != null && glowAlpha != 0 &&
-                emphasisFrame.glowAlpha > 0f && glyph.ink.hasHalo) {
-                // One local sample per glowing word band. Don't modify the ink,
-                // the sweep mask or the radius of the cached alpha texture.
-                if (glowGain < 0f) {
-                    val centerX = blockX + (band.inkBounds.left + band.inkBounds.width * .5f) * block.scaleX
-                    val centerY = blockY + (band.top + band.bottom) * .5f
-                    val light = (parent as? NativeLyricsView)?.backdropLuminanceAt(x + centerX, y + centerY) ?: 0f
-                    glowGain = emphasis.timing.glowGain(light)
+            val glowing = emphasisFrame != null && emphasis != null && glowAlpha != 0 &&
+                emphasisFrame.glowAlpha > 0f && glyph.ink.hasHalo
+            if (glowing && glowGain < 0f) {
+                val centerX = blockX + (band.inkBounds.left + band.inkBounds.width * .5f) * block.scaleX
+                val centerY = blockY + (band.top + band.bottom) * .5f
+                val light = host?.backdropLuminanceAt(x + centerX, y + centerY) ?: 0f
+                glowGain = emphasis.timing.glowGain(light)
+                if (hdr != null && host != null && !host.isScrubbing && !motionPaused &&
+                    sample != null && band.sweep != null && maskAlpha != palette.dark &&
+                    palette.bright > palette.dark && palette.maskBright > palette.maskDark) {
+                    hdrGain = emphasis.timing.hdrGain(light, host.hdrHeadroom)
                 }
+            }
+            val ink = if (hdr != null && Build.VERSION.SDK_INT >= 33 && !glyph.ink.colorGlyph) {
+                hdr.prepare(palette, if (glowing) emphasisFrame.glowAlpha * hdrGain else 0f)
+            } else null
+            if (glowing) {
                 glyph.ink.drawHalo(canvas, glowPaint, glowAlpha, emphasisFrame.glowAlpha * glowGain,
-                    em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures)
+                    em * emphasisFrame.glowRadiusEm, scale, shiftX, shiftY, retainTexture = keepGlyphTextures, hdr = ink)
             } else glyph.ink.releaseHalo()
             // ALPHA_8 glyphs use the shader directly. A color glyph needs a mask over
             // its existing colors only while the feather passes through its band.
@@ -2559,7 +2587,7 @@ internal class LyricInkView(
                 canvas.saveLayer(left, top, right, bottom, null)
             } else -1
             glyph.ink.drawBody(canvas, texturePaint, textureAlpha, scale, shiftX, shiftY,
-                warmHalo = warmHalo, retainTexture = keepGlyphTextures)
+                warmHalo = warmHalo, retainTexture = keepGlyphTextures, hdr = ink)
             if (colorLayer != -1) {
                 mask.shader = gradient
                 canvas.drawRect(left, top, right, bottom, mask)
@@ -2606,7 +2634,8 @@ internal class LyricInkView(
         val inlineAlignmentLetter = Regex("[\\p{L}\\p{N}]")
         const val BACKGROUND_OPACITY_MS = 300L
         const val BACKGROUND_EXIT_CHECK_MS = 50L
-        const val MAX_EMPHASIS_MERGE_GAP_MS = 100L
+        const val MAX_CONTINUOUS_GAP_MS = 100L
+        const val MAX_LATIN_GAP_MS = 300L
         val wordSpace = Regex("[\\s\\p{Z}]+")
     }
 }

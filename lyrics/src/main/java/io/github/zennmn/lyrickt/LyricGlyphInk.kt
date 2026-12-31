@@ -1,6 +1,7 @@
 package io.github.zennmn.lyrickt
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.Canvas
 import android.graphics.Color
@@ -40,7 +41,7 @@ internal class LyricGlyphInk private constructor(
     // A shared minimum footprint keeps a short emphasis visible outside
     // the glyph even at small sizes. Ordinary glyphs still have no halo.
     private val haloKey = if (shadowRadius > 0f) {
-        HaloKey(shape, maxOf(shadowRadius, shape.size * .10f, 1.5f))
+        HaloKey(shape, maxOf(shadowRadius, shape.size * .13f, 1.5f))
     } else null
     private var haloQueued = false
     private var retainedBody: Texture? = null
@@ -60,6 +61,7 @@ internal class LyricGlyphInk private constructor(
         shiftX: Float,
         shiftY: Float,
         retainTexture: Boolean = false,
+        hdr: LyricHdrInk? = null,
     ) {
         val key = haloKey ?: return
         if (glowAlpha <= 0f) {
@@ -81,7 +83,8 @@ internal class LyricGlyphInk private constructor(
             (x + halo.width / glyph.density) * scale + shiftX,
             (y + halo.height / glyph.density) * scale + shiftY)
         paint.alpha = opacity
-        cache.drawTexture(canvas, halo, haloBounds, paint)
+        if (hdr != null && Build.VERSION.SDK_INT >= 33) hdr.draw(canvas, glyph, haloBounds, paint, halo = true)
+        else cache.drawTexture(canvas, halo, haloBounds, paint)
     }
 
     fun drawBody(
@@ -93,6 +96,7 @@ internal class LyricGlyphInk private constructor(
         shiftY: Float,
         warmHalo: Boolean = false,
         retainTexture: Boolean = false,
+        hdr: LyricHdrInk? = null,
     ) {
         val glyph = bodyTexture(retainTexture)
         if (warmHalo && haloKey != null && !haloQueued) {
@@ -107,7 +111,8 @@ internal class LyricGlyphInk private constructor(
                     bodyBounds.right * scale + shiftX, bodyBounds.bottom * scale + shiftY)
             }
         }
-        cache.drawTexture(canvas, glyph.bitmap, bounds, paint)
+        if (hdr != null && Build.VERSION.SDK_INT >= 33) hdr.draw(canvas, glyph, bounds, paint, halo = false)
+        else cache.drawTexture(canvas, glyph.bitmap, bounds, paint)
     }
 
     fun releaseHalo() {
@@ -135,7 +140,10 @@ internal class LyricGlyphInk private constructor(
         val density: Float,
         val x: Int = 0,
         val y: Int = 0,
-    )
+    ) {
+        // UI-thread only. Reuse the existing pixels and evict the sampler with the texture.
+        var sampler: BitmapShader? = null
+    }
 
     internal sealed interface TextureKey
 

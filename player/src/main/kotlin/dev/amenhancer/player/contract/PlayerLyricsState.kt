@@ -12,6 +12,7 @@ data class PlayerLyricsState(
     val theme: LyricInkTheme = DefaultLyricInkTheme,
     val observeTypeface: ((() -> Unit) -> AutoCloseable)? = null,
     val lightweight: Boolean = false,
+    val showHdrReference: Boolean = false,
     val pronunciationAsPrimary: Boolean = false,
     val distanceBlur: Boolean = true,
     val blurOffsetPx: Int = 0,

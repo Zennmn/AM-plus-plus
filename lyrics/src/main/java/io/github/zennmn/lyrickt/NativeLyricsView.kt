@@ -73,6 +73,9 @@ open class NativeLyricsView @JvmOverloads constructor(
     }
 
     companion object {
+        /** Maximum linear highlight luminance relative to SDR white. */
+        const val MAX_HDR_HEADROOM = 3f
+
         /** Aligns voices and compiles the timeline without measuring a view or accessing the UI thread. */
         fun prepareSong(song: LyricSong): PreparedSong = prepareSong(song, 0L)
 
@@ -290,6 +293,31 @@ open class NativeLyricsView @JvmOverloads constructor(
     var playbackPositionReader: (() -> Long?)? = null
     /** Local SDR brightness in [0, 1], in this view's coordinates. Zero keeps the original glow. */
     open fun backdropLuminanceAt(x: Float, y: Float): Float = 0f
+
+    /** The host owns the HDR window. A ratio of one keeps the standard SDR drawing path. */
+    var hdrHeadroom = 1f
+        set(value) {
+            val next = if (Build.VERSION.SDK_INT >= 33 && value.isFinite()) value.coerceIn(1f, MAX_HDR_HEADROOM) else 1f
+            if (next == field) return
+            val hadHdrInk = hdrInk != null
+            field = next
+            if (next == 1f) hdrInk = null
+            else if (Build.VERSION.SDK_INT >= 33 && hdrInk == null) {
+                hdrInk = try { LyricHdrInk() } catch (_: IllegalArgumentException) { null }
+            }
+            // A paused or prefetched row can still have a display list from the old color mode.
+            invalidateInkRows(all = hadHdrInk != (hdrInk != null))
+        }
+    internal var hdrInk: LyricHdrInk? = null
+        private set
+
+    private fun invalidateInkRows(all: Boolean) {
+        for (i in 0 until childCount) {
+            val row = getChildAt(i) as? LyricInkView ?: continue
+            if (all || row.glowInRange) row.invalidate()
+        }
+    }
+
     /** Advance only the singing mask, including readings. Motion follows the lyric clock. */
     var wordLeadMs = 0L
         set(value) {
@@ -330,7 +358,12 @@ open class NativeLyricsView @JvmOverloads constructor(
     private var resetFocus = false
     private var seekPreview: Long? = null
     var isScrubbing = false
-        private set
+        private set(value) {
+            if (field == value) return
+            field = value
+            // The finger may release at exactly the same time while playback is paused.
+            if (hdrInk != null) invalidateInkRows(all = false)
+        }
     private var seekPresentationPlaying: Boolean? = null
     private val presentationPlaying get() = seekPresentationPlaying ?: playing
     private var seekConfirmationFloor: Long? = null

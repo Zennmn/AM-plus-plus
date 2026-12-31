@@ -7,6 +7,32 @@ import org.junit.Test
 
 class AmllWordMotionTest {
     @Test
+    fun hdrSharesTheAmllPeakAndNeverExceedsAvailableHeadroom() {
+        for (last in listOf(false, true)) for (cadence in listOf(.82, 1.0, 1.2)) {
+            var previous = 0f
+            for (duration in listOf(1000L, 1500L, 2000L, 3000L, 6000L)) {
+                val timing = AmllWordMotion.emphasisTiming(0L, duration, 0L, 2, 0, last, cadence)
+                val peak = timing.hdrGain(0f, 3f) * timing.blur
+                assertTrue(peak >= previous && peak <= 2f)
+                val midtone = timing.hdrGain(.4f, 3f) * timing.blur
+                assertTrue(midtone in (peak * .9f)..peak)
+                assertTrue(midtone >= 1.35f)
+                assertEquals(peak, timing.hdrGain(0f, 8f) * timing.blur, 1e-6f)
+                previous = peak
+                assertEquals(0f, timing.hdrGain(0f, 1f), 0f)
+                assertEquals(0f, timing.hdrGain(.7f, 1.3f), 0f)
+                assertTrue(timing.hdrGain(.5f, 1.3f) < timing.hdrGain(.2f, 1.3f))
+                val limited = timing.hdrGain(0f, 1.04f)
+                for (i in 0..2) {
+                    val frame = AmllWordMotion.emphasis(timing.durationMs * i / 2, timing, 0, 2, false)
+                    assertEquals(if (i == 1) peak * .02f else 0f, frame.glowAlpha * limited, 1e-6f)
+                }
+            }
+            if (last) assertEquals(2f, previous, .00001f)
+        }
+    }
+
+    @Test
     fun cadenceChangesTheEmphasisEnvelopeWithoutMovingItsOnsetOrPeakStrength() {
         fun timing(scale: Double) = AmllWordMotion.emphasisTiming(1_000, 3_000, 0, 2, 0, false, scale)
         val fast = timing(.82)
@@ -166,8 +192,8 @@ class AmllWordMotionTest {
                 assertTrue(dark >= previousDark && light >= previousLight)
                 assertTrue(light < dark)
                 if (ms == 1_000L) {
-                    assertTrue(dark in 0.25f..0.27f)
-                    assertTrue(light in 0.17f..0.19f)
+                    assertTrue(dark in 0.40f..0.41f)
+                    assertTrue(light in 0.21f..0.22f)
                 }
                 assertTrue(light <= .34f)
                 if (last) {
@@ -182,6 +208,33 @@ class AmllWordMotionTest {
         val strong = AmllWordMotion.emphasisTiming(0, 4_000L, 0, 1, 0, true)
         assertEquals(1f, strong.glowGain(0f), 0f)
         assertTrue(strong.blur * strong.glowGain(1f) < .35f)
+    }
+
+    @Test
+    fun shortHaloPeaksFollowTheMidtoneTargets() {
+        val targets = listOf(1000L to .33f, 1500L to .34f, 2000L to .35f, 2500L to .37f)
+        for ((ms, target) in targets) {
+            val timing = AmllWordMotion.emphasisTiming(0, ms, 0, 1, 0, false)
+            val peak = AmllWordMotion.emphasis(timing.durationMs / 2, timing, 0, 1, false)
+            assertEquals("halo opacity at $ms ms", target, peak.glowAlpha * timing.glowGain(.4f), .004f)
+        }
+    }
+
+    @Test
+    fun shortHaloLiftTapersToTheOriginalThreeSecondPeak() {
+        for (last in listOf(false, true)) {
+            var previousLift = 1f
+            for (ms in listOf(1000L, 1500L, 2000L, 2500L, 2999L, 3000L, 3500L, 4000L, 8000L)) {
+                val timing = AmllWordMotion.emphasisTiming(0, ms, 0, 1, 0, last)
+                val weak = (1f - timing.blur / .60f).coerceAtLeast(0f)
+                val original = timing.blur + .25f * weak * weak
+                val lift = timing.blur * timing.glowGain(0f) - original
+                if (ms <= 2000L) assertTrue(lift in 0.12f..0.15f)
+                if (ms >= 3000L) assertEquals(original / timing.blur, timing.glowGain(0f), 0f)
+                assertTrue(lift <= previousLift + 1e-6f)
+                previousLift = lift
+            }
+        }
     }
 
     @Test

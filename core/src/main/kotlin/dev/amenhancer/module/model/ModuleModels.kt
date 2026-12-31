@@ -54,6 +54,8 @@ data class ModuleSettings(
     val phoneLiquidGlassMiniSinkBounceDp: Int = EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
     val futureBlurEnabled: Boolean = true,
     val lyricsLightweightMode: Boolean = false,
+    val lyricsHdrGlow: Boolean = false,
+    val lyricsHdrReference: Boolean = false,
     val hideChinesePronunciation: Boolean = false,
     val autoMixEnabled: Boolean = false,
     val autoMixAlgorithm: AutoMixAlgorithm = AutoMixAlgorithm.CORE27,

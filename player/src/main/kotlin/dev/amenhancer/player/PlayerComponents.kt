@@ -541,13 +541,17 @@ internal fun PlayerUi.Toolbar(modifier: Modifier, target: Dp, mini: Boolean = fa
 internal fun Modifier.playerAdditiveBlend(): Modifier = playerAdditiveLayer()
 
 internal fun Modifier.playerAdditiveLayer(
+    lyricHighlights: Boolean = false,
     layerOutsets: (Density.(Size) -> LayerOutsets)? = null,
 ): Modifier = composed {
     val window = LocalView.current.rootView.layoutParams as? android.view.WindowManager.LayoutParams
+    // The window attributes can lag the composition that requests HDR by one traversal.
     if (android.os.Build.VERSION.SDK_INT >= 36 &&
-        window?.colorMode == android.content.pm.ActivityInfo.COLOR_MODE_HDR) {
+        (LocalLyricHdr.current != null || window?.colorMode == android.content.pm.ActivityInfo.COLOR_MODE_HDR)) {
         drawWithCache {
-            val paint = android.graphics.Paint().apply { xfermode = PlayerBlendApi36.additiveXfermode }
+            val paint = android.graphics.Paint().apply {
+                xfermode = if (lyricHighlights) PlayerBlendApi36.lyricXfermode else PlayerBlendApi36.additiveXfermode
+            }
             val outsets = layerOutsets?.invoke(this, size) ?: LayerOutsets.Zero
             val left = -outsets.left.toPx()
             val top = -outsets.top.toPx()
@@ -572,8 +576,32 @@ internal fun Modifier.playerAdditiveLayer(
     }
 }
 
+// Preserve only light already above premultiplied SDR white in the source. A bright
+// background added to an ordinary white lyric must never create HDR on its own.
+internal const val LyricHdrBlend = """
+    half4 lyricBlend(half4 source, half4 destination) {
+        half alpha = min(source.a + destination.a, 1.0);
+        half3 white = fromLinearSrgb(half3(1.0));
+        half3 delta = source.rgb - white * source.a;
+        // Ignore one code value of rounding in normalized 8-bit layers.
+        half excess = max(0.0, min(delta.r, min(delta.g, delta.b)) - 1.0 / 255.0);
+        half3 ceiling = max(destination.rgb, white * alpha + excess);
+        return half4(min(source.rgb + destination.rgb, ceiling), alpha);
+    }
+"""
+
 @android.annotation.TargetApi(36)
 private object PlayerBlendApi36 {
+    val lyricXfermode by lazy {
+        try {
+            android.graphics.RuntimeXfermode(
+                LyricHdrBlend + "half4 main(half4 s, half4 d) { return lyricBlend(s, d); }",
+            )
+        } catch (_: IllegalArgumentException) {
+            additiveXfermode
+        }
+    }
+
     val additiveXfermode = android.graphics.RuntimeXfermode(
         """
         half4 main(half4 source, half4 destination) {

@@ -116,6 +116,8 @@ class OrdinarySettingsWritePolicyTest {
                 "phone_liquid_glass_mini_sink_bounce_dp" to 4,
                 "future_blur_enabled" to false,
                 "lyrics_lightweight_mode" to false,
+                "lyrics_hdr_glow" to false,
+                "lyrics_hdr_reference" to false,
                 "hide_chinese_pronunciation" to false,
                 "auto_mix_enabled" to false,
                 "auto_mix_algorithm" to "core27",

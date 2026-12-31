@@ -1,6 +1,7 @@
 package dev.amenhancer.player
 
 import android.content.Context
+import android.os.Build
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.ViewConfiguration
@@ -237,6 +238,7 @@ internal class LyricHost(context: Context, theme: LyricInkTheme, private val foc
         onSeek = null
         onLyricLongPress = null
         playbackPositionReader = null
+        hdrHeadroom = 1f
         backdrop = null
         previewedRequest = null
         setSong(null)
@@ -379,10 +381,19 @@ internal fun PlayerUi.LyricsPage(
             } else handset.viewport(bounds.height.toInt())
         }
         val style = viewport.style(plain, lyrics.typography, lyrics.pronunciationAsPrimary)
+        val hdr = if (selected && active) LocalLyricHdr.current else null
+        val layer = Modifier.playerAdditiveLayer(lyricHighlights = hdr != null) { LayerOutsets(left = 8.dp, right = 8.dp) }
+        val composite = if (Build.VERSION.SDK_INT >= 36 && selected && active && lyrics.showHdrReference &&
+            !lyrics.lightweight && document?.timing == "Word") {
+            val chart = remember(hdr, locale) {
+                LyricHdrReference(hdr, text(LYRICS_HDR_DIRECT), text(LYRICS_HDR_BLENDED))
+            }
+            chart.outside.then(layer).then(chart.inside)
+        } else layer
         AndroidView(
             modifier = Modifier.fillMaxSize()
                 .onGloballyPositioned { host?.origin = it.positionInRoot() }
-                .playerAdditiveLayer { LayerOutsets(left = 8.dp, right = 8.dp) }
+                .then(composite)
                 .viewportFade(topFade, tablet, fade, if (narrowTimed) ({ host }) else null),
             factory = { context ->
                 val clearance = if (layout == PlayerLayout.Narrow) with(density) { NarrowLyricsFocusClearance.toPx() } else null
@@ -395,6 +406,7 @@ internal fun PlayerUi.LyricsPage(
             update = { view ->
                 view.touch = onChildTouch
                 view.backdrop = lyricBackdrop
+                view.hdrHeadroom = hdr?.floatValue ?: 1f
                 view.swipe = if (gestures) actions::setControlsVisible else null
                 view.playbackPositionReader = if (!active) null else { { lyricSeek.framePosition(clock::positionMs) } }
                 view.lyricOffsetMs = lyrics.offsetMs

@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.MessageQueue
 import android.os.SystemClock
 import android.util.Log
+import android.view.Window
 import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.*
@@ -182,6 +183,7 @@ fun StandalonePlayerRoot(
     trimBlackBars: Boolean = false,
     immersiveLandscapeArtwork: Boolean = true,
     nativeMiniAspect: Float? = null,
+    lyricHdrWindow: Window? = null,
 ) {
     val chrome = sheet.geometry
     val host = chrome.hostBounds
@@ -421,6 +423,11 @@ fun StandalonePlayerRoot(
     val narrowSwipe = narrow && trackSwipe.captured != null
     val toolsVisible = menuVisible || singVisible
     val toolsGlass = toolsVisible && lyricsGlassEnabled
+    val hdr = if (lyricHdrWindow != null && visible && focused && expanded && !sheet.transitioning &&
+        detail == PlayerDetail.Lyrics && lyricsAvailable && state.page.overlay == null && !state.isVideo &&
+        !lyrics.lightweight && lyrics.song?.timing == "Word") {
+        rememberLyricHdr(lyricHdrWindow, artwork.displayedBitmap, poster, mixArtwork?.outgoing?.image)
+    } else null
     PlayerSheetContainer(
         state = sheet,
         artwork = artwork,
@@ -473,12 +480,14 @@ fun StandalonePlayerRoot(
                     surround = surround, tablet = tabletArt, immersive = immersiveSource != null)
             }
             Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
-                when (layout) {
-                    PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
-                        checkNotNull(portraitProgress), top, left, right)
-                    PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, top), maxOf(40.dp, bottom), left, right)
-                    PlayerLayout.Tablet -> Box(Modifier.fillMaxSize().absolutePadding(left, top, right, bottom)) {
-                        ui.TabletPlayerLayout(checkNotNull(tabletPane))
+                CompositionLocalProvider(LocalLyricHdr provides hdr) {
+                    when (layout) {
+                        PlayerLayout.Portrait -> ui.PortraitPlayer(checkNotNull(portraitGeometry), checkNotNull(portraitMeasurements),
+                            checkNotNull(portraitProgress), top, left, right)
+                        PlayerLayout.Narrow -> ui.NarrowLandscapePlayer(maxOf(40.dp, top), maxOf(40.dp, bottom), left, right)
+                        PlayerLayout.Tablet -> Box(Modifier.fillMaxSize().absolutePadding(left, top, right, bottom)) {
+                            ui.TabletPlayerLayout(checkNotNull(tabletPane))
+                        }
                     }
                 }
             }

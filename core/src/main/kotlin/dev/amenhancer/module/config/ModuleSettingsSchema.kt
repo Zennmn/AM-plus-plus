@@ -90,6 +90,8 @@ object ModuleSettingsSchema {
             ) ?: EnhancementDefaults.GLASS_MINI_SINK_BOUNCE_DP,
         futureBlurEnabled = values.boolean(KEY_FUTURE_BLUR, default = true),
         lyricsLightweightMode = values.boolean(KEY_LYRICS_LIGHTWEIGHT_MODE, default = false),
+        lyricsHdrGlow = values.boolean(KEY_LYRICS_HDR_GLOW, default = false),
+        lyricsHdrReference = values.boolean(KEY_LYRICS_HDR_REFERENCE, default = false),
         hideChinesePronunciation = values.boolean(KEY_HIDE_CHINESE_PRONUNCIATION, default = false),
         autoMixEnabled = values.boolean(KEY_AUTO_MIX, default = false),
         autoMixAlgorithm = AutoMixAlgorithm.decode(values.string(KEY_AUTO_MIX_ALGORITHM)),
@@ -184,6 +186,8 @@ object ModuleSettingsSchema {
                 ),
             KEY_FUTURE_BLUR to settings.futureBlurEnabled,
             KEY_LYRICS_LIGHTWEIGHT_MODE to settings.lyricsLightweightMode,
+            KEY_LYRICS_HDR_GLOW to settings.lyricsHdrGlow,
+            KEY_LYRICS_HDR_REFERENCE to settings.lyricsHdrReference,
             KEY_HIDE_CHINESE_PRONUNCIATION to settings.hideChinesePronunciation,
             KEY_AUTO_MIX to settings.autoMixEnabled,
             KEY_AUTO_MIX_ALGORITHM to settings.autoMixAlgorithm.storageValue,
@@ -500,6 +504,8 @@ object ModuleSettingsSchema {
         KEY_PHONE_LIQUID_GLASS_MINI_SINK_BOUNCE_DP,
         KEY_FUTURE_BLUR,
         KEY_LYRICS_LIGHTWEIGHT_MODE,
+        KEY_LYRICS_HDR_GLOW,
+        KEY_LYRICS_HDR_REFERENCE,
         KEY_HIDE_CHINESE_PRONUNCIATION,
         KEY_AUTO_MIX,
         KEY_AUTO_MIX_ALGORITHM,
@@ -572,6 +578,8 @@ object ModuleSettingsSchema {
         "phone_liquid_glass_mini_sink_bounce_dp"
     private const val KEY_FUTURE_BLUR = "future_blur_enabled"
     private const val KEY_LYRICS_LIGHTWEIGHT_MODE = "lyrics_lightweight_mode"
+    private const val KEY_LYRICS_HDR_GLOW = "lyrics_hdr_glow"
+    private const val KEY_LYRICS_HDR_REFERENCE = "lyrics_hdr_reference"
     private const val KEY_HIDE_CHINESE_PRONUNCIATION = "hide_chinese_pronunciation"
     private const val KEY_AUTO_MIX = "auto_mix_enabled"
     private const val KEY_AUTO_MIX_ALGORITHM = "auto_mix_algorithm"
