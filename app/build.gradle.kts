@@ -41,8 +41,8 @@ android {
         applicationId = "dev.amenhancer.module"
         minSdk = 26
         targetSdk = 37
-        versionCode = 130
-        versionName = "1.7.6-beta.5"
+        versionCode = 131
+        versionName = "1.7.6-beta.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
