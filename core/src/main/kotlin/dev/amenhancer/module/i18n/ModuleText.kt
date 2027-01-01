@@ -682,6 +682,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LYRICS_MATCH_SAVED("Matched", "已匹配"),
     LYRICS_MATCH_TIMING_WORD("Word", "逐字"),
     LYRICS_MATCH_TIMING_LINE("Line", "逐行"),
+    LYRICS_MATCH_TRANSLATED("Trans", "译"),
     LYRICS_MATCH_SHORTER("%1\$s s shorter", "短 %1\$s 秒"),
     LYRICS_MATCH_LONGER("%1\$s s longer", "长 %1\$s 秒"),
     LYRICS_MATCH_SAME_DURATION("Same length", "时长相同"),

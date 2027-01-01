@@ -11,6 +11,7 @@ import dev.amenhancer.module.lyrics.*
 import dev.amenhancer.module.lyrics.source.LyricFetchFailure
 import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
 import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.source.PlatformSongLyricsInfo
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings
@@ -236,7 +237,7 @@ internal class EmbeddedLyricsPlaybackRuntime(
         source: String,
         songs: List<PlatformSong>,
         current: () -> Boolean,
-        onResolved: (String, TtmlTimingMode) -> Unit,
+        onResolved: (String, PlatformSongLyricsInfo) -> Unit,
     ) {
         platforms?.probeTimings(
             source = source,

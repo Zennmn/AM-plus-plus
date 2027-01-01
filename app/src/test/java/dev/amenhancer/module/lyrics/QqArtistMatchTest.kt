@@ -21,10 +21,8 @@ class QqArtistMatchTest {
         val mid = "002RGQGi1HkAdE"
         val http = object : LyricHttpTransport {
             override fun get(url: String) = when {
-                "smartbox_new" in url ->
-                    """{"code":0,"data":{"song":{"itemlist":[{"name":"$title","mid":"$mid","singer":"中岛美嘉"}]}}}"""
-                "get_song_detail_yqq" in url ->
-                    """{"code":0,"song0":{"code":0,"data":{"track_info":{"mid":"$mid","interval":275}}}}"""
+                "DoSearchForQQMusicDesktop" in url ->
+                    """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[{"mid":"$mid","title":"$title","name":"$title","singer":[{"name":"中岛美嘉"}],"album":{"name":""},"interval":275}]}}}}}"""
                 "GetPlayLyricInfo" in url ->
                     """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]A(1000,400)B(1400,500)"}}}"""
                 else -> null

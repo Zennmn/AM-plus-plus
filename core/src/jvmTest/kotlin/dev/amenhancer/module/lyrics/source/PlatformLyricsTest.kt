@@ -100,7 +100,7 @@ class PlatformLyricsTest {
         assertTrue(http.urls.last().contains("id=7&"))
         assertFalse(http.urls.any { it.contains("id=42") })
         for (invalid in listOf(rows.replace("180400", "184000"), rows.replace("Local", "Local (Live)"),
-                rows + "," + rows.replace("7,", "8,"))) {
+                rows + "," + rows.replace("7,", "8,").replace("180400", "182400"))) {
             songs = invalid
             http.urls.clear()
             assertNull(resolver.fetch(42, listOf(ncm), corrected))
@@ -133,10 +133,8 @@ class PlatformLyricsTest {
         var seconds = 179
         val http = Fake { url ->
             when {
-                "smartbox_new" in url ->
-                    """{"code":0,"data":{"song":{"itemlist":[{"name":"Local","mid":"$mid","singer":"Singer"}]}}}"""
-                "get_song_detail_yqq" in url ->
-                    """{"code":0,"song0":{"code":0,"data":{"track_info":{"mid":"$mid","name":"Local","album":{"name":"Day"},"interval":$seconds}}}}"""
+                "DoSearchForQQMusicDesktop" in url ->
+                    """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[{"mid":"$mid","title":"Local","name":"Local","singer":[{"name":"Singer"}],"album":{"name":"Day"},"interval":$seconds}]}}}}}"""
                 "GetPlayLyricInfo" in url && mid in url ->
                     """{"code":0,"req":{"code":0,"data":{"lyric":"[1100,900]a(1100,400)b(1500,500)"}}}"""
                 else -> null
@@ -145,7 +143,7 @@ class PlatformLyricsTest {
         val platform = PlatformLyricsClient(http, { true })
         val resolver = AutoLyricsSourceResolver(emptyList(), platform)
         assertEquals(mid, resolver.fetch(42, listOf(qq), corrected)?.platformId)
-        assertEquals(3, http.urls.size)
+        assertEquals(2, http.urls.size)
         assertTrue("Local%20Singer" in http.urls.first())
         seconds = 185
         http.urls.clear()
@@ -252,19 +250,43 @@ class PlatformLyricsTest {
         assertTrue(value.contains("""begin="9.500""""))
     }
 
-    @Test fun probeTimingsClassifiesWordLineAndEmptyWithoutBlockingSearch() {
+    @Test fun sameMasterDuplicatesPreferWordLyricsWithTranslation() {
+        val singleAndEp = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":"Local"},"dt":180400},""" +
+            """{"id":8,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":"Album"},"dt":180400}"""
+        val translatedYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)春(1000,400,0)風"},"tlyric":{"lyric":"[00:00.50]译文"}}"""
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[$singleAndEp]}}"""
+                "id=7&" in url -> yrc
+                "id=8&" in url -> translatedYrc
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        val hit = resolver.fetch(42, listOf(ncm), corrected)
+        assertEquals("8", hit?.platformId)
+        assertTrue(TtmlTimingPolicy.metadataOf(hit!!.ttml).hasTranslation)
+    }
+
+    @Test fun probeTimingsClassifiesWordLineTranslationAndEmptyWithoutBlockingSearch() {
         val qqSongs = listOf(
             PlatformSong("001234567890ab", "Word", "A", "", 180_000),
             PlatformSong("001234567890cd", "Line", "B", "", 180_000),
             PlatformSong("001234567890ef", "Empty", "C", "", 180_000),
         )
         val qqHttp = Fake {
-            """{"code":0,"req0":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}},"req1":{"code":0,"data":{"lyric":"[00:01.00]plain line"}},"req2":{"code":0,"data":{"lyric":""}}}"""
+            """{"code":0,"req0":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)","trans":"[00:01.00]译"}},"req1":{"code":0,"data":{"lyric":"[00:01.00]plain line"}},"req2":{"code":0,"data":{"lyric":""}}}"""
         }
-        val qqResolved = linkedMapOf<String, TtmlTimingMode>()
-        PlatformLyricsClient(qqHttp, { true }).probeTimings(qq, qqSongs) { id, mode -> qqResolved[id] = mode }
+        val qqResolved = linkedMapOf<String, PlatformSongLyricsInfo>()
+        PlatformLyricsClient(qqHttp, { true }).probeTimings(qq, qqSongs) { id, info -> qqResolved[id] = info }
         assertEquals(1, qqHttp.urls.size)
-        assertEquals(mapOf("001234567890ab" to TtmlTimingMode.WORD, "001234567890cd" to TtmlTimingMode.NON_WORD), qqResolved)
+        assertEquals(
+            mapOf(
+                "001234567890ab" to PlatformSongLyricsInfo(TtmlTimingMode.WORD, hasTranslation = true),
+                "001234567890cd" to PlatformSongLyricsInfo(TtmlTimingMode.NON_WORD, hasTranslation = false),
+            ),
+            qqResolved,
+        )
 
         val ncmSongs = listOf(
             PlatformSong("1", "Word", "A", "", 180_000),
@@ -274,12 +296,18 @@ class PlatformLyricsTest {
         val ncmHttp = Fake { url ->
             when {
                 "id=1&" in url -> yrc
-                "id=2&" in url -> """{"code":200,"lrc":{"lyric":"[00:01.00]line"}}"""
+                "id=2&" in url -> """{"code":200,"lrc":{"lyric":"[00:01.00]line"},"tlyric":{"lyric":"[00:01.00]译文"}}"""
                 else -> """{"code":200,"uncollected":true}"""
             }
         }
-        val ncmResolved = linkedMapOf<String, TtmlTimingMode>()
-        PlatformLyricsClient(ncmHttp, { true }).probeTimings(ncm, ncmSongs) { id, mode -> ncmResolved[id] = mode }
-        assertEquals(mapOf("1" to TtmlTimingMode.WORD, "2" to TtmlTimingMode.NON_WORD), ncmResolved)
+        val ncmResolved = linkedMapOf<String, PlatformSongLyricsInfo>()
+        PlatformLyricsClient(ncmHttp, { true }).probeTimings(ncm, ncmSongs) { id, info -> ncmResolved[id] = info }
+        assertEquals(
+            mapOf(
+                "1" to PlatformSongLyricsInfo(TtmlTimingMode.WORD, hasTranslation = false),
+                "2" to PlatformSongLyricsInfo(TtmlTimingMode.NON_WORD, hasTranslation = true),
+            ),
+            ncmResolved,
+        )
     }
 }

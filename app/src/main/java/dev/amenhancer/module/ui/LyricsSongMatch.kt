@@ -7,7 +7,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,6 +54,7 @@ import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.source.PlatformSongLyricsInfo
 import dev.amenhancer.module.lyrics.source.lyricsQueries
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.math.BigDecimal
@@ -107,7 +107,7 @@ internal fun LyricsSongMatchContent(
     var revision by remember(id) { mutableIntStateOf(0) }
     var results by remember(id, source, revision) { mutableStateOf<List<PlatformSong>?>(null) }
     var searching by remember(id, source, revision) { mutableStateOf(submitted.isNotEmpty()) }
-    val timings = remember(id, source) { mutableStateMapOf<String, TtmlTimingMode>() }
+    val timings = remember(id, source) { mutableStateMapOf<String, PlatformSongLyricsInfo>() }
     val search: () -> Unit = {
         val keyword = input.text.toString().trim()
         focus.clearFocus()
@@ -299,22 +299,24 @@ internal fun matchDurationDifference(trackMs: Long, currentMs: Long?, locale: Lo
 }
 
 @Composable
-private fun TimingTag(mode: TtmlTimingMode, locale: Locale) {
+private fun TimingTag(info: PlatformSongLyricsInfo, locale: Locale) {
     val colors = MiuixTheme.colorScheme
     val dark = colors.background.luminance() < .5f
-    val word = mode == TtmlTimingMode.WORD
+    val word = info.timingMode == TtmlTimingMode.WORD
     val background = when {
         word -> colors.primary.copy(alpha = if (dark) .18f else .12f)
         else -> colors.onSurface.copy(alpha = if (dark) .10f else .07f)
     }
     val contentColor = if (word) colors.primary else colors.onSurfaceVariantSummary
+    val translationColor = if (word) colors.primary else colors.onSurface.copy(alpha = if (dark) .78f else .72f)
     val label = if (word) ModuleText.LYRICS_MATCH_TIMING_WORD else ModuleText.LYRICS_MATCH_TIMING_LINE
-    Box(
+    Row(
         modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
+            .clip(RoundedCornerShape(6.dp))
             .background(background)
-            .padding(horizontal = 5.dp, vertical = 1.dp),
-        contentAlignment = Alignment.Center,
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         Text(
             text = label.text(locale = locale),
@@ -325,6 +327,22 @@ private fun TimingTag(mode: TtmlTimingMode, locale: Locale) {
             maxLines = 1,
             softWrap = false,
         )
+        if (info.hasTranslation) {
+            Text(
+                text = "·",
+                color = contentColor.copy(alpha = .45f),
+                style = MiuixTheme.textStyles.footnote1,
+                maxLines = 1,
+                softWrap = false,
+            )
+            Text(
+                text = ModuleText.LYRICS_MATCH_TRANSLATED.text(locale = locale),
+                color = translationColor,
+                style = MiuixTheme.textStyles.footnote1.copy(fontWeight = FontWeight.Medium),
+                maxLines = 1,
+                softWrap = false,
+            )
+        }
     }
 }
 
@@ -333,7 +351,7 @@ private fun RecordingRow(
     track: PlatformSong,
     currentMs: Long?,
     locale: Locale,
-    timing: TtmlTimingMode? = null,
+    timing: PlatformSongLyricsInfo? = null,
     saved: Boolean = false,
     onClick: () -> Unit,
 ) {

@@ -20,16 +20,20 @@ internal object TimedLyricsTtml {
     private const val QQ_READING_TOLERANCE_MS = 10L
     private const val APPLE = "http://music.apple.com/lyric-ttml-internal"
 
-    fun timingMode(
+    fun inspect(
         main: String?,
+        translation: String? = null,
         qq: Boolean,
         startTs: Long? = null,
         durationMs: Long? = null,
-    ): TtmlTimingMode? {
+    ): PlatformSongLyricsInfo? {
         val original = parse(main, qq, durationMs)
         if (original.isEmpty()) return null
         val cutoff = startTs?.takeIf { qq && it > 0 && original.last().start >= it } ?: 0L
-        return if (hasWordTiming(original, cutoff)) TtmlTimingMode.WORD else TtmlTimingMode.NON_WORD
+        val mode = if (hasWordTiming(original, cutoff)) TtmlTimingMode.WORD else TtmlTimingMode.NON_WORD
+        val hasTranslation = !translation.isNullOrBlank() &&
+            align(original, parse(translation, qq, durationMs), cutoff).isNotEmpty()
+        return PlatformSongLyricsInfo(mode, hasTranslation)
     }
 
     private fun hasWordTiming(lines: List<Line>, cutoff: Long): Boolean = lines.any { line ->
