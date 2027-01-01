@@ -19,10 +19,12 @@ private val lowerCasePhrase = Regex("""[a-z][a-z\p{P} ]*""")
 private val production = Regex(
     """(?:作[词詞]|作曲|[编編]曲)者?|填[词詞]|(?:作?[词詞]|填[词詞])[/、&・·+]?作?曲|歌[词詞][制製]作|""" +
         """(?:配唱|音[乐樂]|人[声聲])?[制製]作人|(?:音[乐樂])?[监監][制製]|[制製]作[统統][筹籌]|音[乐樂][总總][监監]|""" +
-        """(?:[和合][声聲音]|弦[乐樂])(?:[编編][写寫排]|[设設][计計])|(?:人[声聲]|音[频頻乐樂])[编編][辑輯]|""" +
-        """(?:(?:人[声聲])?[录錄録]音|混音)(?:(?:工程)?[师師]|[室棚])|母[带帶](?:[后後]期)?(?:[处處]理)?(?:工程)?[师師]|""" +
-        """母[带帶][处處]理|작사|작곡|편곡|프로듀서|프로듀싱|プロデュース|(?:音楽)?プロデューサー|ミックス|マスタリング|""" +
-        """lyricist|composer|arranger|(?:vocal|executive)?producer|(?:recording|mixing|mastering)engineer|""" +
+        """(?:[和合][声聲音]|弦[乐樂])(?:[编編][写寫排]|[设設][计計])|(?:人[声聲]|音[频頻乐樂])[编編][辑輯]|[制製][谱譜]|""" +
+        """(?:(?:人[声聲]|[乐樂]器|弦[乐樂])?[录錄録]音|混音)(?:(?:工程)?[师師]|[室棚])|""" +
+        """母[带帶](?:[后後]期)?(?:[制製]作|[处處]理)?(?:工程)?[师師]|母[带帶](?:[处處]理|[制製]作)|""" +
+        """작사|작곡|편곡|프로듀서|프로듀싱|プロデュース|(?:音楽)?プロデューサー|ミックス|マスタリング|""" +
+        """lyricist|composer|arranger|(?:vocal|executive)?producer|vocalartist|(?:music)?copyist|""" +
+        """(?:(?:vocal|instrumental|strings?|orchestra)?recording|mixing|mastering)(?:engineer|studio)|""" +
         """(?:lyrics?|words?|music|lyrics?andmusic|musicandlyrics?|written|composed|arranged|produced|prod\.?|recorded|mixed|mastered)by""",
 )
 private val supporting = Regex(
@@ -31,13 +33,16 @@ private val supporting = Regex(
         """녹음|믹싱|마스터링|lyrics?|music|arrangement|recording|mixing|mastering""",
 )
 private val instrument = Regex(
-    """(?:[电電]子?|木|原[声聲])?吉他|[贝貝]斯|[钢鋼]琴|[键鍵][盘盤]|鼓[组組]?|弦[乐樂]|小提琴|大提琴|""" +
-        """古[筝箏]|二胡|琵琶|笛子|[唢嗩][呐吶]|(?:acoustic|electric|bass)?guitars?|bass|drums?|piano|keyboards?|strings|""" +
+    """(?:[电電]子?|木|原[声聲])?吉他|(?:[电電]子?|木|原[声聲])?[贝貝][斯司]|[钢鋼]琴|[键鍵][盘盤]|(?:架子)?鼓[组組]?|""" +
+        """弦[乐樂](?:四重奏|[团團])?|(?:小|中|大|低音)?提琴|[萨薩]克斯|小[号號]|[长長][号號]|[圆圓][号號]|""" +
+        """古[筝箏]|二胡|琵琶|笛子|[长長]笛|[唢嗩][呐吶]|合成器|""" +
+        """(?:acoustic|electric|bass)?(?:guitars?|bass)|drums?|percussion|piano|keyboards?|synthesizer|""" +
+        """strings?(?:quartet)?|violin|viola|cello|sax(?:ophone)?|trumpet|trombone|flute|horn|""" +
         """zither|ギター|ベース|ドラム|ピアノ|기타|베이스|드럼|피아노""",
 )
 // These may also be performance cues or prose. Only include them between recognized credits.
 private val insideCredits = Regex(
-    """[和合][声聲音]|[主伴]唱|演奏|(?:backing|lead|background)?vocals?|ボーカル|보컬|""" +
+    """人[声聲]|[和合][声聲音]|[主伴]唱|演奏|(?:backing|lead|background)?vocals?|ボーカル|보컬|""" +
         """[编編][写寫辑輯]|[企策][划劃]|文案|宣[传傳]""",
 )
 private val songInfo = Regex("""演唱|原唱|歌手|歌名|歌曲名|歌唱|歌|唄""")
@@ -64,13 +69,20 @@ private fun String.creditRole(): String? {
     // Short labels and unpunctuated English bylines also occur in sung sentences.
     if (label.length == 1 && name.length > 4 && name.all { it in '\u3400'..'\u9fff' }) return null
     if (colon < 0 && label.first() in 'a'..'z' && !label.endsWith("by")) return null
-    val primary = production.matches(label)
+    val parts = roleSeparator.split(label)
+    val primary = production.matches(label) || (
+        colon >= 0 && parts.any(production::matches) &&
+            parts.all { production.matches(it) || supporting.matches(it) || insideCredits.matches(it) }
+        )
     if ((!primary || colon < 0) && ' ' in name && lowerCasePhrase.matches(name)) return null
-    if (primary) return label
+    if (production.matches(label)) return label
     if (colon >= 0 && (insideCredits.matches(label) || songInfo.matches(label))) return label
     // A bilingual or compound label is one credit, never two independent confirmations.
-    val parts = roleSeparator.split(label)
-    if (!parts.all { production.matches(it) || supporting.matches(it) || instrument.matches(it) }) return null
+    if (!parts.all {
+            production.matches(it) || supporting.matches(it) || instrument.matches(it) ||
+                (colon >= 0 && insideCredits.matches(it))
+        }
+    ) return null
     if (parts.any(instrument::matches) && (colon < 0 || playingCue.matches(name))) return null
     return parts.firstOrNull(production::matches) ?: parts.first()
 }
@@ -108,7 +120,7 @@ private fun LyricSong.creditCount(intro: Boolean, names: List<String>): Int {
         }
         val delimited = ':' in text || roleSeparator.containsMatchIn(role)
         val explicit = delimited && production.matches(role)
-        if (!explicit && words.any { it.isTimed && it.begin != words.first().begin }) break
+        if (!explicit && ':' !in text && words.any { it.isTimed && it.begin != words.first().begin }) break
         if (insideCredits.matches(role)) {
             if (firstRole == null) break
             continue

@@ -138,4 +138,15 @@ class TimedLyricsTtmlTest {
         assertEquals("next", doc.getElementsByTagName("text").item(1).textContent)
         assertEquals(listOf("17.638-18.338 甲乙"), doc.spans())
     }
+
+    @Test fun qqCentisecondTruncatedFirstTranslationAttachesAcrossStartTsCutoff() {
+        val doc = parse(
+            "[23334,1200]I (23334,400)woke(23734,800)[25283,1000]A (25283,400)world(25683,600)",
+            trans = "[00:00.93]以下歌词翻译由大模型提供\n[00:23.33]我随焰火醒来\n[00:25.28]静悄悄的世界",
+            start = 23334,
+        )
+        assertEquals("我随焰火醒来", doc.getElementsByTagName("text").item(0).textContent)
+        assertEquals("静悄悄的世界", doc.getElementsByTagName("text").item(1).textContent)
+        assertFalse(doc.documentElement.textContent.contains("大模型"))
+    }
 }

@@ -32,7 +32,7 @@ internal object TimedLyricsTtml {
         val cutoff = startTs?.takeIf { qq && it > 0 && original.last().start >= it } ?: 0L
         val mode = if (hasWordTiming(original, cutoff)) TtmlTimingMode.WORD else TtmlTimingMode.NON_WORD
         val hasTranslation = !translation.isNullOrBlank() &&
-            align(original, parse(translation, qq, durationMs), cutoff).isNotEmpty()
+            align(original, parse(translation, qq, durationMs), cutoff, allowCentisecondFloor = qq).isNotEmpty()
         return PlatformSongLyricsInfo(mode, hasTranslation)
     }
 
@@ -60,7 +60,7 @@ internal object TimedLyricsTtml {
             if (words === line.words) line else line.copy(words = words)
         }
         // Match before trimming so a credit cannot slide to the first vocal.
-        val translations = align(lines, parse(translation, qq, durationMs), cutoff)
+        val translations = align(lines, parse(translation, qq, durationMs), cutoff, allowCentisecondFloor = qq)
         val readings = align(lines, parse(pronunciation, qq, durationMs), cutoff, qqReadings = qq && wordTimed)
         val vocals = lines.dropWhile { it.start < cutoff }
         val end = vocals.maxOf { it.end }
@@ -157,12 +157,15 @@ internal object TimedLyricsTtml {
         annotations: List<Line>,
         cutoff: Long,
         qqReadings: Boolean = false,
+        allowCentisecondFloor: Boolean = false,
     ): Map<Long, Line> {
         if (annotations.isEmpty()) return emptyMap()
+        val floorCutoff = if (allowCentisecondFloor && cutoff > 0) cutoff - cutoff % 10 else cutoff
         val result = mutableMapOf<Long, Line>()
         for (item in annotations) {
             val early = item.start < cutoff
-            if (early && (!qqReadings || cutoff - item.start > QQ_READING_TOLERANCE_MS)) continue
+            val centisecondMatch = early && allowCentisecondFloor && item.start == floorCutoff
+            if (early && !centisecondMatch && (!qqReadings || cutoff - item.start > QQ_READING_TOLERANCE_MS)) continue
             val index = lines.binarySearchBy(item.start) { it.start }
             val rowIndex = if (index >= 0) index else {
                 val pos = -index - 1
@@ -178,8 +181,9 @@ internal object TimedLyricsTtml {
             val fitted = if (qqReadings && !tied(rowIndex - 1) && !tied(rowIndex + 1)) {
                 fitReadingBounds(target.words, words)
             } else null
-            // Only a fully matched, timed first reading may straddle the vocal cutoff.
-            if (early) {
+            // Only a fully matched, timed first reading (or a centisecond-truncated QQ LRC translation)
+            // may straddle the vocal cutoff.
+            if (early && !centisecondMatch) {
                 if (fitted == null || delta > QQ_READING_TOLERANCE_MS || fitted.any { it.start < cutoff }) continue
                 if (abs(target.end - item.end) > QQ_READING_TOLERANCE_MS) continue
             }

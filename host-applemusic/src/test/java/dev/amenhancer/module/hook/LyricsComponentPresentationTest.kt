@@ -149,6 +149,43 @@ class LyricsComponentPresentationTest {
         }
     }
 
+    @Test fun stripsWordTimedBilingualStudioAndInstrumentOutroCredits() {
+        val outro = listOf(
+            "人声 Vocal Artist：当山真玲",
+            "制谱 Music Copyist：刘乃齐 Ruri (HOYO-MiX) / 吴泽熙 Jersey Wu (HOYO-MiX)",
+            "和声 Backing Vocal：当山真玲",
+            "电吉他 Electric Guitar：李力 / 葛金桥/宫奇Gon (HOYO-MiX)",
+            "电贝司 Electric bass：努而德科",
+            "小提琴 Violin：刘星 / 刘沁妤",
+            "中提琴 Viola：王璐",
+            "大提琴 Cello：王俊凯",
+            "弦乐四重奏 String Quartet：刘星弦乐团",
+            "萨克斯 Sax：李世海",
+            "小号 Trumpet：胡丹峰",
+            "长号 Trombone：曹侃",
+            "架子鼓 Drums：李佩莹",
+            "人声录音棚 Vocal Recording Studio：prime sound studio form",
+            "人声录音师 Vocal Recording Engineer：畠山耕平 (prime sound studio form)",
+            "乐器录音棚 Instrumental Recording Studio：羊绒工作室 Cashmere Studios/奕和录音棚 Yihe Studio",
+            "乐器录音师 Instrumental Recording Engineer：沈锦天@Cashmere Studios/唐一展@Soundhub Studios",
+            "混音师 Mixing Engineer：宫奇Gon (HOYO-MiX)",
+            "母带制作 Mastering Engineer：宫奇Gon (HOYO-MiX)",
+            "出品 Produced by：HOYO-MiX",
+        )
+        val vocal = LyricLine(10_000, 12_000, LyricVoice("May all the elation live on and never die"))
+        val timedCredits = outro.mapIndexed { index, text ->
+            val start = 20_000L + index * 300L
+            val split = text.indexOf('：') + 1
+            val tokens = listOf(
+                LyricToken(start, start + 120L, text.substring(0, split)),
+                LyricToken(start + 120L, start + 260L, text.substring(split)),
+            )
+            LyricLine(start, start + 260L, LyricVoice(text, tokens))
+        }
+        val original = LyricSong(lines = listOf(vocal) + timedCredits)
+        assertSame(vocal, original.withoutCreditLines(names).lines.single())
+    }
+
     @Test
     fun `promotes only recognized layouts and available pronunciation`() {
         val available = LyricsComponentPresentation.Annotations(translation = true, pronunciation = true)

@@ -486,12 +486,6 @@ private fun EmbeddedLyricsMenuDialog(
                     LyricsMenuLink(
                         icon = MiuixIcons.Symbol.AiSummary,
                         title = text(ModuleText.LLM_STATUS_TITLE),
-                        value = text(status.menuSummary()),
-                        valueColor = when {
-                            status.translation.isBusy() || status.transliteration.isBusy() -> MiuixTheme.colorScheme.primary
-                            status.translation.isFailure() || status.transliteration.isFailure() -> MiuixTheme.colorScheme.error
-                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
-                        },
                         onClick = { detail = LyricsMenuDetail.LLM },
                     )
                 }

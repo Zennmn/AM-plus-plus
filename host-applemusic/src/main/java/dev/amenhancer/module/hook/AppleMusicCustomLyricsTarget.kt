@@ -301,12 +301,13 @@ internal class AppleMusicCustomLyricsTarget(
             } else if (sourceSelected && base != null) {
                 llmSession?.onSelected(id)
                 val details = currentSong.current()?.takeIf { it.details.appleMusicId == id }?.details
+                val selectedMetadata = if (nativeSelected) metadata else raw?.let(TtmlTimingPolicy::metadataOf)
                 if (raw != null) llmSession?.replacementFor(id, raw, details?.title, details?.artist,
                     allowTranslation = translationEligible,
                     translationSkipReason = when {
+                        selectedMetadata?.hasTranslation == true -> dev.amenhancer.module.lyrics.LlmLyricsPhase.EXISTS
+                        selectedMetadata?.language != null && !selectedMetadata.isForeign -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NOT_NEEDED
                         !nativeSelected -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NATIVE_ONLY
-                        metadata?.hasTranslation == true -> dev.amenhancer.module.lyrics.LlmLyricsPhase.EXISTS
-                        metadata?.language != null && !metadata.isForeign -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NOT_NEEDED
                         else -> dev.amenhancer.module.lyrics.LlmLyricsPhase.UNSUPPORTED
                     })
                 else { llmSession?.onNativeInputUnavailable(id); null }
