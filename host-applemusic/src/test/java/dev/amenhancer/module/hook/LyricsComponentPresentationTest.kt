@@ -151,28 +151,18 @@ class LyricsComponentPresentationTest {
 
     @Test fun stripsWordTimedBilingualStudioAndInstrumentOutroCredits() {
         val outro = listOf(
-            "人声 Vocal Artist：当山真玲",
-            "制谱 Music Copyist：刘乃齐 Ruri (HOYO-MiX) / 吴泽熙 Jersey Wu (HOYO-MiX)",
-            "和声 Backing Vocal：当山真玲",
-            "电吉他 Electric Guitar：李力 / 葛金桥/宫奇Gon (HOYO-MiX)",
-            "电贝司 Electric bass：努而德科",
-            "小提琴 Violin：刘星 / 刘沁妤",
-            "中提琴 Viola：王璐",
-            "大提琴 Cello：王俊凯",
-            "弦乐四重奏 String Quartet：刘星弦乐团",
-            "萨克斯 Sax：李世海",
-            "小号 Trumpet：胡丹峰",
-            "长号 Trombone：曹侃",
-            "架子鼓 Drums：李佩莹",
-            "人声录音棚 Vocal Recording Studio：prime sound studio form",
-            "人声录音师 Vocal Recording Engineer：畠山耕平 (prime sound studio form)",
-            "乐器录音棚 Instrumental Recording Studio：羊绒工作室 Cashmere Studios/奕和录音棚 Yihe Studio",
-            "乐器录音师 Instrumental Recording Engineer：沈锦天@Cashmere Studios/唐一展@Soundhub Studios",
-            "混音师 Mixing Engineer：宫奇Gon (HOYO-MiX)",
-            "母带制作 Mastering Engineer：宫奇Gon (HOYO-MiX)",
-            "出品 Produced by：HOYO-MiX",
+            "人声 Vocal Artist：甲",
+            "制谱 Music Copyist：甲 / 乙",
+            "和声 Backing Vocal：甲",
+            "电吉他 Electric Guitar：甲 / 乙",
+            "弦乐四重奏 String Quartet：甲乐团",
+            "人声录音棚 Vocal Recording Studio：studio a",
+            "乐器录音师 Instrumental Recording Engineer：甲@Studio B",
+            "混音师 Mixing Engineer：丙",
+            "母带制作 Mastering Engineer：丙",
+            "出品 Produced by：厂牌A",
         )
-        val vocal = LyricLine(10_000, 12_000, LyricVoice("May all the elation live on and never die"))
+        val vocal = LyricLine(10_000, 12_000, LyricVoice("First vocal line"))
         val timedCredits = outro.mapIndexed { index, text ->
             val start = 20_000L + index * 300L
             val split = text.indexOf('：') + 1
@@ -184,6 +174,81 @@ class LyricsComponentPresentationTest {
         }
         val original = LyricSong(lines = listOf(vocal) + timedCredits)
         assertSame(vocal, original.withoutCreditLines(names).lines.single())
+    }
+
+    @Test fun handlesTimedIntroTitlesLowercaseStudiosAndExtendedCreditLabels() {
+        fun timedLine(start: Long, text: String) = LyricLine(
+            start, start + 1000L,
+            LyricVoice(text, listOf(LyricToken(start, start + 400L, text.take(1)), LyricToken(start + 400L, start + 1000L, text.drop(1)))),
+        )
+        // Timed title header and parenthesized alias header before credits.
+        val timedIntro = LyricSong(lines = listOf(
+            timedLine(0, "晴天"),
+            timedLine(1000, "作词：甲"),
+            timedLine(2000, "作曲：乙"),
+            timedLine(3000, "演唱：歌手甲"),
+            timedLine(4000, "第一句歌词"),
+        ))
+        assertEquals(listOf("第一句歌词"), timedIntro.withoutCreditLines(names).lines.map { it.main.text })
+
+        val aliasIntro = LyricSong(lines = listOf(
+            timedLine(0, "曲名 - 歌手乙 (Alias)"),
+            timedLine(1000, "词：甲"),
+            timedLine(2000, "曲：甲"),
+            timedLine(3000, "编曲：乙"),
+            timedLine(4000, "正文第一句"),
+        ))
+        assertEquals(listOf("正文第一句"), aliasIntro.withoutCreditLines(names).lines.map { it.main.text })
+
+        // A single timed sung title before an outro block must still keep the vocal and trim only the outro.
+        val singleVocal = LyricSong(lines = listOf(
+            timedLine(0, "晴天"),
+            timedLine(5000, "混音：甲"),
+            timedLine(6000, "母带：乙"),
+        ))
+        assertEquals(listOf("晴天"), singleVocal.withoutCreditLines(names).lines.map { it.main.text })
+
+        // Extended labels: copyright/co-production/supervision, lowercase studios, players, Korean/Kana bilingual,
+        // parenthetical bilingual labels, empty section headers, conjunctions, and platform notices.
+        val blocks = listOf(
+            listOf("词版权管理方：甲公司", "曲版权管理方：乙公司", "录音作品及MV版权：丙公司", "联合出品：丁/戊", "出品监制：甲 乙"),
+            listOf("录音作品/MV 版权：甲公司;", "执行制作人：甲", "项目统筹：乙", "营销推广：丙"),
+            listOf("吉他手：甲", "人声录制：乙", "录音：studio a", "混音：studio b", "母带：studio c"),
+            listOf("企划：甲", "制作协力：乙"),
+            listOf("작사 Lyrics：甲", "작곡 Music：乙", "ボーカル Vocal：丙", "ミックス Mix：丁"),
+            listOf("中文填词：甲", "OP（原属词曲版权公司）：甲公司", "缩混：乙", "录音/混音/母带工作室：studio a", "营销协力：丙"),
+            listOf("作词（Lyrics）：甲", "和音编写及演唱：乙", "人声&音频剪辑：丙", "小号/富鲁格号 Trumpet/Flugelhorn：丁"),
+            listOf(
+                "编曲 Arranger：甲",
+                "演唱 Vocal：乙",
+                "乐团 Orchestra：",
+                "Strings：甲乐团",
+                "乐器独奏 Instrument Solo：",
+                "Harmonica：丙",
+                "指挥 Conductor：丁",
+                "录音棚 Studio：Studio A",
+                "录音承办人 Recording Contractor：戊",
+                "监制 Music Director：己",
+                "谱务Score：庚",
+                "音乐统筹 Music Coordinator：辛",
+                "出品 Produced by：厂牌A",
+            ),
+            listOf("Produced by：A", "Special guitar performance by：B"),
+            listOf("营销推广：甲", "本歌曲来自【平台A】"),
+            listOf("网易云音乐特别企划“企划A”出品", "本歌曲来自〖平台A〗", "10亿现金激励，千亿流量扶持！", "合作：a@example.com"),
+        )
+        for (block in blocks) {
+            val original = song(*(block + listOf("正文第一句") + block).toTypedArray())
+            assertEquals(block.toString(), listOf("正文第一句"), original.withoutCreditLines(names).lines.map { it.main.text })
+        }
+        // Double-dash title line before credits, and copyright notice line at intro.
+        val dashTitle = song("副标题 ——《曲名》", "作曲 Composer：甲", "编曲 Arranger：乙", "正文第一句")
+        assertEquals(listOf("正文第一句"), dashTitle.withoutCreditLines(names).lines.map { it.main.text })
+        val noticeIntro = song("采样曲：原曲", "本作品经过原词曲作者以及版权公司授权", "正文第一句")
+        assertEquals(listOf("正文第一句"), noticeIntro.withoutCreditLines(names).lines.map { it.main.text })
+        // 3-part compound space-separated role at intro is treated as delimited.
+        val compound = song("作词/作曲/编曲 甲", "正文")
+        assertEquals(listOf("正文"), compound.withoutCreditLines(names).lines.map { it.main.text })
     }
 
     @Test

@@ -6,6 +6,7 @@ import dev.amenhancer.module.lyrics.LlmLyricsConfig
 import dev.amenhancer.module.lyrics.LlmLyricsPhase
 import dev.amenhancer.module.lyrics.LlmLyricsStatusSnapshot
 import dev.amenhancer.module.lyrics.LlmLyricsTrackComposer
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.util.concurrent.Executor
 
 /** Immutable source copied before background work; never retains a host pointer. */
@@ -16,6 +17,7 @@ data class LlmLyricsRequest(
     val cacheGeneration: Long,
     val title: String? = null,
     val artist: String? = null,
+    val creditIdentities: List<LyricsTextMatch> = emptyList(),
     /** Bounded, generation-checked UI progress; never carries server response text. */
     val reportStatus: (LlmLyricsPhase) -> Unit = {},
     val cantoneseOnly: Boolean = false,
@@ -175,6 +177,9 @@ class LlmLyricsReplacementSession(
         artist: String? = null,
         allowTranslation: Boolean = true,
         translationSkipReason: LlmLyricsPhase = LlmLyricsPhase.NATIVE_ONLY,
+        creditIdentities: List<LyricsTextMatch> = listOfNotNull(
+            if (!title.isNullOrBlank() && !artist.isNullOrBlank()) LyricsTextMatch(title, artist) else null,
+        ),
     ): Any? {
         val config = runtime.configuration()
         val wantTranslation = allowTranslation && runtime.translationEnabled() && isTranslationAllowed(appleMusicId)
@@ -226,7 +231,10 @@ class LlmLyricsReplacementSession(
             val queueTransliteration = wantTransliteration && transliterationRequest == null &&
                 transliterated == null && transliterationPhase != LlmLyricsPhase.CHINESE_HIDDEN
             if (queueTranslation || queueTransliteration) {
-                val request = LlmLyricsRequest(appleMusicId, originalTtml, config, runtime.cacheGeneration(), title, artist)
+                val request = LlmLyricsRequest(
+                    appleMusicId, originalTtml, config, runtime.cacheGeneration(),
+                    title, artist, creditIdentities,
+                )
                 val stamp = generation
                 if (queueTranslation) {
                     translationAttempted = true
@@ -292,7 +300,9 @@ class LlmLyricsReplacementSession(
                     (if (pronunciation) translated else generated) to
                         (if (pronunciation) generated else transliterated)
                 }
-                val combined = LlmLyricsTrackComposer.compose(request.originalTtml, tracks.first, tracks.second)
+                val combined = LlmLyricsTrackComposer.compose(
+                    request.originalTtml, tracks.first, tracks.second, request.creditIdentities,
+                )
                     ?: run { updatePhase(request, stamp, pronunciation, LlmLyricsPhase.INVALID_RESPONSE); return }
                 val pointer = preparePointer(combined, request.appleMusicId, cancelled)
                     ?: run { updatePhase(request, stamp, pronunciation, LlmLyricsPhase.INVALID_RESPONSE); return }

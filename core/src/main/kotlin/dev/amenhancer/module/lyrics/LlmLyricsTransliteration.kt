@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.text.Normalizer
 import java.util.Locale
 import org.json.JSONArray
@@ -15,9 +16,11 @@ import org.json.JSONObject
  */
 public class LlmTransliterationDocument private constructor(
     private val document: TransliterationDocument,
+    private val vocalRange: IntRange = document.lines.indices,
 ) {
     private val items = buildMap {
-        for (line in document.lines) {
+        for (lineIndex in vocalRange) {
+            val line = document.lines[lineIndex]
             line.groups.forEachIndexed { index, group -> put(line.groupId(index), group to line.language) }
         }
     }
@@ -30,7 +33,8 @@ public class LlmTransliterationDocument private constructor(
     public val isLatinOnly: Boolean
         get() {
             var hasLatinLetter = false
-            for (line in document.lines) {
+            for (lineIndex in vocalRange) {
+                val line = document.lines[lineIndex]
                 for (group in line.groups) {
                     for (unit in group.units) {
                         val source = unit.source
@@ -77,7 +81,8 @@ public class LlmTransliterationDocument private constructor(
     ): Boolean {
         var units = 0
         var totalChars = 0
-        for (line in document.lines) {
+        for (lineIndex in vocalRange) {
+            val line = document.lines[lineIndex]
             for (group in line.groups) {
                 for (unit in group.units) {
                     units += 1
@@ -224,7 +229,7 @@ $input""",
             if (repaired.issues.isNotEmpty()) return invalid(repaired.diagnostic())
             first.readings + repaired.readings
         }
-        val track = renderTrack(document, language, readings)
+        val track = renderTrack(document, language, readings, vocalRange)
         return injectTrack(document, track)?.takeIf(TtmlInputPolicy::isAcceptable) ?: invalid("inject_failed")
     }
 
@@ -266,17 +271,21 @@ $input""",
             TtmlInputPolicy.isAcceptable(ttml) && hasUsablePronunciation(ttml)
 
         /** Inspect once and return the eligible transliteration pass, or null when it is unsafe. */
-        public fun prepare(ttml: String): LlmTransliterationDocument? {
+        public fun prepare(
+            ttml: String,
+            identities: List<LyricsTextMatch> = emptyList(),
+        ): LlmTransliterationDocument? {
             if (!TtmlInputPolicy.isAcceptable(ttml)) return null
             if (hasUsablePronunciation(ttml)) return null
             val document = parseDocument(ttml) ?: return null
-            if (document.lines.none { line ->
-                    line.groups.any { group -> group.units.isNotEmpty() }
+            val vocalRange = document.vocalRange(identities)
+            if (vocalRange.none { index ->
+                    document.lines[index].groups.any { group -> group.units.isNotEmpty() }
                 }
             ) {
                 return null
             }
-            return LlmTransliterationDocument(document)
+            return LlmTransliterationDocument(document, vocalRange)
         }
     }
 }
@@ -292,6 +301,7 @@ public object LlmLyricsTrackComposer {
         original: String,
         translated: String?,
         transliterated: String?,
+        identities: List<LyricsTextMatch> = emptyList(),
     ): String? {
         if (!TtmlInputPolicy.isAcceptable(original)) return null
         val base = translated ?: original
@@ -304,7 +314,7 @@ public object LlmLyricsTrackComposer {
         val sourceDocument = parseDocument(transliterated) ?: return null
         if (!sameLyrics(baseDocument, sourceDocument)) return null
         val track = parseTransliterationTrack(sourceDocument) ?: return null
-        if (!trackMatchesDocument(track, sourceDocument)) return null
+        if (!trackMatchesDocument(track, sourceDocument, identities)) return null
         return injectTrack(baseDocument, track.raw)
             ?.takeIf(TtmlInputPolicy::isAcceptable)
     }
@@ -869,9 +879,11 @@ private fun renderTrack(
     document: TransliterationDocument,
     language: String,
     answers: Map<String, List<String>>,
+    vocalRange: IntRange = document.lines.indices,
 ): String = buildString {
     append("<transliteration xml:lang=\"").append(escapeAttribute(language)).append("\">")
-    for (line in document.lines) {
+    for (lineIndex in vocalRange) {
+        val line = document.lines[lineIndex]
         if (line.groups.isEmpty()) continue
         append("<text for=\"").append(escapeAttribute(line.key)).append("\">")
         line.groups.forEachIndexed { groupIndex, group ->
@@ -1257,13 +1269,26 @@ private fun trackSpan(ttml: String, child: RawChild, background: Boolean): Track
     return TrackSpan(begin, end, background)
 }
 
-private fun trackMatchesDocument(
+private fun TransliterationDocument.vocalRange(identities: List<LyricsTextMatch>): IntRange =
+    LyricsCreditLines.vocalRange(
+        lines.map { line ->
+            val units = line.groups.filterNot(TransliterationGroup::background).flatMap(TransliterationGroup::units)
+            val firstBegin = units.firstOrNull()?.begin
+            LyricsCreditLine(
+                text = units.joinToString("") { it.source + decodeEntities(it.afterRaw) },
+                hasBackground = line.groups.any(TransliterationGroup::background),
+                hasTimedWords = timing == TransliterationTiming.WORD && units.isNotEmpty(),
+                hasDistinctWordTimings = timing == TransliterationTiming.WORD && firstBegin != null &&
+                    units.any { it.begin != firstBegin },
+            )
+        },
+        identities,
+    )
+
+private fun trackMatchesLines(
     track: ParsedTrack,
-    document: TransliterationDocument,
+    expectedLines: List<TransliterationLine>,
 ): Boolean {
-    val expectedLines = document.lines.filter { line ->
-        line.groups.any { it.units.isNotEmpty() }
-    }
     if (track.texts.size != expectedLines.size) return false
     if (track.texts.map(TrackText::key) != expectedLines.map(TransliterationLine::key)) {
         return false
@@ -1275,6 +1300,22 @@ private fun trackMatchesDocument(
         if (track.texts[index].spans != expected) return false
     }
     return true
+}
+
+private fun trackMatchesDocument(
+    track: ParsedTrack,
+    document: TransliterationDocument,
+    identities: List<LyricsTextMatch> = emptyList(),
+): Boolean {
+    val expectedLines = document.lines.filter { line ->
+        line.groups.any { it.units.isNotEmpty() }
+    }
+    if (trackMatchesLines(track, expectedLines)) return true
+    val vocalRange = document.vocalRange(identities)
+    if (vocalRange.first == 0 && vocalRange.last + 1 == document.lines.size) return false
+    val vocalLines = vocalRange.map(document.lines::get)
+        .filter { line -> line.groups.any { it.units.isNotEmpty() } }
+    return trackMatchesLines(track, vocalLines)
 }
 
 private fun sameLyrics(

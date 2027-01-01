@@ -283,6 +283,49 @@ class LlmLyricsTransliterationTest {
         assertEquals(generated, LlmLyricsTrackComposer.compose(line, null, generated))
     }
 
+    @Test
+    fun `credit lines are excluded from LLM transliteration translation and latin-only detection`() {
+        val withCredits = """
+            <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="ja">
+              <body><div>
+                <p itunes:key="L1" begin="0.000" end="1.000"><span begin="0.000" end="0.500">作词：</span><span begin="0.500" end="1.000">甲</span></p>
+                <p itunes:key="L2" begin="1.000" end="2.000"><span begin="1.000" end="1.500">作曲：</span><span begin="1.500" end="2.000">乙</span></p>
+                <p itunes:key="L3" begin="2.000" end="3.000"><span begin="2.000" end="3.000">今日</span></p>
+                <p itunes:key="L4" begin="4.000" end="5.000"><span begin="4.000" end="4.500">混音：</span><span begin="4.500" end="5.000">soundhub studio</span></p>
+                <p itunes:key="L5" begin="5.000" end="6.000"><span begin="5.000" end="5.500">母带：</span><span begin="5.500" end="6.000">ok master studio</span></p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        val transDoc = checkNotNull(LlmLyricsDocument.prepare(withCredits))
+        assertEquals(setOf("L3"), transDoc.translationLines.keys)
+        val translated = checkNotNull(transDoc.withTranslations(mapOf("L3" to LlmLyricsLine("今天"))))
+        assertTrue(translated.contains("""for="L3">今天</text>"""))
+
+        val romaDoc = checkNotNull(LlmTransliterationDocument.prepare(withCredits))
+        val prompt = romaDoc.prompt("Song", "Artist")
+        assertTrue(prompt.contains("今日"))
+        assertFalse(prompt.contains("作词") || prompt.contains("混音") || prompt.contains("母带"))
+        val romaAnswer = JSONObject("""{"lang":"ja-Latn","items":[{"id":"G3","readings":["kyou"]}]}""")
+        val romaTtml = checkNotNull(romaDoc.withResponse(romaAnswer))
+        assertTrue(LlmTransliterationDocument.hasPronunciation(romaTtml))
+        assertTrue(romaTtml.contains("""for="L3">"""))
+        assertFalse(romaTtml.contains("""for="L1">""") || romaTtml.contains("""for="L4">"""))
+        val combined = checkNotNull(LlmLyricsTrackComposer.compose(withCredits, translated, romaTtml))
+        assertTrue(combined.contains("""for="L3">今天</text>"""))
+        assertTrue(combined.contains("""<span xmlns="http://www.w3.org/ns/ttml" begin="2.000" end="3.000">kyou</span>"""))
+
+        val englishWithChineseCredits = """
+            <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="en">
+              <body><div>
+                <p itunes:key="L1" begin="0.000" end="2.000"><span begin="0.000" end="2.000">Hello world</span></p>
+                <p itunes:key="L2" begin="3.000" end="4.000"><span begin="3.000" end="4.000">混音：张三</span></p>
+                <p itunes:key="L3" begin="4.000" end="5.000"><span begin="4.000" end="5.000">母带：李四</span></p>
+              </div></body>
+            </tt>
+        """.trimIndent()
+        assertTrue(checkNotNull(LlmTransliterationDocument.prepare(englishWithChineseCredits)).isLatinOnly)
+    }
+
     private val existingTranslation = """<translations><translation xml:lang="en"><text for="verse">existing translation</text></translation></translations>"""
 
     private fun withHeadTrack(source: String, texts: String): String = source.replace(

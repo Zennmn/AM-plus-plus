@@ -2,6 +2,7 @@ package dev.amenhancer.module.lyrics
 
 import dev.amenhancer.module.hook.TtmlDocumentMetadata
 import dev.amenhancer.module.hook.TtmlTimingMode
+import dev.amenhancer.module.model.LyricsTextMatch
 import java.util.Locale
 
 /**
@@ -118,7 +119,10 @@ public class LlmLyricsDocument private constructor(
          * an existing translation, no line/word timeline, or nothing to
          * translate. The document is never modified here.
          */
-        public fun prepare(ttml: String): LlmLyricsDocument? {
+        public fun prepare(
+            ttml: String,
+            identities: List<LyricsTextMatch> = emptyList(),
+        ): LlmLyricsDocument? {
             if (!TtmlInputPolicy.isAcceptable(ttml)) return null
             // A textual scanner never resolves entities, so a document declaring
             // a DTD or entity is refused outright rather than half-read.
@@ -167,15 +171,32 @@ public class LlmLyricsDocument private constructor(
                     line.copy(key = resolvedKey)
                 }
             }
-            if (language == null && isChineseText(lines.joinToString("\n") { it.text })) return null
+            val paragraphs = mutableListOf<Pair<Int, Int>>()
+            var cursor = 0
+            while (cursor < lines.size) {
+                val start = cursor++
+                while (cursor < lines.size && lines[cursor].background) cursor++
+                paragraphs += start to cursor
+            }
+            val vocalRange = LyricsCreditLines.vocalRange(
+                paragraphs.map { (start, end) ->
+                    LyricsCreditLine(text = lines[start].text, hasBackground = end > start + 1)
+                },
+                identities,
+            )
+            val vocalLines = vocalRange.flatMap { p ->
+                val (start, end) = paragraphs[p]
+                lines.subList(start, end)
+            }
+            if (language == null && isChineseText(vocalLines.joinToString("\n") { it.text })) return null
             val translationLines = buildMap {
-                var index = 0
-                while (index < lines.size) {
-                    val main = lines[index++]
+                for (p in vocalRange) {
+                    val (start, end) = paragraphs[p]
+                    val main = lines[start]
                     val mainText = main.text.takeIf { isTranslatable(it, main.language, language) }
                     val background = buildMap {
-                        while (index < lines.size && lines[index].background) {
-                            val vocal = lines[index++]
+                        for (i in start + 1 until end) {
+                            val vocal = lines[i]
                             if (isTranslatable(vocal.text, vocal.language, language)) put(vocal.id, vocal.text)
                         }
                     }

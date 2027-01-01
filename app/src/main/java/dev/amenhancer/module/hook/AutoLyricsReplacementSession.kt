@@ -216,7 +216,7 @@ internal fun createAutoLyricsRuntime(
         translate = translate@{ request, isCancelled ->
             if (isCancelled()) return@translate null
             // Eligibility always precedes cache reads, including on later visits.
-            val document = LlmLyricsDocument.prepare(request.originalTtml) ?: run {
+            val document = LlmLyricsDocument.prepare(request.originalTtml, request.creditIdentities) ?: run {
                 val metadata = TtmlTimingPolicy.metadataOf(request.originalTtml)
                 request.reportStatus(when {
                     metadata.hasTranslation -> LlmLyricsPhase.EXISTS
@@ -373,7 +373,7 @@ internal fun prepareLlmTransliteration(
     onFailure: (String, Int?) -> Unit,
 ): String? {
     if (isCancelled()) return null
-    val document = LlmTransliterationDocument.prepare(request.originalTtml) ?: run {
+    val document = LlmTransliterationDocument.prepare(request.originalTtml, request.creditIdentities) ?: run {
         request.reportStatus(
             if (LlmTransliterationDocument.hasPronunciation(request.originalTtml)) LlmLyricsPhase.EXISTS
             else LlmLyricsPhase.UNSUPPORTED,

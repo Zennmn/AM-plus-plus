@@ -302,6 +302,10 @@ internal class AppleMusicCustomLyricsTarget(
                 llmSession?.onSelected(id)
                 val details = currentSong.current()?.takeIf { it.details.appleMusicId == id }?.details
                 val selectedMetadata = if (nativeSelected) metadata else raw?.let(TtmlTimingPolicy::metadataOf)
+                val creditIdentities = introCreditNames(
+                    currentSong.lyricsDetails(id),
+                    if (source in CustomLyricsSources.FALLBACKS) playback?.matchedSong(id, source) else null,
+                )
                 if (raw != null) llmSession?.replacementFor(id, raw, details?.title, details?.artist,
                     allowTranslation = translationEligible,
                     translationSkipReason = when {
@@ -309,7 +313,8 @@ internal class AppleMusicCustomLyricsTarget(
                         selectedMetadata?.language != null && !selectedMetadata.isForeign -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NOT_NEEDED
                         !nativeSelected -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NATIVE_ONLY
                         else -> dev.amenhancer.module.lyrics.LlmLyricsPhase.UNSUPPORTED
-                    })
+                    },
+                    creditIdentities = creditIdentities)
                 else { llmSession?.onNativeInputUnavailable(id); null }
             } else { llmSession?.onHigherPriorityResult(id); null }
             // Include the native document shown while automatic lookup is still running.
