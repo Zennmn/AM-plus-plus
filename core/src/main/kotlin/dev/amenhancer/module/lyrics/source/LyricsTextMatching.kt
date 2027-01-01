@@ -15,8 +15,14 @@ private val feature = Regex("""(?<![\p{L}\d])(?:feat(?:uring)?|ft)(?:\.|(?=\s|:)
 private val separators = Regex("""[,、;/&+×]|(?<=[\p{L}\d]\s)(?:x|and)(?=\s[\p{L}\d])""")
 private val whitespace = Regex("""[\p{Z}\s]+""")
 private val punctuation = Regex("""[\p{Z}\s\p{P}·]+""")
+private val cjkGap = Regex(
+    """(?<=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]) +(?=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])""",
+)
 private val latinHan = Regex("""([a-z0-9](?:[a-z0-9 ]*[a-z0-9])?)\s*([\u3400-\u4dbf\u4e00-\u9fff]{2,})""")
 private val hanLatin = Regex("""([\u3400-\u4dbf\u4e00-\u9fff]{2,})\s*([a-z0-9](?:[a-z0-9 ]*[a-z0-9])?)""")
+private val explicit = Regex(
+    """\(\s*explicit(?:\s+(?:version|ver\.?|edit))?\s*\)|\[\s*explicit(?:\s+(?:version|ver\.?|edit))?\s*]|【\s*explicit(?:\s+(?:version|ver\.?|edit))?\s*】""",
+)
 private val versions = Regex("""(?<![a-z])(?:live|remix|acoustic|instrumental|off\s*vocal|cover|demo|remaster(?:ed)?|karaoke|unplugged|sped up|slowed)(?![a-z])|(?:伴奏|翻唱|现场|現場)版?""")
 
 private fun normalize(raw: String) =
@@ -25,7 +31,7 @@ private fun normalize(raw: String) =
 private fun key(raw: String) = raw.replace("’", "").replace("'", "").replace(punctuation, " ").trim()
 
 private fun credits(raw: String) = raw.replace(feature, ",").split(separators)
-    .map(::key).filter(String::isNotEmpty).toSet()
+    .map { key(it).replace(cjkGap, "") }.filter(String::isNotEmpty).toSet()
 
 private fun titleKey(title: String): String = versions.replace(key(title)) { match ->
     when (val version = match.value.removeSuffix("版")) {
@@ -40,7 +46,7 @@ private fun titleKey(title: String): String = versions.replace(key(title)) { mat
 private val brackets = mapOf('(' to ')', '[' to ']', '【' to '】')
 
 private fun splitTitle(raw: String): Pair<String, Set<String>> {
-    val title = normalize(raw)
+    val title = explicit.replace(normalize(raw), " ")
     val marker = feature.find(title) ?: return titleKey(title) to emptySet()
     val start = marker.range.first
     val guestStart = marker.range.last + 1
@@ -64,7 +70,7 @@ internal class LyricsTextMatcher(query: LyricsTextMatch) {
     private val artists = credits(normalize(query.artist)) + title.second
     private val modifiers = modifiers(name)
 
-    fun matches(titles: List<String>, artists: List<String>): Boolean {
+    fun matches(titles: List<String>, artists: List<String>, allowSharedArtist: Boolean = false): Boolean {
         if (name.isEmpty() || this.artists.isEmpty() || artists.isEmpty()) return false
         val aliases = titles.map(::splitTitle)
         val matching = aliases.filter { it.first == name }
@@ -73,8 +79,10 @@ internal class LyricsTextMatcher(query: LyricsTextMatch) {
         if (people.isEmpty()) return false
         return matching.any { (_, guests) ->
             // A list can contain individual credits or alternate spellings of one credit.
-            creditsEqual(people.flatten().toSet() + guests, this.artists) ||
-                people.any { creditsEqual(it + guests, this.artists) }
+            val combined = people.flatten().toSet() + guests
+            creditsEqual(combined, this.artists) ||
+                people.any { creditsEqual(it + guests, this.artists) } ||
+                (allowSharedArtist && creditsOverlap(combined, this.artists))
         }
     }
 
@@ -99,6 +107,10 @@ private fun creditMatches(a: String, b: String): Boolean {
         else -> false
     }
 }
+
+private fun creditsOverlap(candidate: Set<String>, expected: Set<String>): Boolean =
+    (candidate.size >= 2 || expected.size >= 2) &&
+        candidate.any { left -> expected.any { right -> creditMatches(left, right) } }
 
 private fun creditsEqual(candidate: Set<String>, expected: Set<String>): Boolean {
     if (candidate == expected) return true

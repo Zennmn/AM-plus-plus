@@ -438,8 +438,10 @@ class EmbeddedContentManagerTest {
         runtime.onSongChanged(42)
         runtime.bind({ _, _ -> Any() }, { true }, {})
         runtime.matchSong(42, ncm, song)
-        assertEquals(ncm, runtime.preferredSource(42))
+        assertEquals(null, runtime.preferredSource(42))
+        assertEquals(LyricsPlaybackSources.AUTOMATIC, runtime.snapshot(42).preferredSource)
         assertEquals(song, runtime.matchedSong(42, ncm))
+        assertEquals(song.id, manager.sourceCache.readCandidate(42, ncm)?.platformId)
         storage.failMatch = true
         runtime.matchSong(42, ncm, song.copy(id = "8"))
         assertEquals(song, runtime.matchedSong(42, ncm))
@@ -448,6 +450,8 @@ class EmbeddedContentManagerTest {
         answer = """{"code":200,"uncollected":true}"""
         runtime.matchSong(42, ncm, song.copy(id = "8"))
         assertEquals(song, runtime.matchedSong(42, ncm))
+        runtime.selectSource(42, ncm)
+        assertEquals(ncm, runtime.preferredSource(42))
         enabled = false
         runtime.onSettingsChanged()
         assertEquals(null, runtime.preferredSource(42))
@@ -458,6 +462,7 @@ class EmbeddedContentManagerTest {
         runtime.onSettingsChanged()
         assertEquals(ncm, runtime.preferredSource(42))
         runtime.matchSong(42, ncm, null)
+        assertEquals(null, runtime.preferredSource(42))
         assertEquals(null, runtime.matchedSong(42, ncm))
         assertEquals(null, manager.sourceCache.readCandidate(42, ncm))
         runtime.close()

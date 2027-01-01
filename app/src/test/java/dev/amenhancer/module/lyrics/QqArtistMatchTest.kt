@@ -41,5 +41,6 @@ class QqArtistMatchTest {
         assertNull(match(song.copy(title = "$title (Live)")))
         assertNull(match(song.copy(durationMs = 270_000L)))
         assertEquals("A B", qqArtistKey("A B"))
+        assertEquals("加藤ミリヤ", qqArtistKey("加藤 ミリヤ"))
     }
 }

@@ -32,7 +32,15 @@ class PlatformLyricsClient(
     private val qqArtistKey: (String) -> String = { it },
     private val binding: (Long, String) -> String? = { _, _ -> null },
 ) {
-    fun search(source: String, keywords: String, current: () -> Boolean = { true }): List<PlatformSong>? {
+    private data class SearchEntry(
+        val song: PlatformSong,
+        val artistGroups: List<List<String>>,
+    )
+
+    fun search(source: String, keywords: String, current: () -> Boolean = { true }): List<PlatformSong>? =
+        searchEntries(source, keywords, current)?.map(SearchEntry::song)
+
+    private fun searchEntries(source: String, keywords: String, current: () -> Boolean = { true }): List<SearchEntry>? {
         val query = keywords.trim().take(256)
         if (query.isBlank() || !enabled() || !current()) return emptyList()
         return runCatching {
@@ -40,7 +48,7 @@ class PlatformLyricsClient(
                 CustomLyricsSources.NETEASE -> searchNetease(query)
                 CustomLyricsSources.QQ_MUSIC -> searchQQ(query)
                 else -> null
-            }?.distinctBy { it.id }
+            }?.distinctBy { it.song.id }
         }.getOrNull()
     }
 
@@ -57,7 +65,7 @@ class PlatformLyricsClient(
         val saved = cached?.takeIf { it.source == source && it.platformId != null &&
             (!requireWord || TtmlTimingPolicy.isWord(it.ttml)) }
         if (bound != null) {
-            if (saved?.platformId == bound) return saved
+            if (cached?.source == source && cached.platformId == bound) return saved
             return fetch(source, bound, details?.durationMs, requireWord, current)
         }
         val queries = details?.lyricsQueries().orEmpty()
@@ -66,14 +74,25 @@ class PlatformLyricsClient(
         for (query in queries) {
             if (!current() || !enabled()) return null
             if (saved?.textMatch == query) return saved
-            val songs = search(source, "${query.title} ${query.artist}", current) ?: continue
-            if (songs.isEmpty()) continue
+            val entries = searchEntries(source, "${query.title} ${query.artist}", current) ?: continue
+            if (entries.isEmpty()) continue
             val matcher = LyricsTextMatcher(query.copy(artist = artistKey(query.artist)))
             val duration = details?.durationMs
-            val matches = songs.filter { song ->
-                (duration == null || song.durationMs > 0 && abs(duration - song.durationMs) <= 3_000L) &&
-                    matcher.matches(listOf(song.title), listOf(artistKey(song.artist)))
+            val inDuration = entries.filter { entry ->
+                duration == null || entry.song.durationMs > 0 && abs(duration - entry.song.durationMs) <= 3_000L
             }
+            val matches = inDuration.filter { entry ->
+                matcher.matches(listOf(entry.song.title), artistVariants(entry.artistGroups, ::artistKey))
+            }.ifEmpty {
+                if (duration == null) emptyList()
+                else inDuration.filter { entry ->
+                    matcher.matches(
+                        listOf(entry.song.title),
+                        artistVariants(entry.artistGroups, ::artistKey),
+                        allowSharedArtist = true,
+                    )
+                }
+            }.map(SearchEntry::song)
             if (matches.isEmpty()) continue
             if (matches.size > 1 && (matches.any { it.durationMs <= 0L } ||
                     matches.maxOf { it.durationMs } - matches.minOf { it.durationMs } > SAME_MASTER_TOLERANCE_MS)
@@ -139,7 +158,7 @@ class PlatformLyricsClient(
         }
     }
 
-    private fun searchNetease(query: String): List<PlatformSong>? {
+    private fun searchNetease(query: String): List<SearchEntry>? {
         val raw = http.get("https://music.163.com/api/cloudsearch/pc?s=${encode(query)}&type=1&offset=0&limit=12")
             ?: return null
         val root = JSONObject(raw).takeIf { it.optInt("code") == 200 } ?: return null
@@ -148,8 +167,17 @@ class PlatformLyricsClient(
             val item = songs.optJSONObject(index) ?: return@mapNotNull null
             val id = item.optLong("id").takeIf { it > 0 } ?: return@mapNotNull null
             val title = item.string("name") ?: return@mapNotNull null
-            PlatformSong(id.toString(), title, names(item.optJSONArray("ar")),
-                item.optJSONObject("al")?.string("name").orEmpty(), item.optLong("dt"))
+            val groups = artistGroups(item.optJSONArray("ar"), ::neteaseArtistAliases)
+            SearchEntry(
+                PlatformSong(
+                    id.toString(),
+                    title,
+                    groups.joinToString(" / ") { it.first() },
+                    item.optJSONObject("al")?.string("name").orEmpty(),
+                    item.optLong("dt"),
+                ),
+                groups,
+            )
         }
     }
 
@@ -167,7 +195,7 @@ class PlatformLyricsClient(
             qq = false, durationMs = durationMs)
     }
 
-    private fun searchQQ(query: String): List<PlatformSong>? {
+    private fun searchQQ(query: String): List<SearchEntry>? {
         val param = JSONObject()
             .put("grp", 1)
             .put("num_per_page", 12)
@@ -190,12 +218,16 @@ class PlatformLyricsClient(
             val item = songs.optJSONObject(index) ?: return@mapNotNull null
             val mid = item.string("mid")?.takeIf(QQ_MID::matches) ?: return@mapNotNull null
             val title = item.string("title") ?: item.string("name") ?: return@mapNotNull null
-            PlatformSong(
-                mid,
-                title,
-                names(item.optJSONArray("singer")),
-                item.optJSONObject("album")?.string("name").orEmpty(),
-                item.optLong("interval") * 1_000L,
+            val groups = artistGroups(item.optJSONArray("singer"), ::qqArtistAliases)
+            SearchEntry(
+                PlatformSong(
+                    mid,
+                    title,
+                    groups.joinToString(" / ") { it.first() },
+                    item.optJSONObject("album")?.string("name").orEmpty(),
+                    item.optLong("interval") * 1_000L,
+                ),
+                groups,
             )
         }
     }
@@ -287,8 +319,48 @@ class PlatformLyricsClient(
     private fun JSONObject.data(key: String) = optJSONObject(key)?.takeIf { it.optInt("code", -1) == 0 }?.optJSONObject("data")
     private fun JSONObject.string(key: String) = (opt(key) as? String)?.takeUnless(String::isBlank)
     private fun encode(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
-    private fun names(items: JSONArray?): String = (0 until (items?.length() ?: 0))
-        .mapNotNull { items?.optJSONObject(it)?.string("name") }.joinToString(" / ")
+    private fun artistGroups(items: JSONArray?, extract: (JSONObject) -> List<String>): List<List<String>> =
+        (0 until (items?.length() ?: 0)).mapNotNull { index ->
+            items?.optJSONObject(index)?.let(extract)?.takeIf(List<String>::isNotEmpty)
+        }
+
+    private fun qqArtistAliases(item: JSONObject): List<String> {
+        val name = item.string("name") ?: return emptyList()
+        val title = item.string("title") ?: return listOf(name)
+        val rest = title.removePrefix(name).trim()
+        val alias = when {
+            rest.startsWith('(') && rest.endsWith(')') -> rest.substring(1, rest.length - 1).trim()
+            rest.startsWith('（') && rest.endsWith('）') -> rest.substring(1, rest.length - 1).trim()
+            else -> null
+        }?.takeIf(String::isNotEmpty)
+        return listOfNotNull(name, alias).distinct()
+    }
+
+    private fun neteaseArtistAliases(item: JSONObject): List<String> = buildList {
+        item.string("name")?.let(::add)
+        for (key in listOf("tns", "alias", "alia")) {
+            val array = item.optJSONArray(key) ?: continue
+            for (i in 0 until array.length()) {
+                array.optString(i).trim().takeIf(String::isNotEmpty)?.let(::add)
+            }
+        }
+    }.distinct()
+
+    private fun artistVariants(groups: List<List<String>>, transform: (String) -> String): List<String> {
+        val cleaned = groups.map { aliases -> aliases.map(transform).filter(String::isNotBlank).distinct() }
+            .filter(List<String>::isNotEmpty)
+        if (cleaned.isEmpty()) return emptyList()
+        var combinations = listOf(emptyList<String>())
+        for (aliases in cleaned) {
+            val limited = aliases.take(6)
+            combinations = if (combinations.size * limited.size > 32) {
+                combinations.map { it + limited.first() }
+            } else {
+                combinations.flatMap { prefix -> limited.map { alias -> prefix + alias } }
+            }
+        }
+        return combinations.map { it.joinToString(" / ") }.distinct()
+    }
 
     companion object {
         private val QQ_MID = Regex("[a-zA-Z0-9]{14}")

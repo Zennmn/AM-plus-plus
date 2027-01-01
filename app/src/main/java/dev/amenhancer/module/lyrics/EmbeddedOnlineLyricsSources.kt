@@ -15,12 +15,14 @@ import dev.amenhancer.module.lyrics.source.LunabeatClient
 import dev.amenhancer.module.model.LyricsTextMatch
 import java.io.File
 
-private val hanNameGap = Regex("""(?<=[\u3400-\u4dbf\u4e00-\u9fff])[\s\p{Z}]+(?=[\u3400-\u4dbf\u4e00-\u9fff])""")
+private val cjkNameGap = Regex(
+    """(?<=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])[\s\p{Z}]+(?=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])""",
+)
 
 // QQ lists some Japanese names in simplified Chinese. Keep the original spelling
 // in search requests and saved matches, and keep separate artist credits intact.
 internal fun qqArtistKey(name: String): String {
-    val compact = name.replace(hanNameGap, "")
+    val compact = name.replace(cjkNameGap, "")
     if (Build.VERSION.SDK_INT < 29 || compact.none { it in '\u3400'..'\u9fff' }) return compact
     return runCatching { Transliterator.getInstance("Traditional-Simplified").transliterate(compact) }
         .getOrDefault(compact)

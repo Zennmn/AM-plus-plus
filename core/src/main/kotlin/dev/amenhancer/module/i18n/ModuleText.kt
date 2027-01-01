@@ -512,8 +512,8 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_LYRICS_FALLBACK("LLM lyrics", "LLM 歌词"),
     LLM_LYRICS_ENABLED("Enable translation", "启用翻译"),
     LLM_LYRICS_ENABLED_SUMMARY(
-        "Adds translations only to AM native lyrics",
-        "仅补充 AM 原生歌词的翻译",
+        "Adds translations to AM native, QQ Music and NetEase lyrics",
+        "补充 AM 原生、QQ 音乐和网易云音乐的歌词翻译",
     ),
     LLM_LYRICS_REQUIRES_AUTO(
         "Enable lyrics replacement and automatic live lyrics first",
@@ -823,7 +823,7 @@ enum class ModuleText(internal val english: String, internal val chinese: String
     LLM_STATUS_OFF("Off", "已关闭"),
     LLM_STATUS_CONFIG_REQUIRED("Complete API settings", "请完成 API 设置"),
     LLM_STATUS_REQUIRES_AUTO("Enable automatic live lyrics first", "需先开启自动实时补全"),
-    LLM_STATUS_NATIVE_ONLY("AM native only", "仅支持 AM 原生"),
+    LLM_STATUS_NATIVE_ONLY("Unsupported source", "当前来源不支持"),
     LLM_STATUS_EXISTS_TRANSLATION("Existing translation", "已有译文"),
     LLM_STATUS_EXISTS_TRANSLITERATION("Existing transliteration", "已有音译"),
     LLM_STATUS_NOT_NEEDED("No addition needed", "无需补充"),

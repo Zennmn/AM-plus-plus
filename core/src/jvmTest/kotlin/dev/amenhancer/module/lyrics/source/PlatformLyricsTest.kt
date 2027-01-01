@@ -268,6 +268,59 @@ class PlatformLyricsTest {
         assertTrue(TtmlTimingPolicy.metadataOf(hit!!.ttml).hasTranslation)
     }
 
+    @Test fun multiArtistFallbackMatchesSharedCreditOnlyWithDurationAndAfterExactMiss() {
+        val searchResult = """{"code":200,"result":{"songs":[""" +
+            """{"id":10,"name":"火狱骑行","ar":[{"name":"三Z-STUDIO"},{"name":"HOYO-MiX"}],"al":{"name":"OST"},"dt":262666},""" +
+            """{"id":11,"name":"火狱骑行","ar":[{"name":"法厄同"}],"al":{"name":"Cover"},"dt":264000}""" +
+            """]}}"""
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> searchResult
+                "id=10&" in url -> yrc
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        val withDuration = CurrentSongDetails(99, "火狱骑行", "Sān-Z, HOYO-MiX & Philip Strand", 262_000)
+        assertEquals("10", resolver.fetch(99, listOf(ncm), withDuration)?.platformId)
+        assertNull(resolver.fetch(99, listOf(ncm), withDuration.copy(durationMs = null)))
+    }
+
+    @Test fun qqAndNeteaseUsePlatformArtistAliasesForMatchingWhileKeepingPrimaryDisplayName() {
+        val qqHttp = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"003yn7sc4VAxKj","title":"Thinking of you","name":"Thinking of you",
+                     "singer":[{"name":"西野加奈","title":"西野加奈 (西野カナ)"}],"album":{"name":""},"interval":279}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url -> """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}}"""
+                else -> null
+            }
+        }
+        val qqClient = PlatformLyricsClient(qqHttp, { true })
+        assertEquals("西野加奈", qqClient.search(qq, "Thinking of you 西野カナ")?.single()?.artist)
+        val qqHit = AutoLyricsSourceResolver(emptyList(), qqClient)
+            .fetch(100, listOf(qq), CurrentSongDetails(100, "Thinking of you", "西野カナ", 280_000))
+        assertEquals("003yn7sc4VAxKj", qqHit?.platformId)
+
+        val ncmHttp = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":625573,"name":"Thinking of you",
+                     "ar":[{"name":"西野カナ","tns":["西野加奈"],"alias":["Kana Nishino"]}],
+                     "al":{"name":""},"dt":280334}
+                ]}}"""
+                "id=625573&" in url -> yrc
+                else -> null
+            }
+        }
+        val ncmClient = PlatformLyricsClient(ncmHttp, { true })
+        assertEquals("西野カナ", ncmClient.search(ncm, "Thinking of you Kana Nishino")?.single()?.artist)
+        val ncmHit = AutoLyricsSourceResolver(emptyList(), ncmClient)
+            .fetch(101, listOf(ncm), CurrentSongDetails(101, "Thinking of you", "Kana Nishino", 280_000))
+        assertEquals("625573", ncmHit?.platformId)
+    }
+
     @Test fun probeTimingsClassifiesWordLineTranslationAndEmptyWithoutBlockingSearch() {
         val qqSongs = listOf(
             PlatformSong("001234567890ab", "Word", "A", "", 180_000),

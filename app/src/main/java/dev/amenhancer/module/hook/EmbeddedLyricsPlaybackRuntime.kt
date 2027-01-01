@@ -407,8 +407,17 @@ internal class EmbeddedLyricsPlaybackRuntime(
                     }
                 }
             }
-            val committed = if (interactive) commitPreference(id, stamp, epoch, source, version,
-                matchSource = match?.let { source }, match = match, publish = publish)
+            val committed = if (interactive) commitPreference(
+                id = id,
+                stamp = stamp,
+                epoch = epoch,
+                source = if (match != null) store.preferredSource(id) else source,
+                version = version,
+                versionSource = source,
+                matchSource = match?.let { source },
+                match = match,
+                publish = publish,
+            )
             else store.writeIfCurrent(epoch, publish)
             if (!committed) {
                 if (!choiceCurrent(id, stamp, epoch)) return@execute
@@ -466,15 +475,16 @@ internal class EmbeddedLyricsPlaybackRuntime(
         epoch: Long,
         source: String?,
         version: Pair<String, String>? = null,
+        versionSource: String? = source,
         matchSource: String? = null,
         match: PlatformSong? = null,
         publish: () -> Boolean,
     ): Boolean = synchronized(commitLock) {
         val current = {
-            isCurrent(id, stamp) && (source == null || sourceVersion(id, source) == version)
+            isCurrent(id, stamp) && (versionSource == null || sourceVersion(id, versionSource) == version)
         }
         if (!store.writeIfCurrent(epoch, current)) return@synchronized false
-        val disabled = source?.takeIf { it in REMOTE_SOURCES }
+        val disabled = versionSource?.takeIf { it in REMOTE_SOURCES }
             ?.let { store.entryFor(id, it) }?.takeIf { !it.enabled }
         if (disabled != null && !store.setSourceEnabled(id, disabled.source, true)) return@synchronized false
 

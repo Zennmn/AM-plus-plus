@@ -122,6 +122,35 @@ class OnlineLyricsFallbackTest {
         assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "JUDE张学友")).matches(listOf("Song"), listOf("JUDE曾若华")))
         assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "A")).matches(listOf("Song"), listOf("A B")))
         assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "中島")).matches(listOf("Song"), listOf("中島 美嘉")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("空", "加藤 ミリヤ")).matches(listOf("空"), listOf("加藤ミリヤ")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "宇多田 ヒカル")).matches(listOf("Song"), listOf("宇多田ヒカル")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "浜崎 あゆみ")).matches(listOf("Song"), listOf("浜崎あゆみ")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("空", "加藤 / ミリヤ")).matches(listOf("空"), listOf("加藤ミリヤ")))
+    }
+
+    @Test fun bracketedExplicitMarkerDoesNotBlockMatchOrAffectOtherVersions() {
+        val matcher = LyricsTextMatcher(LyricsTextMatch("Complicated", "CREAM"))
+        for (tag in listOf("(Explicit)", "[Explicit]", "（Explicit）", "【Explicit】", "(Explicit Version)", "[Explicit Edit]")) {
+            assertTrue(tag, matcher.matches(listOf("Complicated $tag"), listOf("CREAM")))
+        }
+        assertFalse(matcher.matches(listOf("Complicated (mixed|Explicit)"), listOf("CREAM")))
+        assertFalse(matcher.matches(listOf("Complicated (Clean)"), listOf("CREAM")))
+        assertFalse(matcher.matches(listOf("Complicated (Remix) (Explicit)"), listOf("CREAM")))
+
+        val featured = LyricsTextMatcher(LyricsTextMatch("WAP (feat. Megan Thee Stallion)", "Cardi B"))
+        assertTrue(featured.matches(listOf("WAP (feat. Megan Thee Stallion) (Explicit)"), listOf("Cardi B")))
+        assertTrue(featured.matches(listOf("WAP (Explicit) (feat. Megan Thee Stallion)"), listOf("Cardi B")))
+
+        val literal = LyricsTextMatcher(LyricsTextMatch("Explicit", "Artist"))
+        assertTrue(literal.matches(listOf("Explicit"), listOf("Artist")))
+        assertFalse(literal.matches(listOf("Other"), listOf("Artist")))
+
+        val collab = LyricsTextMatcher(LyricsTextMatch("火狱骑行", "Sān-Z, HOYO-MiX & Philip Strand"))
+        assertFalse(collab.matches(listOf("火狱骑行"), listOf("三Z-STUDIO / HOYO-MiX")))
+        assertTrue(collab.matches(listOf("火狱骑行"), listOf("三Z-STUDIO / HOYO-MiX"), allowSharedArtist = true))
+        assertFalse(collab.matches(listOf("火狱骑行"), listOf("法厄同"), allowSharedArtist = true))
+        assertFalse(collab.matches(listOf("火狱骑行 (Remix)"), listOf("三Z-STUDIO / HOYO-MiX"), allowSharedArtist = true))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "A")).matches(listOf("Song"), listOf("B"), allowSharedArtist = true))
     }
 
     @Test fun equivalentVersionsMatchAcrossLanguagesAndAliases() {

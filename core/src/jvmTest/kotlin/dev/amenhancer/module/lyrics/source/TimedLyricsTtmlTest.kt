@@ -1,5 +1,7 @@
 package dev.amenhancer.module.lyrics.source
 
+import dev.amenhancer.module.lyrics.LlmLyricsDocument
+import dev.amenhancer.module.lyrics.LlmLyricsLine
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -148,5 +150,25 @@ class TimedLyricsTtmlTest {
         assertEquals("我随焰火醒来", doc.getElementsByTagName("text").item(0).textContent)
         assertEquals("静悄悄的世界", doc.getElementsByTagName("text").item(1).textContent)
         assertFalse(doc.documentElement.textContent.contains("大模型"))
+    }
+
+    @Test fun foreignPlatformLyricsWithChineseCreditsKeepForeignLanguageAndAcceptLlmTranslation() {
+        val raw = "[00:00.00]作词 : John Smith\n[00:01.00]作曲 : Jane Doe\n" +
+            "[00:10.00]I woke up in the morning\n[00:15.00]Looking at the sky"
+        val xml = requireNotNull(TimedLyricsTtml.convert(raw, qq = false))
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml.byteInputStream())
+        assertEquals("en", doc.documentElement.getAttribute("xml:lang"))
+        val llm = requireNotNull(LlmLyricsDocument.prepare(xml))
+        assertEquals(mapOf("L3" to LlmLyricsLine("I woke up in the morning"), "L4" to LlmLyricsLine("Looking at the sky")),
+            llm.translationLines)
+        val translated = requireNotNull(llm.withTranslations(mapOf(
+            "L3" to LlmLyricsLine("我在清晨醒来"),
+            "L4" to LlmLyricsLine("望着天空"),
+        )))
+        assertEquals("en", doc.documentElement.getAttribute("xml:lang"))
+        assertEquals(true, translated.contains("我在清晨醒来") && translated.contains("望着天空"))
+
+        val chineseWithEnglish = parse("[00:01.00]Baby 我喜欢你\n[00:05.00]今天天气真好", qq = false)
+        assertEquals("zh", chineseWithEnglish.documentElement.getAttribute("xml:lang"))
     }
 }

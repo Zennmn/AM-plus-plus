@@ -1,6 +1,8 @@
 package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.hook.TtmlTimingMode
+import dev.amenhancer.module.lyrics.LyricsCreditLine
+import dev.amenhancer.module.lyrics.LyricsCreditLines
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.lang.Character.UnicodeScript
 import kotlin.math.abs
@@ -328,15 +330,23 @@ internal object TimedLyricsTtml {
     }
 
     private fun language(lines: List<Line>): String {
-        var han = false
-        var latin = false
-        for (line in lines) for (ch in line.text) when (ch) {
-            in '\u3040'..'\u30ff' -> return "ja"
-            in '\uac00'..'\ud7af' -> return "ko"
-            in '\u3400'..'\u9fff' -> han = true
-            in 'A'..'Z', in 'a'..'z' -> latin = true
+        val range = LyricsCreditLines.vocalRange(lines.map { LyricsCreditLine(it.text) })
+            .takeUnless(IntRange::isEmpty) ?: lines.indices
+        var han = 0
+        var latin = 0
+        var other = 0
+        for (index in range) for (ch in lines[index].text) when {
+            ch in '\u3040'..'\u30ff' -> return "ja"
+            ch in '\uac00'..'\ud7af' -> return "ko"
+            ch in '\u3400'..'\u9fff' -> han++
+            ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
+            ch.isLetter() -> other++
         }
-        return if (han) "zh" else if (latin) "en" else "und"
+        return when {
+            han > 0 && han >= latin + other -> "zh"
+            latin > 0 && latin >= other -> "en"
+            else -> "und"
+        }
     }
 
     private fun clock(ms: Long) = "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}"

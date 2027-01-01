@@ -193,6 +193,8 @@ internal class AppleMusicCustomLyricsTarget(
                 },
             )
         }
+        fun supportsLlmTranslation(source: String): Boolean =
+            source == CustomLyricsSources.AM_NATIVE || source in CustomLyricsSources.FALLBACKS
         llmSession = autoLyricsRuntime?.llm?.let { runtime ->
             LlmLyricsReplacementSession(
                 runtime = runtime,
@@ -209,10 +211,11 @@ internal class AppleMusicCustomLyricsTarget(
                 },
                 isTranslationAllowed = { id ->
                     playback?.isSuppressed(id) != true &&
-                        (playback?.preferredSource(id) == CustomLyricsSources.AM_NATIVE ||
-                            (playback?.manualEntry(id)?.enabled != true &&
+                        (playback?.preferredSource(id)?.let(::supportsLlmTranslation) == true ||
+                            (playback?.preferredSource(id) == null &&
+                                playback?.manualEntry(id)?.enabled != true &&
                                 !session.isMapped(id) &&
-                                autoSession?.readyReplacementFor(id) == null))
+                                autoSession?.readyChoiceFor(id)?.source?.let(::supportsLlmTranslation) != false))
                 },
                 onReplacementPublished = { id ->
                     mainHandler.post {
@@ -225,6 +228,7 @@ internal class AppleMusicCustomLyricsTarget(
             }
         }
         // Select source and annotations once before deciding how to display the result.
+        var observedMatches: Pair<Long, Map<String, String?>>? = null
         val selectDocument: (Long, Any?) -> LyricsDocumentSelection = { id, original ->
             val settings = config.settings()
             val automaticEnabled = settings.customLyricsEnabled && settings.automaticLyricsEnabled
@@ -256,9 +260,13 @@ internal class AppleMusicCustomLyricsTarget(
             val activeAutoSession = autoSession
             if (explicit == null && manual == null && automaticEnabled && preferred == null && activeAutoSession != null) {
                 // A version can be changed or unlinked while an auto-selected document is still live.
+                val currentMatches = CustomLyricsSources.FALLBACKS.associateWith { playback?.matchedSong(id, it)?.id }
+                val previousMatches = observedMatches?.takeIf { it.first == id }?.second
+                observedMatches = id to currentMatches
                 val cached = activeAutoSession.candidateFor(id)
-                val recordingChanged = cached != null && cached.source in CustomLyricsSources.FALLBACKS &&
-                    !cached.matchesRecording(playback?.matchedSong(id, cached.source)?.id)
+                val recordingChanged = (previousMatches != null && previousMatches != currentMatches) ||
+                    (cached != null && cached.source in CustomLyricsSources.FALLBACKS &&
+                        !cached.matchesRecording(currentMatches[cached.source]))
                 activeAutoSession.configureSources(id, sources, recordingChanged)
                 if (sources.isNotEmpty()) {
                     automatic = activeAutoSession.replacementChoiceFor(id)
@@ -291,17 +299,19 @@ internal class AppleMusicCustomLyricsTarget(
             val sourceSelected = explicit != null || manual != null || automatic != null || nativeSelected
             if (base != null) playback?.onSelected(id, source, base, raw)
             refreshSession?.onSongChanged(id, cacheReady = !automaticPending && sourceSelected && source in CustomLyricsSources.REMOTE)
-            val translationEligible = nativeSelected && automaticEnabled &&
+            val selectedMetadata = if (nativeSelected) metadata else raw?.let(TtmlTimingPolicy::metadataOf)
+            val translationSourceSupported = supportsLlmTranslation(source)
+            val translationEligible = sourceSelected && translationSourceSupported && automaticEnabled &&
                 playback?.isSuppressed(id) != true &&
                 (explicit != null || (playback?.manualEntry(id)?.enabled != true &&
                     !session.isMapped(id))) &&
-                metadata?.hasTranslation != true && (metadata == null || metadata.language == null || metadata.isForeign)
+                selectedMetadata?.hasTranslation != true &&
+                (selectedMetadata == null || selectedMetadata.language == null || selectedMetadata.isForeign)
             val enhanced = if (selectionPending || (automaticPending && nativeSelected)) {
                 llmSession?.pauseForSourceChange(id, raw)
             } else if (sourceSelected && base != null) {
                 llmSession?.onSelected(id)
                 val details = currentSong.current()?.takeIf { it.details.appleMusicId == id }?.details
-                val selectedMetadata = if (nativeSelected) metadata else raw?.let(TtmlTimingPolicy::metadataOf)
                 val creditIdentities = introCreditNames(
                     currentSong.lyricsDetails(id),
                     if (source in CustomLyricsSources.FALLBACKS) playback?.matchedSong(id, source) else null,
@@ -311,7 +321,7 @@ internal class AppleMusicCustomLyricsTarget(
                     translationSkipReason = when {
                         selectedMetadata?.hasTranslation == true -> dev.amenhancer.module.lyrics.LlmLyricsPhase.EXISTS
                         selectedMetadata?.language != null && !selectedMetadata.isForeign -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NOT_NEEDED
-                        !nativeSelected -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NATIVE_ONLY
+                        !translationSourceSupported -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NATIVE_ONLY
                         else -> dev.amenhancer.module.lyrics.LlmLyricsPhase.UNSUPPORTED
                     },
                     creditIdentities = creditIdentities)
