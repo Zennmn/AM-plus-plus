@@ -239,8 +239,9 @@ private fun edgeLightEffect(): RenderEffect {
     val blur = RenderEffect.createBlurEffect(1.95f, 4.1f, Shader.TileMode.CLAMP)
     // An opaque source can still lose alpha at the edge of a filtered RenderNode.
     val opaque = ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, 2f) })
+    // In an HDR window SDR white can be below 1. Only the mask's alpha should affect the video.
     return RenderEffect.createBlendModeEffect(RenderEffect.createColorFilterEffect(opaque, blur),
-        RenderEffect.createShaderEffect(mask), BlendMode.MODULATE)
+        RenderEffect.createShaderEffect(mask), BlendMode.DST_IN)
 }
 
 private fun DrawScope.drawEdgeLight(source: GraphicsLayer, light: GraphicsLayer, left: Float, width: Int) {

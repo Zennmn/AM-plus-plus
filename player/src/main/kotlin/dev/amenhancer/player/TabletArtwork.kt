@@ -141,8 +141,9 @@ private fun tabletEdgeEffect(size: IntSize): RenderEffect {
     val mask = ComposeShader(edges(true), edges(false), PorterDuff.Mode.SRC_OVER)
     val blur = RenderEffect.createBlurEffect(2.35f, 2.35f, Shader.TileMode.CLAMP)
     val opaque = ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, 2f) })
+    // Ignore the mask's RGB just as on phones, including when lyrics request an HDR window.
     return RenderEffect.createBlendModeEffect(RenderEffect.createColorFilterEffect(opaque, blur),
-        RenderEffect.createShaderEffect(mask), BlendMode.MODULATE)
+        RenderEffect.createShaderEffect(mask), BlendMode.DST_IN)
 }
 
 // Only extend the outermost 1% at the sides and top. Below the title use real
