@@ -9,6 +9,8 @@ import dev.amenhancer.module.hook.TtmlTimingPolicy
 import dev.amenhancer.module.hook.automaticLyricsLookupSources
 import dev.amenhancer.module.lyrics.CustomLyricsOnlineImportResult
 import dev.amenhancer.module.lyrics.CustomLyricsOnlineImporter
+import dev.amenhancer.module.lyrics.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSongLyricsInfo
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.model.ModuleSettings

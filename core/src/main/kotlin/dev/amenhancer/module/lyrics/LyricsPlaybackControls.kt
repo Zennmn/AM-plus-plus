@@ -1,7 +1,6 @@
 package dev.amenhancer.module.lyrics
 
-import dev.amenhancer.module.lyrics.source.PlatformSong
-import dev.amenhancer.module.lyrics.source.PlatformSongLyricsInfo
+import dev.amenhancer.module.hook.TtmlTimingMode
 
 /** Selection policy identifiers are independent of cached lyric bodies. */
 object LyricsPlaybackSources {
@@ -37,6 +36,19 @@ data class LyricsPlaybackSnapshot(
     val message: String? = null,
     val isCurrentSong: Boolean = true,
     val effectiveOffsetMs: Long = 0L,
+)
+
+data class PlatformSong(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val durationMs: Long,
+)
+
+data class PlatformSongLyricsInfo(
+    val timingMode: TtmlTimingMode,
+    val hasTranslation: Boolean,
 )
 
 /** Host-neutral commands for the module's lyric menu and settings cache row. */

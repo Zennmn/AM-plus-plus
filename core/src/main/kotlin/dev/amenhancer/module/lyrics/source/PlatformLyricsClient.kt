@@ -2,28 +2,16 @@ package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.AutoLyricsCandidate
-import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.hook.TtmlTimingPolicy
 import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
+import dev.amenhancer.module.lyrics.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSongLyricsInfo
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.net.URLEncoder
 import kotlin.math.abs
 import org.json.JSONArray
 import org.json.JSONObject
-
-data class PlatformSong(
-    val id: String,
-    val title: String,
-    val artist: String,
-    val album: String,
-    val durationMs: Long,
-)
-
-data class PlatformSongLyricsInfo(
-    val timingMode: TtmlTimingMode,
-    val hasTranslation: Boolean,
-)
 
 /** Search-only sources. An Apple Music ID is never sent as a song ID to either service. */
 class PlatformLyricsClient(

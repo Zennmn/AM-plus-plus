@@ -3,7 +3,7 @@ package dev.amenhancer.module.hook
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.lyrics.LyricsCreditLine
 import dev.amenhancer.module.lyrics.LyricsCreditLines
-import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSong
 import dev.amenhancer.module.model.LyricsTextMatch
 import io.github.zennmn.lyrickt.LyricSong
 

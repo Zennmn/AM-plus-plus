@@ -3,6 +3,7 @@ package dev.amenhancer.module.lyrics.source
 import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.lyrics.LyricsCreditLine
 import dev.amenhancer.module.lyrics.LyricsCreditLines
+import dev.amenhancer.module.lyrics.PlatformSongLyricsInfo
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.lang.Character.UnicodeScript
 import kotlin.math.abs

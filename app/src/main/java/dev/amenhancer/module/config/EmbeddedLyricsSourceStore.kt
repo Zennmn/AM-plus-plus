@@ -6,7 +6,7 @@ import dev.amenhancer.module.lyrics.CustomLyricsInspection
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
-import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSong
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.model.CustomLyricsManifest

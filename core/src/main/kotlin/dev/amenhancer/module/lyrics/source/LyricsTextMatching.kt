@@ -1,15 +1,8 @@
 package dev.amenhancer.module.lyrics.source
 
-import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.model.LyricsTextMatch
 import java.text.Normalizer
 import java.util.Locale
-
-internal fun CurrentSongDetails.textMatch(): LyricsTextMatch? =
-    if (title.isNullOrBlank() || artist.isNullOrBlank()) null else LyricsTextMatch(title, artist)
-
-fun CurrentSongDetails.lyricsQueries(): List<LyricsTextMatch> =
-    listOfNotNull(corrected?.takeIf { it.title.isNotBlank() && it.artist.isNotBlank() }, textMatch()).distinct()
 
 private val feature = Regex("""(?<![\p{L}\d])(?:feat(?:uring)?|ft)(?:\.|(?=\s|:))""")
 private val separators = Regex("""[,、;/&+×]|(?<=[\p{L}\d]\s)(?:x|and)(?=\s[\p{L}\d])""")

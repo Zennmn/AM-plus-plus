@@ -19,7 +19,6 @@ import dev.amenhancer.module.hook.FragmentContentRuntime
 import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.lyrics.source.AmLyricsClient
 import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
-import dev.amenhancer.module.lyrics.source.lyricsQueries
 import dev.amenhancer.module.lyrics.source.AmLyricsIndexEntry
 import dev.amenhancer.module.lyrics.source.AmllTtmlClient
 import dev.amenhancer.module.lyrics.source.HttpLyricTransport

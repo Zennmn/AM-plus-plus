@@ -2,7 +2,7 @@ package dev.amenhancer.module.hook
 
 import dev.amenhancer.host.applemusic.AppleMusicHostProfiles
 import dev.amenhancer.module.CurrentSongDetails
-import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSong
 import dev.amenhancer.module.model.LyricsTextMatch
 import io.github.zennmn.lyrickt.LyricLine
 import io.github.zennmn.lyrickt.LyricSong

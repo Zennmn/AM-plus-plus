@@ -8,7 +8,7 @@ import dev.amenhancer.module.model.LyricsTextMatch
 import dev.amenhancer.module.lyrics.FileLlmLyricsCache
 import dev.amenhancer.module.lyrics.source.LyricHttpTransport
 import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
-import dev.amenhancer.module.lyrics.source.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSong
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.lyrics.CustomLyricsBackupEncodeResult
 import dev.amenhancer.module.lyrics.CustomLyricsBatchSaveResult

@@ -53,9 +53,8 @@ import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
-import dev.amenhancer.module.lyrics.source.PlatformSong
-import dev.amenhancer.module.lyrics.source.PlatformSongLyricsInfo
-import dev.amenhancer.module.lyrics.source.lyricsQueries
+import dev.amenhancer.module.lyrics.PlatformSong
+import dev.amenhancer.module.lyrics.PlatformSongLyricsInfo
 import dev.amenhancer.module.model.CustomLyricsSources
 import java.math.BigDecimal
 import java.math.RoundingMode

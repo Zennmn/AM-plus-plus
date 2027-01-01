@@ -10,8 +10,6 @@ import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.*
 import dev.amenhancer.module.lyrics.source.LyricFetchFailure
 import dev.amenhancer.module.lyrics.source.PlatformLyricsClient
-import dev.amenhancer.module.lyrics.source.PlatformSong
-import dev.amenhancer.module.lyrics.source.PlatformSongLyricsInfo
 import dev.amenhancer.module.model.CustomLyricsEntry
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings

@@ -1,8 +1,6 @@
 package dev.amenhancer.module.lyrics
 
 import dev.amenhancer.module.CurrentSongDetails
-import dev.amenhancer.module.lyrics.source.PlatformSong
-import dev.amenhancer.module.lyrics.source.lyricsQueries
 import dev.amenhancer.module.model.LyricsTextMatch
 import java.text.Normalizer
 
