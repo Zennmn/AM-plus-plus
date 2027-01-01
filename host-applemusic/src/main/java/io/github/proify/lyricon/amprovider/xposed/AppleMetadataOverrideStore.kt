@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap
 /** Host evidence survives mode changes. The published overlay belongs to the active mode. */
 internal class AppleMetadataOverrideStore(
     private val onAccountObserved: ((String, AccountMetadata) -> Unit)? = null,
+    private val onArtistChanged: (String) -> Unit = {},
     private val libraryGenre: (String) -> String? = { null },
 ) {
     private data class Override(val alias: Alias, val published: Boolean, val albumFallback: Boolean = false)
@@ -20,6 +21,8 @@ internal class AppleMetadataOverrideStore(
     private val albumSongLanguages = ConcurrentHashMap<String, Set<String>>()
     private val songAlbumIds = ConcurrentHashMap<String, String>()
     private val albumSongIds = ConcurrentHashMap<String, Set<String>>()
+    private val artistCredits = mutableMapOf<String, MutableMap<String, Alias>>()
+    private val derivedArtists = ConcurrentHashMap<String, Alias>()
 
     @Synchronized
     fun record(id: String, type: LocalizedEntityType, account: AccountMetadata) {
@@ -29,6 +32,8 @@ internal class AppleMetadataOverrideStore(
             withLibraryGenre(id, type, combined)
         } ?: return
         observe(id, type, merged)
+        // Playback may resolve a song before its catalog relationship arrives.
+        if (merged.artistCatalogId != null) resolvedSongAlias(id, original = true)?.let { updateArtist(id, it) }
     }
 
     fun accountMetadata(mediaId: String): AccountMetadata? {
@@ -79,6 +84,7 @@ internal class AppleMetadataOverrideStore(
             trackType = first.trackType ?: second.trackType,
             explicit = first.explicit ?: second.explicit,
             albumCatalogId = first.albumCatalogId ?: second.albumCatalogId,
+            artistCatalogId = first.artistCatalogId ?: second.artistCatalogId,
         )
     }
 
@@ -192,8 +198,11 @@ internal class AppleMetadataOverrideStore(
     fun hasPublishedAlias(mediaId: String, original: Boolean): Boolean = aliases(original)[mediaId]?.published == true
 
     // A synchronous display read may seed the overlay while a cold consumer is waiting for publication.
-    fun cacheAlias(mediaId: String, alias: Alias, original: Boolean): Alias =
-        aliases(original).putIfAbsent(mediaId, Override(alias, published = false))?.alias ?: alias
+    fun cacheAlias(mediaId: String, alias: Alias, original: Boolean): Alias {
+        aliases(original).putIfAbsent(mediaId, Override(alias, published = false))?.let { return it.alias }
+        if (original) updateArtist(mediaId, alias)
+        return alias
+    }
 
     fun commitSongAlias(mediaId: String, alias: Alias, original: Boolean): Boolean =
         AppleMetadataResolutionEngine.isCompleteSongAlias(alias) && commitAlias(mediaId, alias, original)
@@ -208,11 +217,38 @@ internal class AppleMetadataOverrideStore(
         val type = entityType(mediaId) ?: return false
         if (!AppleMetadataResolutionEngine.isCompleteEntityAlias(type, alias)) return false
         val published = Override(alias, published = true)
-        return aliases(original).put(mediaId, published) != published
+        if (aliases(original).put(mediaId, published) == published) return false
+        if (original) updateArtist(mediaId, alias)
+        return true
     }
 
+    fun derivedArtistAlias(artistId: String): Alias? = derivedArtists[artistId]
+
+    // Keep inferred names separate from catalog hits so a later disagreement can undo the display.
+    @Synchronized
+    private fun updateArtist(sourceId: String, alias: Alias) {
+        val account = accountValues[sourceId] ?: return
+        val artistId = account.artistCatalogId ?: return
+        val name = alias.artist.trim()
+        if (OriginalRegionalEvidence.isSoloArtist(account.artist) && OriginalRegionalEvidence.isSoloArtist(name) &&
+            !sameText(name, account.artist, ignoreCase = true)
+        ) {
+            val credit = Alias(name, name, alias.language)
+            val credits = artistCredits.getOrPut(artistId, ::mutableMapOf)
+            if (credits.put(sourceId, credit) == credit || derivedArtists[artistId] == credit) return
+        } else if (artistCredits[artistId]?.remove(sourceId) == null) return
+
+        val credits = artistCredits.getValue(artistId)
+        val agreed = credits.values.firstOrNull()?.takeIf { first -> credits.values.all { it == first } }
+        val previous = if (agreed == null) derivedArtists.remove(artistId) else derivedArtists.put(artistId, agreed)
+        if (previous != agreed && entityType(artistId) == LocalizedEntityType.ARTIST) onArtistChanged(artistId)
+    }
+
+    @Synchronized
     fun clearAliases() {
         configured.clear()
         original.clear()
+        artistCredits.clear()
+        derivedArtists.clear()
     }
 }

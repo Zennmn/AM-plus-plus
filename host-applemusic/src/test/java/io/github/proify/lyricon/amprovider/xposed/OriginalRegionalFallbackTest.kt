@@ -8,6 +8,7 @@ import dev.amenhancer.module.config.TitleCorrectionMode
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Alias
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogPage
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.CatalogSong
+import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType.ARTIST
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.LocalizedEntityType.SONG
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.RequestPriority
 import io.github.proify.lyricon.amprovider.xposed.AppleInternalCatalogResolver.Companion.localizedMetadataCacheKey
@@ -51,10 +52,9 @@ class OriginalRegionalFallbackTest {
         assertEquals("ja-JP", OriginalRegionalEvidence.observation(listOf("J-Pop"), null))
         assertEquals("ko-KR", OriginalRegionalEvidence.observation(emptyList(), "KRABC2400001"))
         assertEquals("zh-Hans-CN", OriginalRegionalEvidence.observation(listOf("Mandopop"), null))
-        assertEquals(
-            ORIGINAL_REGION_CONFLICT,
-            OriginalRegionalEvidence.observation(listOf("Rock"), "USABC2400001"),
-        )
+        assertNull(OriginalRegionalEvidence.observation(listOf("Rock"), "USABC2400001"))
+        assertNull(OriginalRegionalEvidence.observation(listOf("Soundtrack"), "QZTB82437075"))
+        assertEquals(ORIGINAL_REGION_CONFLICT, OriginalRegionalEvidence.observation(listOf("K-Pop"), "JPABC2400001"))
         assertEquals(ORIGINAL_REGION_CONFLICT, OriginalRegionalEvidence.observation(listOf("Britpop"), null))
         assertNull(OriginalRegionalEvidence.observation(listOf("Rock"), null))
     }
@@ -119,17 +119,44 @@ class OriginalRegionalFallbackTest {
         )
         assertNull(albumConflict.originalRegionalLanguage(albumSong))
 
-        val nonEastAsianConflict = createResolver(application)
-        nonEastAsianConflict.rememberOriginalRegionalEvidence(
-            AccountMetadata("A1", "Solo", "Album A", genres = listOf("J-Pop"), trackType = "songs"),
+        artistResolver.rememberOriginalRegionalEvidence(
+            AccountMetadata("A4", "Solo", "Album B", genres = listOf("Rock"), isrc = "USABC2400001", trackType = "songs"),
         )
-        nonEastAsianConflict.rememberOriginalRegionalEvidence(
-            AccountMetadata(
-                "A4", "Solo", "Album D",
-                genres = listOf("Rock"), isrc = "USABC2400001", trackType = "songs",
-            ),
-        )
-        assertNull(nonEastAsianConflict.originalRegionalLanguage(unknownAlbumSong))
+        assertEquals("ko-KR", artistResolver.originalRegionalLanguage(unknownAlbumSong))
+        assertEquals("ko-KR", artistResolver.originalRegionalLanguage(unknownAlbumSong.copy(album = "Album B")))
+    }
+
+    @Test
+    fun upgradeRelearnsLegacyConflictsOnceAndKeepsArtistNamesAndNegatives() {
+        val application = RuntimeEnvironment.getApplication()
+        val namespace = "upgrade" + resolverSequence.incrementAndGet()
+        val name = "hyperlyricsenhanced_apple_original_metadata_${namespace}.db"
+        application.openOrCreateDatabase(name, 0, null).use { db ->
+            db.execSQL("CREATE TABLE original_metadata(cache_key TEXT PRIMARY KEY, title TEXT, artist TEXT, album TEXT, language TEXT, updated_at INTEGER)")
+            db.execSQL("INSERT INTO original_metadata VALUES ('V2:ARTIST:42','中文艺人','中文艺人','','zh-Hans-CN',1)")
+            db.execSQL("CREATE TABLE original_region_evidence(evidence_key TEXT PRIMARY KEY, evidence TEXT, updated_at INTEGER)")
+            db.execSQL("INSERT INTO original_region_evidence VALUES ('artist:solo','conflict',1),('artist:other','ja-JP',1)")
+            db.execSQL("CREATE TABLE original_account_lookup_negative(catalog_id TEXT PRIMARY KEY, updated_at INTEGER)")
+            db.execSQL("INSERT INTO original_account_lookup_negative VALUES ('401',1)")
+            db.version = 1
+        }
+        val store = AppleMetadataOverrideStore()
+        store.record("42", ARTIST, AccountMetadata("Solo", null, genres = listOf("Soundtrack")))
+        val first = createResolver(application, store, namespace = namespace)
+        warmOriginalCache(first)
+        val cache = first.persistentOriginalCache
+        assertNull(cache.cachedRegionalEvidence("artist:solo"))
+        assertEquals("ja-JP", cache.cachedRegionalEvidence("artist:other"))
+        assertEquals("中文艺人", first.cachedLocalizedMetadata(TitleCorrectionMode.ORIGINAL_HYPER, ARTIST, "42")?.title)
+        var negative = false
+        cache.checkAccountLookupNegative("401") { negative = it }
+        awaitMain { negative }
+        cache.rememberRegionalEvidence(mapOf("artist:solo" to "zh-Hans-CN"))
+        cache.rememberRegionalEvidence(mapOf("artist:solo" to "ko-KR"))
+        drainOriginalCache(cache)
+        val restarted = createResolver(application, store, namespace = namespace)
+        warmOriginalCache(restarted)
+        assertEquals(ORIGINAL_REGION_CONFLICT, restarted.persistentOriginalCache.cachedRegionalEvidence("artist:solo"))
     }
 
     @Test
@@ -312,7 +339,7 @@ class OriginalRegionalFallbackTest {
     }
 
     @Test
-    fun nonEastAsianPersistsNegativeAndConflict() {
+    fun nonEastAsianPersistsOnlyTheSongNegative() {
         val application = RuntimeEnvironment.getApplication()
         val namespace = "negative" + resolverSequence.incrementAndGet()
         val store = AppleMetadataOverrideStore()
@@ -556,10 +583,8 @@ class OriginalRegionalFallbackTest {
             assertEquals(alias, store.songAlias("701", original = true))
             assertEquals("CNABC2400001", store.accountMetadata("701")?.isrc)
             assertTrue(store.accountMetadata("701")?.genres.orEmpty().contains("Mandopop"))
-            assertEquals(
-                ORIGINAL_REGION_CONFLICT,
-                resolver.persistentOriginalCache.cachedRegionalEvidence("album:album 2\u001Esolo 2"),
-            )
+            assertNull(resolver.persistentOriginalCache.cachedRegionalEvidence("album:album 2\u001Esolo 2"))
+            assertNull(resolver.persistentOriginalCache.cachedRegionalEvidence("artist:solo 2"))
             var negative701 = true
             var negative702 = false
             var negative703 = false

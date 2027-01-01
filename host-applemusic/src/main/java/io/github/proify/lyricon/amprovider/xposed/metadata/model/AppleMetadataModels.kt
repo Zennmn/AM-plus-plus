@@ -19,6 +19,7 @@ internal data class AccountMetadata(
     val explicit: Boolean? = null,
     val albumCatalogId: String? = null,
     val relatedSongLanguages: Set<String> = emptySet(),
+    val artistCatalogId: String? = null,
 )
 
 internal data class PlaybackPositionSource(

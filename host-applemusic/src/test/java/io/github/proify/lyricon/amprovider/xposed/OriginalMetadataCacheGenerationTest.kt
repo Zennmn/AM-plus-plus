@@ -7,7 +7,7 @@ class OriginalMetadataCacheGenerationTest {
     @Test
     fun storefrontArtistLocalizationCachesUseASeparateGeneration() {
         assertEquals(
-            1,
+            2,
             AppleOriginalMetadataCache.currentDatabaseVersionForTest(),
         )
         assertEquals(

@@ -50,11 +50,9 @@ internal object OriginalRegionalEvidence {
     }
 
     fun observation(genres: Collection<String>, isrc: String?): String? {
-        AppleOriginalMetadataPolicy.originalLanguage(genres, isrc)?.let { return it }
-        if (AppleOriginalMetadataPolicy.normalizeIsrc(isrc) != null ||
-            AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(genres, isrc)
-        ) return ORIGINAL_REGION_CONFLICT
-        return null
+        // An unrecognized registrant prefix says nothing about the rest of the artist's catalog.
+        if (AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(genres, isrc)) return ORIGINAL_REGION_CONFLICT
+        return AppleOriginalMetadataPolicy.originalLanguage(genres, isrc)
     }
 
     fun entries(account: AccountMetadata): Map<String, String> {

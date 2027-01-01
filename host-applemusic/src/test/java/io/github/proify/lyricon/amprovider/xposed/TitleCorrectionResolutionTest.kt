@@ -1162,7 +1162,7 @@ class TitleCorrectionResolutionTest {
     }
 
     @Test
-    fun catalogEntitiesUseAttributesOrVerifiedHrefAndRecordTrustedAlbumRelationship() {
+    fun catalogEntitiesUseAttributesOrVerifiedHrefAndRecordSingleCatalogRelationships() {
         val application = RuntimeEnvironment.getApplication()
         val records = mutableListOf<Triple<String, LocalizedEntityType, AccountMetadata>>()
         val runtime = createRuntime(application, holderHookResolver(application, "us"))
@@ -1176,6 +1176,10 @@ class TitleCorrectionResolutionTest {
         val albumContainer = object {
             fun getEntities(): Array<Any> = arrayOf(albumRef)
         }
+        val artistRef = ResolutionFakeEntity("artists", null, idValue = "888")
+        val artistContainer = object {
+            fun getEntities(): Array<Any> = arrayOf(artistRef)
+        }
         val songAttributes = ResolutionFakeAttributes(
             catalogId = null, name = "Catalog Song", artistName = "Artist", albumName = "Album",
             genres = emptyList(), genreName = "Pop",
@@ -1183,7 +1187,7 @@ class TitleCorrectionResolutionTest {
         val song = ResolutionFakeEntity(
             typeName = "songs", attributes = songAttributes, idValue = "555",
             hrefValue = "/v1/catalog/us/songs/555?l=en-US",
-            relationshipsValue = mapOf("albums" to albumContainer),
+            relationshipsValue = mapOf("albums" to albumContainer, "artists" to artistContainer),
         )
         assertEquals("555", mediaApi.associate(song))
         assertEquals(1, records.size)
@@ -1191,6 +1195,7 @@ class TitleCorrectionResolutionTest {
         assertEquals("555", id)
         assertEquals(SONG, type)
         assertEquals("777", account.albumCatalogId)
+        assertEquals("888", account.artistCatalogId)
         assertEquals(listOf("Pop"), account.genres)
 
         assertNull(mediaApi.associate(ResolutionFakeEntity("songs", ResolutionFakeAttributes(catalogId = null), idValue = "555", hrefValue = "/v1/catalog/us/songs/556")))
@@ -1201,12 +1206,21 @@ class TitleCorrectionResolutionTest {
         val twoAlbums = object {
             fun getEntities(): Array<Any> = arrayOf(albumRef, albumRef)
         }
+        val twoArtists = object {
+            fun getEntities(): Array<Any> = arrayOf(artistRef, ResolutionFakeEntity("artists", null, idValue = "889"))
+        }
         val multi = ResolutionFakeEntity(
             typeName = "songs", attributes = ResolutionFakeAttributes(catalogId = "556"), idValue = "556",
-            hrefValue = "/v1/catalog/us/songs/556", relationshipsValue = mapOf("albums" to twoAlbums),
+            hrefValue = "/v1/catalog/us/songs/556", relationshipsValue = mapOf("albums" to twoAlbums, "artists" to twoArtists),
         )
         assertEquals("556", mediaApi.associate(multi))
         assertNull(records.last().third.albumCatalogId)
+        assertNull(records.last().third.artistCatalogId)
+        val album = ResolutionFakeEntity(
+            "albums", ResolutionFakeAttributes(catalogId = "777"), relationshipsValue = mapOf("artists" to artistContainer),
+        )
+        assertEquals("777", mediaApi.associate(album))
+        assertEquals("888", records.last().third.artistCatalogId)
     }
 
     @Test
@@ -1772,6 +1786,48 @@ class TitleCorrectionResolutionTest {
         assertFalse(AppleMetadataResolutionEngine.originalCacheAliasUsable(alias.copy(language = "ja-JP"), weak, "jp" to "ja-JP"))
         assertFalse(AppleMetadataResolutionEngine.originalCacheAliasUsable(alias.copy(language = "ko-KR"), weak, "kr" to "ko-KR"))
         assertTrue(AppleMetadataResolutionEngine.originalCacheAliasUsable(alias, weak, null to "zh-Hans-CN"))
+    }
+
+    @Test
+    fun artistFeedbackUsesOnlyUnambiguousCreditsAndPrefersDirectCatalogHits() {
+        val changes = mutableListOf<String>()
+        val store = AppleMetadataOverrideStore(onArtistChanged = { changes += it })
+        val resolver = createResolver(RuntimeEnvironment.getApplication(), store)
+        val artist = AccountMetadata("Solo", null, genres = listOf("Soundtrack"), trackType = "artists")
+        store.record("42", ARTIST, artist)
+        store.record("43", ARTIST, artist)
+        fun display(id: String) = resolver.cachedLocalizedMetadata(ORIGINAL_HYPER, ARTIST, id, store.derivedArtistAlias(id))
+        val song = AccountMetadata("Song", "Solo", "Album", trackType = "songs")
+        val translated = Alias("歌", "艺人", "zh-Hans-CN", "专辑")
+        store.record("51", SONG, song)
+        store.commitSongAlias("51", translated, original = true)
+        assertNull(display("42"))
+        store.record("51", SONG, song.copy(artistCatalogId = "42"))
+        assertEquals("艺人", display("42")?.title)
+        assertNull(display("43"))
+        store.record("52", ALBUM, AccountMetadata("Album", "Solo", artistCatalogId = "42"))
+        store.cacheAlias("52", Alias("专辑", "艺人", "zh-Hans-CN"), original = true)
+        store.record("53", SONG, song.copy(artistCatalogId = "42"))
+        store.commitSongAlias("53", translated.copy(artist = "艺人 & 嘉宾"), original = true)
+        assertEquals(listOf("42"), changes)
+        store.commitSongAlias("53", translated.copy(artist = "另一译名"), original = true)
+        assertNull(display("42"))
+        assertEquals(listOf("42", "42"), changes)
+        store.commitSongAlias("53", translated, original = true)
+        assertEquals("艺人", display("42")?.title)
+        val selection = ORIGINAL_HYPER.contentUiLanguageSelection
+        resolver.localizedCache[localizedMetadataCacheKey(selection, ARTIST, "42", "zh-Hans-CN")] =
+            Alias("官方名", "官方名", "zh-Hans-CN")
+        assertEquals("官方名", display("42")?.title)
+        resolver.localizedCache[localizedMetadataCacheKey(selection, ARTIST, "42", "ja-JP")] =
+            Alias("名前", "名前", "ja-JP")
+        assertNull(display("42"))
+        store.record("42", ARTIST, artist.copy(genres = listOf("J-Pop")))
+        assertEquals("名前", display("42")?.title)
+        store.record("42", ARTIST, artist.copy(genres = listOf("K-Pop")))
+        assertNull(display("42"))
+        store.clearAliases()
+        assertNull(store.derivedArtistAlias("42"))
     }
 
     @Test

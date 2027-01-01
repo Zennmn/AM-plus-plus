@@ -42,10 +42,15 @@ internal class AppleMediaApiMetadataCoordinator(
             }
             if (id != null) {
                 val account = snapshot.accountMetadata(type.path)
-                val albumId = if (type == LocalizedEntityType.SONG) linkedAlbumId(entity) else null
-                record(id, type, if (albumId == null) account else account.copy(albumCatalogId = albumId))
-                if (type == LocalizedEntityType.ALBUM) {
-                    val trackIds = linkedTrackIds(entity)
+                val links = if (type == LocalizedEntityType.SONG || type == LocalizedEntityType.ALBUM) {
+                    AppleReflection.callIfPresent(entity, "getRelationships") as? Map<*, *>
+                } else null
+                record(id, type, if (links == null) account else account.copy(
+                    albumCatalogId = if (type == LocalizedEntityType.SONG) singleCatalogId(links, "albums") else null,
+                    artistCatalogId = singleCatalogId(links, "artists"),
+                ))
+                if (type == LocalizedEntityType.ALBUM && links != null) {
+                    val trackIds = linkedTrackIds(links)
                     if (trackIds.isNotEmpty()) onAlbumTracks(id, trackIds)
                 }
                 attributes[value] = id
@@ -55,17 +60,15 @@ internal class AppleMediaApiMetadataCoordinator(
         }
     }
 
-    private fun linkedAlbumId(song: Any): String? {
-        val relationships = AppleReflection.callIfPresent(song, "getRelationships") as? Map<*, *> ?: return null
-        val albums = relationships["albums"] ?: return null
-        val album = (AppleReflection.call(albums, "getEntities") as? Array<*>)?.singleOrNull() ?: return null
-        if (AppleReflection.call(album, "getType") != "albums") return null
+    private fun singleCatalogId(relationships: Map<*, *>, type: String): String? {
+        val link = relationships[type] ?: return null
+        val entity = (AppleReflection.call(link, "getEntities") as? Array<*>)?.singleOrNull() ?: return null
+        if (AppleReflection.call(entity, "getType") != type) return null
         // A catalog relationship may be an ID/type resource identifier without Attributes or href.
-        return catalogNumericId(AppleReflection.call(album, "getId"))
+        return catalogNumericId(AppleReflection.call(entity, "getId"))
     }
 
-    private fun linkedTrackIds(album: Any): List<String> {
-        val relationships = AppleReflection.callIfPresent(album, "getRelationships") as? Map<*, *> ?: return emptyList()
+    private fun linkedTrackIds(relationships: Map<*, *>): List<String> {
         val tracks = relationships["tracks"] ?: return emptyList()
         val entities = AppleReflection.call(tracks, "getEntities") as? Array<*> ?: return emptyList()
         return entities.mapNotNull { track ->

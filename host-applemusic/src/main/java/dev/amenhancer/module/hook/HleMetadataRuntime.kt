@@ -36,6 +36,7 @@ internal class HleMetadataRuntime(
                 active.catalogResolver.rememberOriginalRegionalEvidence(account)
             }
         },
+        onArtistChanged = ::refreshArtist,
         libraryGenre = libraryGenreIndex::genre,
     )
     @Volatile private var resolution: AppleInAppMetadataResolutionCoordinator? = null
@@ -119,6 +120,11 @@ internal class HleMetadataRuntime(
         bridge.onConfigurationChanged()
     }
 
+    private fun refreshArtist(id: String) {
+        val active = resolution ?: return
+        runtime.mainHandler.post { if (resolution === active) bridge.onResolved(id) }
+    }
+
     fun effectiveAlias(mediaId: String): AppleInternalCatalogResolver.Alias? {
         val active = resolution ?: return null
         val original = active.mode == TitleCorrectionMode.ORIGINAL_HYPER
@@ -132,6 +138,12 @@ internal class HleMetadataRuntime(
                 )
             }
             if (usable) return alias.takeIf { resolution === active }
+        }
+        if (original && entityType == LocalizedEntityType.ARTIST) {
+            // A derived name must remain replaceable when more credits or a direct hit arrive.
+            return active.catalogResolver.cachedLocalizedMetadata(
+                active.mode, entityType, mediaId, metadataStore.derivedArtistAlias(mediaId),
+            )?.takeIf { resolution === active }
         }
         val warmed = active.catalogResolver.cachedLocalizedMetadata(active.mode, entityType, mediaId) ?: return null
         return synchronized(aliasLock) {

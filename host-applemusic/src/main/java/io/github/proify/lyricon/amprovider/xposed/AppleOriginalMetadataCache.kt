@@ -758,8 +758,11 @@ internal class AppleOriginalMetadataCache(
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-            db.execSQL("DROP TABLE IF EXISTS $TABLE_NAME")
-            onCreate(db)
+            if (oldVersion < 2) {
+                // V1 conflated unknown ISRC prefixes and contradictory evidence. Relearn only those rows.
+                createAuxiliaryTables(db)
+                db.delete(EVIDENCE_TABLE_NAME, "$COLUMN_EVIDENCE = ?", arrayOf(ORIGINAL_REGION_CONFLICT))
+            }
         }
     }
 
@@ -768,8 +771,7 @@ internal class AppleOriginalMetadataCache(
         private const val MAX_ARTIST_REGION_ENTRIES = 5_000
         private const val DEFAULT_DATABASE_NAME =
             "hyperlyricsenhanced_apple_original_metadata_original_hyper_v1.db"
-        /** A new physical namespace deliberately does not read the legacy v5 database. */
-        private const val DATABASE_VERSION = 1
+        private const val DATABASE_VERSION = 2
         private const val TABLE_NAME = "original_metadata"
         private const val COLUMN_KEY = "cache_key"
         private const val COLUMN_TITLE = "title"

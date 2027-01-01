@@ -163,19 +163,45 @@ internal class AppleInternalCatalogResolver(
         mode: TitleCorrectionMode,
         entityType: LocalizedEntityType,
         mediaId: String,
+        derivedArtist: Alias? = null,
     ): Alias? {
         val id = catalogEntityId(mediaId, entityType.path) ?: return null
         val song = entityType == LocalizedEntityType.SONG
         val account = accountMetadata(id)
+        if (mode == TitleCorrectionMode.ORIGINAL_HYPER && entityType == LocalizedEntityType.ARTIST) {
+            return cachedOriginalArtist(id, account ?: return null, derivedArtist)
+        }
         val language = entityTarget(mode, id, entityType, account, allowHostStorefrontLookup = false)?.language
         if (language == null) {
-            return cachedOriginalLocalizedMetadata(mode, id, account)
+            return if (song) cachedOriginalLocalizedMetadata(mode, id, account) else null
         }
         val key = localizedMetadataCacheKey(mode.contentUiLanguageSelection, entityType, id, language)
         val alias = synchronized(localizedCache) { localizedCache[key] } ?: return null
         if (alias.language != language || !AppleMetadataResolutionEngine.isCompleteEntityAlias(entityType, alias)) return null
         if (!song) return alias
         return alias.takeUnless { AppleMetadataResolutionEngine.isEquivalentSongAlias(it, account) }
+    }
+
+    private fun cachedOriginalArtist(id: String, account: AccountMetadata, derived: Alias?): Alias? {
+        if (AppleOriginalMetadataPolicy.hasConflictingRegionalEvidence(account.genres, null)) return null
+        val target = AppleOriginalMetadataPolicy.originalLanguage(account.genres, null)
+        val languages = target?.let(::listOf) ?: AppleMetadataResolutionEngine.ORIGINAL_CACHE_LANGUAGES
+        val selection = TitleCorrectionMode.ORIGINAL_HYPER.contentUiLanguageSelection
+        val type = LocalizedEntityType.ARTIST
+        val current = synchronized(localizedCache) {
+            languages.mapNotNull { language ->
+                localizedCache[localizedMetadataCacheKey(selection, type, id, language)]
+                    ?.takeIf { it.language == language && it.title.isNotBlank() }
+            }
+        }
+        if (current.size > 1) return null
+        // Older Original builds stored artist entities directly by catalog ID.
+        val alias = current.singleOrNull() ?: persistentOriginalCache.cached(originalDirectEntityCacheKey(type, id))
+            ?: derived ?: return null
+        if (alias.language !in languages || alias.title.isBlank()) return null
+        val storefront = storefrontForOriginalLanguage(alias.language) ?: return null
+        if (AppleMetadataResolutionEngine.accountLocaleMatches(alias.language, storefront, accountLocale(false))) return null
+        return alias
     }
 
     internal fun isAlbumTargetMissing(
