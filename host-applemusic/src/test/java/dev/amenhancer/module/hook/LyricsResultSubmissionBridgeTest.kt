@@ -129,7 +129,8 @@ class LyricsResultSubmissionBridgeTest {
         val details = CurrentSongDetails(SONG_ID, "Day", "Singer")
         val xml = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
             <body><div><p begin="0" end="1">Day - Singer</p><p begin="1" end="2">作词：甲</p>
-            <p begin="2" end="3">作曲：乙</p><p begin="17.638" end="18"><span begin="17.638" end="18">Day</span></p></div></body></tt>"""
+            <p begin="2" end="3">作曲：乙</p><p begin="17.638" end="18"><span begin="17.638" end="18">Day</span></p>
+            <p begin="20" end="21">吉他：丙</p><p begin="21" end="22">Mixed by D</p></div></body></tt>"""
         val original = Pointer(SONG_ID)
         val observations = TtmlTimingObservationRegistry()
         observations.record(original, TtmlTimingPolicy.metadataOf(xml), SONG_ID, xml)
@@ -151,7 +152,7 @@ class LyricsResultSubmissionBridgeTest {
                     val shown = show(source, automatic = true).song
                     assertEquals("Day", shown.lines.single().main.text)
                     assertEquals(17638L, shown.lines.single().begin)
-                    assertEquals(4, show(source, automatic = false).song.lines.size)
+                    assertEquals(6, show(source, automatic = false).song.lines.size)
                     assertEquals(1, show(source, automatic = true).song.lines.size)
                 }
                 assertSame(document.song, show(CustomLyricsSources.MANUAL, automatic = false).song)
@@ -163,7 +164,7 @@ class LyricsResultSubmissionBridgeTest {
                     assertSame(first, show(source, automatic = true).song)
                     assertSame(first, show(source, automatic = false).song)
                 }
-                assertEquals(4, document.song.lines.size)
+                assertEquals(6, document.song.lines.size)
                 val displayed = (receiver.state(SONG_ID, null) as PlaybackLyrics.Available).song
                 val refreshedXml = xml.removeRange(xml.indexOf("<p begin=\"0\""), xml.indexOf("<p begin=\"17.638\""))
                 val refreshed = OpaqueTtmlParser.Document(refreshedXml, runBlocking { TtmlLyricsParser.parse(refreshedXml) })

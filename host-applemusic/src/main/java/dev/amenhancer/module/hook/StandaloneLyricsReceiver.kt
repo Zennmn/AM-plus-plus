@@ -165,7 +165,7 @@ internal class StandaloneLyricsReceiver(
             val prepared = try {
                 withContext(Dispatchers.Default) {
                     val parsed = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
-                    val filtered = if (names != null) parsed.withoutIntroCredits(names) else parsed
+                    val filtered = if (names != null) parsed.withoutCreditLines(names) else parsed
                     val lyrics = previous?.takeIf { it == filtered } ?: filtered
                     Triple(lyrics.takeIf { it.lines.isNotEmpty() }, ChineseLyricsPronunciation.shouldHide(text), lyrics.annotations())
                 }
