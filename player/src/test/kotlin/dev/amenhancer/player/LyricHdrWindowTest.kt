@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo.COLOR_MODE_HDR
 import android.content.pm.ActivityInfo.COLOR_MODE_WIDE_COLOR_GAMUT
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorSpace
 import android.graphics.Paint
 import android.graphics.RuntimeShader
@@ -44,6 +45,36 @@ class LyricHdrWindowTest {
             assertEquals(2f, window.desiredHdrHeadroom, 0f)
             assertEquals(COLOR_MODE_HDR, window.colorMode)
             requestLyricHdr(window).use { assertEquals(2f, window.desiredHdrHeadroom, 0f) }
+        }
+    }
+
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun hdrArtworkMatchesSrgbAcrossBlurAndShade() {
+        // Simulate two blur samples, the feather over the sharp pixel, and the panel's darkening.
+        val program = RuntimeShader(LandscapeEdgeBlend + """
+            half4 main(float2 p) {
+                half t = half(p.x / 256.0);
+                half4 sky = half4(fromLinearSrgb(half3(0.603827)), 1.0);
+                half4 shadow = half4(fromLinearSrgb(half3(0.010023)), 1.0);
+                half4 blur = mix(artwork(shadow), artwork(sky), t);
+                if (p.y < 1.0) return blendEdge(blur, shadow);
+                if (p.y < 2.0) return blendEdge(blur * 0.5, sky);
+                return blendEdge(half4(0.0, 0.0, 0.0, t), sky);
+            }
+        """)
+        val out = Bitmap.createBitmap(256, 3, Bitmap.Config.RGBA_F16, true,
+            ColorSpace.get(ColorSpace.Named.LINEAR_EXTENDED_SRGB))
+        val canvas = object : Canvas(out) { override fun isHardwareAccelerated() = true }
+        canvas.drawPaint(Paint().apply { shader = program })
+        for (x in 0 until out.width) {
+            val t = (x + .5f) / out.width
+            // The input linear levels correspond to 80% and 10% sRGB.
+            val blur = .1f + .7f * t
+            fun check(row: Int, expected: Float) = assertEquals("pixel $x, $row",
+                expected * 255f, Color.red(out.getPixel(x, row)).toFloat(), 1.1f)
+            check(0, blur)
+            check(1, .4f + .5f * blur)
+            check(2, .8f * (1f - t))
         }
     }
 

@@ -1,6 +1,7 @@
 package dev.amenhancer.player
 
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
 import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,6 +10,8 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.RuntimeXfermode
 import android.graphics.Shader
 import android.os.Build
 import androidx.annotation.RequiresApi
@@ -24,6 +27,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -43,6 +47,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.toIntSize
 import androidx.core.graphics.ColorUtils.blendARGB
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -227,8 +233,59 @@ private val LightSize = IntSize(48, 184)
 private const val OuterSamples = 15f
 private const val EdgeSpan = .24f
 
+// The cached surround and the original blur were authored in sRGB. In a linear
+// window, filtering the same samples directly gives bright pixels more weight.
+private const val LandscapeSrgb = """
+    half3 encoded(half3 color) {
+        half3 l = max(toLinearSrgb(color), half3(0.0));
+        return mix(l * 12.92, 1.055 * pow(l, half3(1.0 / 2.4)) - 0.055,
+                   step(half3(0.0031308), l));
+    }
+    half4 artwork(half4 c) {
+        return c.a == 0.0 ? half4(0.0) : half4(encoded(c.rgb / c.a) * c.a, c.a);
+    }
+"""
+
+internal const val LandscapeEdgeBlend = LandscapeSrgb + """
+    half4 blendEdge(half4 edge, half4 dst) {
+        if (edge.a == 0.0) return dst;
+        if (edge.a < 1.0) edge += artwork(dst) * (1.0 - edge.a);
+        half3 c = edge.rgb / edge.a;
+        half3 l = mix(c / 12.92, pow((c + 0.055) / 1.055, half3(2.4)),
+                      step(half3(0.04045), c));
+        return half4(fromLinearSrgb(l) * edge.a, edge.a);
+    }
+"""
+
+@RequiresApi(36)
+private object HdrArtworkEdge {
+    val input = RenderEffect.createRuntimeShaderEffect(RuntimeShader(LandscapeSrgb + """
+        uniform shader content;
+        half4 main(float2 p) { return artwork(content.eval(p)); }
+    """), "content")
+
+    val restore = Paint().apply {
+        xfermode = RuntimeXfermode(LandscapeEdgeBlend + "half4 main(half4 s, half4 d) { return blendEdge(s, d); }")
+    }
+
+    // The small cached panel already contains premultiplied sRGB. Sample its
+    // bytes directly instead of converting every pixel to the window and back.
+    fun field(image: ImageBitmap, viewport: IntSize): Paint {
+        val pixels = BitmapShader(image.asAndroidBitmap(), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        pixels.filterMode = BitmapShader.FILTER_MODE_LINEAR
+        val panel = RuntimeShader("""
+            uniform shader pixels;
+            uniform float2 scale;
+            half4 main(float2 p) { return pixels.eval(p * scale); }
+        """)
+        panel.setInputBuffer("pixels", pixels)
+        panel.setFloatUniform("scale", image.width.toFloat() / viewport.width, image.height.toFloat() / viewport.height)
+        return Paint(0).apply { shader = panel }
+    }
+}
+
 @RequiresApi(31)
-private fun edgeLightEffect(): RenderEffect {
+private fun edgeLightEffect(input: RenderEffect?): RenderEffect {
     // Blur stays fully opaque through the physical edge. The single field above
     // controls the entire falloff outside it, including the backing behind the text.
     val mask = LinearGradient(0f, 0f, LightSize.width.toFloat(), 0f, IntArray(LightSize.width + 1) { i ->
@@ -236,7 +293,9 @@ private fun edgeLightEffect(): RenderEffect {
         val fade = 1f - smooth((inset - .004f) / .072f)
         Color.argb(fade, 1f, 1f, 1f)
     }, null, Shader.TileMode.CLAMP)
-    val blur = RenderEffect.createBlurEffect(1.95f, 4.1f, Shader.TileMode.CLAMP)
+    val blur = if (input != null) {
+        RenderEffect.createBlurEffect(1.95f, 4.1f, input, Shader.TileMode.CLAMP)
+    } else RenderEffect.createBlurEffect(1.95f, 4.1f, Shader.TileMode.CLAMP)
     // An opaque source can still lose alpha at the edge of a filtered RenderNode.
     val opaque = ColorMatrixColorFilter(ColorMatrix().apply { setScale(1f, 1f, 1f, 2f) })
     // In an HDR window SDR white can be below 1. Only the mask's alpha should affect the video.
@@ -244,14 +303,12 @@ private fun edgeLightEffect(): RenderEffect {
         RenderEffect.createShaderEffect(mask), BlendMode.DST_IN)
 }
 
-private fun DrawScope.drawEdgeLight(source: GraphicsLayer, light: GraphicsLayer, left: Float, width: Int) {
+private fun DrawScope.recordEdgeLight(source: GraphicsLayer, light: GraphicsLayer, left: Float, width: Int) {
     val right = left + width
     val half = LightSize.width * .5f
     val span = width * EdgeSpan
     val sx = half / span
     val sy = LightSize.height / size.height
-    val outer = OuterSamples / sx
-    val inner = span - outer
     light.record(size = LightSize) {
         // Keep the inner samples registered with the original picture. Only the
         // extension outside the video borrows the last few pixels at each side.
@@ -269,60 +326,88 @@ private fun DrawScope.drawEdgeLight(source: GraphicsLayer, light: GraphicsLayer,
         strip(half, tail, tail, right, sx)
         strip(tail, half * 2, tail, right, extend)
     }
-    val projectedY = size.height / (LightSize.height - 2f)
-    clipRect(left = left - outer, right = left + inner) {
-        translate(left = left - outer, top = -projectedY) {
-            scale(1f / sx, projectedY, Offset.Zero) { drawLayer(light) }
-        }
-    }
-    clipRect(left = right - inner, right = right + outer) {
-        translate(left = right - inner - span, top = -projectedY) {
-            scale(1f / sx, projectedY, Offset.Zero) { drawLayer(light) }
-        }
-    }
 }
 
 // The poster and live TextureView use the same crop throughout the handoff.
-internal fun Modifier.landscapeImage(surround: LandscapeSurround?, color: Int?, video: Boolean = false) = drawWithCache {
+internal fun Modifier.landscapeImage(
+    surround: LandscapeSurround?, color: Int?, video: Boolean = false, hdr: Boolean = false,
+) = drawWithCache {
     if (size.isEmpty()) return@drawWithCache onDrawWithContent { }
     val viewport = size.toIntSize()
     val bounds = landscapeArtworkBounds(viewport)
     val rtl = layoutDirection == LayoutDirection.Rtl
     val left = if (rtl) viewport.width - bounds.right else bounds.left
-    val guard = size.width / SurroundWidth
-    val leadingInset = Feather * bounds.width + guard
-    val trailingInset = ShadeReach * size.width + guard
-    val light = if (video && surround != null && Build.VERSION.SDK_INT >= 31) {
-        obtainGraphicsLayer().apply {
-            clip = true
-            renderEffect = edgeLightEffect().asComposeRenderEffect()
-        }
-    } else null
-    val source = if (light != null) obtainGraphicsLayer() else null
-    val fallback = if (surround != null) null else {
+    if (surround == null) {
         val base = ComposeColor(color ?: Color.BLACK).copy(alpha = 1f)
         val side = blendARGB(Color.BLACK, color ?: Color.BLACK, .38f)
         val fade = Feather * bounds.width / viewport.width
         val start = bounds.left.toFloat() / viewport.width
         val end = bounds.right.toFloat() / viewport.width
-        Brush.horizontalGradient(0f to base, start to base, start + fade to base.copy(alpha = 0f),
+        val fallback = Brush.horizontalGradient(0f to base, start to base, start + fade to base.copy(alpha = 0f),
             end - fade to base.copy(alpha = 0f), end to base, .62f to ComposeColor(side),
             startX = if (rtl) size.width else 0f, endX = if (rtl) 0f else size.width)
+        return@drawWithCache onDrawWithContent {
+            drawContent()
+            drawRect(fallback)
+        }
     }
+
+    val field = if (hdr && Build.VERSION.SDK_INT >= 36) {
+        HdrArtworkEdge.field(if (video) surround.moving else surround.still, viewport)
+    } else null
+    val light = if (video && Build.VERSION.SDK_INT >= 31) {
+        obtainGraphicsLayer().apply {
+            clip = true
+            val input = if (field != null && Build.VERSION.SDK_INT >= 36) HdrArtworkEdge.input else null
+            renderEffect = edgeLightEffect(input).asComposeRenderEffect()
+        }
+    } else null
+    val source = if (light != null) obtainGraphicsLayer() else null
+    val span = bounds.width * EdgeSpan
+    val projectedX = span / (LightSize.width * .5f)
+    val projectedY = size.height / (LightSize.height - 2f)
+    val outer = OuterSamples * projectedX
+    val inner = span - outer
+    val right = left + bounds.width
+    val guard = size.width / SurroundWidth
+    val leadingInset = maxOf(inner, Feather * bounds.width + guard)
+    val trailingInset = maxOf(inner, ShadeReach * size.width + guard)
+    // Keep the opaque panel out of the HDR layers. Split on whole pixels past
+    // the outer fade so adjacent clips never leave a gap or double a column.
+    val panelLeft = if (field == null) 0f else floor(left - outer).coerceAtLeast(0f)
+    val panelRight = if (field == null) size.width else ceil(right + outer).coerceAtMost(size.width)
+    val leftEnd = left + if (rtl) trailingInset else leadingInset
+    val rightStart = right - if (rtl) leadingInset else trailingInset
     onDrawWithContent {
-        val live = source != null && light != null && drawContext.canvas.nativeCanvas.isHardwareAccelerated
+        val canvas = drawContext.canvas.nativeCanvas
+        val live = source != null && light != null && canvas.isHardwareAccelerated
         if (live) {
             source.record { this@onDrawWithContent.drawContent() }
             drawLayer(source)
-            drawEdgeLight(source, light, left.toFloat(), bounds.width)
+            recordEdgeLight(source, light, left.toFloat(), bounds.width)
         } else drawContent()
-        if (surround == null) {
-            drawRect(checkNotNull(fallback))
-        } else {
-            val overlay = if (live) surround.moving else surround.still
-            clipRect(right = left + (if (rtl) trailingInset else leadingInset)) { drawImage(overlay, dstSize = viewport) }
-            clipRect(left = left + bounds.width - (if (rtl) leadingInset else trailingInset)) { drawImage(overlay, dstSize = viewport) }
+        val overlay = if (live) surround.moving else surround.still
+        val corrected = field != null && Build.VERSION.SDK_INT >= 36 && canvas.isHardwareAccelerated
+        fun side(start: Float, end: Float, stripLeft: Float, sampleOffset: Float) {
+            clipRect(left = start, right = end) {
+                if (corrected) canvas.saveLayer(start, 0f, end, size.height, HdrArtworkEdge.restore)
+                try {
+                    if (live) clipRect(left = stripLeft, right = stripLeft + span) {
+                        translate(left = stripLeft - sampleOffset, top = -projectedY) {
+                            scale(projectedX, projectedY, Offset.Zero) { drawLayer(light) }
+                        }
+                    }
+                    if (corrected) canvas.drawRect(start, 0f, end, size.height, field)
+                    else drawImage(overlay, dstSize = viewport)
+                } finally {
+                    if (corrected) canvas.restore()
+                }
+            }
         }
+        if (panelLeft > 0f) clipRect(right = panelLeft) { drawImage(overlay, dstSize = viewport) }
+        if (panelRight < size.width) clipRect(left = panelRight) { drawImage(overlay, dstSize = viewport) }
+        side(panelLeft, leftEnd, left - outer, 0f)
+        side(rightStart, panelRight, right - inner, span)
     }
 }.layout { measurable, constraints ->
     val viewport = IntSize(constraints.maxWidth, constraints.maxHeight)

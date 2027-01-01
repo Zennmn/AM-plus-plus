@@ -345,11 +345,12 @@ private fun Modifier.portraitImage() =
 internal fun PortraitArtwork(
     preview: Bitmap?, artwork: SheetArtwork, progress: State<Float>?, opacity: () -> Float,
     titleTop: Float, color: Int?, content: Rect = WholeArtwork, surround: LandscapeSurround? = null,
-    tablet: TabletArtwork? = null,
+    tablet: TabletArtwork? = null, hdr: Boolean = false,
 ) {
     if (progress == null) {
         val slot = Modifier.fillMaxSize().graphicsLayer { alpha = opacity() }
-        ArtworkImage(preview, if (tablet != null) slot.then(tablet.imageModifier) else slot.landscapeImage(surround, color), content)
+        val image = if (tablet != null) slot.then(tablet.imageModifier) else slot.landscapeImage(surround, color, hdr = hdr)
+        ArtworkImage(preview, image, content)
         return
     }
     Box(Modifier.fillMaxSize().graphicsLayer {
@@ -368,12 +369,12 @@ internal fun portraitVideoBlurVisible(fullActive: Boolean, progress: Float, need
 internal fun EditorialOverlay(
     player: EditorialArtworkPlayer, source: EditorialArtworkSource?, play: Boolean, artwork: SheetArtwork,
     titleTop: Float, color: Int?, progress: State<Float>?, fade: State<Float>, surround: LandscapeSurround? = null,
-    tablet: TabletArtwork? = null, immersive: Boolean = source?.portrait == true || tablet != null,
+    tablet: TabletArtwork? = null, immersive: Boolean = source?.portrait == true || tablet != null, hdr: Boolean = false,
 ) {
     val slot = Modifier.zIndex(if (immersive || source == null) -1f else 1f).fillMaxSize()
     val modifier = if (immersive && progress == null) {
         val layer = slot.graphicsLayer { alpha = editorialTextureAlpha(player.needsSurface, fade.value) }
-        if (tablet != null) layer.then(tablet.imageModifier) else layer.landscapeImage(surround, color, video = true)
+        if (tablet != null) layer.then(tablet.imageModifier) else layer.landscapeImage(surround, color, video = true, hdr = hdr)
     } else if (immersive) {
         // Blur in viewport coordinates. Only the inner TextureView is measured at 3:4.
         slot.graphicsLayer {

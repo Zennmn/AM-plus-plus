@@ -461,14 +461,14 @@ fun StandalonePlayerRoot(
                         // The poster and video share the same frame.
                         if (editorialFade.value == 1f && playerContentAlpha(sheet.morphProgress) == 1f) 0f else opacity()
                     }, titleTop = titleTop, color = portraitColor,
-                        content = posterContent, surround = surround, tablet = tabletArt)
+                        content = posterContent, surround = surround, tablet = tabletArt, hdr = hdr != null)
                 }
                 val outgoing = mixArtwork?.outgoing
                 if (outgoing?.portrait == true) {
                     PortraitArtwork(outgoing.image, artwork, portraitProgress,
                         opacity = { opacity() * (1f - mixArtwork.progress.value) },
                         titleTop = titleTop, color = outgoing.color,
-                        content = outgoing.content, surround = outgoing.surround, tablet = outgoing.tablet)
+                        content = outgoing.content, surround = outgoing.surround, tablet = outgoing.tablet, hdr = hdr != null)
                 }
             }
         },
@@ -477,7 +477,7 @@ fun StandalonePlayerRoot(
                 EditorialOverlay(editorialPlayer, editorialSource,
                     editorialTarget == EditorialArtworkTarget.Playing && detailSettled && !narrowSwipe, artwork,
                     titleTop, portraitColor, portraitProgress, if (narrowSwipe) rememberUpdatedState(0f) else editorialFade,
-                    surround = surround, tablet = tabletArt, immersive = immersiveSource != null)
+                    surround = surround, tablet = tabletArt, immersive = immersiveSource != null, hdr = hdr != null)
             }
             Box(Modifier.fillMaxSize().then(if (titleOpen) Modifier.clearAndSetSemantics {} else Modifier)) {
                 CompositionLocalProvider(LocalLyricHdr provides hdr) {
