@@ -159,8 +159,12 @@ internal fun createAutoLyricsRuntime(
             // A pinned recording is already verified by the store. Otherwise a cached
             // name must still describe this song, including any active title correction.
             if (source in CustomLyricsSources.FALLBACKS && sourceStore.matchedSong(appleMusicId, source) != null) return candidate
-            val queries = currentSong.lyricsDetails(appleMusicId)?.lyricsQueries().orEmpty()
-            return candidate.takeIf { queries.isEmpty() || match in queries }
+            val details = currentSong.lyricsDetails(appleMusicId)
+            val queries = details?.lyricsQueries().orEmpty()
+            return candidate.takeIf {
+                (queries.isEmpty() || match in queries) &&
+                    TtmlTimingPolicy.fitsDuration(it.ttml, details?.durationMs)
+            }
         }
         override fun writeCandidateIfCurrent(appleMusicId: Long, candidate: AutoLyricsCandidate, generation: Long): Boolean =
             sourceStore.writeCandidate(appleMusicId, candidate.withSongTitle(appleMusicId), generation)

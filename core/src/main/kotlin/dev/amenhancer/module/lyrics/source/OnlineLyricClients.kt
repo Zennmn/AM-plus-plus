@@ -106,7 +106,9 @@ class AutoLyricsSourceResolver private constructor(
                 // A provider remains eligible until its last name lookup (or its ID if no names).
                 if (query == queries.lastOrNull()) onFinalPass?.invoke(source.name)
                 val saved = cached[source.name]
-                if (query != null && saved?.textMatch == query) return saved
+                if (query != null && saved?.textMatch == query &&
+                    TtmlTimingPolicy.fitsDuration(saved.ttml, song?.durationMs)
+                ) return saved
                 val ttml = try {
                     if (query == null) source.fetch(id) else source.fetchByText?.invoke(query)
                 } catch (error: Exception) {
@@ -117,13 +119,22 @@ class AutoLyricsSourceResolver private constructor(
                     onInvalid?.invoke()
                     continue
                 }
+                if (query != null && !TtmlTimingPolicy.fitsDuration(ttml, song?.durationMs)) {
+                    continue
+                }
                 return AutoLyricsCandidate(source.name, ttml, textMatch = query)
             }
             return null
         }
         pass(null)?.let { return it }
         for (query in queries) pass(query)?.let { return it }
-        if (queries.isEmpty()) sources.firstNotNullOfOrNull { cached[it.name] }?.let { return it }
+        if (queries.isEmpty()) {
+            sources.firstNotNullOfOrNull { source ->
+                cached[source.name]?.takeIf { candidate ->
+                    candidate.textMatch == null || TtmlTimingPolicy.fitsDuration(candidate.ttml, song?.durationMs)
+                }
+            }?.let { return it }
+        }
         // Even a manually matched platform ID is a last resort in automatic mode.
         for (source in order) {
             if (!current()) return null

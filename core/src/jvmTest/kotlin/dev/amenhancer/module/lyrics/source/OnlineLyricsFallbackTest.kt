@@ -270,4 +270,34 @@ class OnlineLyricsFallbackTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun textMatchRejectsLyricsRunningPastSongDuration() {
+        val longRearranged = """<tt xmlns:itunes="urn" itunes:timing="Word"><body dur="4:33.348"><p begin="0:53.300" end="4:33.348"><span begin="0:53.300" end="0:56.800">Line</span></p></body></tt>"""
+        val nearEnd = """<tt xmlns:itunes="urn" itunes:timing="Word"><body dur="3:39.000"><p begin="0:10.000" end="3:39.000"><span begin="0:10.000" end="0:12.000">Ok</span></p></body></tt>"""
+        val shortOutro = """<tt xmlns:itunes="urn" itunes:timing="Word"><body dur="2:27.648"><p begin="0:10.000" end="2:27.648"><span begin="0:10.000" end="0:12.000">Outro</span></p></body></tt>"""
+        val song = CurrentSongDetails(1413543197L, "历历万乡", "Chen Li", durationMs = 214_000L)
+        val first = AutoLyricsSource(CustomLyricsSources.AM_LYRICS, { longRearranged }) { null }
+        val second = AutoLyricsSource(CustomLyricsSources.AMLL, { nearEnd }) { null }
+        val order = listOf(CustomLyricsSources.AM_LYRICS, CustomLyricsSources.AMLL)
+
+        val staleCache = mapOf(
+            CustomLyricsSources.AM_LYRICS to AutoLyricsCandidate(
+                CustomLyricsSources.AM_LYRICS,
+                longRearranged,
+                textMatch = song.textMatch(),
+            ),
+        )
+        val resolved = AutoLyricsSourceResolver(listOf(first, second)).fetch(song.appleMusicId, order, song, staleCache)
+        assertEquals(CustomLyricsSources.AMLL, resolved?.source)
+        assertEquals(nearEnd, resolved?.ttml)
+
+        // Shorter lyrics (e.g. instrumental outro) and unknown song duration stay allowed.
+        val outroOnly = AutoLyricsSource(CustomLyricsSources.AM_LYRICS, { shortOutro }) { null }
+        assertEquals(shortOutro, AutoLyricsSourceResolver(listOf(outroOnly)).fetch(song.appleMusicId, listOf(CustomLyricsSources.AM_LYRICS), song)?.ttml)
+        assertEquals(longRearranged, AutoLyricsSourceResolver(listOf(first)).fetch(song.appleMusicId, listOf(CustomLyricsSources.AM_LYRICS), song.copy(durationMs = null))?.ttml)
+
+        // Exact Apple Music ID matches are trusted even if timestamps exceed reported duration.
+        val exactId = AutoLyricsSource(CustomLyricsSources.AM_LYRICS, { null }) { longRearranged }
+        assertEquals(longRearranged, AutoLyricsSourceResolver(listOf(exactId)).fetch(song.appleMusicId, listOf(CustomLyricsSources.AM_LYRICS), song)?.ttml)
+    }
 }

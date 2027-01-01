@@ -71,6 +71,12 @@ object TtmlTimingPolicy {
         """(?is)<translation\b[^>]*>(.*?)</translation\s*>""",
     )
     private val markup = Regex("""(?is)<[^>]+>""")
+    private const val TEXT_MATCH_DURATION_TOLERANCE_MS = 5_000L
+    private val bodyStartTag = Regex("""(?is)<body\b[^>]*>""")
+    private val bodyEndTag = Regex("""(?is)</body\s*>""")
+    private val timingValue = Regex("""(?is)\b(?:begin|end|dur)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+    private val offsetTime = Regex("""^(\d+(?:\.\d+)?)(ms|s|m|h)$""")
+    private val clockPart = Regex("""^\d+(?:\.\d+)?$""")
 
     fun metadataOf(ttml: String): TtmlDocumentMetadata = runCatching {
         val root = rootTag.find(ttml)?.value
@@ -98,6 +104,54 @@ object TtmlTimingPolicy {
     fun modeOf(ttml: String): TtmlTimingMode = metadataOf(ttml).timingMode
 
     fun isWord(ttml: String): Boolean = modeOf(ttml) == TtmlTimingMode.WORD
+
+    /** Rejects text-matched lyrics whose timeline runs past the playing track. */
+    fun fitsDuration(ttml: String, durationMs: Long?): Boolean {
+        val songDuration = durationMs?.takeIf { it > 0L } ?: return true
+        val lyricsEnd = maxTimestampMs(ttml) ?: return true
+        return lyricsEnd <= songDuration + TEXT_MATCH_DURATION_TOLERANCE_MS
+    }
+
+    internal fun maxTimestampMs(ttml: String): Long? {
+        val open = bodyStartTag.find(ttml) ?: return null
+        val close = bodyEndTag.find(ttml, open.range.last + 1)
+        val region = ttml.substring(open.range.first, close?.range?.first ?: ttml.length)
+        var maxMs: Long? = null
+        for (tag in markup.findAll(region)) {
+            for (match in timingValue.findAll(tag.value)) {
+                val raw = match.groups[1]?.value ?: match.groups[2]?.value ?: continue
+                val ms = parseTimestampMs(raw) ?: continue
+                if (maxMs == null || ms > maxMs) maxMs = ms
+            }
+        }
+        return maxMs
+    }
+
+    private fun parseTimestampMs(raw: String): Long? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        val offset = offsetTime.matchEntire(text)
+        if (offset != null) {
+            val value = offset.groupValues[1].toDoubleOrNull()?.takeIf(Double::isFinite) ?: return null
+            val scale = when (offset.groupValues[2]) {
+                "ms" -> 1.0
+                "s" -> 1_000.0
+                "m" -> 60_000.0
+                "h" -> 3_600_000.0
+                else -> return null
+            }
+            return (value * scale).takeIf(Double::isFinite)?.toLong()
+        }
+        val parts = text.split(':')
+        if (parts.size !in 1..3) return null
+        var seconds = 0.0
+        for (part in parts) {
+            if (!clockPart.matches(part)) return null
+            val num = part.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return null
+            seconds = seconds * 60.0 + num
+        }
+        return (seconds * 1_000.0).takeIf(Double::isFinite)?.toLong()
+    }
 
     private fun timingModeOf(root: String?): TtmlTimingMode {
         if (root == null) return TtmlTimingMode.NON_WORD
