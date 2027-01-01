@@ -171,4 +171,34 @@ class TimedLyricsTtmlTest {
         val chineseWithEnglish = parse("[00:01.00]Baby 我喜欢你\n[00:05.00]今天天气真好", qq = false)
         assertEquals("zh", chineseWithEnglish.documentElement.getAttribute("xml:lang"))
     }
+
+    @Test fun qqReadingsKeepWordTimingAcrossZeroDurationSyllablesSmallKanaAndTinyOverlaps() {
+        val zeroDur = parse(
+            "[50590,638]傷(50590,405)付くよ(50995,233)",
+            reading = "[50590,638]ki (50590,214)zu (50804,190)tsu (50994,200)ku (51194,0)yo (51194,33)",
+        )
+        assertEquals(
+            listOf("50.590-50.804 ki ", "50.804-50.994 zu ", "50.995-51.194 tsu ", "51.194-51.195 ku ", "51.194-51.227 yo "),
+            zeroDur.spans("text"),
+        )
+
+        val smallKana = parse(
+            "[121108,466]テ(121108,112)ィ(121220,156)ス(121376,198)",
+            reading = "[121108,466]ti (121108,155)su (121375,197)",
+        )
+        assertEquals(listOf("121.108-121.376 ティ", "121.376-121.574 ス"), smallKana.spans())
+        assertEquals(listOf("121.108-121.263 ti ", "121.376-121.572 su "), smallKana.spans("text"))
+
+        val sokuon = parse("[1000,600]っ(1000,300)て(1300,300)")
+        assertEquals(listOf("1.000-1.300 っ", "1.300-1.600 て"), sokuon.spans())
+
+        val tinyOverlap = parse(
+            "[110951,521]知るう(110951,352)ち(111304,168)に(111471,1)",
+            reading = "[110951,521]shi (110950,178)ru (111128,87)u (111216,87)chi (111304,167)ni (111471,1)",
+        )
+        assertEquals(
+            listOf("110.951-111.128 shi ", "111.128-111.215 ru ", "111.216-111.303 u ", "111.304-111.471 chi ", "111.471-111.472 ni "),
+            tinyOverlap.spans("text"),
+        )
+    }
 }

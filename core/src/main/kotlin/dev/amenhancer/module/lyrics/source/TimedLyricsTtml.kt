@@ -21,6 +21,7 @@ internal object TimedLyricsTtml {
     private val content = Regex("""\bLyricContent\s*=\s*(["'])([^<]*?)\1(?=\s*(?:/?>|[\w:.-]+\s*=))""")
     private const val SHORT_CJK_MS = 100L
     private const val QQ_READING_TOLERANCE_MS = 10L
+    private const val SMALL_KANA = "ぁぃぅぇぉゃゅょゎァィゥェォャュョヮヵヶ"
     private const val APPLE = "http://music.apple.com/lyric-ttml-internal"
 
     fun inspect(
@@ -59,7 +60,7 @@ internal object TimedLyricsTtml {
         // Measure source timing before compacting short words, even if a line becomes a single span.
         val wordTimed = hasWordTiming(original, cutoff)
         val lines = original.map { line ->
-            val words = mergeShortCjk(attachPunctuation(line.words))
+            val words = mergeShortCjk(mergeSmallKana(attachPunctuation(line.words)))
             if (words === line.words) line else line.copy(words = words)
         }
         // Match before trimming so a credit cannot slide to the first vocal.
@@ -262,6 +263,29 @@ internal object TimedLyricsTtml {
         }
     }
 
+    private fun Word.isSmallKana(): Boolean {
+        val letters = text.trim { it.isSeparator() }
+        return letters.isNotEmpty() && letters.all { it in SMALL_KANA }
+    }
+
+    private fun mergeSmallKana(words: List<Word>): List<Word> {
+        if (words.size < 2 || words.none { it.isSmallKana() }) return words
+        val result = ArrayList<Word>(words.size)
+        for (word in words) {
+            val previous = result.lastOrNull()
+            val gap = if (previous != null) word.start - previous.end else -1L
+            if (previous != null && word.isSmallKana() && gap in 0 until SHORT_CJK_MS &&
+                !previous.text.last().isSeparator() && !word.text.first().isSeparator() &&
+                previous.text.last() in '\u3040'..'\u30ff'
+            ) {
+                result[result.lastIndex] = Word(previous.start, maxOf(previous.end, word.end), previous.text + word.text)
+            } else {
+                result += word
+            }
+        }
+        return result
+    }
+
     private fun joinGap(left: Word, right: Word): Long? {
         val gap = right.start - left.end
         if (gap !in 0 until SHORT_CJK_MS || left.text.last().isSeparator() || right.text.first().isSeparator()) return null
@@ -297,18 +321,31 @@ internal object TimedLyricsTtml {
 
     /**
      * Clip small QRC reading overruns to the emitted vocal spans. More than half of each
-     * syllable must belong to one non-overlapping word. Keep internal syllable boundaries.
+     * syllable must belong to one word. Zero-duration syllables receive a 1 ms span inside
+     * their host word so they stay timed instead of degrading the whole line to line-level.
      */
     private fun fitReadingBounds(vocals: List<Word>, readings: List<Word>): List<Word>? {
-        if (readings.isEmpty() || vocals.isEmpty()) return null
+        if (readings.isEmpty() || vocals.isEmpty() || readings.none { it.end > it.start }) return null
         val timed = vocals.filter { it.end > it.start }
-        if (timed.isEmpty() || (1 until timed.size).any { timed[it].start < timed[it - 1].end }) return null
+        if (timed.isEmpty() || (1 until timed.size).any {
+                timed[it].start <= timed[it - 1].start ||
+                    timed[it - 1].end - timed[it].start > QQ_READING_TOLERANCE_MS
+            }
+        ) return null
         var index = 0
         return readings.map { reading ->
-            if (reading.start == reading.end) return null
             val midpoint = (reading.start + reading.end) / 2
             while (index < timed.lastIndex && timed[index].end <= midpoint) index++
+            val exact = (index..timed.lastIndex).firstOrNull { timed[it].start == reading.start }
+            if (exact != null) index = exact
             val word = timed[index]
+            if (reading.start == reading.end) {
+                if (word.start - reading.start > QQ_READING_TOLERANCE_MS ||
+                    reading.start - word.end > QQ_READING_TOLERANCE_MS
+                ) return null
+                val start = reading.start.coerceIn(word.start, word.end - 1)
+                return@map reading.copy(start = start, end = start + 1)
+            }
             val start = maxOf(reading.start, word.start)
             val end = minOf(reading.end, word.end)
             if (start - reading.start > QQ_READING_TOLERANCE_MS || reading.end - end > QQ_READING_TOLERANCE_MS ||
