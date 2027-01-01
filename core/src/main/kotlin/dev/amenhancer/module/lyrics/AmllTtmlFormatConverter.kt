@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.lyrics.source.PlatformLyricsLanguage
 import java.math.BigDecimal
 
 data class TtmlFormatConversion(
@@ -19,7 +20,7 @@ data class TtmlFormatConversion(
  *
  * <iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
  *   <translations><translation type="subtitle" xml:lang="zh-Hans"><text for="L1">…</text></translation></translations>
- *   <transliterations><transliteration xml:lang="ko-Latn"><text for="L1">…</text></transliteration></transliterations>
+ *   <transliterations><transliteration xml:lang="ja-Latn"><text for="L1">…</text></transliteration></transliterations>
  * </iTunesMetadata>
  * ```
  *
@@ -48,11 +49,9 @@ data class TtmlFormatConversion(
  * line when it starts ahead of the first lyric syllable, because Apple places
  * the highlight in document order.
  *
- * The root is pinned rather than carried over. Android's TTML parser renders a
- * translation and a transliteration together only when the lyrics are Korean, so
- * the root is marked `ko`, translations `zh-Hans` and transliterations `ko-Latn`;
- * because only one track of each kind survives that constraint, the first
- * translation and first romanization of each line win. The root also gets the
+ * The retained vocal lines determine the root language and the Latin-script
+ * label for migrated readings. Translations use zh-Hans. The first translation
+ * and first romanization of each line win. The root also gets the
  * `itunes:timing` Apple expects — `Word` when the body carries timed syllables,
  * `Line` otherwise. AMLL's `xmlns=""` on `<metadata>` and `<div>` goes too: it
  * drops the lyric subtree out of the TTML namespace, leaving Apple no lines.
@@ -76,10 +75,7 @@ object AmllTtmlFormatConverter {
     private const val ROLE_ROMAN = "x-roman"
     private const val ROLE_BACKGROUND = "x-bg"
 
-    /** Pinned so Apple Music on Android renders both auxiliary tracks. */
-    private const val LYRIC_LANGUAGE = "ko"
     private const val TRANSLATION_LANGUAGE = "zh-Hans"
-    private const val TRANSLITERATION_LANGUAGE = "ko-Latn"
 
     /** How Apple labels a translation meant to be shown under the lyric. */
     private const val TRANSLATION_TYPE = "subtitle"
@@ -129,14 +125,32 @@ object AmllTtmlFormatConverter {
             val formatted = formatTimeline(ttml, vocalStartMs)
             return TtmlFormatConversion(formatted, formatted != ttml)
         }
-        val migrated = migrateAuxiliaryTracks(ttml, declared)
-        val body = nextElement(migrated, "body", 0)
-        val normalized = normalizeTags(
-            migrated,
-            wordTimed = body != null && hasTimedSpan(migrated, body),
+        val formatted = formatTimeline(migrateAuxiliaryTracks(ttml, declared), vocalStartMs)
+        val body = nextElement(formatted, "body", 0)
+        val originalLanguage = documentRoot(formatted)?.let { languageOf(it.attributes) }
+        val language = if (ChineseLyricsPronunciation.isCantonese(originalLanguage.orEmpty())) "yue"
+            else PlatformLyricsLanguage.fromTtml(formatted) ?: "und"
+        val result = normalizeTags(
+            formatted,
+            wordTimed = body != null && hasTimedSpan(formatted, body),
+            language = language,
+            labelReadings = !declared.transliterations,
         )
-        val result = formatTimeline(normalized, vocalStartMs)
         return TtmlFormatConversion(result, result != ttml)
+    }
+
+    /** Old AMLL conversions appended both attributes in this exact order. */
+    internal fun updateCachedLanguage(ttml: String): String {
+        if (!ttml.contains(""" xml:lang="ko">""")) return ttml
+        val root = documentRoot(ttml) ?: return ttml
+        val opening = ttml.substring(root.start, root.contentStart)
+        if (!ITUNES_DECLARATION.containsMatchIn(opening)) return ttml
+        if (!opening.endsWith(""" itunes:timing="Word" xml:lang="ko">""") &&
+            !opening.endsWith(""" itunes:timing="Line" xml:lang="ko">""")) return ttml
+        val language = PlatformLyricsLanguage.fromTtml(ttml) ?: return ttml
+        if (language == "ko") return ttml
+        return ttml.replaceRange(root.start, root.contentStart, replaceAttribute(opening, LANGUAGE_ATTRIBUTE, language))
+            .replaceFirst("""<transliteration xml:lang="ko-Latn">""", """<transliteration xml:lang="$language-Latn">""")
     }
 
     /**
@@ -747,6 +761,13 @@ object AmllTtmlFormatConverter {
         var roman: String? = null
         var backgroundTranslation: String? = null
         var backgroundRoman: String? = null
+        var cantonese = false
+
+        fun reading(span: Element): String? {
+            val text = auxiliaryText(ttml, span) ?: return null
+            if (ChineseLyricsPronunciation.isCantonese(languageOf(span.attributes).orEmpty())) cantonese = true
+            return text
+        }
 
         val children = childElements(ttml, line)
         children.forEach { child ->
@@ -756,7 +777,7 @@ object AmllTtmlFormatConverter {
                     edits += removal(ttml, child, line.contentStart)
                 }
                 ROLE_ROMAN -> if (!declared.transliterations) {
-                    if (roman == null) roman = auxiliaryText(ttml, child)
+                    if (roman == null) roman = reading(child)
                     edits += removal(ttml, child, line.contentStart)
                 }
                 ROLE_BACKGROUND -> {
@@ -772,7 +793,7 @@ object AmllTtmlFormatConverter {
                             }
                             ROLE_ROMAN -> if (!declared.transliterations) {
                                 if (backgroundRoman == null) {
-                                    backgroundRoman = auxiliaryText(ttml, span)
+                                    backgroundRoman = reading(span)
                                 }
                                 removals += removal(ttml, span, child.contentStart)
                             }
@@ -784,7 +805,7 @@ object AmllTtmlFormatConverter {
         }
 
         translations += TrackEntry(key, translation, backgroundTranslation)
-        transliterations += TrackEntry(key, roman, backgroundRoman)
+        transliterations += TrackEntry(key, roman, backgroundRoman, cantonese)
     }
 
     /**
@@ -852,14 +873,16 @@ object AmllTtmlFormatConverter {
         transliterations: List<TrackEntry>,
     ): String = buildString {
         appendTrack(translations, "translations", "translation", TRANSLATION_LANGUAGE, TRANSLATION_TYPE)
-        appendTrack(transliterations, "transliterations", "transliteration", TRANSLITERATION_LANGUAGE)
+        // The reading language is known after the vocal cutoff and timeline sort.
+        val readingLanguage = if (transliterations.any { it.cantonese }) "yue-Latn" else null
+        appendTrack(transliterations, "transliterations", "transliteration", readingLanguage)
     }
 
     private fun StringBuilder.appendTrack(
         entries: List<TrackEntry>,
         container: String,
         item: String,
-        language: String,
+        language: String?,
         type: String? = null,
     ) {
         // Nothing to say for this kind at all, so the track is not opened —
@@ -868,7 +891,8 @@ object AmllTtmlFormatConverter {
         append('<').append(container).append('>')
         append('<').append(item)
         if (type != null) append(" type=\"").append(type).append('"')
-        append(" xml:lang=\"").append(language).append("\">")
+        if (language != null) append(" xml:lang=\"").append(language).append('"')
+        append('>')
         entries.forEach { entry ->
             append("<text for=").append(quoteRawAttributeValue(entry.key)).append('>')
             appendEntryText(entry)
@@ -896,7 +920,7 @@ object AmllTtmlFormatConverter {
      * Declares the timing mode and lyric language on the root and drops the
      * empty default namespace override from every other element.
      */
-    private fun normalizeTags(ttml: String, wordTimed: Boolean): String {
+    private fun normalizeTags(ttml: String, wordTimed: Boolean, language: String, labelReadings: Boolean): String {
         val output = StringBuilder(ttml.length)
         var index = 0
         var rootSeen = false
@@ -923,8 +947,9 @@ object AmllTtmlFormatConverter {
                 when {
                     !rootSeen && isElement(ttml, open, "tt") -> {
                         rootSeen = true
-                        withRootAttributes(tag, wordTimed)
+                        withRootAttributes(tag, wordTimed, language)
                     }
+                    labelReadings && tag == "<transliteration>" -> """<transliteration xml:lang="$language-Latn">"""
                     tag.startsWith("</") -> tag
                     else -> EMPTY_DEFAULT_NAMESPACE.replace(tag, "")
                 },
@@ -934,10 +959,10 @@ object AmllTtmlFormatConverter {
         return output.toString()
     }
 
-    private fun withRootAttributes(tag: String, wordTimed: Boolean): String {
+    private fun withRootAttributes(tag: String, wordTimed: Boolean, language: String): String {
         val insertAt = if (tag.endsWith("/>")) tag.length - 2 else tag.length - 1
         // Both attributes are authoritative here, so any inherited value is
-        // dropped before the pinned one is appended.
+        // dropped before the inferred one is appended.
         var head = tag.substring(0, insertAt)
         head = LANGUAGE_ATTRIBUTE.replace(head, "")
         head = TIMING_ATTRIBUTE_VALUE.replace(head, "")
@@ -946,7 +971,7 @@ object AmllTtmlFormatConverter {
                 append(" xmlns:itunes=\"").append(ITUNES_NAMESPACE).append('"')
             }
             append(" itunes:timing=\"").append(if (wordTimed) "Word" else "Line").append('"')
-            append(" xml:lang=\"").append(LYRIC_LANGUAGE).append('"')
+            append(" xml:lang=\"").append(language).append('"')
         }
         return head.trimEnd() + additions + tag.substring(insertAt)
     }
@@ -1015,6 +1040,7 @@ object AmllTtmlFormatConverter {
         val key: String,
         val main: String?,
         val background: String?,
+        val cantonese: Boolean = false,
     ) {
         val hasText get() = main != null || background != null
     }

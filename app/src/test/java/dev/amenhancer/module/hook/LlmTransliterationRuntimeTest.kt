@@ -270,6 +270,34 @@ class LlmTransliterationRuntimeTest {
         }
     }
 
+    @Test
+    fun filteredAndFullReadingsSurviveTogglingWithoutSendingLatinLines() {
+        val source = lineDocument("zh-Hans", "今天")
+            .replace("</div>", """<p begin="2" end="3" itunes:key="L2">Get ready</p>""" +
+                """<p begin="3" end="4" itunes:key="L3">春の風</p></div>""")
+        session().use { session ->
+            answer = """{"lang":"ja","items":[{"id":"G3","readings":["haru no kaze"]}]}"""
+            val filtered = checkNotNull(replay(session, 42L, source))
+            val prompt = requests.single().getJSONArray("messages").getJSONObject(1).getString("content")
+            assertFalse(prompt.contains("今天") || prompt.contains("Get ready"))
+            assertTrue(prompt.contains("春の風"))
+            val lines = runBlocking { TtmlLyricsParser.parse(filtered, "zh-Hans") }.lines
+            assertEquals(listOf("", "", "haru no kaze"), lines.map { it.main.pronunciation })
+            assertFalse(ChineseLyricsPronunciation.shouldHide(filtered))
+
+            hide = false
+            answer = """{"lang":"zh","items":[{"id":"G1","readings":["jin tian"]},{"id":"G3","readings":["haru no kaze"]}]}"""
+            val full = checkNotNull(settle(session, 42L, source))
+            assertTrue(full.contains("jin tian"))
+            assertFalse(requests.last().toString().contains("Get ready"))
+            hide = true
+            assertEquals(filtered, settle(session, 42L, source))
+            hide = false
+            assertEquals(full, settle(session, 42L, source))
+            assertEquals(2, requests.size)
+        }
+    }
+
     private fun session(translated: String? = null, transliterationEnabled: Boolean = true) = LlmLyricsReplacementSession(
         runtime = LlmLyricsRuntime(
             configuration = { config },
@@ -283,7 +311,8 @@ class LlmTransliterationRuntimeTest {
             translationEnabled = { translated != null },
             transliterationEnabled = { transliterationEnabled },
             onTransliterationPrepared = { request, ttml ->
-                cache.write(request.appleMusicId, request.originalTtml, request.config, ttml, kind = "transliteration")
+                cache.write(request.appleMusicId, request.originalTtml, request.config, ttml,
+                    kind = cache.transliterationKind(request.pronunciationPolicy.filtered))
             },
             onStatusChanged = { status = it },
             cacheGeneration = cache::generation,

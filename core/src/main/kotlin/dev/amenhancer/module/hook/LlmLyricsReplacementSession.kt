@@ -20,8 +20,11 @@ data class LlmLyricsRequest(
     val creditIdentities: List<LyricsTextMatch> = emptyList(),
     /** Bounded, generation-checked UI progress; never carries server response text. */
     val reportStatus: (LlmLyricsPhase) -> Unit = {},
-    val cantoneseOnly: Boolean = false,
-)
+    val pronunciationPolicy: TransliterationPolicy = TransliterationPolicy.STANDARD,
+    val platformLyrics: Boolean = false,
+) {
+    val cantoneseOnly: Boolean get() = pronunciationPolicy == TransliterationPolicy.CANTONESE_ONLY
+}
 
 /** App-owned requests and storage. Both features use the same API configuration. */
 data class LlmLyricsRuntime(
@@ -65,6 +68,7 @@ class LlmLyricsReplacementSession(
     private var original: String? = null
     private var configuration: LlmLyricsConfig? = null
     private var translationAllowed = false
+    private var platformLyrics = false
     private var transliterationAllowed = false
     private var translationAttempted = false
     private var transliterationRequest: LlmLyricsRequest? = null
@@ -151,9 +155,14 @@ class LlmLyricsReplacementSession(
     }
 
     /** Retire pending enhancement work while a source choice keeps the current document visible. */
-    fun pauseForSourceChange(appleMusicId: Long, originalTtml: String?): Any? = synchronized(lock) {
+    fun pauseForSourceChange(
+        appleMusicId: Long,
+        originalTtml: String?,
+        platformLyrics: Boolean = false,
+    ): Any? = synchronized(lock) {
         if (closed || activeId != appleMusicId) return@synchronized null
-        val sameInput = original == originalTtml && configuration == runtime.configuration()
+        val sameInput = original == originalTtml && this.platformLyrics == platformLyrics &&
+            configuration == runtime.configuration()
         if (sameInput && originalTtml != null && transliterationAllowed) {
             applyTransliterationPolicyLocked(currentPronunciationPolicyLocked(originalTtml))
         }
@@ -180,6 +189,7 @@ class LlmLyricsReplacementSession(
         creditIdentities: List<LyricsTextMatch> = listOfNotNull(
             if (!title.isNullOrBlank() && !artist.isNullOrBlank()) LyricsTextMatch(title, artist) else null,
         ),
+        platformLyrics: Boolean = false,
     ): Any? {
         val config = runtime.configuration()
         val wantTranslation = allowTranslation && runtime.translationEnabled() && isTranslationAllowed(appleMusicId)
@@ -211,12 +221,13 @@ class LlmLyricsReplacementSession(
                 return null
             }
             if (!selected) return null
-            if (original != originalTtml || configuration != config ||
+            if (original != originalTtml || configuration != config || this.platformLyrics != platformLyrics ||
                 translationAllowed != wantTranslation || transliterationAllowed != wantTransliteration ||
                 (ready != null && !runCatching { isAlive(ready) }.getOrDefault(false))
             ) {
                 invalidateLocked()
                 original = originalTtml
+                this.platformLyrics = platformLyrics
                 configuration = config
                 translationAllowed = wantTranslation
                 transliterationAllowed = wantTransliteration
@@ -234,6 +245,7 @@ class LlmLyricsReplacementSession(
                 val request = LlmLyricsRequest(
                     appleMusicId, originalTtml, config, runtime.cacheGeneration(),
                     title, artist, creditIdentities,
+                    platformLyrics = platformLyrics,
                 )
                 val stamp = generation
                 if (queueTranslation) {
@@ -241,9 +253,7 @@ class LlmLyricsReplacementSession(
                     enqueue(request, stamp, false)
                 }
                 if (queueTransliteration) {
-                    val pronunciationRequest = request.copy(
-                        cantoneseOnly = pronunciationPolicy == TransliterationPolicy.CANTONESE_ONLY,
-                    )
+                    val pronunciationRequest = request.copy(pronunciationPolicy = pronunciationPolicy)
                     transliterationRequest = pronunciationRequest
                     enqueue(pronunciationRequest, stamp, true)
                 }
@@ -287,7 +297,7 @@ class LlmLyricsReplacementSession(
             }
             updatePhase(request, stamp, pronunciation, LlmLyricsPhase.APPLYING)
             // A Cantonese-only result has already passed the runtime's track check.
-            val generatedShouldHide = pronunciation && !request.cantoneseOnly &&
+            val generatedShouldHide = pronunciation && request.pronunciationPolicy == TransliterationPolicy.STANDARD &&
                 synchronized(lock) { sourcePronunciationPolicyLocked(request.originalTtml) != TransliterationPolicy.STANDARD } &&
                 ChineseLyricsPronunciation.shouldHide(generated)
             // A late answer includes the already accepted sibling track.
@@ -382,6 +392,7 @@ class LlmLyricsReplacementSession(
 
     private fun isPronunciationCurrentLocked(request: LlmLyricsRequest): Boolean {
         val policy = currentPronunciationPolicyLocked(request.originalTtml)
+        if (policy.filtered || request.pronunciationPolicy.filtered) return request.matchesPolicy(policy)
         return if (transliterated != null) policy == TransliterationPolicy.STANDARD || !transliteratedShouldHide
         else request.matchesPolicy(policy)
     }
@@ -394,15 +405,16 @@ class LlmLyricsReplacementSession(
         return ChineseLyricsPronunciation.transliterationPolicy(ttml).also { sourcePronunciationPolicy = ttml to it }
     }
 
-    private fun LlmLyricsRequest.matchesPolicy(policy: TransliterationPolicy): Boolean = when (policy) {
-        TransliterationPolicy.HIDDEN -> false
-        TransliterationPolicy.CANTONESE_ONLY -> cantoneseOnly
-        TransliterationPolicy.STANDARD -> !cantoneseOnly
-    }
+    private fun LlmLyricsRequest.matchesPolicy(policy: TransliterationPolicy): Boolean = pronunciationPolicy == policy
 
     private fun applyTransliterationPolicyLocked(policy: TransliterationPolicy) {
         if (transliterated != null) {
-            if (policy != TransliterationPolicy.STANDARD && transliteratedShouldHide) suppressTransliterationLocked()
+            if (policy.filtered != (transliterationRequest?.pronunciationPolicy?.filtered == true)) {
+                suppressTransliterationLocked()
+                transliterationPhase = LlmLyricsPhase.WAITING
+            } else if (policy != TransliterationPolicy.STANDARD && transliteratedShouldHide) {
+                suppressTransliterationLocked()
+            }
             return
         }
         if (policy == TransliterationPolicy.HIDDEN) {
@@ -436,6 +448,7 @@ class LlmLyricsReplacementSession(
         generation++
         runtime.discardPending()
         original = null
+        platformLyrics = false
         configuration = null
         translationAllowed = false
         transliterationAllowed = false

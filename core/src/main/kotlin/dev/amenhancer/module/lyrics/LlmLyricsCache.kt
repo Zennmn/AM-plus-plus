@@ -35,6 +35,12 @@ class FileLlmLyricsCache(
 
     fun generation(): Long = generation
 
+    fun translationKind(platformLyrics: Boolean): String =
+        if (platformLyrics) PLATFORM_TRANSLATION_KIND else TRANSLATION_KIND
+
+    fun transliterationKind(filtered: Boolean): String =
+        if (filtered) FILTERED_TRANSLITERATION_KIND else TRANSLITERATION_KIND
+
     fun usageBytes(): Long = synchronized(lock) {
         directory.listFiles()?.sumOf(File::length) ?: 0L
     }
@@ -128,6 +134,11 @@ class FileLlmLyricsCache(
                     reorder(appleMusicId, dropped = false)
                     return@runCatching true
                 }
+                // The two translation policies share a slot budget, never a result.
+                when (kind) {
+                    TRANSLATION_KIND -> slots.remove(slotKey(PLATFORM_TRANSLATION_KIND, identity.apiFormat))
+                    PLATFORM_TRANSLATION_KIND -> slots.remove(slotKey(TRANSLATION_KIND, identity.apiFormat))
+                }
                 slots[key] = identity.toSlot(resultTtml)
                 val bytes = encodeEntry(Entry(identity.originalSha256, slots))
                 if (bytes.size.toLong() > MAX_ENTRY_BYTES) return@runCatching false
@@ -169,8 +180,8 @@ class FileLlmLyricsCache(
             }.toString().toByteArray(Charsets.UTF_8),
         )
         val (targetLanguage, promptVersion) = when (kind) {
-            TRANSLATION_KIND -> LlmLyricsClient.TARGET_LANGUAGE to LlmLyricsClient.PROMPT_VERSION
-            TRANSLITERATION_KIND ->
+            TRANSLATION_KIND, PLATFORM_TRANSLATION_KIND -> LlmLyricsClient.TARGET_LANGUAGE to LlmLyricsClient.PROMPT_VERSION
+            TRANSLITERATION_KIND, FILTERED_TRANSLITERATION_KIND ->
                 TRANSLITERATION_TARGET_LANGUAGE to LlmLyricsClient.TRANSLITERATION_PROMPT_VERSION
             NON_CANTONESE_SKIP_KIND -> JYUTPING_LANGUAGE to LlmLyricsClient.CANTONESE_ONLY_PROMPT_VERSION
             else -> return null
@@ -511,11 +522,16 @@ class FileLlmLyricsCache(
         const val ENTRY_SUFFIX = ".json"
         const val INDEX_FILE_NAME = "index.json"
         const val TRANSLATION_KIND = "translation"
+        const val PLATFORM_TRANSLATION_KIND = "platform-translation"
         const val TRANSLITERATION_KIND = "transliteration"
+        const val FILTERED_TRANSLITERATION_KIND = "filtered-transliteration"
         const val NON_CANTONESE_SKIP_KIND = "non-cantonese-skip"
         const val TRANSLITERATION_TARGET_LANGUAGE = "Latn"
         val SLOT_KINDS_BY_KEY = LlmLyricsApiFormat.entries.flatMap { apiFormat ->
-            listOf(TRANSLATION_KIND, TRANSLITERATION_KIND, NON_CANTONESE_SKIP_KIND).map { kind ->
+            listOf(
+                TRANSLATION_KIND, PLATFORM_TRANSLATION_KIND, TRANSLITERATION_KIND,
+                FILTERED_TRANSLITERATION_KIND, NON_CANTONESE_SKIP_KIND,
+            ).map { kind ->
                 slotKey(kind, apiFormat) to kind
             }
         }.toMap()
@@ -529,8 +545,8 @@ class FileLlmLyricsCache(
         const val SHA256_LENGTH = 64
         const val MAX_INDEX_BYTES = 8 * 1024L
         const val MAX_SOURCE_TTML_BYTES = 4 * 1024 * 1024L
-        // Each API format can store two TTML documents with JSON escaping and one skip marker.
-        const val MAX_ENTRY_BYTES = TtmlInputPolicy.MAX_TTML_BYTES * 24L + 8192L
+        // Translation, full and filtered readings for each API, including worst-case JSON escaping.
+        const val MAX_ENTRY_BYTES = TtmlInputPolicy.MAX_TTML_BYTES * 36L + 8192L
         const val PENDING_PREFIX = "pending_"
         const val PENDING_SUFFIX = ".tmp"
 

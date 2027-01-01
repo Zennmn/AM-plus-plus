@@ -1,8 +1,6 @@
 package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.hook.TtmlTimingMode
-import dev.amenhancer.module.lyrics.LyricsCreditLine
-import dev.amenhancer.module.lyrics.LyricsCreditLines
 import dev.amenhancer.module.lyrics.PlatformSongLyricsInfo
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.lang.Character.UnicodeScript
@@ -23,6 +21,22 @@ internal object TimedLyricsTtml {
     private const val QQ_READING_TOLERANCE_MS = 10L
     private const val SMALL_KANA = "ぁぃぅぇぉゃゅょゎァィゥェォャュョヮヵヶ"
     private const val APPLE = "http://music.apple.com/lyric-ttml-internal"
+    private const val HEADER = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" """ +
+        "xmlns:itunes=\"$APPLE\" xml:lang=\""
+
+    /** Re-evaluate our own cached conversions without rewriting files or relabelling QQ's AMLL fallback. */
+    fun withCurrentLanguage(ttml: String): String {
+        if (!ttml.startsWith(HEADER)) return ttml
+        val end = ttml.indexOf('"', HEADER.length)
+        if (end < 0) return ttml
+        val previous = ttml.substring(HEADER.length, end)
+        val language = PlatformLyricsLanguage.fromTtml(ttml) ?: return ttml
+        if (language == previous) return ttml
+        return ttml.replaceRange(HEADER.length, end, language).replaceFirst(
+            """<transliteration xml:lang="$previous-Latn">""",
+            """<transliteration xml:lang="$language-Latn">""",
+        )
+    }
 
     fun inspect(
         main: String?,
@@ -68,10 +82,10 @@ internal object TimedLyricsTtml {
         val readings = align(lines, parse(pronunciation, qq, durationMs), cutoff, qqReadings = qq && wordTimed)
         val vocals = lines.dropWhile { it.start < cutoff }
         val end = vocals.maxOf { it.end }
-        val language = language(vocals)
+        val language = PlatformLyricsLanguage.primary(vocals.map { it.text })
         val xml = buildString {
-            append("""<tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" """)
-            append("""xmlns:itunes="$APPLE" xml:lang="$language" itunes:timing="${if (wordTimed) "Word" else "Line"}">""")
+            append(HEADER).append(language)
+            append("\" itunes:timing=\"").append(if (wordTimed) "Word" else "Line").append("\">")
             append("""<head><metadata><ttm:agent type="person" xml:id="v1"/>""")
             if (translations.isNotEmpty() || readings.isNotEmpty()) {
                 append("""<iTunesMetadata xmlns="$APPLE">""")
@@ -364,26 +378,6 @@ internal object TimedLyricsTtml {
             }
             append("""<span begin="${clock(word.start)}" end="${clock(word.end)}">""")
             append(escape(word.text)).append("</span>")
-        }
-    }
-
-    private fun language(lines: List<Line>): String {
-        val range = LyricsCreditLines.vocalRange(lines.map { LyricsCreditLine(it.text) })
-            .takeUnless(IntRange::isEmpty) ?: lines.indices
-        var han = 0
-        var latin = 0
-        var other = 0
-        for (index in range) for (ch in lines[index].text) when {
-            ch in '\u3040'..'\u30ff' -> return "ja"
-            ch in '\uac00'..'\ud7af' -> return "ko"
-            ch in '\u3400'..'\u9fff' -> han++
-            ch in 'A'..'Z' || ch in 'a'..'z' -> latin++
-            ch.isLetter() -> other++
-        }
-        return when {
-            han > 0 && han >= latin + other -> "zh"
-            latin > 0 && latin >= other -> "en"
-            else -> "und"
         }
     }
 

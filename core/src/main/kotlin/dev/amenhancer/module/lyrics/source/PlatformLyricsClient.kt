@@ -363,6 +363,15 @@ class PlatformLyricsClient(
         private val QQ_MID = Regex("[a-zA-Z0-9]{14}")
         private const val SAME_MASTER_TOLERANCE_MS = 1_500L
         private const val MAX_SAME_MASTER_CANDIDATES = 3
+
+        fun cachedTtml(source: String, ttml: String): String = when (source) {
+            CustomLyricsSources.AMLL -> AmllTtmlFormatConverter.updateCachedLanguage(ttml)
+            CustomLyricsSources.QQ_MUSIC ->
+                AmllTtmlFormatConverter.updateCachedLanguage(TimedLyricsTtml.withCurrentLanguage(ttml))
+            CustomLyricsSources.NETEASE -> TimedLyricsTtml.withCurrentLanguage(ttml)
+            else -> ttml
+        }
+
         fun validId(source: String, id: String): Boolean = when (source) {
             CustomLyricsSources.QQ_MUSIC -> QQ_MID.matches(id)
             CustomLyricsSources.NETEASE -> id.toLongOrNull()?.let { it > 0 && it.toString() == id } == true

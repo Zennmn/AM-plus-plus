@@ -301,23 +301,25 @@ internal class AppleMusicCustomLyricsTarget(
             refreshSession?.onSongChanged(id, cacheReady = !automaticPending && sourceSelected && source in CustomLyricsSources.REMOTE)
             val selectedMetadata = if (nativeSelected) metadata else raw?.let(TtmlTimingPolicy::metadataOf)
             val translationSourceSupported = supportsLlmTranslation(source)
+            val platformLyrics = source in CustomLyricsSources.FALLBACKS
             val translationEligible = sourceSelected && translationSourceSupported && automaticEnabled &&
                 playback?.isSuppressed(id) != true &&
                 (explicit != null || (playback?.manualEntry(id)?.enabled != true &&
                     !session.isMapped(id))) &&
                 selectedMetadata?.hasTranslation != true &&
-                (selectedMetadata == null || selectedMetadata.language == null || selectedMetadata.isForeign)
+                (platformLyrics || selectedMetadata == null || selectedMetadata.language == null || selectedMetadata.isForeign)
             val enhanced = if (selectionPending || (automaticPending && nativeSelected)) {
-                llmSession?.pauseForSourceChange(id, raw)
+                llmSession?.pauseForSourceChange(id, raw, platformLyrics)
             } else if (sourceSelected && base != null) {
                 llmSession?.onSelected(id)
                 val details = currentSong.current()?.takeIf { it.details.appleMusicId == id }?.details
                 val creditIdentities = introCreditNames(
                     currentSong.lyricsDetails(id),
-                    if (source in CustomLyricsSources.FALLBACKS) playback?.matchedSong(id, source) else null,
+                    if (platformLyrics) playback?.matchedSong(id, source) else null,
                 )
                 if (raw != null) llmSession?.replacementFor(id, raw, details?.title, details?.artist,
                     allowTranslation = translationEligible,
+                    platformLyrics = platformLyrics,
                     translationSkipReason = when {
                         selectedMetadata?.hasTranslation == true -> dev.amenhancer.module.lyrics.LlmLyricsPhase.EXISTS
                         selectedMetadata?.language != null && !selectedMetadata.isForeign -> dev.amenhancer.module.lyrics.LlmLyricsPhase.NOT_NEEDED

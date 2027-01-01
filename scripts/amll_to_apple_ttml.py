@@ -34,11 +34,14 @@ Python 3.8+ only, no third-party dependencies.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import dataclasses
 from decimal import Decimal, localcontext
+from html import unescape
 import re
 import sys
 import textwrap
+import unicodedata
 import urllib.request
 from typing import Callable
 
@@ -49,10 +52,7 @@ ROLE_TRANSLATION = "x-translation"
 ROLE_ROMAN = "x-roman"
 ROLE_BACKGROUND = "x-bg"
 
-# Pinned so Apple Music on Android renders both auxiliary tracks.
-LYRIC_LANGUAGE = "ko"
 TRANSLATION_LANGUAGE = "zh-Hans"
-TRANSLITERATION_LANGUAGE = "ko-Latn"
 
 # How Apple labels a translation meant to be shown under the lyric.
 TRANSLATION_TYPE = "subtitle"
@@ -109,6 +109,7 @@ class TrackEntry:
     key: str
     main: str | None
     background: str | None
+    cantonese: bool = False
 
     @property
     def has_text(self) -> bool:
@@ -335,13 +336,14 @@ def to_apple_format(ttml: str) -> TtmlFormatConversion:
         # Apple's own document; only its timeline needs formatting.
         formatted = format_timeline(ttml)
         return TtmlFormatConversion(formatted, formatted != ttml)
-    migrated = migrate_auxiliary_tracks(ttml, declared)
-    body = next_element(migrated, "body", 0)
+    formatted = format_timeline(migrate_auxiliary_tracks(ttml, declared))
+    body = next_element(formatted, "body", 0)
     result = normalize_tags(
-        migrated,
-        word_timed=body is not None and has_timed_span(migrated, body),
+        formatted,
+        word_timed=body is not None and has_timed_span(formatted, body),
+        language=primary_language(formatted, body),
+        label_readings=not declared.transliterations,
     )
-    result = format_timeline(result)
     return TtmlFormatConversion(result, result != ttml)
 
 
@@ -616,6 +618,7 @@ def collect_line(
     roman = None
     background_translation = None
     background_roman = None
+    cantonese = False
 
     children = child_elements(ttml, line)
     for child in children:
@@ -629,6 +632,8 @@ def collect_line(
             if not declared.transliterations:
                 if roman is None:
                     roman = auxiliary_text(ttml, child)
+                    if roman and is_cantonese(child):
+                        cantonese = True
                 edits.append(removal(ttml, child, line.content_start))
         elif role == ROLE_BACKGROUND:
             nested = child_elements(ttml, child)
@@ -644,11 +649,13 @@ def collect_line(
                     if not declared.transliterations:
                         if background_roman is None:
                             background_roman = auxiliary_text(ttml, span)
+                            if background_roman and is_cantonese(span):
+                                cantonese = True
                         removals.append(removal(ttml, span, child.content_start))
             edits.extend(background_edits(ttml, line, children, child, nested, removals))
 
     translations.append(TrackEntry(key, translation, background_translation))
-    transliterations.append(TrackEntry(key, roman, background_roman))
+    transliterations.append(TrackEntry(key, roman, background_roman, cantonese))
 
 
 def background_edits(
@@ -744,7 +751,8 @@ def build_tracks(
 ) -> str:
     parts: list[str] = []
     append_track(parts, translations, "translations", "translation", TRANSLATION_LANGUAGE, TRANSLATION_TYPE)
-    append_track(parts, transliterations, "transliterations", "transliteration", TRANSLITERATION_LANGUAGE, None)
+    reading_language = "yue-Latn" if any(item.cantonese for item in transliterations) else None
+    append_track(parts, transliterations, "transliterations", "transliteration", reading_language, None)
     return "".join(parts)
 
 
@@ -753,7 +761,7 @@ def append_track(
     entries: list[TrackEntry],
     container: str,
     item: str,
-    language: str,
+    language: str | None,
     type_: str | None,
 ) -> None:
     # Nothing to say for this kind at all, so the track is not opened --
@@ -764,8 +772,9 @@ def append_track(
     head = f"<{item}"
     if type_ is not None:
         head += f' type="{type_}"'
-    head += f' xml:lang="{language}">'
-    parts.append(head)
+    if language is not None:
+        head += f' xml:lang="{language}"'
+    parts.append(head + ">")
     for entry in entries:
         parts.append(f"<text for={quote_raw_attribute_value(entry.key)}>")
         parts.append(append_entry_text(entry))
@@ -820,7 +829,95 @@ def removal(ttml: str, element: Element, lower_bound: int) -> Edit:
 # --- Root / tag normalization -----------------------------------------
 
 
-def normalize_tags(ttml: str, word_timed: bool) -> str:
+AD_LIBS = {"baby", "yeah", "oh", "ooh", "ah", "uh", "hey", "woah", "whoa"}
+CREDIT = re.compile(r"^\s*(作[词詞曲]|[编編]曲|混音|母[带帶]|[制製]作人|[词詞曲]|lyrics|composer|arranger)\s*[:：]", re.I)
+
+
+def line_language(text: str) -> str | None:
+    han = kana = hangul = other = 0
+    words: list[str] = []
+    in_word = False
+    for ch in text:
+        name = unicodedata.name(ch, "")
+        if in_word and (ch in "'’" or unicodedata.category(ch) == "Mn"):
+            words[-1] += ch
+            continue
+        if ch.isalpha() and name.startswith("LATIN"):
+            if in_word:
+                words[-1] += ch
+            else:
+                words.append(ch)
+            in_word = True
+            continue
+        in_word = False
+        if not ch.isalpha():
+            continue
+        if name.startswith(("CJK UNIFIED IDEOGRAPH", "CJK COMPATIBILITY IDEOGRAPH")):
+            han += 1
+        elif name.startswith(("HIRAGANA", "KATAKANA", "HALFWIDTH KATAKANA")):
+            kana += 1
+        elif name.startswith("HANGUL"):
+            hangul += 1
+        else:
+            other += 1
+    latin = len(words) if any(w.rstrip("'’").lower() not in AD_LIBS for w in words) else 0
+    cjk = han + kana + hangul
+    if cjk and cjk >= latin + other:
+        if kana and kana >= hangul and kana * 3 >= han:
+            return "ja"
+        if hangul and hangul * 3 >= han:
+            return "ko"
+        return "zh"
+    if latin and latin >= other:
+        return "en"
+    return "und" if other else None
+
+
+def is_cantonese(element: Element) -> bool:
+    tag = (attribute(element.attributes, LANGUAGE_ATTRIBUTE) or "").lower().replace("_", "-")
+    return tag.split("-")[0] == "yue" or tag.startswith("zh-yue") or "jyutping" in tag.split("-")
+
+
+def primary_language(ttml: str, body: Element | None) -> str:
+    root = next_element(ttml, "tt", 0)
+    if root and is_cantonese(root):
+        return "yue"
+    if body is None:
+        return "und"
+    lines: list[str] = []
+    cursor = body.content_start
+    while cursor < body.content_end:
+        p = next_element(ttml, "p", cursor)
+        if p is None or p.end > body.content_end:
+            break
+        cursor = p.end
+        omit = []
+        backing = ""
+        for span in child_elements(ttml, p):
+            role = attribute(span.attributes, ROLE_ATTRIBUTE)
+            if role == ROLE_BACKGROUND and not backing:
+                backing = element_content(ttml, span)
+            if role in (ROLE_BACKGROUND, ROLE_TRANSLATION, ROLE_ROMAN):
+                omit.append(Edit(span.start, span.end, ""))
+        main = render(ttml, p.content_start, p.content_end, omit)
+        lines.append(unescape(re.sub(r"<[^>]*>", "", main if main.strip() else backing)).strip())
+    # As in the module, only trim credits at the edges, never inside a verse.
+    first, last = 0, len(lines)
+    while first < last and CREDIT.match(lines[first]):
+        first += 1
+    while last > first and CREDIT.match(lines[last - 1]):
+        last -= 1
+    vocals = lines[first:last] or lines
+    votes = Counter(filter(None, map(line_language, vocals)))
+    if not votes:
+        return "en" if any(c.isalpha() for line in vocals for c in line) else "und"
+    if votes["zh"] * 100 >= sum(votes.values()) * 60:
+        return "zh"
+    votes.pop("zh", None)
+    return votes.most_common(1)[0][0]
+
+
+def normalize_tags(ttml: str, word_timed: bool, language: str, label_readings: bool) -> str:
     """
     Declares the timing mode and lyric language on the root and drops the
     empty default namespace override from every other element.
@@ -846,7 +943,9 @@ def normalize_tags(ttml: str, word_timed: bool) -> str:
         tag = ttml[open_ : end + 1]
         if not root_seen and is_element(ttml, open_, "tt"):
             root_seen = True
-            output.append(with_root_attributes(tag, word_timed))
+            output.append(with_root_attributes(tag, word_timed, language))
+        elif label_readings and tag == "<transliteration>":
+            output.append(f'<transliteration xml:lang="{language}-Latn">')
         elif tag.startswith("</"):
             output.append(tag)
         else:
@@ -855,10 +954,10 @@ def normalize_tags(ttml: str, word_timed: bool) -> str:
     return "".join(output)
 
 
-def with_root_attributes(tag: str, word_timed: bool) -> str:
+def with_root_attributes(tag: str, word_timed: bool, language: str) -> str:
     insert_at = len(tag) - 2 if tag.endswith("/>") else len(tag) - 1
     # Both attributes are authoritative here, so any inherited value is
-    # dropped before the pinned one is appended.
+    # dropped before the inferred one is appended.
     head = tag[:insert_at]
     head = LANGUAGE_ATTRIBUTE.sub("", head)
     head = TIMING_ATTRIBUTE_VALUE.sub("", head)
@@ -866,7 +965,7 @@ def with_root_attributes(tag: str, word_timed: bool) -> str:
     if not ITUNES_DECLARATION.search(head):
         additions.append(f' xmlns:itunes="{ITUNES_NAMESPACE}"')
     additions.append(f' itunes:timing="{"Word" if word_timed else "Line"}"')
-    additions.append(f' xml:lang="{LYRIC_LANGUAGE}"')
+    additions.append(f' xml:lang="{language}"')
     return head.rstrip() + "".join(additions) + tag[insert_at:]
 
 
@@ -1055,7 +1154,7 @@ def _selftest() -> int:
             "</translation></translations>" in result.ttml
         )
         assert (
-            '<transliterations><transliteration xml:lang="ko-Latn">'
+            '<transliterations><transliteration xml:lang="en-Latn">'
             "<text for=\"L1\">R1</text><text for=\"L2\">R2</text>"
             "</transliteration></transliterations>" in result.ttml
         )
@@ -1064,7 +1163,7 @@ def _selftest() -> int:
         assert '<span begin="00:01.000" end="00:01.500">aa</span>' in body
         root = result.ttml.split(">", 1)[0]
         assert 'itunes:timing="Word"' in root
-        assert 'xml:lang="ko"' in root
+        assert 'xml:lang="en"' in root
         assert 'xmlns=""' not in result.ttml
         assert "</span> <span begin=\"00:01.500\"" in result.ttml
         return True
@@ -1084,7 +1183,7 @@ def _selftest() -> int:
         )
         root = to_apple_format(line_timed).ttml.split(">", 1)[0]
         assert 'itunes:timing="Line"' in root
-        assert 'xml:lang="ko"' in root
+        assert 'xml:lang="en"' in root
         return True
 
     checks.append(("no timed spans means line timing", check_line_timed))
@@ -1104,10 +1203,10 @@ def _selftest() -> int:
         assert root.count("itunes:timing") == 1
         assert root.count("xml:lang") == 1
         assert 'itunes:timing="Word"' in root
-        assert 'xml:lang="ko"' in root
+        assert 'xml:lang="en"' in root
         return True
 
-    checks.append(("pinned root attributes replace inherited ones", check_declared_replaced_not_duplicated))
+    checks.append(("inferred root attributes replace inherited ones", check_declared_replaced_not_duplicated))
 
     def check_gapped_placeholder() -> bool:
         gapped = textwrap.dedent(
@@ -1158,7 +1257,7 @@ def _selftest() -> int:
         result = to_apple_format(roman_only).ttml
         assert "<translations>" not in result
         assert (
-            '<transliterations><transliteration xml:lang="ko-Latn">'
+            '<transliterations><transliteration xml:lang="en-Latn">'
             '<text for="L1">R1</text><text for="L2"> </text>'
             "</transliteration></transliterations>" in result
         )
@@ -1295,7 +1394,7 @@ def _selftest() -> int:
         assert 'xmlns=""' not in result.ttml
         root = result.ttml.split(">", 1)[0]
         assert 'itunes:timing="Word"' in root
-        assert 'xml:lang="ko"' in root
+        assert 'xml:lang="en"' in root
         return True
 
     checks.append(("plain document still gets the root attributes", check_plain_root))
@@ -1380,7 +1479,7 @@ def _selftest() -> int:
             result = to_apple_format(malformed)
             assert "<iTunesMetadata" not in result.ttml
             assert result.ttml.startswith("<tt ")
-            assert 'xml:lang="ko"' in result.ttml
+            assert 'xml:lang="und"' in result.ttml
         return True
 
     checks.append(("malformed and empty input never throws", check_malformed_never_throws))

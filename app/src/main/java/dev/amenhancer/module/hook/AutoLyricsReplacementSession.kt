@@ -215,7 +215,9 @@ internal fun createAutoLyricsRuntime(
         translate = translate@{ request, isCancelled ->
             if (isCancelled()) return@translate null
             // Eligibility always precedes cache reads, including on later visits.
-            val document = LlmLyricsDocument.prepare(request.originalTtml, request.creditIdentities) ?: run {
+            val document = LlmLyricsDocument.prepare(
+                request.originalTtml, request.creditIdentities, platformLyrics = request.platformLyrics,
+            ) ?: run {
                 val metadata = TtmlTimingPolicy.metadataOf(request.originalTtml)
                 request.reportStatus(when {
                     metadata.hasTranslation -> LlmLyricsPhase.EXISTS
@@ -225,7 +227,10 @@ internal fun createAutoLyricsRuntime(
                 return@translate null
             }
             if (isCancelled()) return@translate null
-            llmCache.read(request.appleMusicId, request.originalTtml, request.config)?.let { cached ->
+            llmCache.read(
+                request.appleMusicId, request.originalTtml, request.config,
+                kind = llmCache.translationKind(request.platformLyrics),
+            )?.let { cached ->
                 request.reportStatus(LlmLyricsPhase.CACHED)
                 return@translate cached.takeUnless { isCancelled() }
             }
@@ -258,6 +263,7 @@ internal fun createAutoLyricsRuntime(
             // Persist only a host-accepted result; never use the custom-lyrics publisher.
             llmCache.write(
                 request.appleMusicId, request.originalTtml, request.config, translated,
+                kind = llmCache.translationKind(request.platformLyrics),
                 expectedGeneration = request.cacheGeneration,
             )
         },
@@ -274,7 +280,8 @@ internal fun createAutoLyricsRuntime(
         onTransliterationPrepared = { request, ttml ->
             llmCache.write(
                 request.appleMusicId, request.originalTtml, request.config, ttml,
-                kind = "transliteration", expectedGeneration = request.cacheGeneration,
+                kind = llmCache.transliterationKind(request.pronunciationPolicy.filtered),
+                expectedGeneration = request.cacheGeneration,
             )
         },
         discardPending = { llmExecutor.queue.clear() },
@@ -372,29 +379,39 @@ internal fun prepareLlmTransliteration(
     onFailure: (String, Int?) -> Unit,
 ): String? {
     if (isCancelled()) return null
-    val document = LlmTransliterationDocument.prepare(request.originalTtml, request.creditIdentities) ?: run {
+    val document = LlmTransliterationDocument.prepare(
+        request.originalTtml, request.creditIdentities, request.pronunciationPolicy,
+    ) ?: run {
         request.reportStatus(
             if (LlmTransliterationDocument.hasPronunciation(request.originalTtml)) LlmLyricsPhase.EXISTS
             else LlmLyricsPhase.UNSUPPORTED,
         )
         return null
     }
-    if (document.isLatinOnly) {
-        request.reportStatus(LlmLyricsPhase.NOT_NEEDED)
+    if (!document.hasRequests) {
+        request.reportStatus(when {
+            document.isLatinOnly -> LlmLyricsPhase.NOT_NEEDED
+            request.pronunciationPolicy.filtered -> LlmLyricsPhase.CHINESE_HIDDEN
+            else -> LlmLyricsPhase.UNSUPPORTED
+        })
         return null
     }
     if (isCancelled()) return null
-    val cached = cache.read(request.appleMusicId, request.originalTtml, request.config, kind = "transliteration")
+    val cantoneseOnly = request.cantoneseOnly || document.onlyCantoneseCandidates
+    val cached = cache.read(
+        request.appleMusicId, request.originalTtml, request.config,
+        kind = cache.transliterationKind(request.pronunciationPolicy.filtered),
+    )
     if (cached != null) {
         if (isCancelled()) return null
-        if (request.cantoneseOnly && ChineseLyricsPronunciation.shouldHide(cached)) {
+        if (cantoneseOnly && ChineseLyricsPronunciation.shouldHide(cached)) {
             request.reportStatus(LlmLyricsPhase.CHINESE_HIDDEN)
             return null
         }
         request.reportStatus(LlmLyricsPhase.CACHED)
         return cached
     }
-    if (request.cantoneseOnly && cache.hasNonCantoneseSkip(request.appleMusicId, request.originalTtml, request.config)) {
+    if (cantoneseOnly && cache.hasNonCantoneseSkip(request.appleMusicId, request.originalTtml, request.config)) {
         request.reportStatus(LlmLyricsPhase.CHINESE_HIDDEN)
         return null
     }
@@ -405,7 +422,7 @@ internal fun prepareLlmTransliteration(
         document = document,
         title = request.title,
         artist = request.artist,
-        cantoneseOnly = request.cantoneseOnly,
+        cantoneseOnly = cantoneseOnly,
         onSkipped = {
             if (!isCancelled()) {
                 cache.writeNonCantoneseSkip(

@@ -247,7 +247,9 @@ private fun ParsedVoice.toLyricVoice(wordTimed: Boolean, rightAligned: Boolean):
     val normalized = normalizeContainerTokens(tokens, rightAligned)
     val readings = normalizeContainerTokens(pronunciationTokens, rightAligned)
     val timedReading = if (readings.isEmpty()) "" else readingText(readings)
+    // A timed but intentionally empty voice must not reserve an annotation row.
     val completeReading = pronunciation.ifEmpty { timedReading }
+        .takeUnless { it.all { ch -> ch == '\u200B' || ch.isLyricSpace() } }.orEmpty()
     val distinctReading = if (completeReading.isNotEmpty() &&
         isDuplicatePronunciation(text.ifEmpty { readingText(normalized) }, completeReading, wordTimed)) "" else completeReading
     val paired = if (wordTimed && distinctReading.isNotEmpty() && timedReading.isNotEmpty()) {

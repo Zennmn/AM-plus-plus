@@ -2,6 +2,7 @@ package dev.amenhancer.module.lyrics
 
 import dev.amenhancer.module.hook.TtmlDocumentMetadata
 import dev.amenhancer.module.hook.TtmlTimingMode
+import dev.amenhancer.module.lyrics.source.PlatformLyricsLanguage
 import dev.amenhancer.module.model.LyricsTextMatch
 import java.util.Locale
 
@@ -44,8 +45,9 @@ public class LlmLyricsDocument private constructor(
     private val insertion: LlmInsertion,
     /** Main request IDs in paragraph order, each with its own backing vocals. */
     public val translationLines: Map<String, LlmLyricsLine>,
-    /** The declared root `<tt>` language, or `null` when the header omits it. */
+    /** Language hint for the requested vocals, or null for mixed/unknown input. */
     public val sourceLanguage: String?,
+    private val platformLyrics: Boolean,
 ) {
 
     /**
@@ -69,6 +71,8 @@ public class LlmLyricsDocument private constructor(
                     val answer = paragraphTranslation?.background?.get(line.id)
                     val text = if (answer != null) {
                         formatBackgroundSubtitle(answer) ?: return null
+                    } else if (platformLyrics) {
+                        ABSENT_TEXT
                     } else {
                         formatBackgroundSubtitle(line.text) ?: line.text.ifBlank { ABSENT_TEXT }
                     }
@@ -80,7 +84,8 @@ public class LlmLyricsDocument private constructor(
                     paragraphTranslation = translations[line.id]
                     if (index > 0) append("</text>")
                     append("<text for=\"").append(escapeAttribute(line.key)).append("\">")
-                    append(escapeText(paragraphTranslation?.main?.trim() ?: line.text.ifBlank { ABSENT_TEXT }))
+                    val fallback = if (platformLyrics) ABSENT_TEXT else line.text.ifBlank { ABSENT_TEXT }
+                    append(escapeText(paragraphTranslation?.main?.trim() ?: fallback))
                 }
             }
             append("</text></translation>")
@@ -122,6 +127,7 @@ public class LlmLyricsDocument private constructor(
         public fun prepare(
             ttml: String,
             identities: List<LyricsTextMatch> = emptyList(),
+            platformLyrics: Boolean = false,
         ): LlmLyricsDocument? {
             if (!TtmlInputPolicy.isAcceptable(ttml)) return null
             // A textual scanner never resolves entities, so a document declaring
@@ -137,7 +143,7 @@ public class LlmLyricsDocument private constructor(
                 return null
             }
             val language = languageOf(root.attributes)
-            if (language != null && !isForeignLanguageTag(language)) return null
+            if (!platformLyrics && language != null && !isForeignLanguageTag(language)) return null
             if (hasTranslation(ttml)) return null
             val body = TtmlScanner.element(ttml, "body", root.contentStart)
                 ?.takeIf { it.end <= root.end } ?: return null
@@ -188,16 +194,27 @@ public class LlmLyricsDocument private constructor(
                 val (start, end) = paragraphs[p]
                 lines.subList(start, end)
             }
-            if (language == null && isChineseText(vocalLines.joinToString("\n") { it.text })) return null
+            if (!platformLyrics && language == null && isChineseText(vocalLines.joinToString("\n") { it.text })) return null
+            // A platform's root tag describes the song, not the language of each vocal.
+            val skipAdLibs = platformLyrics && vocalLines.any { it.text.any(::isHan) }
+            val requestedLanguages = mutableSetOf<String>()
+            fun translatableText(vocal: LlmLine): String? {
+                if (!platformLyrics) return vocal.text.takeIf { isTranslatable(it, vocal.language, language) }
+                val inferred = PlatformLyricsLanguage.line(vocal.text, skipAdLibs) ?: return null
+                val tag = vocal.language ?: inferred
+                if (!isForeignLanguageTag(tag)) return null
+                requestedLanguages += tag
+                return vocal.text
+            }
             val translationLines = buildMap {
                 for (p in vocalRange) {
                     val (start, end) = paragraphs[p]
                     val main = lines[start]
-                    val mainText = main.text.takeIf { isTranslatable(it, main.language, language) }
+                    val mainText = translatableText(main)
                     val background = buildMap {
                         for (i in start + 1 until end) {
                             val vocal = lines[i]
-                            if (isTranslatable(vocal.text, vocal.language, language)) put(vocal.id, vocal.text)
+                            translatableText(vocal)?.let { put(vocal.id, it) }
                         }
                     }
                     if (mainText != null || background.isNotEmpty()) {
@@ -213,7 +230,8 @@ public class LlmLyricsDocument private constructor(
                 lines = lines,
                 insertion = insertionPoint(ttml, head, root),
                 translationLines = translationLines,
-                sourceLanguage = language,
+                sourceLanguage = if (platformLyrics) requestedLanguages.singleOrNull() else language,
+                platformLyrics = platformLyrics,
             )
         }
 
@@ -578,7 +596,7 @@ internal object TtmlScanner {
     }
 
     /** Each paragraph contributes a main entry followed by its independent backgrounds. */
-    fun lines(ttml: String, body: TtmlElement): List<LlmLine>? {
+    fun lines(ttml: String, body: TtmlElement, requireTiming: Boolean = true): List<LlmLine>? {
         val lines = mutableListOf<LlmLine>()
         val frames = ArrayDeque<LlmFrame>()
         val backgrounds = mutableListOf<LlmFrame>()
@@ -655,7 +673,7 @@ internal object TtmlScanner {
                 text = if (line || background) StringBuilder() else null,
             )
             if (line) {
-                if (main != null || !isClock(attribute(node.attributes, BEGIN_ATTRIBUTE))) return null
+                if (main != null || (requireTiming && !isClock(attribute(node.attributes, BEGIN_ATTRIBUTE)))) return null
                 val declaredKey = attribute(node.attributes, KEY_ATTRIBUTE)
                     ?: attribute(node.attributes, BARE_KEY_ATTRIBUTE)
                 val decodedKey = declaredKey?.let(::decodeEntities)

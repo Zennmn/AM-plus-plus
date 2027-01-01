@@ -52,7 +52,7 @@ class AmllTtmlFormatConverterTest {
 
         assertTrue(
             result.ttml.contains(
-                "<transliterations><transliteration xml:lang=\"ko-Latn\">" +
+                "<transliterations><transliteration xml:lang=\"en-Latn\">" +
                     "<text for=\"L1\">R1</text><text for=\"L2\">R2</text>" +
                     "</transliteration></transliterations>",
             ),
@@ -71,12 +71,33 @@ class AmllTtmlFormatConverterTest {
     }
 
     @Test
-    fun `the root is marked word timed with the pinned lyric language`() {
+    fun `the root is marked word timed with the inferred lyric language`() {
         val result = AmllTtmlFormatConverter.toAppleFormat(amllFormat)
         val root = result.ttml.substringBefore('>')
 
         assertTrue(root.contains("""itunes:timing="Word""""))
-        assertTrue(root.contains("""xml:lang="ko""""))
+        assertTrue(root.contains("""xml:lang="en""""))
+    }
+
+    @Test
+    fun languageFollowsRetainedLyricsWithoutTranslationsOrReadings() {
+        val source = amllFormat.replace(">aa<", ">等你<").replace(">bb<", ">回来<")
+            .replace(">cc<", ">君の声<").replace(">T1<", ">不要把字幕计入原词<")
+        val mixed = AmllTtmlFormatConverter.toAppleFormat(source).ttml
+        assertTrue(mixed.substringBefore('>').contains("""xml:lang="ja""""))
+        assertTrue(mixed.contains("""<transliteration xml:lang="ja-Latn">"""))
+        val old = mixed.replace("""xml:lang="ja""", """xml:lang="ko""")
+        assertEquals(mixed, AmllTtmlFormatConverter.updateCachedLanguage(old))
+        val chinese = AmllTtmlFormatConverter.toAppleFormat(source.replace("君の声", "明天")).ttml
+        assertTrue(chinese.contains("""<transliteration xml:lang="zh-Latn">"""))
+        val korean = AmllTtmlFormatConverter.toAppleFormat(source.replace("君の声", "우리"), 3000L).ttml
+        assertTrue(korean.contains("""<transliteration xml:lang="ko-Latn">"""))
+        val cantonese = AmllTtmlFormatConverter.toAppleFormat(source.replace("<tt ", """<tt xml:lang="yue-HK" """)).ttml
+        assertTrue(cantonese.contains("""<transliteration xml:lang="yue-Latn">"""))
+        val tagged = source.replace("君の声", "明天").replace("x-roman\"", "x-roman\" xml:lang=\"zh-Latn-jyutping\"")
+        val preserved = AmllTtmlFormatConverter.toAppleFormat(tagged).ttml
+        assertTrue(preserved.contains("""<transliteration xml:lang="yue-Latn">"""))
+        assertFalse(ChineseLyricsPronunciation.shouldHide(preserved))
     }
 
     @Test
@@ -94,7 +115,7 @@ class AmllTtmlFormatConverterTest {
         val root = result.ttml.substringBefore('>')
 
         assertTrue(root.contains("""itunes:timing="Line""""))
-        assertTrue(root.contains("""xml:lang="ko""""))
+        assertTrue(root.contains("""xml:lang="en""""))
     }
 
     @Test
@@ -114,7 +135,7 @@ class AmllTtmlFormatConverterTest {
         assertEquals(1, Regex("""itunes:timing""").findAll(root).count())
         assertEquals(1, Regex("""xml:lang""").findAll(root).count())
         assertTrue(root.contains("""itunes:timing="Word""""))
-        assertTrue(root.contains("""xml:lang="ko""""))
+        assertTrue(root.contains("""xml:lang="en""""))
     }
 
     @Test
@@ -330,7 +351,7 @@ class AmllTtmlFormatConverterTest {
         // The kind that was spoken for still lists every line.
         assertTrue(
             result.ttml.contains(
-                "<transliterations><transliteration xml:lang=\"ko-Latn\">" +
+                "<transliterations><transliteration xml:lang=\"en-Latn\">" +
                     "<text for=\"L1\">R1</text><text for=\"L2\"> </text>" +
                     "</transliteration></transliterations>",
             ),
@@ -390,7 +411,7 @@ class AmllTtmlFormatConverterTest {
         )
         assertTrue(
             result.ttml.contains(
-                "<transliterations><transliteration xml:lang=\"ko-Latn\">" +
+                "<transliterations><transliteration xml:lang=\"en-Latn\">" +
                     "<text for=\"L1\">ROMA1</text>" +
                     "</transliteration></transliterations>",
             ),
@@ -459,7 +480,7 @@ class AmllTtmlFormatConverterTest {
             ),
         )
         assertFalse(result.ttml.substringAfter("<body").contains("x-translation"))
-        assertTrue(result.ttml.substringBefore('>').contains("""xml:lang="ko""""))
+        assertTrue(result.ttml.substringBefore('>').contains("""xml:lang="en""""))
     }
 
     @Test
@@ -568,7 +589,7 @@ class AmllTtmlFormatConverterTest {
         assertFalse(result.ttml.contains("<iTunesMetadata"))
         assertFalse(result.ttml.contains("xmlns=\"\""))
         assertTrue(result.ttml.substringBefore('>').contains("""itunes:timing="Word""""))
-        assertTrue(result.ttml.substringBefore('>').contains("""xml:lang="ko""""))
+        assertTrue(result.ttml.substringBefore('>').contains("""xml:lang="en""""))
     }
 
     @Test
@@ -617,7 +638,7 @@ class AmllTtmlFormatConverterTest {
 
             assertFalse(result.ttml.contains("<iTunesMetadata"))
             assertTrue(result.ttml.startsWith("<tt "))
-            assertTrue(result.ttml.contains("""xml:lang="ko""""))
+            assertTrue(result.ttml.contains("""xml:lang="und""""))
         }
     }
 

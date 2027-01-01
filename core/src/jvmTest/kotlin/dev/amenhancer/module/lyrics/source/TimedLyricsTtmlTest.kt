@@ -2,9 +2,11 @@ package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.lyrics.LlmLyricsDocument
 import dev.amenhancer.module.lyrics.LlmLyricsLine
+import dev.amenhancer.module.model.CustomLyricsSources
 import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -170,6 +172,61 @@ class TimedLyricsTtmlTest {
 
         val chineseWithEnglish = parse("[00:01.00]Baby 我喜欢你\n[00:05.00]今天天气真好", qq = false)
         assertEquals("zh", chineseWithEnglish.documentElement.getAttribute("xml:lang"))
+    }
+
+    @Test fun chineseThresholdUsesVocalLinesAndLatinWordsOnBothPlatforms() {
+        val raw = "[00:01]我爱你 Beautiful\n[00:02]我还在这里\n[00:03]等你回来\n" +
+            "[00:04]Can you hear me now\n[00:05]Just turn around\n[00:06]123…"
+        for (qq in listOf(true, false)) {
+            val xml = requireNotNull(TimedLyricsTtml.convert(raw, qq = qq))
+            assertEquals("zh", parse(raw, qq).documentElement.getAttribute("xml:lang"))
+            assertEquals("en", parse(raw.substringAfter('\n'), qq).documentElement.getAttribute("xml:lang"))
+            assertNull(LlmLyricsDocument.prepare(xml)) // Same document from Apple Music.
+            val doc = requireNotNull(LlmLyricsDocument.prepare(xml, platformLyrics = true))
+            assertEquals("en", doc.sourceLanguage)
+            assertEquals(mapOf("L4" to LlmLyricsLine("Can you hear me now"), "L5" to LlmLyricsLine("Just turn around")),
+                doc.translationLines)
+            val result = requireNotNull(doc.withTranslations(mapOf(
+                "L4" to LlmLyricsLine("现在听得见我吗"), "L5" to LlmLyricsLine("回过头来"),
+            )))
+            assertEquals(xml.substringAfter("<body"), result.substringAfter("<body"))
+            assertEquals(true, result.contains("""<text for="L1"> </text>"""))
+            assertEquals(true, result.contains("""<text for="L4">现在听得见我吗</text>"""))
+            assertNull(LlmLyricsDocument.prepare(result, platformLyrics = true))
+        }
+    }
+
+    @Test fun adLibsAndCreditsDoNotTriggerTranslationButARealForeignLineDoes() {
+        val raw = "[00:00]作词：John Smith\n[00:01]作曲：Jane Doe\n[00:02]这是一句中文\n" +
+            "[00:03]你 Baby, yeah oh\n[00:04]Yeah, OH!\n[00:05]Baby"
+        val xml = requireNotNull(TimedLyricsTtml.convert(raw, qq = false))
+        assertNull(LlmLyricsDocument.prepare(xml, platformLyrics = true))
+        for (foreign in listOf("君と歩く", "사랑해", "Stay with me")) {
+            val mixed = requireNotNull(TimedLyricsTtml.convert("$raw\n[00:06]$foreign", qq = true))
+            assertEquals(true, mixed.contains("""xml:lang="zh""""))
+            assertEquals(mapOf("L7" to LlmLyricsLine(foreign)),
+                LlmLyricsDocument.prepare(mixed, platformLyrics = true)?.translationLines)
+        }
+    }
+
+    @Test fun wordTimedDuetPreservesChineseEvenWithJapaneseRoot() {
+        val raw = "[1000,900]听(1000,400)风(1400,500)\n[2000,900]風(2000,400)の声(2400,500)"
+        val xml = requireNotNull(TimedLyricsTtml.convert(raw, qq = true))
+        assertEquals("ja", parse(raw).documentElement.getAttribute("xml:lang"))
+        assertEquals(mapOf("L2" to LlmLyricsLine("風の声")),
+            LlmLyricsDocument.prepare(xml, platformLyrics = true)?.translationLines)
+        val withTrack = requireNotNull(TimedLyricsTtml.convert(raw, "[00:02]风声", qq = true))
+        assertNull(LlmLyricsDocument.prepare(withTrack, platformLyrics = true))
+    }
+
+    @Test fun onlyPlatformCacheReadsCorrectOldGeneratedLanguageAndPronunciationTags() {
+        val raw = "[00:01]谢谢你\n[00:02]在这里\n[00:03]ありがとう"
+        val xml = requireNotNull(TimedLyricsTtml.convert(raw, pronunciation = "[00:01]xie xie ni", qq = true))
+        val old = xml.replace("""xml:lang="zh""", """xml:lang="ja""")
+        for (source in listOf(CustomLyricsSources.QQ_MUSIC, CustomLyricsSources.NETEASE)) {
+            assertEquals(xml, PlatformLyricsClient.cachedTtml(source, old))
+        }
+        assertEquals(old, PlatformLyricsClient.cachedTtml(CustomLyricsSources.AMLL, old))
     }
 
     @Test fun qqReadingsKeepWordTimingAcrossZeroDurationSyllablesSmallKanaAndTinyOverlaps() {

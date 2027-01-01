@@ -756,8 +756,8 @@ $input"""
         const val PROMPT_VERSION = 3
 
         /** Identity of the regular transliteration prompt and its cached TTML. */
-        const val TRANSLITERATION_PROMPT_VERSION = 4
-        internal const val CANTONESE_ONLY_PROMPT_VERSION = 2
+        const val TRANSLITERATION_PROMPT_VERSION = 5
+        internal const val CANTONESE_ONLY_PROMPT_VERSION = 3
 
         const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
         const val DEFAULT_READ_TIMEOUT_MS = 300_000
@@ -778,7 +778,7 @@ $input"""
         private const val SYSTEM_PROMPT =
             "Translate song lyrics. Return only the requested JSON and copy every vocal ID exactly."
         private const val TRANSLITERATION_SYSTEM_PROMPT =
-            "Transliterate song lyrics. Return only the requested JSON and copy every vocal ID exactly."
+            "Transliterate the supplied vocal groups. Return only the requested JSON and keep each requested ID unchanged."
         private const val CANTONESE_ONLY_SYSTEM_PROMPT =
             "Identify Cantonese lyrics and return the requested Jyutping or skip JSON."
         private val THINK_BLOCK = Regex("<think>.*?</think>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))

@@ -819,7 +819,8 @@ internal class EmbeddedLyricsSourceStore(
             session.readFileBytes(entry.fileId)?.toString(Charsets.UTF_8)
         if (ttml == null) return null
         if (!TtmlInputPolicy.isAcceptable(ttml)) return null
-        return AutoLyricsCandidate(entry.source, ttml, entry.displayName, entry.textMatch, entry.platformId)
+        val document = PlatformLyricsClient.cachedTtml(entry.source, ttml)
+        return AutoLyricsCandidate(entry.source, document, entry.displayName, entry.textMatch, entry.platformId)
     }
 
     private fun readLegacyCandidate(appleMusicId: Long, source: String): CustomLyricsEntry? {

@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation.TransliterationPolicy
 import java.io.StringReader
 import javax.xml.parsers.DocumentBuilderFactory
 import org.json.JSONArray
@@ -162,13 +163,12 @@ class LlmLyricsTransliterationTest {
             </tt>
         """.trimIndent()
         val prepared = checkNotNull(LlmTransliterationDocument.prepare(source))
+        val requested = JSONObject(prepared.prompt(null, null).substringAfter("### INPUT\n")).getJSONArray("items")
+        assertEquals(1, requested.length())
+        assertEquals("G1", requested.getJSONObject(0).getString("id"))
+        assertTrue(requested.toString().contains("Cra"))
         val answer = JSONObject("""
-            {"lang":"ja-Latn","items":[
-              {"id":"G1","readings":["ｔｏ","t","teー","e ","cra ","zy"]},
-              {"id":"G2","readings":["(i","got","IT)"]},
-              {"id":"G3","readings":["ok!"]},
-              {"id":"G4","readings":["mixed case"]}
-            ]}
+            {"lang":"ja-Latn","items":[{"id":"G1","readings":["ｔｏ","t","teー","e ","cra ","zy"]}]}
         """.trimIndent())
         val output = checkNotNull(prepared.withResponse(answer))
         assertTrue(TtmlInputPolicy.isAcceptable(output))
@@ -186,16 +186,86 @@ class LlmLyricsTransliterationTest {
         assertEquals(2, Regex("ttm:role=\"x-bg\"").findAll(track).count())
 
         val blankSungUnit = JSONObject("""
-            {"lang":"ja-Latn","items":[
-              {"id":"G1","readings":["to","","te","e ","cra","zy"]},
-              {"id":"G2","readings":["(i","got","IT)"]},
-              {"id":"G3","readings":["ok!"]},
-              {"id":"G4","readings":["mixed case"]}
-            ]}
+            {"lang":"ja-Latn","items":[{"id":"G1","readings":["to","","te","e ","cra","zy"]}]}
         """.trimIndent())
         val diagnostics = mutableListOf<String>()
         assertNull(prepared.withResponse(blankSungUnit, onInvalid = { diagnostics += it }))
         assertEquals(listOf("blank_reading=G1[1]"), diagnostics)
+    }
+
+    @Test
+    fun localVoicesKeepTheirIdsAndClocksWhenOnlyForeignBackingNeedsReadings() {
+        val source = """
+            <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word" xml:lang="zh-Hans">
+            <body><div>
+              <p itunes:key="v" begin="0" end="4"><span begin="0" end="1">你</span><span begin="1" end="2">好</span><span role="x-bg" xml:lang="ja"><span begin="2" end="3">春</span></span></p>
+              <p itunes:key="a" begin="4" end="5"><span begin="4" end="5">café &amp; tea</span></p>
+              <p itunes:key="b" begin="5" end="6"><span begin="5" end="6">123</span></p>
+              <p itunes:key="c" begin="6" end="7"><span begin="6" end="7">…</span></p>
+            </div></body></tt>
+        """.trimIndent()
+        val policy = ChineseLyricsPronunciation.transliterationPolicy(source)
+        assertEquals(TransliterationPolicy.FILTERED, policy)
+        val doc = checkNotNull(LlmTransliterationDocument.prepare(source, policy = policy))
+        val request = JSONObject(doc.prompt(null, null).substringAfter("### INPUT\n")).getJSONArray("items")
+        assertEquals(1, request.length())
+        assertEquals("G2", request.getJSONObject(0).getString("id"))
+        assertEquals("ja", request.getJSONObject(0).getString("language_hint"))
+        assertTrue(doc.isWithinInputBounds(1, 1, 1))
+        val result = checkNotNull(doc.withResponse(JSONObject("""{"lang":"ja","items":[{"id":"G2","readings":["haru"]}]}""")))
+        val track = result.substringAfter("<transliteration ").substringBefore("</transliteration>")
+        assertTrue(track.contains("end=\"1\">\u200B</span>"))
+        assertTrue(track.contains("end=\"3\">haru</span>"))
+        assertTrue(track.contains("end=\"5\">café &amp; tea</span>"))
+        assertTrue(track.contains("end=\"6\">123</span>"))
+        assertTrue(track.contains("end=\"7\">\u200B</span>"))
+        assertFalse(ChineseLyricsPronunciation.shouldHide(result))
+        assertEquals(result, LlmLyricsTrackComposer.compose(source, null, result))
+    }
+
+    @Test
+    fun mixedCantoneseDecisionCannotDropJapaneseOrRestoreMandarin() {
+        val source = """
+            <tt xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Line" xml:lang="zh">
+            <body><div>
+              <p itunes:key="a" begin="0" end="1">我愛你</p>
+              <p itunes:key="b" begin="1" end="2">Hello</p>
+              <p itunes:key="c" begin="2" end="3">春の風</p>
+            </div></body></tt>
+        """.trimIndent()
+        val policy = ChineseLyricsPronunciation.transliterationPolicy(source)
+        assertEquals(TransliterationPolicy.FILTERED_CANTONESE, policy)
+        val doc = checkNotNull(LlmTransliterationDocument.prepare(source, policy = policy))
+        val prompt = doc.prompt(null, null)
+        val items = JSONObject(prompt.substringAfter("### INPUT\n")).getJSONArray("items")
+        assertEquals(2, items.length())
+        assertTrue(items.getJSONObject(0).getBoolean("cantonese_only"))
+        assertEquals("G3", items.getJSONObject(1).getString("id"))
+        assertFalse(prompt.contains("AMLL"))
+        val foreign = """{"id":"G3","readings":["haru no kaze"]}"""
+        val japanese = checkNotNull(doc.withResponse(JSONObject("""{"lang":"ja","items":[$foreign]}""")))
+        assertFalse(ChineseLyricsPronunciation.shouldHide(japanese))
+        assertTrue(japanese.contains("haru no kaze"))
+        assertTrue(japanese.contains("end=\"1\">\u200B</span>"))
+        val both = checkNotNull(doc.withResponse(JSONObject(
+            """{"lang":"yue","items":[{"id":"G1","readings":["ngo oi nei"]},$foreign]}""",
+        )))
+        assertTrue(both.contains("ngo oi nei"))
+        assertFalse(ChineseLyricsPronunciation.shouldHide(both))
+        assertNull(doc.withResponse(JSONObject("""{"lang":"yue","items":[$foreign]}""")))
+        assertNull(doc.withResponse(JSONObject("""{"skip":true}""")))
+    }
+
+    @Test
+    fun latinAndNeutralTextNeedsNoRequestEvenWithNonLatinRoot() {
+        val text = """<tt itunes:timing="Line" xml:lang="ja"><body><p begin="0" end="1">été</p><p begin="1" end="2">123…</p></body></tt>"""
+        val doc = checkNotNull(LlmTransliterationDocument.prepare(text))
+        assertTrue(doc.isLatinOnly)
+        assertFalse(doc.hasRequests)
+        assertFalse(doc.isWithinInputBounds(10, 10, 10))
+        val numbers = checkNotNull(LlmTransliterationDocument.prepare(text.replace("été", "…")))
+        assertFalse(numbers.hasRequests)
+        assertFalse(numbers.isLatinOnly)
     }
 
     @Test

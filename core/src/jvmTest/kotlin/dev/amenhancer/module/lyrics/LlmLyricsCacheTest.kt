@@ -30,6 +30,18 @@ class LlmLyricsCacheTest {
     }
 
     @Test
+    fun platformTranslationsDoNotReuseNativeOrLegacyResultsForIdenticalLyrics() {
+        val config = config()
+        val kind = cache.translationKind(platformLyrics = true)
+        assertTrue(cache.write(1L, original, config, translated))
+        assertNull(cache.read(1L, original, config, kind))
+        assertTrue(cache.write(1L, original, config, translated, kind))
+        val reopened = FileLlmLyricsCache(directory)
+        assertEquals(translated, reopened.read(1L, original, config, kind))
+        assertNull(reopened.read(1L, original, config))
+    }
+
+    @Test
     fun `explicit thinking-type efforts round trip through a fresh cache instance with version five`() {
         val efforts = listOf(
             LlmLyricsThinkingEffort.LOW to "low",
@@ -279,10 +291,10 @@ class LlmLyricsCacheTest {
         assertTrue(cache.writeNonCantoneseSkip(1, original, config))
         rewrite(1) {
             val slots = getJSONObject("slots")
-            assertEquals(4, slots.getJSONObject("transliteration").getInt("promptVersion"))
-            assertEquals(2, slots.getJSONObject("non-cantonese-skip").getInt("promptVersion"))
-            slots.getJSONObject("transliteration").put("promptVersion", 3)
-            slots.getJSONObject("non-cantonese-skip").put("promptVersion", 1)
+            assertEquals(5, slots.getJSONObject("transliteration").getInt("promptVersion"))
+            assertEquals(3, slots.getJSONObject("non-cantonese-skip").getInt("promptVersion"))
+            slots.getJSONObject("transliteration").put("promptVersion", 4)
+            slots.getJSONObject("non-cantonese-skip").put("promptVersion", 2)
         }
         val reopened = FileLlmLyricsCache(directory)
         assertNull(reopened.read(1, original, config, kind = "transliteration"))

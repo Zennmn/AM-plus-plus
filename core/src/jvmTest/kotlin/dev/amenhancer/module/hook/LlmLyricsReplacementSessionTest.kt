@@ -20,6 +20,26 @@ import org.junit.Test
 
 class LlmLyricsReplacementSessionTest {
     @Test
+    fun changingTranslationPolicyForIdenticalTtmlRetiresThePreviousResult() {
+        val queued = ManualExecutor()
+        val policies = mutableListOf<Boolean>()
+        val session = session(
+            queued = queued,
+            configuration = { config(LlmLyricsThinkingEffort.HIGH) },
+            translate = { request, _ -> policies += request.platformLyrics; CURRENT_TTML },
+            parse = { Pointer() },
+        )
+        session.onSongChanged(42L)
+        session.onSelected(42L)
+        session.replacementFor(42L, ORIGINAL_TTML, platformLyrics = true)
+        queued.runAll()
+        assertNull(session.replacementFor(42L, ORIGINAL_TTML))
+        queued.runAll()
+        assertEquals(listOf(true, false), policies)
+        session.close()
+    }
+
+    @Test
     fun `reasoning effort change rejects in-flight output before parse persist or publish`() {
         val queued = ManualExecutor()
         var configuration: LlmLyricsConfig? = config(LlmLyricsThinkingEffort.HIGH)
