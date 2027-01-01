@@ -323,6 +323,25 @@ class PlatformLyricsTest {
         assertEquals("625573", ncmHit?.platformId)
     }
 
+    @Test fun qqStandardVersionMatchesOriginalNameWhenTitleAddsTranslationButKeepsOtherVersionsIsolated() {
+        val qqHttp = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"003zRgxX1LTmDA","version":0,"title":"紅い呪い (鲜红诅咒)","name":"紅い呪い",
+                     "singer":[{"name":"吐息","title":"吐息"},{"name":"aruma","title":"aruma"}],"album":{"name":""},"interval":173},
+                    {"mid":"002JiWL31Hbo8F","version":6,"title":"Starboy (混音|Sunday Mix)","name":"Starboy",
+                     "singer":[{"name":"The Weeknd","title":"The Weeknd"}],"album":{"name":""},"interval":230}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url -> """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}}"""
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(qqHttp, { true }))
+        val hit = resolver.fetch(102, listOf(qq), CurrentSongDetails(102, "紅い呪い (feat. aruma)", "吐息.", 173_000))
+        assertEquals("003zRgxX1LTmDA", hit?.platformId)
+        assertNull(resolver.fetch(103, listOf(qq), CurrentSongDetails(103, "Starboy", "The Weeknd", 230_000)))
+    }
+
     @Test fun probeTimingsClassifiesWordLineTranslationAndEmptyWithoutBlockingSearch() {
         val qqSongs = listOf(
             PlatformSong("001234567890ab", "Word", "A", "", 180_000),

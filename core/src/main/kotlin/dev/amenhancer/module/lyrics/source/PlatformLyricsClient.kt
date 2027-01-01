@@ -22,6 +22,7 @@ class PlatformLyricsClient(
 ) {
     private data class SearchEntry(
         val song: PlatformSong,
+        val titles: List<String>,
         val artistGroups: List<List<String>>,
     )
 
@@ -70,12 +71,12 @@ class PlatformLyricsClient(
                 duration == null || entry.song.durationMs > 0 && abs(duration - entry.song.durationMs) <= 3_000L
             }
             val matches = inDuration.filter { entry ->
-                matcher.matches(listOf(entry.song.title), artistVariants(entry.artistGroups, ::artistKey))
+                matcher.matches(entry.titles, artistVariants(entry.artistGroups, ::artistKey))
             }.ifEmpty {
                 if (duration == null) emptyList()
                 else inDuration.filter { entry ->
                     matcher.matches(
-                        listOf(entry.song.title),
+                        entry.titles,
                         artistVariants(entry.artistGroups, ::artistKey),
                         allowSharedArtist = true,
                     )
@@ -164,6 +165,7 @@ class PlatformLyricsClient(
                     item.optJSONObject("al")?.string("name").orEmpty(),
                     item.optLong("dt"),
                 ),
+                listOf(title),
                 groups,
             )
         }
@@ -205,7 +207,13 @@ class PlatformLyricsClient(
         return (0 until songs.length()).mapNotNull { index ->
             val item = songs.optJSONObject(index) ?: return@mapNotNull null
             val mid = item.string("mid")?.takeIf(QQ_MID::matches) ?: return@mapNotNull null
-            val title = item.string("title") ?: item.string("name") ?: return@mapNotNull null
+            val name = item.string("name")
+            val title = item.string("title") ?: name ?: return@mapNotNull null
+            val titles = if (item.optInt("version", -1) == 0 && name != null && name != title) {
+                listOf(title, name)
+            } else {
+                listOf(title)
+            }
             val groups = artistGroups(item.optJSONArray("singer"), ::qqArtistAliases)
             SearchEntry(
                 PlatformSong(
@@ -215,6 +223,7 @@ class PlatformLyricsClient(
                     item.optJSONObject("album")?.string("name").orEmpty(),
                     item.optLong("interval") * 1_000L,
                 ),
+                titles,
                 groups,
             )
         }
