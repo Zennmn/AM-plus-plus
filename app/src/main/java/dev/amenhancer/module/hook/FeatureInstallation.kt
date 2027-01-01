@@ -6,6 +6,7 @@ import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.model.FeatureHealth
 import dev.amenhancer.module.model.FeatureState
 import dev.amenhancer.module.settings.EmbeddedRuntimeSettingsController
+import dev.amenhancer.module.ui.EmbeddedSettingsHost
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -38,6 +39,7 @@ internal object FeatureInstallation {
         currentSong: CurrentSongIdentityCache,
         settingsController: EmbeddedRuntimeSettingsController,
         replacements: Set<String>,
+        settingsHost: () -> EmbeddedSettingsHost?,
     ) {
         module.installNow(config, replacements) {
             HookContext(
@@ -49,6 +51,7 @@ internal object FeatureInstallation {
                     lyricsTypefaceSession = lyricsTypefaceSession,
                     currentSong = currentSong,
                     settingsController = settingsController,
+                    settingsHost = settingsHost,
                 ),
             )
         }

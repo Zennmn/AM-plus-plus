@@ -4,21 +4,17 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.os.Handler
-import android.os.Looper
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -47,7 +43,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -65,12 +60,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import dev.amenhancer.module.CurrentSongDetails
-import dev.amenhancer.module.hook.LyricsPlaybackRuntimeRegistry
 import dev.amenhancer.module.i18n.ModuleText
-import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.model.CustomLyricsSources
 import dev.amenhancer.module.model.ModuleSettings
-import java.util.concurrent.ExecutorService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
@@ -325,15 +317,13 @@ internal fun EmbeddedSettingsHost.EmbeddedAutomaticLyricsPage(
     )
 }
 
-/** Shared drag and accessibility rules for settings and the lyrics popup. */
 @Composable
-internal fun AutomaticLyricsSourceOrderEditor(
+private fun AutomaticLyricsSourceOrderEditor(
     order: List<String>,
     fallbackEnabled: Boolean,
     localize: (ModuleText, Array<out Any?>) -> String,
     onOrderChanged: (List<String>) -> Boolean,
-    onReset: (() -> Unit)? = null,
-    compact: Boolean = false,
+    onReset: () -> Unit,
 ) {
     fun localizedText(key: ModuleText, vararg arguments: Any?) = localize(key, arguments)
     val normalizedOrder = remember(order, fallbackEnabled) {
@@ -484,7 +474,7 @@ internal fun AutomaticLyricsSourceOrderEditor(
         val nextOrder = ModuleSettings.normalizeAutomaticLyricsSourceOrder(emptyList(), fallbackEnabled)
         if (!orderChanged(nextOrder)) return
         visibleSources = nextOrder
-        onReset?.invoke()
+        onReset()
     }
 
     DisposableEffect(Unit) {
@@ -537,7 +527,7 @@ internal fun AutomaticLyricsSourceOrderEditor(
 
     @Composable
     fun sourceGroup(range: IntRange) {
-        val rows: @Composable ColumnScope.() -> Unit = {
+        EmbeddedSettingsGroup {
             for (index in range) {
                 val source = visibleSources[index]
                 key(source) {
@@ -546,7 +536,6 @@ internal fun AutomaticLyricsSourceOrderEditor(
                         source = source,
                         sourceName = automaticLyricsSourceName(source) { localizedText(it) },
                         localize = localize,
-                        compact = compact,
                         position = index,
                         dragging = isDragging,
                         released = dragSettleJob != null,
@@ -564,26 +553,16 @@ internal fun AutomaticLyricsSourceOrderEditor(
                 }
             }
         }
-        if (compact) {
-            Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-                .background(MiuixTheme.colorScheme.background), content = rows)
-        } else EmbeddedSettingsGroup(content = rows)
-    }
-
-    @Composable
-    fun orderHint(message: ModuleText) {
-        if (compact) EmbeddedDialogText(localizedText(message))
-        else EmbeddedSettingsNotice(localizedText(message))
     }
 
     @Composable
     fun sourceRows() {
         val primaryCount = ModuleSettings.DEFAULT_AUTOMATIC_LYRICS_SOURCE_ORDER.size
         sourceGroup(0 until primaryCount)
-        orderHint(ModuleText.LUNABEAT_AFTER_NATIVE)
+        EmbeddedSettingsNotice(localizedText(ModuleText.LUNABEAT_AFTER_NATIVE))
         if (visibleSources.size > primaryCount) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = if (compact) 0.dp else 16.dp, vertical = 6.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -599,90 +578,17 @@ internal fun AutomaticLyricsSourceOrderEditor(
                 )
             }
             sourceGroup(primaryCount..visibleSources.lastIndex)
-            orderHint(ModuleText.FALLBACK_LYRICS_ORDER_HINT)
+            EmbeddedSettingsNotice(localizedText(ModuleText.FALLBACK_LYRICS_ORDER_HINT))
         }
     }
     val resetLabel = localizedText(ModuleText.RESET_DEFAULT)
-    if (compact) {
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                EmbeddedDialogText(localizedText(ModuleText.DRAG_TO_REORDER), Modifier.weight(1f))
-                EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder)
-            }
-            EmbeddedDialogText(localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL))
-            sourceRows()
-        }
-    } else {
-        EmbeddedSettingsSection(
-            title = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER),
-            summary = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL) + "\n" +
-                localizedText(ModuleText.DRAG_TO_REORDER),
-            endAction = { EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder) },
-        ) {
-            Column(Modifier.fillMaxWidth().animateContentSize(tween(200))) { sourceRows() }
-        }
-    }
-}
-
-/** Shared cache-row state; stale worker results are ignored after [close]. */
-internal class LyricsCacheStatusState(
-    private val worker: ExecutorService,
-    private val mainHandler: Handler,
-    private val controls: () -> LyricsPlaybackControls?,
-    private val isAlive: () -> Boolean,
-) {
-    var usageBytes by mutableStateOf<Long?>(null)
-        private set
-    var busy by mutableStateOf(false)
-        private set
-    var message by mutableStateOf<ModuleText?>(null)
-        private set
-
-    private var closed = false
-    private var refreshQueued = false
-
-    fun refresh(clearFirst: Boolean = false) {
-        if (closed || !isAlive()) return
-        if (busy) {
-            if (!clearFirst) refreshQueued = true
-            return
-        }
-        val operation = controls() ?: return
-        busy = true
-        if (clearFirst) message = ModuleText.LYRICS_CACHE_CLEARING
-        runCatching {
-            worker.execute {
-                val cleared = clearFirst && runCatching { operation.clearCache() }.getOrDefault(false)
-                val bytes = runCatching { operation.cacheUsageBytes() }.getOrNull()
-                mainHandler.post { finish(clearFirst, cleared, bytes) }
-            }
-        }.onFailure { finish(clearFirst, cleared = false, bytes = null) }
-    }
-
-    private fun finish(clearFirst: Boolean, cleared: Boolean, bytes: Long?) {
-        if (closed || !isAlive()) return
-        usageBytes = bytes?.coerceAtLeast(0L)
-        busy = false
-        message = when {
-            clearFirst && !cleared -> ModuleText.LYRICS_CACHE_CLEAR_FAILED
-            bytes == null -> ModuleText.LYRICS_CACHE_SIZE_UNAVAILABLE
-            clearFirst -> ModuleText.LYRICS_CACHE_CLEARED
-            message == ModuleText.LYRICS_CACHE_SIZE_UNAVAILABLE -> null
-            else -> message
-        }
-        if (refreshQueued) {
-            refreshQueued = false
-            refresh()
-        }
-    }
-
-    fun close() {
-        closed = true
-        refreshQueued = false
+    EmbeddedSettingsSection(
+        title = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER),
+        summary = localizedText(ModuleText.AUTO_LYRICS_SOURCE_ORDER_ALL) + "\n" +
+            localizedText(ModuleText.DRAG_TO_REORDER),
+        endAction = { EmbeddedSettingsResetAction(resetLabel, onClick = ::resetSourceOrder) },
+    ) {
+        Column(Modifier.fillMaxWidth().animateContentSize(tween(200))) { sourceRows() }
     }
 }
 
@@ -821,7 +727,6 @@ private fun AutomaticLyricsSourceRow(
     source: String,
     sourceName: String,
     localize: (ModuleText, Array<out Any?>) -> String,
-    compact: Boolean,
     position: Int,
     dragging: Boolean,
     released: Boolean,
@@ -868,7 +773,7 @@ private fun AutomaticLyricsSourceRow(
         label = "lyrics-source-scale",
     )
     val liftColor by animateColorAsState(
-        targetValue = if (lifted) MiuixTheme.colorScheme.secondaryContainerVariant else if (compact) MiuixTheme.colorScheme.background else MiuixTheme.colorScheme.surfaceContainer,
+        targetValue = if (lifted) MiuixTheme.colorScheme.secondaryContainerVariant else MiuixTheme.colorScheme.surfaceContainer,
         animationSpec = tween(160),
         label = "lyrics-source-lift-color",
     )
@@ -941,15 +846,12 @@ private fun AutomaticLyricsSourceRow(
                         )
                     }
                 },
-                insideMargin = PaddingValues(
-                    horizontal = if (compact) 12.dp else 16.dp,
-                    vertical = if (compact) 0.dp else 4.dp,
-                ),
+                insideMargin = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             )
         }
         // Keep the row footprint stable while the lifted row temporarily hides its separator.
         Box(Modifier.graphicsLayer { alpha = if (showDivider && !lifted) 1f else 0f }) {
-            if (compact) HorizontalDivider(Modifier.padding(horizontal = 12.dp)) else SettingsDivider()
+            SettingsDivider()
         }
     }
 }

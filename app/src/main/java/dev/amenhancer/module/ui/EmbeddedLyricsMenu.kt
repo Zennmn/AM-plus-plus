@@ -5,44 +5,51 @@ import android.os.Handler
 import android.os.Looper
 import android.view.View
 import android.widget.Toast
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.IndicationNodeFactory
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.interaction.FocusInteraction
-import androidx.compose.foundation.interaction.HoverInteraction
-import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -52,19 +59,36 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -88,51 +112,52 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.flow.filter
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
+import top.yukonga.miuix.kmp.basic.IconButton
 import top.yukonga.miuix.kmp.basic.Slider
 import top.yukonga.miuix.kmp.basic.SliderDefaults
+import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.TabRowDefaults
 import top.yukonga.miuix.kmp.basic.TabRowWithContour
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassDialogButton
-import top.yukonga.miuix.kmp.glass.GlassDialogButtonRole
 import top.yukonga.miuix.kmp.glass.GlassDialogDefaults
-import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
+import top.yukonga.miuix.kmp.glass.GlassDropdownPopup
+import top.yukonga.miuix.kmp.glass.GlassPopupDefaults
+import top.yukonga.miuix.kmp.glass.GlassPopupItem
 import top.yukonga.miuix.kmp.glass.GlassTextField
 import top.yukonga.miuix.kmp.glass.GlassTextFieldDefaults
 import top.yukonga.miuix.kmp.glass.glassDialogSurface
+import top.yukonga.miuix.kmp.glass.glassPopupAnchorValue
+import top.yukonga.miuix.kmp.glass.rememberGlassPopupAnchor
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.CloudFill
-import top.yukonga.miuix.kmp.icon.symbol.Folder
-import top.yukonga.miuix.kmp.icon.symbol.Music1
+import top.yukonga.miuix.kmp.icon.symbol.AiSummary
+import top.yukonga.miuix.kmp.icon.symbol.Clock
+import top.yukonga.miuix.kmp.icon.symbol.Close
+import top.yukonga.miuix.kmp.icon.symbol.Cloud
+import top.yukonga.miuix.kmp.icon.symbol.More
+import top.yukonga.miuix.kmp.icon.symbol.Music
+import top.yukonga.miuix.kmp.icon.symbol.Next
 import top.yukonga.miuix.kmp.icon.symbol.Search
-import top.yukonga.miuix.kmp.icon.symbol.Sort1
 import top.yukonga.miuix.kmp.icon.symbol.SoundWave
-import top.yukonga.miuix.kmp.icon.symbol.Timer
 import top.yukonga.miuix.kmp.layout.DialogMotion
 import top.yukonga.miuix.kmp.overlay.OverlayDialog
-import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import top.yukonga.miuix.kmp.utils.MiuixIndication
+import top.yukonga.miuix.kmp.utils.MiuixPopupUtils.Companion.PopupLayout
 
 private const val LYRICS_MENU_OFFSET_STEP_MS = 50
 private const val LYRICS_OFFSET_SLIDER_MAX_MS = 2000
 private val LyricsMenuFeedbackShape = RoundedCornerShape(12.dp)
+private val LyricsMenuPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
 private val activeLyricsMenuHosts = mutableSetOf<View>()
 
 private enum class OffsetTarget(val label: ModuleText) {
     DEVICE(ModuleText.LYRICS_OFFSET_DEVICE), GLOBAL(ModuleText.LYRICS_OFFSET_DEFAULT), SONG(ModuleText.LYRICS_OFFSET_SONG)
 }
 
-private enum class LyricsMenuDetail { OFFSET, SOURCE_ORDER, MATCH }
-
-private data class LyricsSourceOption(
-    val id: String,
-    val title: ModuleText,
-)
+private enum class LyricsMenuDetail { OFFSET, MATCH, LLM }
 
 /** A source menu independent of the settings window and its AndroidX view-tree owners. */
 internal fun showEmbeddedLyricsMenu(
@@ -141,6 +166,7 @@ internal fun showEmbeddedLyricsMenu(
     controls: LyricsPlaybackControls?,
     readSettings: () -> ModuleSettings,
     controller: EmbeddedSettingsController,
+    settingsHost: EmbeddedSettingsHost?,
 ) {
     if (activity.isFinishing || activity.isDestroyed) return
     fun showFailure() {
@@ -198,6 +224,12 @@ internal fun showEmbeddedLyricsMenu(
                 visibleDetail = visibleDetail,
                 readSettings = readSettings,
                 controller = controller,
+                openSettings = { page, refresh ->
+                    if (settingsHost == null) showFailure()
+                    else settingsHost.showSettingsDialog(activity, page) {
+                        if (!closing && !released) refresh()
+                    }
+                },
                 dismiss = { requestDismiss(closeWindow) },
                 onPresented = { presented = true },
                 onDismissFinished = { if (closing) closeWindow() },
@@ -235,12 +267,13 @@ private fun EmbeddedLyricsMenuDialog(
     visibleDetail: MutableState<LyricsMenuDetail?>,
     readSettings: () -> ModuleSettings,
     controller: EmbeddedSettingsController,
+    openSettings: (EmbeddedSettingsPage, onClosed: () -> Unit) -> Unit,
     dismiss: () -> Unit,
     onPresented: () -> Unit,
     onDismissFinished: () -> Unit,
 ) {
-    val locale = remember(activity) { menuLocale(activity) }
-    var llmStatus by remember { mutableStateOf(LyricsPlaybackRuntimeRegistry.llmStatus.value) }
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
+    val llmStatus by LyricsPlaybackRuntimeRegistry.llmStatus.collectAsState()
     fun text(key: ModuleText, vararg arguments: Any?): String = key.text(*arguments, locale = locale)
 
     var song by remember(songs) { mutableStateOf(initialSong) }
@@ -263,15 +296,15 @@ private fun EmbeddedLyricsMenuDialog(
     var editingSong by remember { mutableStateOf(0L) }
     var editingSource by remember { mutableStateOf<String?>(null) }
     var menuSettings by remember { mutableStateOf(runCatching(readSettings).getOrNull()) }
-    var switchSaving by remember { mutableStateOf(false) }
+    val pendingAutomatic = remember { mutableStateListOf<Boolean>() }
+    val pendingFallback = remember { mutableStateListOf<Boolean>() }
     val currentShow by rememberUpdatedState(show)
     val activeSource = snapshot.activeSource
-    var sourceExpanded by remember { mutableStateOf(false) }
     val songReady = appleMusicId > 0L && snapshot.isCurrentSong
     val songChanged = appleMusicId != editingSong || !songReady
     val customEnabled = menuSettings?.customLyricsEnabled == true
-    val menuReady = show && !switchSaving
-    val canSelectSource = menuReady && songReady && snapshot.pendingSource == null
+    val canOpenSettings = show && pendingAutomatic.isEmpty() && pendingFallback.isEmpty()
+    val canSelectSource = songReady && snapshot.pendingSource == null
     val canAdjust = customEnabled && songReady && snapshot.canAdjustTiming && activeSource != null && snapshot.pendingSource == null
     val selectedSource = snapshot.preferredSource
     val fallbackEnabled = customEnabled && menuSettings?.fallbackLyricsEnabled == true
@@ -281,40 +314,7 @@ private fun EmbeddedLyricsMenuDialog(
         label = "lyrics-match-reveal",
     )
     val matchRowVisible by remember { derivedStateOf { matchReveal > 0f } }
-    val sources = buildList {
-        add(LyricsSourceOption(LyricsPlaybackSources.AUTOMATIC, ModuleText.LYRICS_SOURCE_AUTOMATIC))
-        add(LyricsSourceOption(CustomLyricsSources.AM_NATIVE, ModuleText.AM_NATIVE))
-        add(LyricsSourceOption(CustomLyricsSources.AMLL, ModuleText.LYRICS_SOURCE_AMLL))
-        add(LyricsSourceOption(CustomLyricsSources.AM_LYRICS, ModuleText.LYRICS_SOURCE_AM_LYRICS))
-        add(LyricsSourceOption(CustomLyricsSources.LUNABEAT, ModuleText.LYRICS_SOURCE_LUNABEAT))
-        if (fallbackEnabled) {
-            add(LyricsSourceOption(CustomLyricsSources.QQ_MUSIC, ModuleText.LYRICS_SOURCE_QQ))
-            add(LyricsSourceOption(CustomLyricsSources.NETEASE, ModuleText.LYRICS_SOURCE_NETEASE))
-        }
-        if (snapshot.hasManualLyrics) {
-            add(LyricsSourceOption(CustomLyricsSources.MANUAL, ModuleText.LYRICS_SOURCE_MANUAL))
-        }
-    }
-    val pendingSource = snapshot.pendingSource
-    val sourceSummary = when {
-        !songReady -> text(ModuleText.LYRICS_MENU_SONG_NOT_READY)
-        pendingSource != null -> text(ModuleText.LYRICS_SOURCE_PENDING, sourceLabel(pendingSource, locale))
-        activeSource != null && activeSource != selectedSource ->
-            text(ModuleText.LYRICS_ACTIVE_SOURCE, sourceLabel(activeSource, locale))
-        selectedSource == LyricsPlaybackSources.AUTOMATIC -> text(ModuleText.LYRICS_SOURCE_AUTOMATIC_SUMMARY)
-        else -> null
-    }
     val effectiveOffset = formatLyricsOffset(snapshot.effectiveOffsetMs, locale)
-
-    LaunchedEffect(show) {
-        if (!show) return@LaunchedEffect
-        LyricsPlaybackRuntimeRegistry.llmStatus.collect { status ->
-            if (status != llmStatus) {
-                llmStatus = status
-                menuSettings = runCatching(readSettings).getOrNull()
-            }
-        }
-    }
 
     fun refreshSnapshot(latest: CurrentSongDetails? = songs.current()?.details) {
         // Metadata can briefly disappear while the player refreshes.
@@ -335,50 +335,32 @@ private fun EmbeddedLyricsMenuDialog(
         }
     }
 
-    val cacheStatus = remember(activity, worker) {
-        LyricsCacheStatusState(
-            worker = worker,
-            mainHandler = mainHandler,
-            controls = { currentControls },
-            isAlive = { !activity.isFinishing && !activity.isDestroyed },
-        )
-    }
-    DisposableEffect(cacheStatus) {
-        onDispose { cacheStatus.close() }
-    }
-
     fun refreshFromRuntime() {
         menuSettings = runCatching(readSettings).getOrNull()
         refreshSnapshot()
-        if (menuSettings?.customLyricsEnabled == true) cacheStatus.refresh()
     }
 
-    fun saveLyricsSwitch(next: ModuleSettings, save: () -> Boolean) {
-        if (!show || switchSaving || !customEnabled || next == menuSettings) return
-        switchSaving = true
+    // The single worker commits taps in order. Keep showing the last tap until its own write finishes.
+    fun saveLyricsSwitch(pending: MutableList<Boolean>, value: Boolean, save: (Boolean) -> Boolean) {
+        if (!show || !customEnabled || pending.lastOrNull() == value) return
+        pending.add(value)
+        fun finish(saved: Boolean) {
+            if (!currentShow || activity.isFinishing || activity.isDestroyed) return
+            pending.removeAt(0)
+            if (saved) {
+                refreshFromRuntime()
+            } else if (pending.isEmpty()) {
+                Toast.makeText(activity, text(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
+            }
+        }
         runCatching {
             worker.execute {
-                val saved = runCatching(save).getOrDefault(false)
-                mainHandler.post {
-                    if (!currentShow || activity.isFinishing || activity.isDestroyed) return@post
-                    switchSaving = false
-                    if (saved) {
-                        menuSettings = runCatching(readSettings).getOrNull() ?: next
-                        refreshSnapshot()
-                    } else {
-                        Toast.makeText(activity, text(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
-                    }
-                }
+                val saved = runCatching { save(value) }.getOrDefault(false)
+                mainHandler.post { finish(saved) }
             }
-        }.onFailure {
-            switchSaving = false
-            Toast.makeText(activity, text(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
-        }
+        }.onFailure { finish(false) }
     }
 
-    LaunchedEffect(cacheStatus, customEnabled) {
-        if (customEnabled) cacheStatus.refresh()
-    }
     DisposableEffect(appleMusicId, controls, songs) {
         var active = true
         var observedSong = song
@@ -398,32 +380,29 @@ private fun EmbeddedLyricsMenuDialog(
             subscription?.close()
         }
     }
-    LaunchedEffect(customEnabled, fallbackEnabled, songReady) {
-        if (!customEnabled && detail == LyricsMenuDetail.SOURCE_ORDER) detail = null
+    LaunchedEffect(fallbackEnabled, songReady) {
         if ((!fallbackEnabled || !songReady) && detail == LyricsMenuDetail.MATCH) detail = null
     }
     fun closeOffsetEditor() {
         if (detail == LyricsMenuDetail.OFFSET) detail = null
     }
-    fun closeOrderEditor() {
-        if (detail == LyricsMenuDetail.SOURCE_ORDER) detail = null
-    }
-    fun saveSourceOrder(nextOrder: List<String>): Boolean {
-        if (detail != LyricsMenuDetail.SOURCE_ORDER) return false
-        val current = menuSettings ?: return false
-        if (runCatching { controller.saveAutomaticLyricsSourceOrder(nextOrder) }.getOrNull() != true) {
-            Toast.makeText(activity, text(ModuleText.SETTINGS_SAVE_FAILED), Toast.LENGTH_SHORT).show()
-            return false
-        }
-        menuSettings = current.copy(automaticLyricsSourceOrder = nextOrder)
-        return true
+    val settings = menuSettings
+    val status = settings?.let {
+        rememberLlmLyricsStatus(it, llmStatus, if (songReady) appleMusicId else 0L)
     }
     OverlayDialog(
         show = show,
         modifier = Modifier.semantics {
-            if (detail != null) hideFromAccessibility()
-        },
-        title = text(ModuleText.LYRICS_MENU),
+            if (!show || detail != null) hideFromAccessibility()
+        }.then(
+            // Stop input during dismissal without flashing the disabled colors for one frame.
+            if (show) Modifier else Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
+                }
+            },
+        ),
+        insideMargin = DpSize(12.dp, 12.dp),
         enableWindowDim = true,
         dimColor = GlassDialogDefaults.ScrimColor,
         motion = DialogMotion.Glass,
@@ -434,77 +413,31 @@ private fun EmbeddedLyricsMenuDialog(
         maxWidth = 380.dp,
     ) {
         SideEffect(onPresented)
-        EmbeddedDialogLayout(
-            footer = { EmbeddedDialogActions(text(ModuleText.CLOSE), dismiss, primarySingleAction = true) },
-        ) {
-            Column(Modifier.fillMaxWidth()) {
-                val settings = menuSettings
-                if (settings?.customLyricsEnabled == true) {
-                    LyricsMenuSwitch(
-                        icon = MiuixIcons.Symbol.SoundWave,
-                        title = text(ModuleText.AUTO_LYRICS),
-                        summary = text(ModuleText.LYRICS_MENU_AUTO_SUMMARY),
-                        checked = settings.automaticLyricsEnabled,
-                        enabled = menuReady,
-                    ) { enabled ->
-                        saveLyricsSwitch(settings.copy(automaticLyricsEnabled = enabled)) {
-                            controller.saveAutomaticLyricsEnabled(enabled)
-                        }
-                    }
-                    LyricsMenuSwitch(
-                        icon = MiuixIcons.Symbol.CloudFill,
-                        title = text(ModuleText.FALLBACK_LYRICS),
-                        summary = text(
-                            if (settings.automaticLyricsEnabled) ModuleText.LYRICS_MENU_FALLBACK_SUMMARY
-                            else ModuleText.LYRICS_MENU_FALLBACK_MANUAL,
-                        ),
-                        checked = settings.fallbackLyricsEnabled,
-                        enabled = menuReady,
-                    ) { enabled ->
-                        saveLyricsSwitch(settings.copy(fallbackLyricsEnabled = enabled)) {
-                            controller.saveFallbackLyricsEnabled(enabled)
-                        }
-                    }
-                    LyricsMenuLink(
-                        icon = MiuixIcons.Symbol.Sort1,
-                        title = text(ModuleText.LYRICS_MENU_AUTO_SOURCE_ORDER),
-                        enabled = menuReady,
-                        onClick = { detail = LyricsMenuDetail.SOURCE_ORDER },
-                    )
-                    HorizontalDivider()
-                    val colors = MiuixTheme.colorScheme
-                    val sourceColors = colors.copy(
-                        onSurfaceVariantActions = if (sourceExpanded) colors.primary else colors.onSurfaceVariantSummary,
-                    )
-                    MiuixTheme(colors = sourceColors, textStyles = MiuixTheme.textStyles) {
-                        LyricsMenuPressFeedback {
-                            GlassDropdownPreference(
-                                backdrop = null,
-                                modifier = Modifier.clip(LyricsMenuFeedbackShape).animateContentSize(tween(180))
-                                    .semantics { liveRegion = LiveRegionMode.Polite },
-                                startAction = { LyricsMenuIcon(MiuixIcons.Symbol.Music1) },
-                                items = sources.map { text(it.title) },
-                                selectedIndex = sources.indexOfFirst { selectedSource == it.id },
-                                onSelectedIndexChange = { index ->
-                                    val source = sources[index].id
-                                    if (selectedSource != source ||
-                                        (source != LyricsPlaybackSources.AUTOMATIC && activeSource != source)
-                                    ) currentControls.selectSource(currentAppleMusicId, source)
-                                },
-                                title = text(ModuleText.LYRICS_SOURCE_SECTION),
-                                summary = sourceSummary,
-                                enabled = canSelectSource,
-                                insideMargin = EmbeddedDialogRowPadding,
-                                renderInRootScaffold = true,
-                                onExpandedChange = { sourceExpanded = it },
-                            )
-                        }
-                    }
-                    if (songReady && pendingSource == null) {
-                        snapshot.message?.takeIf(String::isNotBlank)?.let { message ->
-                            EmbeddedDialogText(message, Modifier.padding(start = 30.dp, bottom = 8.dp))
-                        }
-                    }
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 2.dp).heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LyricsMenuButton(MiuixIcons.Symbol.More, text(ModuleText.LYRICS_MENU_SETTINGS), canOpenSettings) {
+                    openSettings(EmbeddedSettingsPage.CUSTOM_LYRICS, ::refreshFromRuntime)
+                }
+                Text(
+                    text(ModuleText.COMPACT_LYRICS),
+                    modifier = Modifier.weight(1f).semantics { heading() },
+                    textAlign = TextAlign.Center,
+                    style = MiuixTheme.textStyles.title4.copy(fontWeight = FontWeight.Medium),
+                )
+                LyricsMenuButton(MiuixIcons.Symbol.Close, text(ModuleText.CLOSE), onClick = dismiss)
+            }
+            Column(Modifier.weight(1f, fill = false).fillMaxWidth().verticalScroll(rememberScrollState())) {
+                if (customEnabled) {
+                    LyricsSourceRow(
+                        snapshot = snapshot,
+                        songReady = songReady,
+                        fallbackEnabled = fallbackEnabled,
+                        enabled = canSelectSource,
+                        locale = locale,
+                    ) { source -> currentControls.selectSource(currentAppleMusicId, source) }
                     if (fallbackEnabled || matchRowVisible) {
                         // Keep the measured row through the exit, even when the source list has already changed.
                         Box(Modifier.clipToBounds().layout { measurable, constraints ->
@@ -512,7 +445,6 @@ private fun EmbeddedLyricsMenuDialog(
                             val height = (row.height * matchReveal).roundToInt()
                             layout(row.width, height) {
                                 row.placeRelativeWithLayer(0, (height - row.height) / 2) {
-                                    // Fade the label only once there is room for the text.
                                     alpha = (matchReveal * 2f - 1f).coerceAtLeast(0f)
                                 }
                             }
@@ -526,13 +458,23 @@ private fun EmbeddedLyricsMenuDialog(
                         }
                     }
                 } else if (settings != null) {
-                    EmbeddedDialogText(text(ModuleText.LYRICS_MENU_CUSTOM_DISABLED))
+                    BasicComponent(
+                        modifier = Modifier.clip(LyricsMenuFeedbackShape),
+                        title = text(ModuleText.LYRICS_SOURCE_SECTION),
+                        summary = text(ModuleText.LYRICS_MENU_CUSTOM_DISABLED),
+                        startAction = { LyricsMenuIcon(MiuixIcons.Symbol.Music) },
+                        endActions = { EmbeddedTrailingArrow() },
+                        insideMargin = LyricsMenuPadding,
+                        onClick = { openSettings(EmbeddedSettingsPage.CUSTOM_LYRICS, ::refreshFromRuntime) },
+                    )
+                } else {
+                    EmbeddedDialogText(text(ModuleText.SETTINGS_READ_FAILED), Modifier.padding(8.dp))
                 }
                 LyricsMenuLink(
-                    icon = MiuixIcons.Symbol.Timer,
-                    title = text(ModuleText.LYRICS_OFFSET_TITLE),
+                    icon = MiuixIcons.Symbol.Clock,
+                    title = text(ModuleText.LYRICS_MENU_OFFSET),
                     value = effectiveOffset,
-                    enabled = show && menuSettings != null,
+                    enabled = settings != null,
                     onClick = {
                         editingOutput = output
                         editingSong = appleMusicId
@@ -540,37 +482,41 @@ private fun EmbeddedLyricsMenuDialog(
                         detail = LyricsMenuDetail.OFFSET
                     },
                 )
-                if (settings?.customLyricsEnabled == true) {
-                    if (settings.llmLyricsEnabled || settings.llmLyricsTransliterationEnabled) {
-                        HorizontalDivider()
-                        LlmLyricsStatusSection(
-                            settings = settings,
-                            snapshot = llmStatus,
-                            currentAppleMusicId = if (songReady) appleMusicId else 0L,
-                            compact = true,
-                        )
-                    }
-                    HorizontalDivider()
-                    BasicComponent(
-                        startAction = { LyricsMenuIcon(MiuixIcons.Symbol.Folder) },
-                        title = text(ModuleText.LYRICS_THIRD_PARTY_CACHE),
-                        summary = cacheStatus.usageBytes?.let(::formatLyricsCacheSize),
-                        endActions = {
-                            GlassDialogButton(
-                                onClick = { cacheStatus.refresh(clearFirst = true) },
-                                enabled = show && !cacheStatus.busy,
-                                role = GlassDialogButtonRole.Destructive,
-                                minHeight = 34.dp,
-                                cornerRadius = 17.dp,
-                                insideMargin = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            ) {
-                                Text(text(ModuleText.LYRICS_CACHE_CLEAR), style = MiuixTheme.textStyles.body2)
-                            }
+                if (status != null) {
+                    LyricsMenuLink(
+                        icon = MiuixIcons.Symbol.AiSummary,
+                        title = text(ModuleText.LLM_STATUS_TITLE),
+                        value = text(status.menuSummary()),
+                        valueColor = when {
+                            status.translation.isBusy() || status.transliteration.isBusy() -> MiuixTheme.colorScheme.primary
+                            status.translation.isFailure() || status.transliteration.isFailure() -> MiuixTheme.colorScheme.error
+                            else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
                         },
-                        insideMargin = EmbeddedDialogRowPadding,
+                        onClick = { detail = LyricsMenuDetail.LLM },
                     )
-                    cacheStatus.message?.let { message ->
-                        EmbeddedDialogText(text(message), Modifier.padding(bottom = 8.dp))
+                }
+                if (settings?.customLyricsEnabled == true) {
+                    HorizontalDivider(Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                    Text(
+                        text(ModuleText.LYRICS_MENU_ALL_SONGS),
+                        modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 2.dp).semantics { heading() },
+                        style = MiuixTheme.textStyles.body2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
+                    LyricsMenuSwitch(
+                        icon = MiuixIcons.Symbol.SoundWave,
+                        title = text(ModuleText.LYRICS_MENU_AUTO),
+                        checked = pendingAutomatic.lastOrNull() ?: settings.automaticLyricsEnabled,
+                    ) { enabled ->
+                        saveLyricsSwitch(pendingAutomatic, enabled, controller::saveAutomaticLyricsEnabled)
+                    }
+                    LyricsMenuSwitch(
+                        icon = MiuixIcons.Symbol.Cloud,
+                        title = text(ModuleText.FALLBACK_LYRICS),
+                        wrapBefore = text(ModuleText.LYRICS_MATCH_NETEASE),
+                        checked = pendingFallback.lastOrNull() ?: settings.fallbackLyricsEnabled,
+                    ) { enabled ->
+                        saveLyricsSwitch(pendingFallback, enabled, controller::saveFallbackLyricsEnabled)
                     }
                 }
             }
@@ -717,62 +663,235 @@ private fun EmbeddedLyricsMenuDialog(
     }
 
     OverlayDialog(
-        show = show && detail == LyricsMenuDetail.SOURCE_ORDER,
-        title = text(ModuleText.LYRICS_MENU_AUTO_SOURCE_ORDER),
+        show = show && detail == LyricsMenuDetail.LLM && status != null,
+        title = text(ModuleText.LLM_STATUS_TITLE),
         enableWindowDim = true,
         dimColor = GlassDialogDefaults.ScrimColor,
         motion = DialogMotion.Glass,
         surface = glassDialogSurface(backdrop = null),
-        onDismissRequest = ::closeOrderEditor,
+        onDismissRequest = { detail = null },
         renderInRootScaffold = true,
         maxWidth = 380.dp,
     ) {
-        val settings = menuSettings ?: return@OverlayDialog
         EmbeddedDialogLayout(
-            footer = { EmbeddedDialogActions(text(ModuleText.BACK), ::closeOrderEditor, primarySingleAction = true) },
+            footer = {
+                EmbeddedDialogActions(
+                    dismissText = text(ModuleText.BACK),
+                    onDismiss = { detail = null },
+                    confirmText = text(ModuleText.LLM_MENU_SETTINGS),
+                    confirmEnabled = canOpenSettings,
+                    onConfirm = { openSettings(EmbeddedSettingsPage.LLM_LYRICS, ::refreshFromRuntime) },
+                )
+            },
         ) {
-            AutomaticLyricsSourceOrderEditor(
-                order = settings.automaticLyricsSourceOrder,
-                fallbackEnabled = settings.fallbackLyricsEnabled,
-                localize = { key, arguments -> text(key, *arguments) },
-                onOrderChanged = ::saveSourceOrder,
-                compact = true,
-            )
+            if (status != null) LlmLyricsStatusSection(status, compact = true)
         }
     }
 }
 
 @Composable
-private fun LyricsMenuIcon(icon: VariableSymbol, highlighted: Boolean = false) {
+private fun LyricsMenuButton(icon: VariableSymbol, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    val foreground = MiuixTheme.colorScheme.onSurface
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        minHeight = 36.dp,
+        minWidth = 36.dp,
+        cornerRadius = 18.dp,
+        backgroundColor = foreground.copy(alpha = 0.08f),
+    ) {
+        EmbeddedSettingsIcon(
+            icon, contentDescription = label,
+            modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = if (icon == MiuixIcons.Symbol.More) 90f else 0f },
+            tint = foreground,
+        )
+    }
+}
+
+@Composable
+private fun LyricsSourceRow(
+    snapshot: LyricsPlaybackSnapshot,
+    songReady: Boolean,
+    fallbackEnabled: Boolean,
+    enabled: Boolean,
+    locale: Locale,
+    select: (String) -> Unit,
+) {
+    fun text(key: ModuleText, vararg args: Any?) = key.text(*args, locale = locale)
+    val selected = snapshot.preferredSource
+    val active = snapshot.activeSource
+    val pending = snapshot.pendingSource
+    val title = active?.let { sourceLabel(it, locale) } ?: text(ModuleText.LYRICS_SOURCE_SECTION)
+    val summary = when {
+        !songReady -> text(ModuleText.LYRICS_MENU_SONG_NOT_READY)
+        pending != null -> text(ModuleText.LYRICS_SOURCE_PENDING, sourceLabel(pending, locale))
+        selected == LyricsPlaybackSources.AUTOMATIC -> text(ModuleText.LYRICS_SOURCE_AUTOMATIC_SUMMARY)
+        active != selected -> text(ModuleText.LYRICS_SOURCE_SELECTED, sourceLabel(selected, locale))
+        else -> text(ModuleText.LYRICS_SOURCE_MANUAL_SUMMARY)
+    }
+    val anchor = rememberGlassPopupAnchor()
+    var bounds by remember { mutableStateOf(Rect.Zero) }
+    var expanded by remember { mutableStateOf(false) }
+    var mounted by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val colors = MiuixTheme.colorScheme
-    val tint by animateColorAsState(
-        if (highlighted) colors.primary else colors.onSurfaceVariantSummary,
-        animationSpec = tween(180),
-        label = "lyrics-menu-icon",
+    val actionColor = if (enabled) colors.primary else colors.disabledOnSecondaryVariant
+    val rotation by animateFloatAsState(if (expanded) 180f else 0f, tween(200), label = "source-arrow")
+    BasicComponent(
+        modifier = Modifier.clip(LyricsMenuFeedbackShape).animateContentSize(tween(180)).heightIn(min = 64.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        startAction = { LyricsMenuIcon(MiuixIcons.Symbol.Music) },
+        endActions = {
+            Row(
+                modifier = Modifier.onGloballyPositioned { bounds = it.boundsInWindow() }.glassPopupAnchorValue(anchor),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text(ModuleText.LYRICS_MENU_SWITCH),
+                    style = MiuixTheme.textStyles.body2,
+                    color = actionColor,
+                )
+                EmbeddedSettingsIcon(
+                    MiuixIcons.Symbol.Next,
+                    modifier = Modifier.size(12.dp, 16.dp).wrapContentSize(unbounded = true)
+                        .size(22.dp).graphicsLayer { rotationZ = 90f + rotation },
+                    tint = actionColor,
+                )
+            }
+        },
+        insideMargin = LyricsMenuPadding,
+        enabled = enabled,
+        role = Role.DropdownList,
+        onClick = {
+            expanded = true
+            haptics.performHapticFeedback(HapticFeedbackType.ContextClick)
+        },
+    ) {
+        LyricsMenuValue(title) {
+            Text(it, style = MiuixTheme.textStyles.headline1.copy(fontWeight = FontWeight.Medium))
+        }
+        LyricsMenuValue(summary) {
+            Text(it, style = MiuixTheme.textStyles.body2, color = colors.onSurfaceVariantSummary)
+        }
+    }
+    val message = snapshot.message?.takeIf { songReady && pending == null && it.isNotBlank() }
+    LyricsMenuValue(message.orEmpty()) {
+        if (it.isNotEmpty()) {
+            EmbeddedDialogText(it, Modifier.padding(start = 38.dp, end = 8.dp, bottom = 6.dp))
+        }
+    }
+    LaunchedEffect(enabled) { if (!enabled) expanded = false }
+    val show = expanded && enabled
+    val dark = colors.background.luminance() < 0.5f
+    val scrim by animateColorAsState(
+        if (show) Color.Black.copy(alpha = if (dark) 0.36f else 0.18f) else Color.Transparent,
+        tween(170),
+        label = "source-scrim",
     )
-    EmbeddedSettingsIcon(icon, modifier = Modifier.size(22.dp), tint = tint)
+    if (!show && !mounted) return
+    // Keep the popup host through Miuix's own collapse, without blocking the menu underneath.
+    PopupLayout(
+        visible = remember { mutableStateOf(true) },
+        enableWindowDim = false,
+        enableBackHandler = false,
+        enterTransition = EnterTransition.None,
+        exitTransition = ExitTransition.None,
+        renderInRootScaffold = true,
+        enableTouchBlocking = show,
+    ) {
+        SideEffect { if (show) mounted = true }
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(scrim) }) {
+            GlassDropdownPopup(
+                show = show,
+                onDismissRequest = { expanded = false },
+                onDismissFinished = { if (!expanded) mounted = false },
+                anchorBounds = bounds,
+                anchor = anchor,
+                backdrop = null,
+                visuals = GlassPopupDefaults.visuals(
+                    containerColor = if (dark) colors.surfaceContainerHigh else colors.surfaceContainer,
+                ),
+            ) {
+                @Composable
+                fun option(source: String) {
+                    GlassPopupItem(
+                        text = sourceLabel(source, locale),
+                        selected = source == selected,
+                        onClick = {
+                            if (!expanded || !enabled) return@GlassPopupItem
+                            expanded = false
+                            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                            if (selected != source || (source != LyricsPlaybackSources.AUTOMATIC && active != source)) {
+                                select(source)
+                            }
+                        },
+                    )
+                }
+                option(LyricsPlaybackSources.AUTOMATIC)
+                option(CustomLyricsSources.AM_NATIVE)
+                option(CustomLyricsSources.AMLL)
+                option(CustomLyricsSources.AM_LYRICS)
+                option(CustomLyricsSources.LUNABEAT)
+                if (snapshot.hasManualLyrics) option(CustomLyricsSources.MANUAL)
+                if (fallbackEnabled) {
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = 4.dp))
+                    option(CustomLyricsSources.QQ_MUSIC)
+                    option(CustomLyricsSources.NETEASE)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LyricsMenuValue(
+    value: String,
+    alignment: Alignment = Alignment.CenterStart,
+    content: @Composable (String) -> Unit,
+) {
+    AnimatedContent(
+        targetState = value,
+        transitionSpec = {
+            (fadeIn(tween(150, 40)) + slideInVertically(tween(190)) { it / 6 }) togetherWith fadeOut(tween(90))
+        },
+        contentAlignment = alignment,
+        label = "lyrics-menu-value",
+    ) { content(it) }
+}
+
+@Composable
+private fun LyricsMenuIcon(icon: VariableSymbol) {
+    EmbeddedSettingsIcon(icon, modifier = Modifier.size(22.dp))
 }
 
 @Composable
 private fun LyricsMenuSwitch(
     icon: VariableSymbol,
     title: String,
-    summary: String,
     checked: Boolean,
-    enabled: Boolean,
+    wrapBefore: String? = null,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    LyricsMenuPressFeedback {
-        SwitchPreference(
-            modifier = Modifier.clip(LyricsMenuFeedbackShape),
-            title = title,
-            summary = summary,
-            checked = checked,
-            enabled = enabled,
-            onCheckedChange = onCheckedChange,
-            startAction = { LyricsMenuIcon(icon, highlighted = checked) },
-            insideMargin = EmbeddedDialogRowPadding,
-        )
+    BasicComponent(
+        modifier = Modifier.clip(LyricsMenuFeedbackShape).semantics { toggleableState = ToggleableState(checked) },
+        startAction = { LyricsMenuIcon(icon) },
+        endActions = { Switch(checked = checked, onCheckedChange = onCheckedChange) },
+        role = Role.Switch,
+        insideMargin = LyricsMenuPadding,
+        onClick = { onCheckedChange(!checked) },
+    ) {
+        // Keep each service name together when the label needs two lines.
+        val split = wrapBefore?.let { title.indexOf(it) } ?: -1
+        val style = MiuixTheme.textStyles.headline1.copy(fontWeight = FontWeight.Medium, lineBreak = LineBreak.Heading)
+        if (split > 0) {
+            FlowRow(Modifier.clearAndSetSemantics { text = AnnotatedString(title) }) {
+                Text(title.take(split), style = style)
+                Text(title.drop(split), style = style)
+            }
+        } else {
+            Text(title, style = style)
+        }
     }
 }
 
@@ -781,54 +900,47 @@ private fun LyricsMenuLink(
     icon: VariableSymbol,
     title: String,
     value: String? = null,
-    enabled: Boolean,
+    valueColor: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+    enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    LyricsMenuPressFeedback {
-        BasicComponent(
-            modifier = Modifier.clip(LyricsMenuFeedbackShape),
-            title = title,
-            startAction = { LyricsMenuIcon(icon) },
-            enabled = enabled,
-            insideMargin = EmbeddedDialogRowPadding,
-            onClick = onClick,
-            endActions = {
-                val tint = if (enabled) MiuixTheme.colorScheme.onSurfaceVariantSummary
-                else MiuixTheme.colorScheme.disabledOnSecondaryVariant
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (value != null) {
-                        Text(
-                            value,
-                            modifier = Modifier.widthIn(max = 108.dp),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MiuixTheme.textStyles.body2,
-                            color = tint,
-                        )
-                    }
-                    EmbeddedTrailingArrow(enabled = enabled)
+    val colors = MiuixTheme.colorScheme
+    BasicComponent(
+        modifier = Modifier.clip(LyricsMenuFeedbackShape).animateContentSize(tween(180)),
+        startAction = { LyricsMenuIcon(icon) },
+        endActions = { EmbeddedTrailingArrow(enabled = enabled) },
+        enabled = enabled,
+        insideMargin = LyricsMenuPadding,
+        onClick = onClick,
+    ) {
+        // A long status can move below its label instead of truncating either one.
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                modifier = Modifier.padding(end = 8.dp),
+                style = MiuixTheme.textStyles.headline1.copy(fontWeight = FontWeight.Medium),
+                color = if (enabled) colors.onSurface else colors.disabledOnSecondaryVariant,
+            )
+            if (value != null) {
+                val tint by animateColorAsState(
+                    if (enabled) valueColor else colors.disabledOnSecondaryVariant,
+                    tween(160),
+                    label = "lyrics-menu-tint",
+                )
+                LyricsMenuValue(value, Alignment.CenterEnd) {
+                    Text(
+                        it,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        style = MiuixTheme.textStyles.body2,
+                        color = tint,
+                    )
                 }
-            },
-        )
-    }
-}
-
-@Composable
-private fun LyricsMenuPressFeedback(content: @Composable () -> Unit) {
-    val color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-    val indication = remember(color) { LyricsMenuIndication(color) }
-    CompositionLocalProvider(LocalIndication provides indication, content = content)
-}
-
-private data class LyricsMenuIndication(val color: Color) : IndicationNodeFactory {
-    override fun create(interactionSource: InteractionSource): DelegatableNode {
-        // The dropdown emits an extra held-down interaction for the entire expanded state.
-        val transientSource = object : InteractionSource {
-            override val interactions = interactionSource.interactions.filter {
-                it is PressInteraction || it is FocusInteraction || it is HoverInteraction
             }
         }
-        return MiuixIndication(color).create(transientSource)
     }
 }
 

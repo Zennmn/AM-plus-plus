@@ -3,6 +3,7 @@ package dev.amenhancer.module.hook
 import android.app.Application
 import dev.amenhancer.module.config.TargetConfigClient
 import dev.amenhancer.module.settings.EmbeddedRuntimeSettingsController
+import dev.amenhancer.module.ui.EmbeddedSettingsHost
 import dev.amenhancer.module.ui.showEmbeddedLyricsMenu
 
 internal fun assembleAppleMusicTarget(
@@ -12,6 +13,7 @@ internal fun assembleAppleMusicTarget(
     lyricsTypefaceSession: LyricsTypefaceResourceBinding,
     currentSong: CurrentSongIdentityCache,
     settingsController: EmbeddedRuntimeSettingsController,
+    settingsHost: () -> EmbeddedSettingsHost?,
 ): TargetAdaptation {
     val automatic = createAutoLyricsRuntime(
         application,
@@ -25,6 +27,7 @@ internal fun assembleAppleMusicTarget(
             showEmbeddedLyricsMenu(
                 activity, currentSong, automatic.playback, config::settings,
                 controller = settingsController,
+                settingsHost = settingsHost(),
             )
         },
         saveAutoMix = settingsController.saveAutoMix,

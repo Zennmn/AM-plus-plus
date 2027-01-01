@@ -55,7 +55,7 @@ import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.glass.GlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.preference.ArrowPreference
 import top.yukonga.miuix.kmp.squircle.squircleSurface
 import top.yukonga.miuix.kmp.theme.MiuixTheme
@@ -226,7 +226,7 @@ internal fun EmbeddedSettingsHost.EmbeddedAboutPage(
         title = title,
         railState = railState,
         navigation = {
-            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close1, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
         },
         scrollState = scrollState,
         inlineLargeTitle = true,

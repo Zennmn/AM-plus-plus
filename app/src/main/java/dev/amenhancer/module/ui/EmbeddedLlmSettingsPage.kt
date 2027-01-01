@@ -4,6 +4,7 @@ import android.app.Activity
 import android.widget.Toast
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -117,11 +118,7 @@ internal fun EmbeddedSettingsHost.EmbeddedLlmLyricsPage(
         onDispose { request.cancel() }
     }
 
-    LlmLyricsStatusSection(
-        settings = settings,
-        snapshot = liveLlmStatus,
-        currentAppleMusicId = currentSongAppleMusicId,
-    )
+    LlmLyricsStatusSection(rememberLlmLyricsStatus(settings, liveLlmStatus, currentSongAppleMusicId))
     EmbeddedSettingsSection(title = localizedText(ModuleText.FEATURES)) {
         EmbeddedSettingsGroup {
             EmbeddedSettingSwitch(
@@ -353,44 +350,83 @@ private fun EmbeddedSettingsHost.LlmLyricsCacheCard(activity: Activity, active: 
     }
 }
 
-/** Flat in the lyric menu; one ordinary Miuix group in settings. */
+/** The menu summary and both detail views must describe the same song and API configuration. */
 @Composable
-internal fun LlmLyricsStatusSection(
+internal fun rememberLlmLyricsStatus(
     settings: ModuleSettings,
     snapshot: LlmLyricsStatusSnapshot?,
-    currentAppleMusicId: Long? = null,
-    compact: Boolean = false,
-) {
-    val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
+    currentAppleMusicId: Long,
+): LlmLyricsStatusSnapshot {
     val config = remember(settings) { LlmLyricsConfig.fromSettings(settings) }
-    val configurationKey = config.hashCode()
-    val activeSnapshot = snapshot?.takeIf { status ->
-        status.isCurrentFor(currentAppleMusicId, configurationKey)
+    return remember(settings, snapshot, currentAppleMusicId) {
+        resolveLlmLyricsStatus(settings, config, snapshot, currentAppleMusicId)
     }
-    val translation = resolvedLlmPhase(
-        settings = settings,
-        config = config,
-        configurationKey = configurationKey,
-        snapshot = snapshot,
-        currentAppleMusicId = currentAppleMusicId,
-        transliteration = false,
+}
+
+internal fun resolveLlmLyricsStatus(
+    settings: ModuleSettings,
+    config: LlmLyricsConfig,
+    snapshot: LlmLyricsStatusSnapshot?,
+    currentAppleMusicId: Long,
+): LlmLyricsStatusSnapshot {
+    val key = config.hashCode()
+    val current = snapshot?.takeIf {
+        currentAppleMusicId > 0 && it.appleMusicId == currentAppleMusicId &&
+            (it.configurationKey == null || it.configurationKey == key)
+    }
+    fun phase(enabled: Boolean, reported: LlmLyricsPhase?, needsAuto: Boolean = false) = when {
+        !enabled -> LlmLyricsPhase.OFF
+        needsAuto && (!settings.customLyricsEnabled || !settings.automaticLyricsEnabled) -> LlmLyricsPhase.REQUIRES_AUTO
+        !config.isConfigured -> LlmLyricsPhase.CONFIG_REQUIRED
+        reported == null || reported == LlmLyricsPhase.OFF -> LlmLyricsPhase.WAITING
+        else -> reported
+    }
+    return LlmLyricsStatusSnapshot(
+        appleMusicId = currentAppleMusicId,
+        configurationKey = key,
+        model = current?.model?.trim().orEmpty().ifBlank { settings.llmLyricsModel.trim() },
+        songTitle = current?.songTitle,
+        translation = phase(settings.llmLyricsEnabled, current?.translation, needsAuto = true),
+        transliteration = phase(settings.llmLyricsTransliterationEnabled, current?.transliteration),
     )
-    val transliteration = resolvedLlmPhase(
-        settings = settings,
-        config = config,
-        configurationKey = configurationKey,
-        snapshot = snapshot,
-        currentAppleMusicId = currentAppleMusicId,
-        transliteration = true,
-    )
-    val model = activeSnapshot?.model?.trim()?.takeIf(String::isNotEmpty)
-        ?: settings.llmLyricsModel.trim().takeIf(String::isNotEmpty)
-    val songTitle = activeSnapshot?.songTitle?.trim()?.takeIf(String::isNotEmpty)
+}
+
+internal fun LlmLyricsStatusSnapshot.menuSummary(): ModuleText {
+    fun has(phase: LlmLyricsPhase) = translation == phase || transliteration == phase
+    return when {
+        translation == LlmLyricsPhase.GENERATING && transliteration == LlmLyricsPhase.GENERATING ->
+            ModuleText.LLM_STATUS_GENERATING
+        translation == LlmLyricsPhase.GENERATING -> ModuleText.LLM_MENU_TRANSLATING
+        transliteration == LlmLyricsPhase.GENERATING -> ModuleText.LLM_MENU_TRANSLITERATING
+        has(LlmLyricsPhase.APPLYING) -> ModuleText.LLM_STATUS_APPLYING
+        has(LlmLyricsPhase.QUEUED) -> ModuleText.LLM_STATUS_QUEUED
+        translation.isFailure() || transliteration.isFailure() -> ModuleText.LLM_MENU_FAILED
+        has(LlmLyricsPhase.CONFIG_REQUIRED) -> ModuleText.LLM_MENU_SETUP
+        has(LlmLyricsPhase.WAITING) -> ModuleText.LLM_STATUS_WAITING
+        has(LlmLyricsPhase.READY) || has(LlmLyricsPhase.CACHED) -> ModuleText.LLM_MENU_COMPLETE
+        translation == LlmLyricsPhase.EXISTS && transliteration == LlmLyricsPhase.EXISTS -> ModuleText.LLM_MENU_COMPLETE
+        translation == LlmLyricsPhase.EXISTS -> ModuleText.LLM_MENU_HAS_TRANSLATION
+        transliteration == LlmLyricsPhase.EXISTS -> ModuleText.LLM_MENU_HAS_TRANSLITERATION
+        has(LlmLyricsPhase.NATIVE_ONLY) -> ModuleText.LLM_STATUS_NATIVE_ONLY
+        has(LlmLyricsPhase.NOT_NEEDED) || has(LlmLyricsPhase.CHINESE_HIDDEN) -> ModuleText.LLM_STATUS_NOT_NEEDED
+        translation == LlmLyricsPhase.OFF && transliteration == LlmLyricsPhase.OFF -> ModuleText.LLM_MENU_OFF
+        else -> ModuleText.LLM_MENU_UNAVAILABLE
+    }
+}
+
+@Composable
+internal fun LlmLyricsStatusSection(status: LlmLyricsStatusSnapshot, compact: Boolean = false) {
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
+    val translation = status.translation
+    val transliteration = status.transliteration
+    val songTitle = status.songTitle?.trim()?.takeIf(String::isNotEmpty)
+    val model = status.model.takeIf(String::isNotEmpty)
+        ?: if (compact) ModuleText.LLM_LYRICS_NOT_CONFIGURED.text(locale = locale) else null
     val content: @Composable () -> Unit = {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(
+            modifier = Modifier.fillMaxWidth().animateContentSize(tween(190)).padding(
                 horizontal = if (compact) 0.dp else 16.dp,
-                vertical = 14.dp,
+                vertical = if (compact) 4.dp else 14.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -400,18 +436,19 @@ internal fun LlmLyricsStatusSection(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = ModuleText.LLM_STATUS_TITLE.text(locale = locale),
+                    text = (if (compact) ModuleText.LLM_LYRICS_MODEL else ModuleText.LLM_STATUS_TITLE).text(locale = locale),
                     style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = if (compact) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
                 model?.let {
                     Text(
                         text = it,
                         modifier = Modifier.weight(1f),
-                        maxLines = 1,
+                        maxLines = if (compact) 2 else 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
-                        style = MiuixTheme.textStyles.body2.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                        style = if (compact) MiuixTheme.textStyles.body2
+                        else MiuixTheme.textStyles.body2.copy(fontSize = 11.sp, lineHeight = 16.sp),
                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                 }
@@ -432,6 +469,7 @@ internal fun LlmLyricsStatusSection(
                 existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLATION,
                 locale = locale,
                 animationLabel = "llm-translation-status",
+                compact = compact,
             )
             LlmLyricsStatusRow(
                 label = ModuleText.LLM_STATUS_TRANSLITERATION.text(locale = locale),
@@ -439,6 +477,7 @@ internal fun LlmLyricsStatusSection(
                 existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLITERATION,
                 locale = locale,
                 animationLabel = "llm-transliteration-status",
+                compact = compact,
             )
             if (translation.isFailure() || transliteration.isFailure()) {
                 Text(
@@ -459,6 +498,7 @@ private fun LlmLyricsStatusRow(
     existsText: ModuleText,
     locale: Locale,
     animationLabel: String,
+    compact: Boolean,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
@@ -490,7 +530,7 @@ private fun LlmLyricsStatusRow(
                 else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
             }
             Row(
-                modifier = Modifier.background(
+                modifier = if (compact) Modifier else Modifier.background(
                     color = tint.copy(alpha = if (failure) 0.07f else 0.10f),
                     shape = RoundedCornerShape(8.dp),
                 ).padding(horizontal = 9.dp, vertical = 5.dp),
@@ -509,7 +549,9 @@ private fun LlmLyricsStatusRow(
                 Text(
                     text = llmStatusText(targetPhase, existsText, locale),
                     modifier = Modifier.weight(1f, fill = false),
-                    style = MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = if (compact) MiuixTheme.textStyles.body2
+                    else MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    textAlign = TextAlign.End,
                     color = tint,
                 )
             }
@@ -517,43 +559,7 @@ private fun LlmLyricsStatusRow(
     }
 }
 
-private fun LlmLyricsStatusSnapshot.isCurrentFor(
-    appleMusicId: Long?,
-    configurationKey: Int,
-): Boolean {
-    return appleMusicId != null &&
-        appleMusicId > 0L &&
-        this.appleMusicId == appleMusicId &&
-        (this.configurationKey == null || this.configurationKey == configurationKey)
-}
-
-private fun resolvedLlmPhase(
-    settings: ModuleSettings,
-    config: LlmLyricsConfig,
-    configurationKey: Int,
-    snapshot: LlmLyricsStatusSnapshot?,
-    currentAppleMusicId: Long?,
-    transliteration: Boolean,
-): LlmLyricsPhase = when {
-    transliteration -> when {
-        !settings.llmLyricsTransliterationEnabled -> LlmLyricsPhase.OFF
-        !config.isConfigured -> LlmLyricsPhase.CONFIG_REQUIRED
-        snapshot == null || !snapshot.isCurrentFor(currentAppleMusicId, configurationKey) ->
-            LlmLyricsPhase.WAITING
-        else -> snapshot.transliteration.takeUnless { it == LlmLyricsPhase.OFF } ?: LlmLyricsPhase.WAITING
-    }
-    else -> when {
-        !settings.llmLyricsEnabled -> LlmLyricsPhase.OFF
-        !settings.customLyricsEnabled || !settings.automaticLyricsEnabled ->
-            LlmLyricsPhase.REQUIRES_AUTO
-        !config.isConfigured -> LlmLyricsPhase.CONFIG_REQUIRED
-        snapshot == null || !snapshot.isCurrentFor(currentAppleMusicId, configurationKey) ->
-            LlmLyricsPhase.WAITING
-        else -> snapshot.translation.takeUnless { it == LlmLyricsPhase.OFF } ?: LlmLyricsPhase.WAITING
-    }
-}
-
-private fun LlmLyricsPhase.isBusy(): Boolean = when (this) {
+internal fun LlmLyricsPhase.isBusy(): Boolean = when (this) {
     LlmLyricsPhase.QUEUED,
     LlmLyricsPhase.GENERATING,
     LlmLyricsPhase.APPLYING,
@@ -561,7 +567,7 @@ private fun LlmLyricsPhase.isBusy(): Boolean = when (this) {
     else -> false
 }
 
-private fun LlmLyricsPhase.isFailure(): Boolean = when (this) {
+internal fun LlmLyricsPhase.isFailure(): Boolean = when (this) {
     LlmLyricsPhase.REQUEST_FAILED,
     LlmLyricsPhase.AUTH_FAILED,
     LlmLyricsPhase.RATE_LIMITED,

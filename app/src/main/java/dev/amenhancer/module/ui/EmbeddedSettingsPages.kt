@@ -102,7 +102,7 @@ import top.yukonga.miuix.kmp.glass.rememberGlassNavigationRailState
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.symbol.AddCircle
 import top.yukonga.miuix.kmp.icon.symbol.Back
-import top.yukonga.miuix.kmp.icon.symbol.Close1
+import top.yukonga.miuix.kmp.icon.symbol.Close
 import top.yukonga.miuix.kmp.icon.symbol.Document
 import top.yukonga.miuix.kmp.icon.symbol.EditSubtitle
 import top.yukonga.miuix.kmp.icon.symbol.Info
@@ -122,8 +122,12 @@ import top.yukonga.miuix.kmp.symbol.VariableSymbol
 import top.yukonga.miuix.kmp.symbol.toImageVector
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
-internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
-    if (dialogReference?.get()?.isShowing == true || activity.isFinishing || activity.isDestroyed) return
+internal fun EmbeddedSettingsHost.showSettingsDialog(
+    activity: Activity,
+    initialPage: EmbeddedSettingsPage? = null,
+    onClosed: (() -> Unit)? = null,
+) {
+    if (!registered || dialogReference?.get()?.isShowing == true || activity.isFinishing || activity.isDestroyed) return
     val initial = runCatching { controller.currentSettings() }.getOrElse {
         Toast.makeText(activity, localizedText(ModuleText.SETTINGS_READ_FAILED), Toast.LENGTH_SHORT).show()
         return
@@ -131,7 +135,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
     val draft = EmbeddedSettingsDraft(initial, controller::saveOrdinarySettings)
     var settings by mutableStateOf(initial)
     var revision by mutableIntStateOf(0)
-    val backStack = navBackStackOf()
+    val backStack = navBackStackOf().apply { if (initialPage != null) add(initialPage) }
     val pageScrollStates = mutableMapOf<EmbeddedSettingsPage, ScrollState>()
     var pluginPageSequence = 0L
     var dialog: Dialog? = null
@@ -188,6 +192,8 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
     var phoneTab by mutableIntStateOf(0)
 
     fun adaptNavigationToWidth(wide: Boolean) {
+        // A page launched from the player returns directly to the menu, even after a resize.
+        if (initialPage != null && backStack.firstOrNull() == initialPage) return
         val pages = backStack.filterNot { it == EmbeddedSettingsPage.MAIN }
         val target = if (wide) {
             pages.ifEmpty {
@@ -213,6 +219,7 @@ internal fun EmbeddedSettingsHost.showSettingsDialog(activity: Activity) {
                 dialogReference = null
                 pageRefresh = null
                 dismissAuxiliarySettingsDialogs()
+                onClosed?.invoke()
             }
             (backStack.lastOrNull() as? EmbeddedPluginSettingsPage)?.close()
         }) { dismiss ->
@@ -535,7 +542,7 @@ private fun EmbeddedSettingsHost.EmbeddedSettingsScreen(
     val scrollBehavior = if (wide) MiuixScrollBehavior() else null
     val navigation: @Composable () -> Unit = {
         if (closeSettings) {
-            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close1, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
+            EmbeddedSettingsIconAction(MiuixIcons.Symbol.Close, localizedText(ModuleText.CLOSE_SETTINGS), onClick = onBack)
         } else {
             EmbeddedSettingsIconAction(MiuixIcons.Symbol.Back, localizedText(ModuleText.BACK), onClick = onBack)
         }

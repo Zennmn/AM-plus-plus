@@ -179,6 +179,7 @@ class HookEntry : XposedModule() {
                                 currentSong,
                                 settingsController,
                                 plugins?.replacements.orEmpty(),
+                                settingsHost = { settingsHost },
                             )
                         }.onFailure { error ->
                             ModernXposedRuntime.log("embedded feature installation failed open", error)
