@@ -480,8 +480,7 @@ class LyricInkViewTest {
 
         for (active in listOf(true, false)) {
             row.setLinePresentation(emphasized = active, snap = false, now = SystemClock.uptimeMillis())
-            val duration = if (active) AmllWordMotion.LINE_ENTER_MS else
-                AmllWordMotion.LINE_EXIT_DELAY_MS + AmllWordMotion.LINE_EXIT_MS
+            val duration = if (active) AmllWordMotion.LINE_ENTER_MS else AmllWordMotion.LINE_EXIT_MS
             assertEquals(resting, row.frame(0L).peakOpacity())
             repeat(5) {
                 ShadowSystemClock.advanceBy(Duration.ofMillis(duration / 5))

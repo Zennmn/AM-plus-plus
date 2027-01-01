@@ -892,7 +892,7 @@ class NativeLyricsViewTest {
     }
 
     @Test
-    fun naturalHandoffHoldsThenFadesWhileBlurWaitsForTheOutgoingInk() {
+    fun naturalHandoffStartsTheHighlightFadeAndBlurTogether() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val view = host.get().lyricsViewport()
             view.setFocusCenter(320f)
@@ -905,12 +905,10 @@ class NativeLyricsViewTest {
             val now = SystemClock.uptimeMillis()
             view.runSingleFrameForTest()
             view.layoutNowForTest(1_000)
-            assertEquals(now + 200L, old.blurNotBefore)
-            // The outgoing halo still holds 80 ms and fades over 150 ms.
+            assertEquals(1f, old.haloMaskAt(now), 0f)
+            assertEquals(1f - AmllWordMotion.lineEaseOut(.5f), old.haloMaskAt(now + 225L), .001f)
+            assertEquals(0f, old.haloMaskAt(now + 450L), 0f)
             // The incoming halo starts with the word highlight, before the row's spring.
-            assertEquals(1f, old.haloMaskAt(now + 80L), 0f)
-            assertEquals(1f - AmllWordMotion.rowEase(.5f), old.haloMaskAt(now + 155L), .001f)
-            assertEquals(0f, old.haloMaskAt(now + 230L), 0f)
             assertEquals(1f - exp(-1f), next.haloMaskAt(now + 20L), .001f)
             assertEquals(1f, next.haloMaskAt(now + 200L), 0f)
             val start = view.staggerAt(1)
@@ -921,10 +919,8 @@ class NativeLyricsViewTest {
                 view.runSingleFrameForTest()
                 return view.blurRadiusTenthsAt(0)
             }
-            assertEquals(0, radiusAt(100))
-            assertEquals(0, radiusAt(100))
-            val half = radiusAt(210)
-            val full = radiusAt(210)
+            val half = radiusAt(200)
+            val full = radiusAt(200)
             assertTrue(half in 1 until full)
             assertEquals(full * AmllWordMotion.rowEase(.5f), half.toFloat(), 1f)
             assertEquals(full, radiusAt(100))
@@ -932,17 +928,17 @@ class NativeLyricsViewTest {
     }
 
     @Test
-    fun cancellingADelayedExitKeepsTheHaloAndResumesFromTheCurrentBrightness() {
+    fun interruptingAnExitResumesFromTheCurrentBrightness() {
         Robolectric.buildActivity(Activity::class.java).setup().use { host ->
             val row = LyricInkView(host.get())
             row.bind(longSong().lines.first(), "Word", "", "", false, false, false, 0)
             row.setLinePresentation(true, true, 0)
             row.setLinePresentation(false, false, 100, animationDelayMs = 20)
-            assertEquals(320L, row.blurNotBefore)
-            assertEquals(1f, row.haloMaskAt(200L), 0f)
+            val fading = row.haloMaskAt(200L)
+            assertEquals(1f - AmllWordMotion.lineEaseOut(100f / 450f), fading, .001f)
             val interrupted = row.currentAlpha(200L)
             row.setLinePresentation(true, false, 200)
-            assertEquals(0L, row.blurNotBefore)
+            assertEquals(fading, row.haloMaskAt(200L), 0f)
             assertEquals(interrupted, row.currentAlpha(200L), .00001f)
             assertEquals(1f, row.haloMaskAt(400L), 0f)
             row.setLinePresentation(false, false, 500)
@@ -953,9 +949,8 @@ class NativeLyricsViewTest {
             assertEquals(midway, row.haloMaskAt(655L), 0f)
             assertTrue(row.haloMaskAt(705L) > midway)
             row.setLinePresentation(false, false, 900, seeking = true)
-            assertEquals(0L, row.blurNotBefore)
             assertTrue(row.haloMaskAt(940L) < 1f)
-            assertEquals(0f, row.haloMaskAt(1_050L), 0f)
+            assertEquals(0f, row.haloMaskAt(1_350L), 0f)
             assertEquals(0f, row.currentAlpha(2_500L), 0f)
         }
     }
@@ -968,7 +963,7 @@ class NativeLyricsViewTest {
             view.setSong(longSong(lineCount = 18), 9_100L, playing = false)
             view.layoutForTest(1_600)
             shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
-            // A pending layout must use the new stagger for both the blur and the spring.
+            // Only the spring waits for the new stagger.
             view.requestLayout()
             view.syncPlayback(10_100L, playing = false)
             val now = SystemClock.uptimeMillis()
@@ -977,8 +972,7 @@ class NativeLyricsViewTest {
 
             assertEquals(LyricSpring.position(.86, 1.15), view.scrollParametersForTest())
             assertTrue(view.row(0).bottom > 0)
-            assertEquals(now + 220L, view.row(4).blurNotBefore)
-            assertEquals(1f, view.row(4).haloMaskAt(now + 100L), 0f)
+            assertEquals(1f - AmllWordMotion.lineEaseOut(100f / 450f), view.row(4).haloMaskAt(now + 100L), .001f)
             val focus = view.row(5)
             val initial = focus.translationY
             assertTrue(initial > 0f)
@@ -1984,7 +1978,8 @@ class NativeLyricsViewTest {
                 view.runSingleFrameForTest()
                 assertTrue(row.wrapperOpacity > .2f && row.wrapperOpacity < .85f)
                 val spring = view.scrollParametersForTest()
-                val expected = LyricSpring(from - to, 0f, 0L, spring).sample(200).offset + to
+                val expected = if (to < from) from + (to - from) * AmllWordMotion.rowEase(.5f)
+                    else LyricSpring(from - to, 0f, 0L, spring).sample(200).offset + to
                 assertEquals(expected, row.wrapperOpacity, .0001f)
                 ShadowSystemClock.advanceBy(Duration.ofMillis(1_400))
                 view.runSingleFrameForTest()

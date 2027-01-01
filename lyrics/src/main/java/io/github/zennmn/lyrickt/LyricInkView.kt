@@ -223,7 +223,7 @@ internal class LyricInkView(
     }
 
     private fun LyricMotion.Transition.highlight(
-        active: Boolean, now: Long, immediate: Boolean, enterDelay: Long, exitDelay: Long,
+        active: Boolean, now: Long, immediate: Boolean, enterDelay: Long = 0L,
     ): Boolean {
         val next = if (active) 1f else 0f
         if (immediate) {
@@ -232,7 +232,8 @@ internal class LyricInkView(
             return changed
         }
         return if (active) set(next, now, AmllWordMotion.LINE_ENTER_MS, enterDelay)
-        else set(next, now, AmllWordMotion.LINE_EXIT_MS, exitDelay)
+        else if (isWord) set(next, now, AmllWordMotion.LINE_EXIT_MS, easeOut = true)
+        else set(next, now, AmllWordMotion.ROW_EXIT_MS)
     }
 
     private val density get() = resources.displayMetrics.density
@@ -423,8 +424,6 @@ internal class LyricInkView(
     private val backingInk = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
     private val mainWordBrightness = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
     private val backingWordBrightness = LyricMotion.Transition(riseTimeConstantMs = WORD_INK_RISE_MS)
-    internal var blurNotBefore = 0L
-        private set
     private var mainRetirement: WordRetirement? = null
     private var backingRetirement: WordRetirement? = null
 
@@ -537,7 +536,6 @@ internal class LyricInkView(
             backingInk.snap(0f)
             mainWordBrightness.snap(0f)
             backingWordBrightness.snap(0f)
-            blurNotBefore = 0L
             lineScale.set(if (isStatic) 1f else LyricMotion.normalScale)
             backingLineScale.set(if (isStatic) 1f else .75f)
             backgroundSlide.set(if (backgroundVisible) 0f else hiddenBackgroundSlide())
@@ -798,22 +796,20 @@ internal class LyricInkView(
         if (!playing || seeking) stopRetiringSweeps(now)
         backingHighlighted = highlightBacking
 
-        // Let the last stroke light before starting the old row's fade. Neither
-        // a catch-up nor a seek changes the onset or clock of the next voice.
-        val exitDelay = if (seeking) 0L else animationDelayMs + AmllWordMotion.LINE_EXIT_DELAY_MS
+        // The last stroke can finish while the outgoing highlight fades.
         val hold = mainRetirement?.holdMs(now) ?: 0L
-        val mainExit = maxOf(exitDelay, hold)
-        val backingExit = maxOf(exitDelay, backingRetirement?.holdMs(now) ?: 0L)
         val backingRenderActive = backingActive && mainRenderActive
         if (isWord) {
-            mainWordBrightness.highlight(mainRenderActive, now, shouldSnap, 0L, mainExit)
-            if (hasBackground) backingWordBrightness.highlight(backingRenderActive, now, shouldSnap, 0L, backingExit)
+            mainWordBrightness.highlight(mainRenderActive, now, shouldSnap)
+            if (hasBackground) backingWordBrightness.highlight(backingRenderActive, now, shouldSnap)
+        } else if (!isStatic && !shouldSnap && mainInk.target != focusTarget) {
+            // Line-timed text enters on the spring and exits on the row fade.
+            // Hand off the visible opacity when either animation is interrupted.
+            if (mainRenderActive) rowFocus.set(mainInk.sample(now)) else mainInk.snap(currentAlpha(now))
         }
         val inkEnterDelay = if (isWord) 0L else animationDelayMs
-        val mainInkChanged = mainInk.highlight(mainRenderActive, now, shouldSnap, inkEnterDelay, mainExit)
-        if (shouldSnap || mainRenderActive || seeking) blurNotBefore = 0L
-        else if (mainInkChanged) blurNotBefore = now + maxOf(animationDelayMs + AmllWordMotion.BLUR_EXIT_DELAY_MS, hold)
-        val backingInkChanged = backingInk.highlight(backingRenderActive, now, shouldSnap, inkEnterDelay, backingExit)
+        val mainInkChanged = mainInk.highlight(mainRenderActive, now, shouldSnap, inkEnterDelay)
+        val backingInkChanged = backingInk.highlight(backingRenderActive, now, shouldSnap, inkEnterDelay)
         if (shouldSnap) {
             rowFocus.set(focusTarget)
             lineScale.set(target)
@@ -1023,7 +1019,11 @@ internal class LyricInkView(
     }
     internal val currentLineScale: Float get() = currentScale(SystemClock.uptimeMillis())
 
-    fun currentAlpha(now: Long): Float = rowFocus.current(now).coerceIn(0f, 1f)
+    fun currentAlpha(now: Long): Float {
+        val focus = rowFocus.current(now).coerceIn(0f, 1f)
+        return if (!isWord && !isStatic && mainInk.target == 0f) mainInk.sample(now) else focus
+    }
+    internal fun fadingOut(now: Long) = mainInk.target == 0f && mainInk.moving(now)
     val focusMoving get() = rowFocus.moving()
 
     private fun lyricPaint(size: Float, weight: Int, customize: Boolean = true): TextPaint {

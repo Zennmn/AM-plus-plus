@@ -1274,7 +1274,7 @@ open class NativeLyricsView @JvmOverloads constructor(
             holder.layoutTop = child.top
             render(holder, row, snap = false, now = now)
             if (holder.blur.moving(now)) blurring = true
-            if (document?.timing == "Line" && (child as? LyricInkView)?.focusMoving == true) fading = true
+            if (document?.timing == "Line" && child is LyricInkView && (child.focusMoving || child.fadingOut(now))) fading = true
         }
         if (!anyMoving) movingLayoutSpace = null
         if (!isLayoutRequested) snapInk = false
@@ -2173,13 +2173,12 @@ open class NativeLyricsView @JvmOverloads constructor(
         val immediate = snap || snapMotion || isScrubbing
         if (!immediate && target != blur.target) {
             val softening = target > blur.sample(now)
-            val start = when {
-                softening -> view.blurNotBefore
-                visuallyActive && !browsing && !touched && seekPreview == null -> holder.staggerUntil
-                else -> now
+            val start = if (visuallyActive && !browsing && !touched && seekPreview == null) holder.staggerUntil else now
+            val duration = when {
+                softening && view.fadingOut(now) -> AmllWordMotion.ROW_EXIT_MS
+                softening -> AmllWordMotion.BLUR_TRANSITION_MS
+                else -> minOf(AmllWordMotion.BLUR_TRANSITION_MS, (3.2 * scrollParameters.responseMs).roundToLong())
             }
-            val duration = if (softening) AmllWordMotion.BLUR_TRANSITION_MS
-                else minOf(AmllWordMotion.BLUR_TRANSITION_MS, (3.2 * scrollParameters.responseMs).roundToLong())
             blur.set(target, now, duration, (start - now).coerceAtLeast(0L))
         }
         val amount = if (immediate || !blur.moving(now)) {

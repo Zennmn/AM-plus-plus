@@ -35,7 +35,7 @@ internal object LyricMotion {
     const val annotationFadeMs = 280L
     const val annotationDelayMs = 40L
 
-    /** Retarget from the displayed value, including while a delayed exit is waiting. */
+    /** Retarget from the displayed value, including during a delayed entrance. */
     class Transition(private val riseTimeConstantMs: Int = 0) {
         private var from = 0f
         var target = 0f
@@ -43,6 +43,7 @@ internal object LyricMotion {
         var start = 0L
             private set
         private var duration = 0L
+        private var easeOut = false
 
         fun sample(now: Long): Float {
             if (!moving(now)) return target
@@ -53,7 +54,8 @@ internal object LyricMotion {
                 return target - (target - from) * exp((start - now).toDouble() / riseTimeConstantMs).toFloat()
             }
             val t = fraction(now - start, duration)
-            return from + (target - from) * AmllWordMotion.rowEase(t)
+            val progress = if (easeOut) AmllWordMotion.lineEaseOut(t) else AmllWordMotion.rowEase(t)
+            return from + (target - from) * progress
         }
 
         fun snap(value: Float) {
@@ -62,12 +64,13 @@ internal object LyricMotion {
             duration = 0L
         }
 
-        fun set(value: Float, now: Long, durationMs: Long, delayMs: Long = 0L): Boolean {
+        fun set(value: Float, now: Long, durationMs: Long, delayMs: Long = 0L, easeOut: Boolean = false): Boolean {
             if (target == value) return false
             from = sample(now)
             target = value
             start = now + delayMs
             duration = durationMs
+            this.easeOut = easeOut
             return true
         }
 

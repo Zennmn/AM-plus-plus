@@ -19,9 +19,8 @@ import kotlin.math.sqrt
 internal object AmllWordMotion {
     const val FRAME_QUANTITY = 32
     const val LINE_ENTER_MS = 200L
-    const val LINE_EXIT_DELAY_MS = 80L
-    const val LINE_EXIT_MS = 150L
-    const val BLUR_EXIT_DELAY_MS = 200L
+    const val LINE_EXIT_MS = 450L
+    const val ROW_EXIT_MS = 400L
     const val BLUR_TRANSITION_MS = 420L
 
     data class NormalFloat(
@@ -88,7 +87,7 @@ internal object AmllWordMotion {
         val floatYEm: Float,
     )
 
-    /** CSS ease-out, used by ordinary word floats. */
+    /** CSS ease-out, used by ordinary word floats and outgoing highlights. */
     fun lineEaseOut(progress: Float): Float =
         cubicBezier(progress.coerceIn(0f, 1f), 0f, 0f, .58f, 1f)
 
