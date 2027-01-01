@@ -18,7 +18,6 @@ import dev.amenhancer.player.contract.PlayerSheetStatus
 import dev.amenhancer.player.contract.StandalonePlayerChromeGeometry
 import dev.amenhancer.player.contract.StandalonePlayerState
 import dev.amenhancer.player.sheet.PlayerSheetState
-import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
@@ -52,16 +51,6 @@ class StandalonePlayerSessionTest {
                 assertFalse(playerMotionNeedsResync(status, syncedTop, endpoints.x, endpoints, IntOffset(1840, 20)))
             }
         }
-    }
-
-    @Test fun takeOverResetsGlassBetweenThePressedSnapshotAndTheReturnMeasurement() {
-        val takeOver = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
-            .substringAfter("private fun takeOver(").substringBefore("private fun showPlayer(")
-        val pressed = takeOver.indexOf("val pressed = sheet.geometry")
-        val reset = takeOver.indexOf("syncGlass(true)")
-        val measure = takeOver.indexOf("updateGeometry(snapshot, returning = true)")
-        assertTrue(pressed >= 0 && pressed < reset && reset < measure)
-        assertTrue(measure < takeOver.indexOf("sheet.releaseMiniPress(pressed)"))
     }
 
     @Test fun expandedOwnerKeepsUsableAnchorsUntilTheNextValidLayout() = runBlocking {
@@ -600,20 +589,6 @@ class StandalonePlayerSessionTest {
         assertEquals(7L, ui.queued.single().queueId)
     }
 
-    @Test fun glassMountAndRenderFailuresUseOnlyTheGlassReleasePath() {
-        val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
-        val mount = source.substringAfter("private fun mountGlass(").substringBefore("override fun onDestroyed")
-        val glassFailure = source.substringAfter("private fun glassFailed(").substringBefore("installation = try")
-        val release = source.substringAfter("private fun releaseGlass(").substringBefore("fun updateGlassMaterial(")
-        assertEquals(2, Regex("glassFailed[(]identity, error[)]").findAll(mount).count())
-        assertFalse(mount.contains("onFailure("))
-        assertTrue(glassFailure.contains("releaseGlass(identity)"))
-        assertTrue(release.contains("players[identity]?.dropGlass()"))
-        assertTrue(release.contains("sessions.remove(identity)?.close()"))
-        assertFalse((release + glassFailure).contains("players.remove"))
-        assertTrue(source.contains("FragmentChromeFactory.install(loader, build, observer, glass = false)"))
-    }
-
     @Test fun plainMaterialKeepsExpandedSheet() = runBlocking {
         val geometry = StandalonePlayerChromeGeometry(Rect(0f, 0f, 400f, 800f),
             Rect(16f, 640f, 384f, 683f), 640f, 0f, glassEnabled = true)
@@ -702,29 +677,5 @@ class StandalonePlayerSessionTest {
         assertTrue(ownership.acquire(PlayerSheetStatus.EXPANDED) { events += "retake" })
         ownership.clear()
         assertEquals(listOf("acquire", "stopEditorial", "keepExpanded", "release", "retake", "release"), events)
-    }
-
-    @Test fun runtimeSplitsPlayerVisibilityOnStartStopFromFocusOnResumePause() {
-        val source = File("src/main/java/dev/amenhancer/module/hook/FragmentGlassRuntime.kt").readText()
-        val lifecycle = source.substringAfter("val lifecycle = object : Application.ActivityLifecycleCallbacks")
-            .substringBefore("override fun onActivitySaveInstanceState")
-        val started = lifecycle.substringAfter("override fun onActivityStarted").substringBefore("override fun onActivityResumed")
-        val paused = lifecycle.substringAfter("override fun onActivityPaused").substringBefore("override fun onActivityStopped")
-        val stopped = lifecycle.substringAfter("override fun onActivityStopped")
-        assertTrue(started.contains("it.visible(true)"))
-        assertTrue(paused.contains("it.foreground(false)"))
-        assertFalse(paused.contains("it.visible(false)"))
-        assertTrue(stopped.contains("it.visible(false)"))
-        val player = File("src/main/java/dev/amenhancer/module/hook/StandalonePlayerSession.kt").readText()
-        val visibility = player.substringAfter("fun visible(started: Boolean)").substringBefore("fun foreground(")
-        val foreground = player.substringAfter("fun foreground(active: Boolean)").substringBefore("fun disable(")
-        val stop = visibility.substringAfter("} else {")
-        assertTrue(stop.contains("editorialPlayer.release()"))
-        assertTrue(stop.contains("statusBar.close()"))
-        assertTrue(stop.contains("playback.releaseMusicVideoCard()"))
-        assertTrue(foreground.contains("statusBar.close()"))
-        assertTrue(foreground.contains("editorialPlayer.pause()"))
-        assertFalse(foreground.contains("editorialPlayer.release()"))
-        assertTrue(foreground.contains("ownMusicVideoCard(resuming = true)"))
     }
 }

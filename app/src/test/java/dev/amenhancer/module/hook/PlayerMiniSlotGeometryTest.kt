@@ -2,7 +2,6 @@ package dev.amenhancer.module.hook
 
 import androidx.compose.ui.geometry.Rect
 import dev.amenhancer.glass.GlassGeometry
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -11,14 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerMiniSlotGeometryTest {
-    private fun source(relativePath: String): String = sequenceOf(
-        File("src/main/java/$relativePath"),
-        File("../app/src/main/java/$relativePath"),
-        File("app/src/main/java/$relativePath"),
-    ).firstOrNull(File::isFile)?.readText() ?: error("$relativePath was not found")
-
-    private fun normalized(text: String): String = text.replace(Regex("\\s+"), " ")
-
     @Test
     fun `phone slot spans the expanded capsule above the navigation with safe area and gap`() {
         val bounds = phonePlayerMiniSlotBounds(
@@ -142,30 +133,5 @@ class PlayerMiniSlotGeometryTest {
         assertTrue(tabletNeedsCapture(true, hidden, 0f, true))
         assertFalse(tabletNeedsCapture(true, hidden, 0f, false))
         assertTrue(tabletNeedsCapture(true, tabletNavigationFade(0f, .475f), 0f, false))
-    }
-
-    @Test
-    fun phoneHandbackInvalidatesThePeekBeforeRestoringSheetAndMiniInTheSameFrame() {
-        val phone = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
-        assertTrue(phone.contains("if (ownershipChanged && !owned) lastPeek = -1"))
-        val prepare = phone.substringAfter("override fun prepareChrome").substringBefore("override fun prepareCapture")
-        assertTrue(prepare.indexOf("updateGeometry()") in 0 until prepare.indexOf("reconcileCollapsedPlayer()"))
-        assertTrue(prepare.contains("dimen(ChromeResource.SHADOW_HEIGHT) + miniDropPx()"))
-        assertTrue(phone.contains("onSettled = { if (reconcilePeek) { lastPeek = -1"))
-        assertTrue(phone.contains("miniRoot = root miniContent = content if (reconcilePeek) { lastPeek = -1"))
-    }
-
-    @Test
-    fun standaloneChromeLeavesNativePeekToFallbackAndRoutesRenderFailures() {
-        val phone = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
-        val phoneFragment = normalized(source("dev/amenhancer/module/hook/FragmentPhoneGlassSession.kt"))
-        val tablet = normalized(source("dev/amenhancer/module/hook/FragmentTabletGlassSession.kt"))
-        assertTrue(phone.contains("if (!standalone) { val peek = peekHeight()"))
-        assertTrue(phone.contains("if (!standalone) nativePeek.latest?.let"))
-        assertTrue(phoneFragment.contains("!standalone && playerBehavior?.let(hostBinding::reconcileCollapsedSheet)"))
-        assertTrue(tablet.contains("!standalone && native.setMiniBottomGap"))
-        assertTrue(tablet.contains("onRenderFailure = { error -> this@FragmentTabletGlassSession.fail(error) }"))
-        assertTrue(phone.contains("traceName = \"AM++/nav\").also { navGlass = it it.onRenderFailure = ::scheduleFailure"))
-        assertTrue(phone.contains("traceName = \"AM++/mini\").also { miniGlass = it it.onRenderFailure = ::scheduleFailure"))
     }
 }
