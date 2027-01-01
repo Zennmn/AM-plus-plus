@@ -251,4 +251,35 @@ class PlatformLyricsTest {
         assertTrue(value.contains("""end="6.000">sora</text>"""))
         assertTrue(value.contains("""begin="9.500""""))
     }
+
+    @Test fun probeTimingsClassifiesWordLineAndEmptyWithoutBlockingSearch() {
+        val qqSongs = listOf(
+            PlatformSong("001234567890ab", "Word", "A", "", 180_000),
+            PlatformSong("001234567890cd", "Line", "B", "", 180_000),
+            PlatformSong("001234567890ef", "Empty", "C", "", 180_000),
+        )
+        val qqHttp = Fake {
+            """{"code":0,"req0":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}},"req1":{"code":0,"data":{"lyric":"[00:01.00]plain line"}},"req2":{"code":0,"data":{"lyric":""}}}"""
+        }
+        val qqResolved = linkedMapOf<String, TtmlTimingMode>()
+        PlatformLyricsClient(qqHttp, { true }).probeTimings(qq, qqSongs) { id, mode -> qqResolved[id] = mode }
+        assertEquals(1, qqHttp.urls.size)
+        assertEquals(mapOf("001234567890ab" to TtmlTimingMode.WORD, "001234567890cd" to TtmlTimingMode.NON_WORD), qqResolved)
+
+        val ncmSongs = listOf(
+            PlatformSong("1", "Word", "A", "", 180_000),
+            PlatformSong("2", "Line", "B", "", 180_000),
+            PlatformSong("3", "Empty", "C", "", 180_000),
+        )
+        val ncmHttp = Fake { url ->
+            when {
+                "id=1&" in url -> yrc
+                "id=2&" in url -> """{"code":200,"lrc":{"lyric":"[00:01.00]line"}}"""
+                else -> """{"code":200,"uncollected":true}"""
+            }
+        }
+        val ncmResolved = linkedMapOf<String, TtmlTimingMode>()
+        PlatformLyricsClient(ncmHttp, { true }).probeTimings(ncm, ncmSongs) { id, mode -> ncmResolved[id] = mode }
+        assertEquals(mapOf("1" to TtmlTimingMode.WORD, "2" to TtmlTimingMode.NON_WORD), ncmResolved)
+    }
 }

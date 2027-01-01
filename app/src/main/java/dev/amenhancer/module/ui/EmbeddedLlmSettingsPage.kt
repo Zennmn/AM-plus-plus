@@ -34,7 +34,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -67,6 +69,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.glass.GlassDropdownPreference
@@ -417,16 +420,84 @@ internal fun LlmLyricsStatusSnapshot.menuSummary(): ModuleText {
 @Composable
 internal fun LlmLyricsStatusSection(status: LlmLyricsStatusSnapshot, compact: Boolean = false) {
     val locale = LocalConfiguration.current.locales[0] ?: Locale.ROOT
+    val colors = MiuixTheme.colorScheme
     val translation = status.translation
     val transliteration = status.transliteration
     val songTitle = status.songTitle?.trim()?.takeIf(String::isNotEmpty)
     val model = status.model.takeIf(String::isNotEmpty)
         ?: if (compact) ModuleText.LLM_LYRICS_NOT_CONFIGURED.text(locale = locale) else null
-    val content: @Composable () -> Unit = {
+    if (compact) {
+        val dark = colors.background.luminance() < 0.5f
+        Column(
+            modifier = Modifier.fillMaxWidth().animateContentSize(tween(190)),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.onSurface.copy(alpha = if (dark) 0.06f else 0.045f)),
+            ) {
+                if (model != null) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = ModuleText.LLM_LYRICS_MODEL.text(locale = locale),
+                            style = MiuixTheme.textStyles.body1,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = model,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.End,
+                            style = MiuixTheme.textStyles.body2,
+                            color = colors.onSurfaceVariantSummary,
+                        )
+                    }
+                    HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                }
+                LlmLyricsStatusRow(
+                    label = ModuleText.LLM_STATUS_TRANSLATION.text(locale = locale),
+                    phase = translation,
+                    existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLATION,
+                    locale = locale,
+                    animationLabel = "llm-translation-status",
+                    compact = true,
+                )
+                HorizontalDivider(Modifier.padding(horizontal = 14.dp))
+                LlmLyricsStatusRow(
+                    label = ModuleText.LLM_STATUS_TRANSLITERATION.text(locale = locale),
+                    phase = transliteration,
+                    existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLITERATION,
+                    locale = locale,
+                    animationLabel = "llm-transliteration-status",
+                    compact = true,
+                )
+            }
+            if (translation.isFailure() || transliteration.isFailure()) {
+                Text(
+                    text = ModuleText.LLM_STATUS_ORIGINAL_KEPT.text(locale = locale),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                    style = MiuixTheme.textStyles.footnote1,
+                    textAlign = TextAlign.Center,
+                    color = colors.onSurfaceVariantSummary,
+                )
+            }
+        }
+        return
+    }
+    EmbeddedSettingsGroup {
         Column(
             modifier = Modifier.fillMaxWidth().animateContentSize(tween(190)).padding(
-                horizontal = if (compact) 0.dp else 16.dp,
-                vertical = if (compact) 4.dp else 14.dp,
+                horizontal = 16.dp,
+                vertical = 14.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -436,31 +507,30 @@ internal fun LlmLyricsStatusSection(status: LlmLyricsStatusSnapshot, compact: Bo
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = (if (compact) ModuleText.LLM_LYRICS_MODEL else ModuleText.LLM_STATUS_TITLE).text(locale = locale),
+                    text = ModuleText.LLM_STATUS_TITLE.text(locale = locale),
                     style = MiuixTheme.textStyles.body2.copy(fontWeight = FontWeight.Medium),
-                    color = if (compact) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = colors.onSurfaceVariantSummary,
                 )
                 model?.let {
                     Text(
                         text = it,
                         modifier = Modifier.weight(1f),
-                        maxLines = if (compact) 2 else 1,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.End,
-                        style = if (compact) MiuixTheme.textStyles.body2
-                        else MiuixTheme.textStyles.body2.copy(fontSize = 11.sp, lineHeight = 16.sp),
-                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        style = MiuixTheme.textStyles.body2.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                        color = colors.onSurfaceVariantSummary,
                     )
                 }
             }
-            if (!compact && songTitle != null) {
+            if (songTitle != null) {
                 Text(
                     text = songTitle,
                     modifier = Modifier.padding(bottom = 2.dp),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     style = MiuixTheme.textStyles.body1,
-                    color = MiuixTheme.colorScheme.onSurface,
+                    color = colors.onSurface,
                 )
             }
             LlmLyricsStatusRow(
@@ -469,7 +539,7 @@ internal fun LlmLyricsStatusSection(status: LlmLyricsStatusSnapshot, compact: Bo
                 existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLATION,
                 locale = locale,
                 animationLabel = "llm-translation-status",
-                compact = compact,
+                compact = false,
             )
             LlmLyricsStatusRow(
                 label = ModuleText.LLM_STATUS_TRANSLITERATION.text(locale = locale),
@@ -477,18 +547,17 @@ internal fun LlmLyricsStatusSection(status: LlmLyricsStatusSnapshot, compact: Bo
                 existsText = ModuleText.LLM_STATUS_EXISTS_TRANSLITERATION,
                 locale = locale,
                 animationLabel = "llm-transliteration-status",
-                compact = compact,
+                compact = false,
             )
             if (translation.isFailure() || transliteration.isFailure()) {
                 Text(
                     text = ModuleText.LLM_STATUS_ORIGINAL_KEPT.text(locale = locale),
                     style = MiuixTheme.textStyles.body2.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = colors.onSurfaceVariantSummary,
                 )
             }
         }
     }
-    if (compact) content() else EmbeddedSettingsGroup { content() }
 }
 
 @Composable
@@ -500,15 +569,21 @@ private fun LlmLyricsStatusRow(
     animationLabel: String,
     compact: Boolean,
 ) {
+    val colors = MiuixTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = if (compact) {
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 10.dp)
+        } else {
+            Modifier.fillMaxWidth().heightIn(min = 32.dp)
+        },
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = label,
-            style = MiuixTheme.textStyles.body2,
-            color = MiuixTheme.colorScheme.onSurface,
+            style = if (compact) MiuixTheme.textStyles.body1 else MiuixTheme.textStyles.body2,
+            color = colors.onSurface,
         )
         AnimatedContent(
             targetState = phase,
@@ -525,15 +600,22 @@ private fun LlmLyricsStatusRow(
             val emphasized = targetPhase.isBusy() || targetPhase == LlmLyricsPhase.READY ||
                 targetPhase == LlmLyricsPhase.CACHED
             val tint = when {
-                failure -> MiuixTheme.colorScheme.error
-                emphasized -> MiuixTheme.colorScheme.primary
-                else -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+                failure -> colors.error
+                emphasized -> colors.primary
+                else -> colors.onSurfaceVariantSummary
+            }
+            val badgeBackground = when {
+                failure -> colors.error.copy(alpha = if (dark) 0.16f else 0.10f)
+                emphasized -> colors.primary.copy(alpha = if (dark) 0.18f else 0.12f)
+                else -> colors.onSurface.copy(alpha = if (dark) 0.09f else 0.06f)
             }
             Row(
-                modifier = if (compact) Modifier else Modifier.background(
-                    color = tint.copy(alpha = if (failure) 0.07f else 0.10f),
-                    shape = RoundedCornerShape(8.dp),
-                ).padding(horizontal = 9.dp, vertical = 5.dp),
+                modifier = Modifier
+                    .background(
+                        color = if (compact) badgeBackground else tint.copy(alpha = if (failure) 0.07f else 0.10f),
+                        shape = RoundedCornerShape(8.dp),
+                    )
+                    .padding(horizontal = if (compact) 10.dp else 9.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -549,8 +631,15 @@ private fun LlmLyricsStatusRow(
                 Text(
                     text = llmStatusText(targetPhase, existsText, locale),
                     modifier = Modifier.weight(1f, fill = false),
-                    style = if (compact) MiuixTheme.textStyles.body2
-                    else MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                    style = if (compact) {
+                        MiuixTheme.textStyles.footnote1.copy(
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = if (emphasized || failure) FontWeight.Medium else FontWeight.Normal,
+                        )
+                    } else {
+                        MiuixTheme.textStyles.body2.copy(fontSize = 13.sp, lineHeight = 18.sp)
+                    },
                     textAlign = TextAlign.End,
                     color = tint,
                 )

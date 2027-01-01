@@ -2,6 +2,7 @@ package dev.amenhancer.module.lyrics.source
 
 import dev.amenhancer.module.CurrentSongDetails
 import dev.amenhancer.module.hook.AutoLyricsCandidate
+import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.hook.TtmlTimingPolicy
 import dev.amenhancer.module.lyrics.AmllTtmlFormatConverter
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
@@ -94,6 +95,30 @@ class PlatformLyricsClient(
         return AutoLyricsCandidate(source, ttml, platformId = platformId)
     }
 
+    fun probeTimings(
+        source: String,
+        songs: List<PlatformSong>,
+        current: () -> Boolean = { true },
+        onResolved: (String, TtmlTimingMode) -> Unit,
+    ) {
+        if (!enabled() || !current() || songs.isEmpty()) return
+        val valid = songs.distinctBy { it.id }.filter { validId(source, it.id) }
+        if (valid.isEmpty()) return
+        when (source) {
+            CustomLyricsSources.QQ_MUSIC -> probeQqTimings(valid, current, onResolved)
+            CustomLyricsSources.NETEASE -> {
+                for (song in valid) {
+                    if (!enabled() || !current()) return
+                    val mode = runCatching {
+                        neteaseTiming(song.id, song.durationMs.takeIf { it > 0L })
+                    }.getOrNull() ?: continue
+                    if (!enabled() || !current()) return
+                    onResolved(song.id, mode)
+                }
+            }
+        }
+    }
+
     private fun searchNetease(query: String): List<PlatformSong>? {
         val raw = http.get("https://music.163.com/api/cloudsearch/pc?s=${encode(query)}&type=1&offset=0&limit=12")
             ?: return null
@@ -152,18 +177,58 @@ class PlatformLyricsClient(
         }
     }
 
+    private fun neteaseTiming(id: String, durationMs: Long?): TtmlTimingMode? {
+        val raw = http.get("https://music.163.com/api/song/lyric/v1?id=$id&cp=false&lv=0&yv=0") ?: return null
+        val data = JSONObject(raw).takeIf { it.optInt("code") == 200 && !it.optBoolean("uncollected") } ?: return null
+        val words = data.optJSONObject("yrc")?.string("lyric")
+        if (words != null) {
+            TimedLyricsTtml.timingMode(words, qq = false, durationMs = durationMs)?.let { return it }
+        }
+        val lines = data.optJSONObject("lrc")?.string("lyric") ?: return null
+        return TimedLyricsTtml.timingMode(lines, qq = false, durationMs = durationMs)
+    }
+
+    private fun probeQqTimings(
+        songs: List<PlatformSong>,
+        current: () -> Boolean,
+        onResolved: (String, TtmlTimingMode) -> Unit,
+    ) {
+        for (chunk in songs.chunked(10)) {
+            if (!enabled() || !current()) return
+            val request = JSONObject()
+            chunk.forEachIndexed { i, song ->
+                val param = JSONObject().put("songMID", song.id).put("qrc", 1).put("crypt", 1).put("trans", 0).put("roma", 0)
+                request.put("req$i", method("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", param))
+            }
+            val response = runCatching { musicu(request) }.getOrNull() ?: continue
+            if (!enabled() || !current()) return
+            chunk.forEachIndexed { i, song ->
+                val result = response.data("req$i") ?: return@forEachIndexed
+                val plain = qqPlainLyric(result, "lyric") ?: return@forEachIndexed
+                val mode = TimedLyricsTtml.timingMode(
+                    plain,
+                    qq = true,
+                    startTs = result.optLong("startTs"),
+                    durationMs = song.durationMs.takeIf { it > 0L },
+                ) ?: return@forEachIndexed
+                onResolved(song.id, mode)
+            }
+        }
+    }
+
+    private fun qqPlainLyric(result: JSONObject?, key: String): String? {
+        val raw = result?.string(key) ?: return null
+        val plain = if (raw.contains('[') || raw.contains("LyricContent")) raw else QrcCodec.decrypt(raw) ?: return null
+        return plain.takeIf { it.contains('[') || it.contains("LyricContent") }
+    }
+
     private fun qqLyrics(mid: String, durationMs: Long?, requireWord: Boolean, active: () -> Boolean): String? {
         val param = JSONObject().put("songMID", mid).put("qrc", 1).put("crypt", 1).put("trans", 1).put("roma", 1)
         val result = musicu(JSONObject().put("req", method("music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", param)))
             ?.data("req")
         val start = result?.optLong("startTs")
-        fun text(key: String): String? {
-            val raw = result?.string(key) ?: return null
-            val plain = if (raw.contains('[') || raw.contains("LyricContent")) raw else QrcCodec.decrypt(raw) ?: return null
-            return plain.takeIf { it.contains('[') || it.contains("LyricContent") }
-        }
-        val timed = text("lyric")?.let { main ->
-            TimedLyricsTtml.convert(main, text("trans"), text("roma"), true, start, durationMs)
+        val timed = qqPlainLyric(result, "lyric")?.let { main ->
+            TimedLyricsTtml.convert(main, qqPlainLyric(result, "trans"), qqPlainLyric(result, "roma"), true, start, durationMs)
         }
         if (timed != null && TtmlTimingPolicy.isWord(timed)) return timed
         if (!active()) return null

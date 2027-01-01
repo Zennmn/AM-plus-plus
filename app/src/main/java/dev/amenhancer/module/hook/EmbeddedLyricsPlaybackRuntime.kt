@@ -231,6 +231,21 @@ internal class EmbeddedLyricsPlaybackRuntime(
     override fun searchSongs(id: Long, source: String, query: String, current: () -> Boolean): List<PlatformSong>? =
         platforms?.search(source, query) { current() && synchronized(lock) { songId == id && !closed } }
 
+    override fun probeSongTimings(
+        id: Long,
+        source: String,
+        songs: List<PlatformSong>,
+        current: () -> Boolean,
+        onResolved: (String, TtmlTimingMode) -> Unit,
+    ) {
+        platforms?.probeTimings(
+            source = source,
+            songs = songs,
+            current = { current() && synchronized(lock) { songId == id && !closed } },
+            onResolved = onResolved,
+        )
+    }
+
     override fun matchSong(id: Long, source: String, song: PlatformSong?) {
         if (source !in CustomLyricsSources.FALLBACKS || !settings().customLyricsEnabled || !available(source)) return
         if (song == null) selectAutomatic(id, forget = source)

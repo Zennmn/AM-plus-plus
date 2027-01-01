@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics
 
+import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.lyrics.source.PlatformSong
 
 /** Selection policy identifiers are independent of cached lyric bodies. */
@@ -48,6 +49,14 @@ interface LyricsPlaybackControls {
     fun matchedSong(id: Long, source: String): PlatformSong?
     /** Run on a worker. Null indicates a failed request, an empty list a completed search. */
     fun searchSongs(id: Long, source: String, query: String, current: () -> Boolean): List<PlatformSong>?
+    /** Run on a worker. Resolves word/line lyric timing badges without blocking search results. */
+    fun probeSongTimings(
+        id: Long,
+        source: String,
+        songs: List<PlatformSong>,
+        current: () -> Boolean,
+        onResolved: (String, TtmlTimingMode) -> Unit,
+    ) = Unit
     fun matchSong(id: Long, source: String, song: PlatformSong?)
     fun setOffset(appleMusicId: Long, source: String, offsetMs: Int): Boolean
     /** Disk operations: callers must use their existing background worker. */

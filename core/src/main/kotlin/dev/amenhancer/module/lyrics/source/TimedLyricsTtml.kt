@@ -1,5 +1,6 @@
 package dev.amenhancer.module.lyrics.source
 
+import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import java.lang.Character.UnicodeScript
 import kotlin.math.abs
@@ -19,6 +20,24 @@ internal object TimedLyricsTtml {
     private const val QQ_READING_TOLERANCE_MS = 10L
     private const val APPLE = "http://music.apple.com/lyric-ttml-internal"
 
+    fun timingMode(
+        main: String?,
+        qq: Boolean,
+        startTs: Long? = null,
+        durationMs: Long? = null,
+    ): TtmlTimingMode? {
+        val original = parse(main, qq, durationMs)
+        if (original.isEmpty()) return null
+        val cutoff = startTs?.takeIf { qq && it > 0 && original.last().start >= it } ?: 0L
+        return if (hasWordTiming(original, cutoff)) TtmlTimingMode.WORD else TtmlTimingMode.NON_WORD
+    }
+
+    private fun hasWordTiming(lines: List<Line>, cutoff: Long): Boolean = lines.any { line ->
+        if (line.start < cutoff) return@any false
+        val first = line.words.firstOrNull { it.end > it.start && it.text.isNotBlank() } ?: return@any false
+        line.words.any { it.start != first.start && it.end > it.start && it.text.isNotBlank() }
+    }
+
     fun convert(
         main: String,
         translation: String? = null,
@@ -31,11 +50,7 @@ internal object TimedLyricsTtml {
         if (original.isEmpty()) return null
         val cutoff = startTs?.takeIf { qq && it > 0 && original.last().start >= it } ?: 0L
         // Measure source timing before compacting short words, even if a line becomes a single span.
-        val wordTimed = original.any { line ->
-            if (line.start < cutoff) return@any false
-            val first = line.words.firstOrNull { it.end > it.start && it.text.isNotBlank() } ?: return@any false
-            line.words.any { it.start != first.start && it.end > it.start && it.text.isNotBlank() }
-        }
+        val wordTimed = hasWordTiming(original, cutoff)
         val lines = original.map { line ->
             val words = mergeShortCjk(attachPunctuation(line.words))
             if (words === line.words) line else line.copy(words = words)

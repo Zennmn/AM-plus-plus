@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -29,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -42,12 +44,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import dev.amenhancer.module.CurrentSongDetails
+import dev.amenhancer.module.hook.TtmlTimingMode
 import dev.amenhancer.module.i18n.ModuleText
 import dev.amenhancer.module.lyrics.LyricsPlaybackControls
 import dev.amenhancer.module.lyrics.source.PlatformSong
@@ -58,6 +62,7 @@ import java.math.RoundingMode
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
@@ -102,6 +107,7 @@ internal fun LyricsSongMatchContent(
     var revision by remember(id) { mutableIntStateOf(0) }
     var results by remember(id, source, revision) { mutableStateOf<List<PlatformSong>?>(null) }
     var searching by remember(id, source, revision) { mutableStateOf(submitted.isNotEmpty()) }
+    val timings = remember(id, source) { mutableStateMapOf<String, TtmlTimingMode>() }
     val search: () -> Unit = {
         val keyword = input.text.toString().trim()
         focus.clearFocus()
@@ -118,6 +124,20 @@ internal fun LyricsSongMatchContent(
             controls.searchSongs(id, service, keyword) { isActive }
         }
         searching = false
+    }
+    LaunchedEffect(active, id, source, bound, results) {
+        if (!active) return@LaunchedEffect
+        val targets = (listOfNotNull(bound) + results.orEmpty())
+            .distinctBy { it.id }
+            .filterNot { it.id in timings }
+        if (targets.isEmpty()) return@LaunchedEffect
+        val service = source
+        val uiScope = this
+        withContext(Dispatchers.IO) {
+            controls.probeSongTimings(id, service, targets, { isActive }) { trackId, mode ->
+                uiScope.launch { timings[trackId] = mode }
+            }
+        }
     }
 
     fun choose(track: PlatformSong?) {
@@ -180,7 +200,9 @@ internal fun LyricsSongMatchContent(
                     .verticalScroll(scroll)
                 Column(Modifier.fillMaxWidth().then(viewport)) {
                     if (bound != null) {
-                        RecordingRow(bound, song.durationMs, locale, saved = true) { choose(bound) }
+                        RecordingRow(bound, song.durationMs, locale, timing = timings[bound.id], saved = true) {
+                            choose(bound)
+                        }
                     }
                     if (message != null) {
                         MatchNotice(message, locale, search)
@@ -194,7 +216,7 @@ internal fun LyricsSongMatchContent(
                         Column {
                             results.orEmpty().filterNot { it.id == bound?.id }.forEachIndexed { index, item ->
                                 if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 10.dp))
-                                RecordingRow(item, song.durationMs, locale) { choose(item) }
+                                RecordingRow(item, song.durationMs, locale, timing = timings[item.id]) { choose(item) }
                             }
                         }
                     }
@@ -277,10 +299,41 @@ internal fun matchDurationDifference(trackMs: Long, currentMs: Long?, locale: Lo
 }
 
 @Composable
+private fun TimingTag(mode: TtmlTimingMode, locale: Locale) {
+    val colors = MiuixTheme.colorScheme
+    val dark = colors.background.luminance() < .5f
+    val word = mode == TtmlTimingMode.WORD
+    val background = when {
+        word -> colors.primary.copy(alpha = if (dark) .18f else .12f)
+        else -> colors.onSurface.copy(alpha = if (dark) .10f else .07f)
+    }
+    val contentColor = if (word) colors.primary else colors.onSurfaceVariantSummary
+    val label = if (word) ModuleText.LYRICS_MATCH_TIMING_WORD else ModuleText.LYRICS_MATCH_TIMING_LINE
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(5.dp))
+            .background(background)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label.text(locale = locale),
+            color = contentColor,
+            style = MiuixTheme.textStyles.footnote1.copy(
+                fontWeight = if (word) FontWeight.Medium else FontWeight.Normal,
+            ),
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
 private fun RecordingRow(
     track: PlatformSong,
     currentMs: Long?,
     locale: Locale,
+    timing: TtmlTimingMode? = null,
     saved: Boolean = false,
     onClick: () -> Unit,
 ) {
@@ -291,18 +344,35 @@ private fun RecordingRow(
         insideMargin = PaddingValues(horizontal = 10.dp, vertical = 11.dp),
         onClick = onClick,
         endActions = {
-            val seconds = track.durationMs / 1000
-            if (track.durationMs > 0L) {
+            val hasDuration = track.durationMs > 0L
+            if (hasDuration || timing != null) {
+                val seconds = track.durationMs / 1000
                 val difference = remember(track.durationMs, currentMs, locale) {
-                    matchDurationDifference(track.durationMs, currentMs, locale)
+                    if (hasDuration) matchDurationDifference(track.durationMs, currentMs, locale) else null
                 }
-                Column(Modifier.padding(start = 8.dp), horizontalAlignment = Alignment.End) {
-                    Text(
-                        "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
-                        color = colors.onSurface,
-                        style = MiuixTheme.textStyles.body2.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                    )
+                Column(
+                    modifier = Modifier.padding(start = 8.dp),
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        AnimatedVisibility(
+                            visible = timing != null,
+                            enter = fadeIn(tween(150)),
+                            exit = ExitTransition.None,
+                        ) {
+                            timing?.let { TimingTag(it, locale) }
+                        }
+                        if (hasDuration) Text(
+                            "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}",
+                            color = colors.onSurface,
+                            style = MiuixTheme.textStyles.body2.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                        )
+                    }
                     if (difference != null) Text(
                         difference,
                         color = colors.onSurfaceVariantSummary,

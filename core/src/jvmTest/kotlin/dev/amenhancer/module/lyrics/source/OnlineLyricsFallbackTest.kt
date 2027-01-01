@@ -112,6 +112,18 @@ class OnlineLyricsFallbackTest {
         assertTrue(subtitle.matches(listOf("Song - Part Two feat. B"), listOf("A")))
     }
 
+    @Test fun bilingualArtistCreditsMatchWithoutRelaxingSingleScriptNames() {
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Sick Of You", "JUDE")).matches(listOf("Sick Of You"), listOf("JUDE曾若华")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Sick Of You", "曾若华")).matches(listOf("Sick Of You"), listOf("JUDE曾若华")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "G.E.M.")).matches(listOf("Song"), listOf("G.E.M.邓紫棋")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "Eason Chan")).matches(listOf("Song"), listOf("陈奕迅 (Eason Chan)")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "JUDE 曾若华")).matches(listOf("Song"), listOf("JUDE曾若华")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "JUDE & B")).matches(listOf("Song"), listOf("JUDE曾若华 / B")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "JUDE张学友")).matches(listOf("Song"), listOf("JUDE曾若华")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "A")).matches(listOf("Song"), listOf("A B")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "中島")).matches(listOf("Song"), listOf("中島 美嘉")))
+    }
+
     @Test fun equivalentVersionsMatchAcrossLanguagesAndAliases() {
         val groups = listOf(
             listOf("Live", "现场版", "現場"),

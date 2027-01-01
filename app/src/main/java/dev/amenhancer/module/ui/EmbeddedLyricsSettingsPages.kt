@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -72,6 +73,7 @@ import top.yukonga.miuix.kmp.basic.ButtonDefaults
 import top.yukonga.miuix.kmp.basic.CardDefaults
 import top.yukonga.miuix.kmp.basic.HorizontalDivider
 import top.yukonga.miuix.kmp.basic.IconButton
+import top.yukonga.miuix.kmp.basic.SmallTitle
 import top.yukonga.miuix.kmp.basic.Surface
 import top.yukonga.miuix.kmp.basic.Switch
 import top.yukonga.miuix.kmp.basic.Text
@@ -561,24 +563,12 @@ private fun AutomaticLyricsSourceOrderEditor(
         sourceGroup(0 until primaryCount)
         EmbeddedSettingsNotice(localizedText(ModuleText.LUNABEAT_AFTER_NATIVE))
         if (visibleSources.size > primaryCount) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    localizedText(ModuleText.FALLBACK_LYRICS_ORDER),
-                    modifier = Modifier.weight(1f),
-                    style = MiuixTheme.textStyles.body2,
-                )
-                Text(
-                    localizedText(ModuleText.FALLBACK_LYRICS_SWAP),
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    style = MiuixTheme.textStyles.body2,
-                )
-            }
+            SmallTitle(
+                text = localizedText(ModuleText.FALLBACK_LYRICS_ORDER),
+                modifier = Modifier.semantics { heading() },
+                insideMargin = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
+            )
             sourceGroup(primaryCount..visibleSources.lastIndex)
-            EmbeddedSettingsNotice(localizedText(ModuleText.FALLBACK_LYRICS_ORDER_HINT))
         }
     }
     val resetLabel = localizedText(ModuleText.RESET_DEFAULT)
