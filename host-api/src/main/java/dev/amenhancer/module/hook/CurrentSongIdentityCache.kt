@@ -69,11 +69,17 @@ class CurrentSongIdentityCache {
 
     /** Read an already resolved title without changing the identity or triggering a catalog request. */
     @Volatile var lyricsCorrection: ((Long) -> LyricsTextMatch?)? = null
+    @Volatile var lyricsAlbumCorrection: ((Long) -> String?)? = null
 
     fun lyricsDetails(appleMusicId: Long): CurrentSongDetails? {
         val song = current.get()?.details?.takeIf { it.appleMusicId == appleMusicId } ?: return null
-        val corrected = lyricsCorrection?.invoke(appleMusicId) ?: return song
-        return song.copy(corrected = corrected)
+        val corrected = lyricsCorrection?.invoke(appleMusicId)
+        val correctedAlbum = lyricsAlbumCorrection?.invoke(appleMusicId)?.trim()?.takeIf(String::isNotEmpty)
+        return if (corrected == null && correctedAlbum == null) song
+        else song.copy(
+            corrected = corrected ?: song.corrected,
+            correctedAlbum = correctedAlbum ?: song.correctedAlbum,
+        )
     }
 
     fun libraryItemWithoutAdamId(persistentId: Long): Any? = libraryItem?.takeIf { it.first == persistentId }?.second

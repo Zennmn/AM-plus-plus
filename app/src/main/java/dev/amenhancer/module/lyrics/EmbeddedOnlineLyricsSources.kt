@@ -16,16 +16,52 @@ import dev.amenhancer.module.model.LyricsTextMatch
 import java.io.File
 
 private val cjkNameGap = Regex(
-    """(?<=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])[\s\p{Z}]+(?=[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])""",
+    """(?<=[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])[\s\p{Z}]+(?=[\u3005\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af])""",
 )
 
-// QQ lists some Japanese names in simplified Chinese. Keep the original spelling
-// in search requests and saved matches, and keep separate artist credits intact.
-internal fun qqArtistKey(name: String): String {
-    val compact = name.replace(cjkNameGap, "")
-    if (Build.VERSION.SDK_INT < 29 || compact.none { it in '\u3400'..'\u9fff' }) return compact
-    return runCatching { Transliterator.getInstance("Traditional-Simplified").transliterate(compact) }
-        .getOrDefault(compact)
+// Japanese Shinjitai / variant Hanzi not covered by Android ICU Traditional-Simplified.
+private val shinjitaiToSimplified: Map<Char, Char> = buildMap {
+    val pairs =
+        "桜樱気气絵绘駅驿聴听剣剑竜龙黒黑歩步悪恶獣兽暁晓広广変变楽乐辺边蛍萤対对図图売卖読读続续戦战伝传転转芸艺薬药観观権权歓欢" +
+        "鉄铁銭钱鉱矿沢泽訳译釈释択择駆驱騒骚験验髪发発发廃废譲让醸酿豊丰挙举満满済济斉齐厳严帰归戯戏拠据経经軽轻継继圏圈県县検检" +
+        "険险顕显歳岁雑杂賛赞糸丝児儿収收従从渋涩縦纵処处奨奖焼烧剰剩壌壤嬢娘浄净畳叠粋粹酔醉髄髓瀬濑摂摄専专繊纤捜搜挿插巣巢痩瘦" +
+        "総总増增臓脏蔵藏帯带滝泷単单団团弾弹遅迟鋳铸庁厅逓递徳德悩恼脳脑覇霸拝拜抜拔払拂仏佛舗铺穂穗毎每黙默揺摇様样頼赖覧览両两" +
+        "猟猎涙泪隷隶霊灵齢龄暦历歴历錬炼労劳実实覚觉栄荣営营円圆縁缘応应仮假価价懐怀壊坏拡扩殻壳勧劝巻卷陥陷亀龟犠牺郷乡恵惠渓溪" +
+        "鶏鸡倹俭砕碎斎斋剤剂桟栈歯齿粛肃乗乘隠隐穏稳撃击渇渴掲揭焔焰呪咒"
+    var i = 0
+    while (i + 1 < pairs.length) {
+        put(pairs[i], pairs[i + 1])
+        i += 2
+    }
+}
+
+private val traditionalToSimplified = ThreadLocal<Transliterator?>()
+
+// Normalizes Traditional Chinese and Japanese Shinjitai for platform matching and fallback queries
+// without mutating the original Apple Music display names or saved cache keys.
+internal fun platformTextKey(text: String): String {
+    val compact = text.replace(cjkNameGap, "")
+    if (compact.none { it in '\u3400'..'\u9fff' || it in '\uf900'..'\ufaff' }) return compact
+    val simplified = if (Build.VERSION.SDK_INT >= 29) {
+        val transliterator = traditionalToSimplified.get() ?: runCatching {
+            Transliterator.getInstance("Traditional-Simplified")
+        }.getOrNull()?.also(traditionalToSimplified::set)
+        if (transliterator != null) runCatching { transliterator.transliterate(compact) }.getOrDefault(compact)
+        else compact
+    } else {
+        compact
+    }
+    var changed = false
+    for (c in simplified) {
+        if (c in shinjitaiToSimplified) {
+            changed = true
+            break
+        }
+    }
+    if (!changed) return simplified
+    return buildString(simplified.length) {
+        for (c in simplified) append(shinjitaiToSimplified[c] ?: c)
+    }
 }
 
 internal fun createEmbeddedOnlineLyricsImporter(

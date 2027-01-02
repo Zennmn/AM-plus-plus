@@ -300,4 +300,65 @@ class OnlineLyricsFallbackTest {
         val exactId = AutoLyricsSource(CustomLyricsSources.AM_LYRICS, { null }) { longRearranged }
         assertEquals(longRearranged, AutoLyricsSourceResolver(listOf(exactId)).fetch(song.appleMusicId, listOf(CustomLyricsSources.AM_LYRICS), song)?.ttml)
     }
+
+    @Test fun deterministicNormalizationAndVersionIsolationStayStrictForCatalogs() {
+        // Diacritics stripped without mangling Japanese kana dakuten.
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Déjà Vu", "Beyoncé")).matches(listOf("Deja Vu"), listOf("Beyonce")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("が", "A")).matches(listOf("か"), listOf("A")))
+
+        // CJK title punctuation gap and Latin abbreviation / tight-hyphen equivalence.
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("愛、おぼえていますか", "飯島真理")).matches(listOf("愛おぼえていますか"), listOf("飯島真理")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "G.E.M.")).matches(listOf("Song"), listOf("GEM")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "S.H.E")).matches(listOf("Song"), listOf("SHE")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "T-ARA")).matches(listOf("Song"), listOf("TARA")))
+
+        // Guest credit extensions and (Remix feat. B) preservation.
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song (with B)", "A")).matches(listOf("Song"), listOf("A & B")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song (w/ B)", "A")).matches(listOf("Song"), listOf("A & B")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song (prod. B)", "A")).matches(listOf("Song"), listOf("A")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song (prod. by B)", "A")).matches(listOf("Song"), listOf("A / B")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Stay With Me", "A")).matches(listOf("Stay"), listOf("A & Me")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song (Remix feat. B)", "A")).matches(listOf("Song"), listOf("A & B")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song (Remix feat. B)", "A")).matches(listOf("Song (Remix)"), listOf("A & B")))
+
+        // Harmless tags, soundtrack annotations, and 《Love Live!》 protection.
+        val base = LyricsTextMatcher(LyricsTextMatch("Snow halation", "μ's"))
+        for (tag in listOf(
+            "(Album Version)", "(Single Version)", "(Original Mix)", "(Studio Version)",
+            "(Digital Master)", "(Bonus Track)", "(Radio Edit)", "(Full Ver.)", "(Official Audio)",
+            "(《Love Live!》插曲)", "(TV动画《Love Live!》第9话插曲)",
+            """(From "La La Land")""", "(Theme from Titanic)", "(Original Motion Picture Soundtrack)",
+        )) {
+            assertTrue(tag, base.matches(listOf("Snow halation $tag"), listOf("μ's")))
+        }
+        assertFalse(base.matches(listOf("Snow halation (《Love Live!》插曲 Live)"), listOf("μ's")))
+        assertFalse(base.matches(listOf("Snow halation (《Love Live!》插曲 TV Size)"), listOf("μ's")))
+        for (strong in listOf("Mix", "DJ版", "纯音乐", "Unplugged", "Sped Up", "Slowed", "TV Size", "Short Ver.", "8D", "铃声版")) {
+            assertFalse(strong, base.matches(listOf("Snow halation ($strong)"), listOf("μ's")))
+        }
+
+        // Static catalog matcher must keep Remaster strict, canonicalize year/word order, and not split bilingual titles.
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Bohemian Rhapsody (Remastered 2011)", "Queen"))
+            .matches(listOf("Bohemian Rhapsody (2011 Remaster)"), listOf("Queen")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Bohemian Rhapsody (Remastered 2011)", "Queen"))
+            .matches(listOf("Bohemian Rhapsody - 2011 Remastered Version"), listOf("Queen")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Bohemian Rhapsody (2011 Remaster)", "Queen"))
+            .matches(listOf("Bohemian Rhapsody (2023 Remaster)"), listOf("Queen")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song (2011 Remaster)", "A")).matches(listOf("Song"), listOf("A")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("告白气球 (Love Confession)", "周杰伦")).matches(listOf("告白气球"), listOf("周杰伦")))
+
+        // Extended bilingual artist credits, merged multi-artist overlap, and asymmetric punctuated artist names.
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "IU")).matches(listOf("Song"), listOf("아이유 (IU)")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "YOASOBI")).matches(listOf("Song"), listOf("YOASOBI ヨアソビ")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "西野カナ")).matches(listOf("Song"), listOf("西野加奈 (西野カナ)")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "宇多田")).matches(listOf("Song"), listOf("宇多田ヒカル")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Song", "A")).matches(listOf("Song"), listOf("A / B"), allowSharedArtist = true))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "A")).matches(listOf("Song"), listOf("A B"), allowSharedArtist = true))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("See You Again", "Tyler, The Creator")).matches(listOf("See You Again"), listOf("Tyler The Creator")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("September", "Earth, Wind & Fire")).matches(listOf("September"), listOf("Earth Wind & Fire")))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Back In Black", "AC/DC")).matches(listOf("Back In Black"), listOf("ACDC")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Song", "A / B")).matches(listOf("Song"), listOf("AB")))
+        assertFalse(LyricsTextMatcher(LyricsTextMatch("Back In Black", "AC/DC")).matches(listOf("Back In Black"), listOf("AC"), allowSharedArtist = true))
+        assertTrue(LyricsTextMatcher(LyricsTextMatch("Save Your Tears", "Ariana Grande, The Weeknd")).matches(listOf("Save Your Tears"), listOf("Ariana Grande", "The Weeknd")))
+    }
 }

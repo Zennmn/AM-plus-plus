@@ -25,6 +25,7 @@ internal class CurrentItemIdentitySeam(
     private var currentItemGetPersistentId: Method? = null
     private var currentItemGetTitle: Method? = null
     private var currentItemGetArtistName: Method? = null
+    private var currentItemGetAlbumTitle: Method? = null
     private var playbackDuration: Method? = null
 
     /** The verified current item field resolution summary, or null before resolve. */
@@ -61,6 +62,8 @@ internal class CurrentItemIdentitySeam(
         playbackDuration = runCatching { playbackType?.getMethod("getPlaybackDuration") }.getOrNull()
         currentItemGetTitle = resolveStringGetter(currentItemFieldValue.type, "getTitle")
         currentItemGetArtistName = resolveStringGetter(currentItemFieldValue.type, "getArtistName")
+        currentItemGetAlbumTitle = resolveStringGetter(currentItemFieldValue.type, "getAlbumTitle")
+            ?: playbackType?.let { resolveStringGetter(it, "getAlbumTitle") }
         fieldSummary = currentItemResolution.summary
         metadataSummary = buildList {
             if (currentItemGetTitle == null) add("current-item-title-method unavailable")
@@ -119,6 +122,7 @@ internal class CurrentItemIdentitySeam(
                 artist = invokeStringGetter(currentItemGetArtistName, item),
                 durationMs = runCatching { (playbackDuration?.invoke(item) as? Number)?.toLong() }
                     .getOrNull()?.takeIf { it > 0L }?.times(1_000L),
+                album = invokeStringGetter(currentItemGetAlbumTitle, item),
             )
         }.getOrNull()
     }
