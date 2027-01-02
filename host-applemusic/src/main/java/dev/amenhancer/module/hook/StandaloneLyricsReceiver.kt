@@ -161,29 +161,29 @@ internal class StandaloneLyricsReceiver(
         xml = text
         source = selection.source
         introNames = names
-        parse = scope.launch {
+        parse = scope.launch(Dispatchers.Default) {
             val prepared = try {
-                withContext(Dispatchers.Default) {
-                    val parsed = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
-                    val filtered = if (names != null) parsed.withoutCreditLines(names) else parsed
-                    val lyrics = previous?.takeIf { it == filtered } ?: filtered
-                    Triple(lyrics.takeIf { it.lines.isNotEmpty() }, ChineseLyricsPronunciation.shouldHide(text), lyrics.annotations())
-                }
+                val parsed = direct?.song ?: TtmlLyricsParser.parse(text, Locale.getDefault().toLanguageTag())
+                val filtered = if (names != null) parsed.withoutCreditLines(names) else parsed
+                val lyrics = previous?.takeIf { it == filtered } ?: filtered
+                Triple(lyrics.takeIf { it.lines.isNotEmpty() }, ChineseLyricsPronunciation.shouldHide(text), lyrics.annotations())
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
                 ModernXposedRuntime.log("Standalone TTML preparation failed", error)
                 null
             }
-            if (previous != null && prepared?.first == null) return@launch
-            song = prepared?.first
-            displayedSource = selection.source
-            chinese = prepared?.second == true
-            if (prepared != null) annotations = prepared.third
-            val ready = song
-            if (ready == null) empty = selection.emptyState(observed)
-            else controls?.onDisplayed(this@StandaloneLyricsReceiver, id, selection.source, ready.timing != "None")
-            changed()
+            withContext(Dispatchers.Main) {
+                if (previous != null && prepared?.first == null) return@withContext
+                song = prepared?.first
+                displayedSource = selection.source
+                chinese = prepared?.second == true
+                if (prepared != null) annotations = prepared.third
+                val ready = song
+                if (ready == null) empty = selection.emptyState(observed)
+                else controls?.onDisplayed(this@StandaloneLyricsReceiver, id, selection.source, ready.timing != "None")
+                changed()
+            }
         }
     }
 
