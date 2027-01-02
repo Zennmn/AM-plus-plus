@@ -104,9 +104,26 @@ class CurrentSongIdentityTargetTest {
         }
         assertNull(cache.lyricsDetails(43L))
         assertEquals(raw.copy(corrected = names), cache.lyricsDetails(42L))
+        cache.lyricsAlbumCorrection = { id ->
+            assertEquals(42L, id)
+            "Corrected Album"
+        }
+        assertEquals(raw.copy(corrected = names, correctedAlbum = "Corrected Album"), cache.lyricsDetails(42L))
         assertEquals(raw, cache.current()?.details)
         cache.lyricsCorrection = null
+        cache.lyricsAlbumCorrection = null
         assertEquals(raw, cache.lyricsDetails(42L))
+    }
+
+    @Test
+    fun `seam reads optional album title when available`() {
+        val seam = CurrentItemIdentitySeam(resolver(AlbumSongFragment::class.java))
+        assertNull(seam.resolve(AlbumSongFragment.installMethod(), AlbumSongItem::class.java))
+
+        assertEquals(
+            CurrentSongDetails(67890L, "Song", "Artist", 175_000L, album = "Album Title"),
+            seam.detailsOfItem(AlbumSongItem("67890", "Song", "Artist", "Album Title")),
+        )
     }
 
     @Test
@@ -231,6 +248,32 @@ private class SongFragment(item: SongItem?) {
     companion object {
         fun installMethod(): Method =
             SongFragment::class.java.getDeclaredMethod("I2", Any::class.java)
+    }
+}
+
+private class AlbumSongItem(
+    private val id: String,
+    private val title: String,
+    private val artistName: String,
+    private val albumTitle: String,
+) {
+    fun getId(): String = id
+    fun getTitle(): String = title
+    fun getArtistName(): String = artistName
+    fun getAlbumTitle(): String = albumTitle
+    fun getPlaybackDuration(): Long = 175L
+}
+
+private class AlbumSongFragment(item: AlbumSongItem?) {
+    @JvmField
+    var c: AlbumSongItem? = item
+
+    @Suppress("UNUSED_PARAMETER")
+    fun I2(ptr: Any) = Unit
+
+    companion object {
+        fun installMethod(): Method =
+            AlbumSongFragment::class.java.getDeclaredMethod("I2", Any::class.java)
     }
 }
 

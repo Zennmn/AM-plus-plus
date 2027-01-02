@@ -12,7 +12,7 @@ import dev.amenhancer.module.config.EmbeddedContentManager
 import dev.amenhancer.module.config.cachedSongDisplayName
 import dev.amenhancer.module.config.isCompleteCacheSongName
 import dev.amenhancer.module.lyrics.ChineseLyricsPronunciation
-import dev.amenhancer.module.lyrics.qqArtistKey
+import dev.amenhancer.module.lyrics.platformTextKey
 import dev.amenhancer.module.lyrics.TtmlInputPolicy
 import dev.amenhancer.module.lyrics.LyricsPlaybackSources
 import dev.amenhancer.module.model.CustomLyricsSources
@@ -62,7 +62,7 @@ internal fun createAutoLyricsRuntime(
     val platforms = PlatformLyricsClient(
         http = lyricTransport,
         enabled = { configuration().let { it.customLyricsEnabled && it.fallbackLyricsEnabled } },
-        qqArtistKey = ::qqArtistKey,
+        textKey = ::platformTextKey,
         binding = { id, source -> sourceStore.matchedSong(id, source)?.id },
     )
     val resolver = AutoLyricsSourceResolver.fixed(

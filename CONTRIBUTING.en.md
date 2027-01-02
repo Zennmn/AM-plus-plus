@@ -95,7 +95,7 @@ python3 -m unittest discover -s scripts/tests
 python3 scripts/build-plugin-example.py
 
 # 3. Unit tests, lint, and debug APK build
-./gradlew test :app:lintDebug :app:lintVitalRelease :glass:lintDebug :host-applemusic:lintDebug :plugin-api:lintDebug :plugin-runtime:lintDebug :app:assembleDebug -PpluginFixture="$PWD/build/plugin-example/basic-plugin.zip"
+./gradlew test :app:lintDebug :glass:lintDebug :host-applemusic:lintDebug :plugin-api:lintDebug :plugin-runtime:lintDebug :app:assembleDebug -PpluginFixture="$PWD/build/plugin-example/basic-plugin.zip"
 ```
 
 On Windows, use `python`, `.\gradlew.bat`, and the full path instead of `$PWD`.

@@ -86,6 +86,11 @@ object AppleMusicHostFactory {
                 metadataRuntime?.effectiveAlias(id.toString())?.let { LyricsTextMatch(it.title, it.artist) }
             } else null
         }
+        currentSong.lyricsAlbumCorrection = { id ->
+            if (config.settings().titleCorrectionEnabled) {
+                metadataRuntime?.effectiveAlias(id.toString())?.album?.takeIf(String::isNotBlank)
+            } else null
+        }
         val standaloneLyrics = run {
             runCatching { RetiredFragmentPane.install(classLoader, profile) }.onFailure {
                 ModernXposedRuntime.log("Could not install retired player pane cleanup", it)

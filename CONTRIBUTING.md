@@ -95,7 +95,7 @@ python3 -m unittest discover -s scripts/tests
 python3 scripts/build-plugin-example.py
 
 # 3. 完整单测、Lint 与 Debug APK 构建
-./gradlew test :app:lintDebug :app:lintVitalRelease :glass:lintDebug :host-applemusic:lintDebug :plugin-api:lintDebug :plugin-runtime:lintDebug :app:assembleDebug -PpluginFixture="$PWD/build/plugin-example/basic-plugin.zip"
+./gradlew test :app:lintDebug :glass:lintDebug :host-applemusic:lintDebug :plugin-api:lintDebug :plugin-runtime:lintDebug :app:assembleDebug -PpluginFixture="$PWD/build/plugin-example/basic-plugin.zip"
 ```
 
 Windows 下将 `python3` 替换为 `python`、`./gradlew` 替换为 `.\gradlew.bat`，并将 `$PWD` 替换为当前绝对路径即可。

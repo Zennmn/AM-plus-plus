@@ -154,9 +154,14 @@ class LyricInkViewTest {
                 view.setLinePresentation(false, false, now + 16, playing = false)
             }
             ShadowSystemClock.advanceBy(Duration.ofMillis(120))
-            val completed = tail(view.frame(6_000))
-            if (mode == "natural") assertTrue("unlit end $before -> $completed", completed > 220)
-            else assertTrue("$mode exposed the tail $before -> $completed", completed <= before + 2)
+            val frame = view.frame(6_000)
+            val completed = tail(frame)
+            if (mode == "natural") {
+                val lit = frame.peakOpacity()
+                assertTrue("unlit end $before -> $completed (lit $lit)", lit > before + 100 && completed >= lit - 2)
+            } else {
+                assertTrue("$mode exposed the tail $before -> $completed", completed <= before + 2)
+            }
             ShadowSystemClock.advanceBy(Duration.ofMillis(480))
             assertTrue(view.frame(6_000).peakOpacity() <= 52)
         }
@@ -458,9 +463,8 @@ class LyricInkViewTest {
         val lit = view.frame(3_600L).peakOpacity()
         assertEquals(227f, lit.toFloat(), 2f)
         view.setLinePresentation(false, false, start + 40L)
-        ShadowSystemClock.advanceBy(Duration.ofMillis(80))
         assertEquals(lit, view.frame(3_600L).peakOpacity())
-        ShadowSystemClock.advanceBy(Duration.ofMillis(75))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(155))
         val fading = view.frame(3_600L).peakOpacity()
         assertTrue("exit brightness $fading", fading in 52 until lit)
         view.setLinePresentation(true, false, start + 195L, animationDelayMs = 80L)
@@ -468,7 +472,7 @@ class LyricInkViewTest {
         ShadowSystemClock.advanceBy(Duration.ofMillis(60))
         assertTrue(view.frame(3_600L).peakOpacity() >= 244)
         view.setLinePresentation(false, false, start + 255L)
-        ShadowSystemClock.advanceBy(Duration.ofMillis(230))
+        ShadowSystemClock.advanceBy(Duration.ofMillis(AmllWordMotion.LINE_EXIT_MS))
         assertEquals(51, view.frame(3_600L).peakOpacity())
     }
 

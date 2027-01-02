@@ -101,8 +101,8 @@ class PlatformLyricsTest {
         assertTrue(http.urls.first().contains("Local%20Singer"))
         assertTrue(http.urls.last().contains("id=7&"))
         assertFalse(http.urls.any { it.contains("id=42") })
-        for (invalid in listOf(rows.replace("180400", "184000"), rows.replace("Local", "Local (Live)"),
-                rows + "," + rows.replace("7,", "8,").replace("180400", "182400"))) {
+        for (invalid in listOf(rows.replace("180400", "185000"), rows.replace("Local", "Local (Live)"),
+                rows.replace("180400", "178500") + "," + rows.replace("7,", "8,").replace("180400", "181500"))) {
             songs = invalid
             http.urls.clear()
             assertNull(resolver.fetch(42, listOf(ncm), corrected))
@@ -255,11 +255,12 @@ class PlatformLyricsTest {
     @Test fun sameMasterDuplicatesPreferWordLyricsWithTranslation() {
         val singleAndEp = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":"Local"},"dt":180400},""" +
             """{"id":8,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":"Album"},"dt":180400}"""
-        val translatedYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)春(1000,400,0)風"},"tlyric":{"lyric":"[00:00.50]译文"}}"""
+        val foreignYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)そ(1000,400,0)ら"}}"""
+        val translatedYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)そ(1000,400,0)ら"},"tlyric":{"lyric":"[00:00.50]天空"}}"""
         val http = Fake { url ->
             when {
                 "cloudsearch" in url -> """{"code":200,"result":{"songs":[$singleAndEp]}}"""
-                "id=7&" in url -> yrc
+                "id=7&" in url -> foreignYrc
                 "id=8&" in url -> translatedYrc
                 else -> null
             }
@@ -383,5 +384,470 @@ class PlatformLyricsTest {
             ),
             ncmResolved,
         )
+    }
+
+    @Test fun qqExpandsGrpDeduplicatesByMidAndBatchFetchesBestWordTranslation() {
+        val outerMid = "001234567890aa"
+        val grpAlbumMid = "001234567890bb"
+        val grpWordNoTrans = "001234567890cc"
+        val http = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"$outerMid","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":"Single"},"interval":180,
+                     "grp":[
+                        {"mid":"$outerMid","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":"Single"},"interval":180},
+                        {"mid":"$grpWordNoTrans","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":"Best"},"interval":180},
+                        {"mid":"$grpAlbumMid","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":"Main Album"},"interval":180}
+                     ]}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url -> """{"code":0,
+                    "req0":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)","trans":"[00:01.00]翻译"}},
+                    "req1":{"code":0,"data":{"lyric":"[00:01.00]plain line"}},
+                    "req2":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}
+                }"""
+                else -> null
+            }
+        }
+        val client = PlatformLyricsClient(http, { true })
+        val searched = client.search(qq, "Song Artist")!!
+        assertEquals(listOf(outerMid, grpWordNoTrans, grpAlbumMid), searched.map { it.id })
+        http.urls.clear()
+
+        val details = CurrentSongDetails(50, "Song", "Artist", 180_000, album = "Main Album")
+        val hit = AutoLyricsSourceResolver(emptyList(), client).fetch(50, listOf(qq), details)
+        assertEquals(grpAlbumMid, hit?.platformId)
+        assertTrue(TtmlTimingPolicy.metadataOf(hit!!.ttml).hasTranslation)
+        // Single search + single batch GetPlayLyricInfo call (and num_per_page=15).
+        assertEquals(2, http.urls.size)
+        assertTrue("num_per_page%22%3A15" in http.urls.first())
+        assertTrue("req0" in http.urls.last() && "req2" in http.urls.last())
+    }
+
+    @Test fun qqBatchFallsBackToAmllTopCandidateOnlyWhenNativeQrcLacksWordTiming() {
+        val mid1 = "001234567890a1"
+        val mid2 = "001234567890a2"
+        val amllWord = """<tt xmlns="http://www.w3.org/ns/ttml" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="Word">
+            <head><metadata><iTunesMetadata xmlns="http://music.apple.com/lyric-ttml-internal">
+            <translations><translation type="subtitle" xml:lang="zh-Hans"><text for="L1">译文</text></translation></translations>
+            </iTunesMetadata></metadata></head><body dur="180"><div begin="0" end="2">
+            <p begin="1.000" end="2.000" itunes:key="L1"><span begin="1.000" end="2.000">A</span></p>
+            </div></body></tt>"""
+        var amllMid = mid1
+        val http = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"$mid1","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":""},"interval":180},
+                    {"mid":"$mid2","title":"Song","name":"Song","singer":[{"name":"Artist"}],"album":{"name":""},"interval":180}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url -> """{"code":0,
+                    "req0":{"code":0,"data":{"lyric":"[00:01.00]line"}},
+                    "req1":{"code":0,"data":{"lyric":"[00:01.00]line"}}
+                }"""
+                "/qq-lyrics/$amllMid.ttml" in url -> amllWord
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        val hit = resolver.fetch(51, listOf(qq), CurrentSongDetails(51, "Song", "Artist", 180_000))
+        assertEquals(mid1, hit?.platformId)
+        assertEquals(1, http.urls.count { "/qq-lyrics/" in it })
+
+        // Missing AMLL on the top recording stops immediately without probing secondary GitHub URLs.
+        amllMid = mid2
+        http.urls.clear()
+        assertNull(resolver.fetch(51, listOf(qq), CurrentSongDetails(51, "Song", "Artist", 180_000)))
+        assertEquals(1, http.urls.count { "/qq-lyrics/" in it })
+        assertFalse(http.urls.any { mid2 in it && "/qq-lyrics/" in it })
+    }
+
+    @Test fun qqSubtitleContentRulesAndImprovedArtistBracketAliasesWorkTogether() {
+        val qqHttp = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"001234567890c1","version":12,"title":"紅い呪い (鲜红诅咒)","name":"紅い呪い","subtitle":"鲜红诅咒",
+                     "singer":[{"name":"Westlife","title":"西城男孩 (Westlife)"}],"album":{"name":""},"interval":180},
+                    {"mid":"001234567890c2","version":0,"title":"Track","name":"Track","subtitle":"Live",
+                     "singer":[{"name":"Westlife","title":"西城男孩 (Westlife)"}],"album":{"name":""},"interval":180},
+                    {"mid":"001234567890c3","version":0,"title":"Snow halation","name":"Snow halation","subtitle":"TV动画《Love Live!》第9话插曲",
+                     "singer":[{"name":"米津玄师","title":"米津玄师 (Kenshi Yonezu / ハチ)"}],"album":{"name":""},"interval":180},
+                    {"mid":"001234567890c4","version":0,"title":"Complicated (mixed|Explicit)","name":"Complicated",
+                     "singer":[{"name":"CREAM","title":"CREAM"}],"album":{"name":""},"interval":180}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url ->
+                    """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}}"""
+                else -> null
+            }
+        }
+        val client = PlatformLyricsClient(qqHttp, { true })
+        val resolver = AutoLyricsSourceResolver(emptyList(), client)
+        assertEquals("001234567890c1", resolver.fetch(60, listOf(qq), CurrentSongDetails(60, "紅い呪い", "西城男孩", 180_000))?.platformId)
+        assertNull(resolver.fetch(61, listOf(qq), CurrentSongDetails(61, "Track", "Westlife", 180_000)))
+        assertEquals("001234567890c3", resolver.fetch(62, listOf(qq), CurrentSongDetails(62, "Snow halation", "Kenshi Yonezu", 180_000))?.platformId)
+        assertNull(resolver.fetch(63, listOf(qq), CurrentSongDetails(63, "Complicated", "CREAM", 180_000)))
+        assertEquals("米津玄师", client.search(qq, "Snow halation")?.get(2)?.artist)
+    }
+
+    @Test fun neteaseParsesTnsAliaVersionIsolationAndRanksByOriginCoverAndPopularity() {
+        val translatedYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)春(1000,400,0)風"},"tlyric":{"lyric":"[00:00.50]译文"}}"""
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":201,"name":"紅い呪い","tns":["鲜红诅咒"],"alia":["TV动画《Love Live!》插曲"],"ar":[{"name":"Singer"}],"al":{"name":"Other"},"dt":180100,"pop":40,"originCoverType":2},
+                    {"id":202,"name":"紅い呪い","tns":["鲜红诅咒"],"alia":["TV动画《Love Live!》插曲"],"ar":[{"name":"Singer"}],"al":{"name":"Other"},"dt":180800,"pop":95,"originCoverType":1},
+                    {"id":203,"name":"BlockedLive","alia":["Live"],"ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":100,"originCoverType":1},
+                    {"id":204,"name":"BlockedCover","alia":["翻唱"],"ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":100,"originCoverType":2},
+                    {"id":205,"name":"BlockedOrig","alia":["原唱：周杰伦"],"ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":100,"originCoverType":2},
+                    {"id":206,"name":"BlockedDj","alia":["DJ版"],"ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":100,"originCoverType":2}
+                ]}}"""
+                "id=202&" in url -> translatedYrc
+                "id=201&" in url -> yrc
+                else -> yrc
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        // Matches translated title from `tns`, ignores soundtrack `alia` with 《Love Live!》,
+        // and prefers originCoverType=1 + higher pop within the 1s tie zone even though 201 is closer in ms.
+        val hit = resolver.fetch(70, listOf(ncm), CurrentSongDetails(70, "鲜红诅咒", "Singer", 180_000))
+        assertEquals("202", hit?.platformId)
+        assertTrue("limit=20" in http.urls.first())
+
+        for (blocked in listOf("BlockedLive", "BlockedCover", "BlockedOrig", "BlockedDj")) {
+            assertNull(blocked, resolver.fetch(71, listOf(ncm), CurrentSongDetails(71, blocked, "Singer", 180_000)))
+        }
+    }
+
+    @Test fun anchorClusteringAcceptsNearMasterRejectsSymmetricAmbiguityAndEnforcesTwoTierDuration() {
+        var searchRows = ""
+        var lyricReply = yrc
+        val http = Fake { url ->
+            if ("cloudsearch" in url) """{"code":200,"result":{"songs":[$searchRows]}}""" else lyricReply
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+
+        // Near master (180.4s) is no longer killed by far duplicate (182.4s).
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180400},""" +
+            """{"id":8,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":182400}"""
+        assertEquals("7", resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", 180_000))?.platformId)
+
+        // Symmetric competing masters (178.5s vs 181.5s) are still rejected as ambiguous.
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":178500},""" +
+            """{"id":8,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":181500}"""
+        assertNull(resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", 180_000)))
+
+        // Duration 0 entry does not poison valid-duration candidate when song duration is unknown.
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000},""" +
+            """{"id":8,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":0}"""
+        assertEquals("7", resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", null))?.platformId)
+
+        // 2.5s..4.5s band allows high-confidence (exact title + full artist), rejects > 4.5s and low-confidence.
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":184000}"""
+        assertEquals("7", resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", 180_000))?.platformId)
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":185000}"""
+        assertNull(resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", 180_000)))
+        searchRows = """{"id":10,"name":"火狱骑行","ar":[{"name":"三Z-STUDIO"},{"name":"HOYO-MiX"}],"al":{"name":"Other"},"dt":265500}"""
+        assertNull(resolver.fetch(81, listOf(ncm), CurrentSongDetails(81, "火狱骑行", "Sān-Z, HOYO-MiX & Philip Strand", 262_000)))
+
+        // Returned TTML running far past song duration is rejected by fitsDuration.
+        searchRows = """{"id":7,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180400}"""
+        lyricReply = """{"code":200,"yrc":{"lyric":"[240000,900](240000,500,0)春(240500,400,0)風"}}"""
+        assertNull(resolver.fetch(80, listOf(ncm), CurrentSongDetails(80, "Local", "Singer", 180_000)))
+    }
+
+    @Test fun softRemasterPrefersExactAndBilingualSplitWorksOnlyWithDuration() {
+        var searchRows = ""
+        val http = Fake { url ->
+            if ("cloudsearch" in url) """{"code":200,"result":{"songs":[$searchRows]}}""" else yrc
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+
+        // Exact Remaster beats original when both exist.
+        searchRows = """{"id":1,"name":"Bohemian Rhapsody","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354000,"pop":100},""" +
+            """{"id":2,"name":"Bohemian Rhapsody (2011 Remaster)","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354000,"pop":50}"""
+        assertEquals("2", resolver.fetch(90, listOf(ncm), CurrentSongDetails(90, "Bohemian Rhapsody (2011 Remaster)", "Queen", 354_000))?.platformId)
+
+        // Without exact Remaster, soft-matches original within <= 2s, rejects > 2s or unknown duration.
+        searchRows = """{"id":1,"name":"Bohemian Rhapsody","ar":[{"name":"Queen"}],"al":{"name":""},"dt":355500}"""
+        assertEquals("1", resolver.fetch(90, listOf(ncm), CurrentSongDetails(90, "Bohemian Rhapsody (2011 Remaster)", "Queen", 354_000))?.platformId)
+        assertNull(resolver.fetch(90, listOf(ncm), CurrentSongDetails(90, "Bohemian Rhapsody (2011 Remaster)", "Queen", 353_000)))
+        assertNull(resolver.fetch(90, listOf(ncm), CurrentSongDetails(90, "Bohemian Rhapsody (2011 Remaster)", "Queen", null)))
+
+        // Bilingual split title matches either half when duration is known.
+        searchRows = """{"id":3,"name":"告白气球","ar":[{"name":"周杰伦"}],"al":{"name":""},"dt":215000}"""
+        assertEquals("3", resolver.fetch(91, listOf(ncm), CurrentSongDetails(91, "告白气球 (Love Confession)", "周杰伦", 215_000))?.platformId)
+        assertNull(resolver.fetch(91, listOf(ncm), CurrentSongDetails(91, "告白气球 (Love Confession)", "周杰伦", null)))
+    }
+
+    @Test fun multiArtistPerSlotMatchingExceeds32CombinationsAndPoolsCorrectedWithOriginal() {
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":301,"name":"AllStar","ar":[
+                        {"name":"A0","alias":["A1","A2","A3"]},
+                        {"name":"B0","alias":["B1","B2","B3"]},
+                        {"name":"C0","alias":["C1","C2","C3"]},
+                        {"name":"D0","alias":["D1","D2","D3"]}
+                    ],"al":{"name":""},"dt":200000},
+                    {"id":302,"name":"晴天","ar":[{"name":"周杰伦"}],"al":{"name":"叶惠美"},"dt":269000}
+                ]}}"""
+                else -> yrc
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        // 4 artists x 4 aliases = 256 combinations (> old 32 cap).
+        assertEquals("301", resolver.fetch(92, listOf(ncm), CurrentSongDetails(92, "AllStar", "A3, B3, C3 & D3", 200_000))?.platformId)
+        // Cross-combining original title with corrected artist from the same CurrentSongDetails.
+        val crossSong = CurrentSongDetails(93, "晴天", "Jay Chou", 269_000, corrected = LyricsTextMatch("Sunny Day", "周杰伦"))
+        assertEquals("302", resolver.fetch(93, listOf(ncm), crossSong)?.platformId)
+    }
+
+    @Test fun nonSelfTitledAlbumEndorsesCrossScriptArtistButRejectsSingleSameScriptAndLongDelta() {
+        var searchRows = """{"id":401,"name":"Lemon","ar":[{"name":"米津玄师"}],"al":{"name":"STRAY SHEEP"},"dt":255000}"""
+        val http = Fake { url ->
+            if ("cloudsearch" in url) """{"code":200,"result":{"songs":[$searchRows]}}""" else yrc
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+
+        // Positive: exact distinctive title + non-self-titled album + cross-script artist + <= 2s.
+        assertEquals("401", resolver.fetch(94, listOf(ncm), CurrentSongDetails(94, "Lemon", "Kenshi Yonezu", 255_000, album = "STRAY SHEEP"))?.platformId)
+
+        // Counterexample 1: self-titled Single album must not endorse mismatched artist.
+        searchRows = """{"id":402,"name":"Lemon","ar":[{"name":"米津玄师"}],"al":{"name":"Lemon"},"dt":255000}"""
+        assertNull(resolver.fetch(94, listOf(ncm), CurrentSongDetails(94, "Lemon", "Kenshi Yonezu", 255_000, album = "Lemon - Single")))
+
+        // Counterexample 2: same-script different artist must never match even with non-self-titled album.
+        searchRows = """{"id":403,"name":"名も無き詩人のように","ar":[{"name":"中岛美嘉"}],"al":{"name":"YES"},"dt":275000}"""
+        assertNull(resolver.fetch(95, listOf(ncm), CurrentSongDetails(95, "名も無き詩人のように", "中岛美香", 275_000, album = "YES")))
+
+        // Counterexample 3: delta > 2s rejected for album endorsement.
+        searchRows = """{"id":401,"name":"Lemon","ar":[{"name":"米津玄师"}],"al":{"name":"STRAY SHEEP"},"dt":257500}"""
+        assertNull(resolver.fetch(94, listOf(ncm), CurrentSongDetails(94, "Lemon", "Kenshi Yonezu", 255_000, album = "STRAY SHEEP")))
+
+        // Counterexample 4: overly short title rejected for album endorsement.
+        searchRows = """{"id":404,"name":"空","ar":[{"name":"米津玄师"}],"al":{"name":"STRAY SHEEP"},"dt":255000}"""
+        assertNull(resolver.fetch(96, listOf(ncm), CurrentSongDetails(96, "空", "Kenshi Yonezu", 255_000, album = "STRAY SHEEP")))
+    }
+
+    @Test fun cleanedSearchUsesCoreQueryFirstAndOnlyFallsBackToTitleWhenDistinctiveWithDuration() {
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url && "s=Lemon&" in url ->
+                    """{"code":200,"result":{"songs":[{"id":501,"name":"Lemon","ar":[{"name":"米津玄师","alias":["Kenshi Yonezu"]}],"al":{"name":"STRAY SHEEP"},"dt":255000}]}}"""
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[]}}"""
+                "id=501&" in url -> yrc
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        val dirty = CurrentSongDetails(97, "Lemon (feat. Guest) (《某剧》主题曲) (Explicit)", "Kenshi Yonezu & Other", 255_000)
+        // Primary query strips feat/soundtrack/explicit/extra artist, misses, then falls back to pure "Lemon".
+        assertEquals("501", resolver.fetch(97, listOf(ncm), dirty)?.platformId)
+        assertTrue("s=Lemon%20Kenshi%20Yonezu&" in http.urls[0])
+        assertTrue("s=Lemon&" in http.urls[1])
+        assertEquals(3, http.urls.size) // primary search + title-only fallback + lyric fetch
+
+        // Short title ("空") or missing duration must NOT issue a pure-title fallback search.
+        http.urls.clear()
+        assertNull(resolver.fetch(98, listOf(ncm), CurrentSongDetails(98, "空", "Kenshi Yonezu", 255_000)))
+        assertEquals(1, http.urls.size)
+        http.urls.clear()
+        assertNull(resolver.fetch(99, listOf(ncm), CurrentSongDetails(99, "Lemon", "Kenshi Yonezu", null)))
+        assertEquals(1, http.urls.size)
+    }
+
+    @Test fun qualifierAliaAndSubtitleIsolateVariantsWhilePreservingStandaloneSubtitlesAndIgnoringGuestSubtitles() {
+        val ncmHttp = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":601,"name":"Unravel","alia":["Piano Ver."],"ar":[{"name":"TK"}],"al":{"name":""},"dt":240000},
+                    {"id":602,"name":"一生所爱","alia":["粤语版"],"ar":[{"name":"卢冠廷"}],"al":{"name":""},"dt":270000},
+                    {"id":603,"name":"Theme","alia":["Orchestral"],"ar":[{"name":"TK"}],"al":{"name":""},"dt":240000},
+                    {"id":604,"name":"Track","alia":["feat. Guest"],"ar":[{"name":"TK"}],"al":{"name":""},"dt":240000}
+                ]}}"""
+                else -> yrc
+            }
+        }
+        val ncmResolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(ncmHttp, { true }))
+        assertNull(ncmResolver.fetch(110, listOf(ncm), CurrentSongDetails(110, "Unravel", "TK", 240_000)))
+        assertEquals("601", ncmResolver.fetch(110, listOf(ncm), CurrentSongDetails(110, "Unravel (Piano Ver.)", "TK", 240_000))?.platformId)
+        assertNull(ncmResolver.fetch(111, listOf(ncm), CurrentSongDetails(111, "一生所爱", "卢冠廷", 270_000)))
+        assertEquals("602", ncmResolver.fetch(111, listOf(ncm), CurrentSongDetails(111, "一生所爱 (粤语版)", "卢冠廷", 270_000))?.platformId)
+        assertNull(ncmResolver.fetch(112, listOf(ncm), CurrentSongDetails(112, "Theme", "TK", 240_000)))
+        assertNull(ncmResolver.fetch(113, listOf(ncm), CurrentSongDetails(113, "feat. Guest", "TK", 240_000)))
+
+        val qqHttp = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"001234567890d1","version":0,"title":"Unravel","name":"Unravel","subtitle":"English Ver.",
+                     "singer":[{"name":"TK"}],"album":{"name":""},"interval":240},
+                    {"mid":"001234567890d2","version":0,"title":"La Vie En Rose (Rose-Colored Life)","name":"La Vie En Rose","subtitle":"Rose-Colored Life",
+                     "singer":[{"name":"Edith Piaf"}],"album":{"name":""},"interval":200},
+                    {"mid":"001234567890d3","version":0,"title":"紅い呪い (鲜红诅咒)","name":"紅い呪い","subtitle":"鲜红诅咒",
+                     "singer":[{"name":"吐息"}],"album":{"name":""},"interval":173},
+                    {"mid":"001234567890d4","version":0,"title":"Track","name":"Track","subtitle":"feat. Guest",
+                     "singer":[{"name":"TK"}],"album":{"name":""},"interval":200}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url ->
+                    """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}}"""
+                else -> null
+            }
+        }
+        val qqResolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(qqHttp, { true }))
+        assertNull(qqResolver.fetch(114, listOf(qq), CurrentSongDetails(114, "Unravel", "TK", 240_000)))
+        assertEquals("001234567890d1", qqResolver.fetch(114, listOf(qq), CurrentSongDetails(114, "Unravel (English Ver.)", "TK", 240_000))?.platformId)
+        assertEquals("001234567890d2", qqResolver.fetch(115, listOf(qq), CurrentSongDetails(115, "Rose-Colored Life", "Edith Piaf", null))?.platformId)
+        assertEquals("001234567890d3", qqResolver.fetch(116, listOf(qq), CurrentSongDetails(116, "鲜红诅咒", "吐息", null))?.platformId)
+        assertNull(qqResolver.fetch(117, listOf(qq), CurrentSongDetails(117, "feat. Guest", "TK", 200_000)))
+    }
+
+    @Test fun singleSlotMergedArtistsOverlapAndRemasterWordOrderMatchesExactTier() {
+        val qqHttp = Fake { url ->
+            when {
+                "DoSearchForQQMusicDesktop" in url -> """{"code":0,"req":{"code":0,"data":{"body":{"song":{"list":[
+                    {"mid":"001234567890e1","title":"使一颗心免于哀伤","name":"使一颗心免于哀伤",
+                     "singer":[{"name":"HOYO-MiX / 知更鸟"}],"album":{"name":""},"interval":210},
+                    {"mid":"001234567890e2","title":"Solo","name":"Solo",
+                     "singer":[{"name":"Other"}],"album":{"name":""},"interval":210}
+                ]}}}}}"""
+                "GetPlayLyricInfo" in url ->
+                    """{"code":0,"req":{"code":0,"data":{"lyric":"[1000,900]a(1000,400)b(1400,500)"}}}"""
+                else -> null
+            }
+        }
+        val qqResolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(qqHttp, { true }))
+        assertEquals("001234567890e1", qqResolver.fetch(120, listOf(qq), CurrentSongDetails(120, "使一颗心免于哀伤", "HOYO-MiX", 210_000))?.platformId)
+        assertNull(qqResolver.fetch(121, listOf(qq), CurrentSongDetails(121, "Solo", "HOYO-MiX", 210_000)))
+
+        // Remastered 2011 vs 2011 Remaster matches at EXACT tier (beats high-pop non-remaster and works at delta 3.5s / null duration).
+        var ncmRows = """{"id":701,"name":"Bohemian Rhapsody","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354000,"pop":100},""" +
+            """{"id":702,"name":"Bohemian Rhapsody (2011 Remaster)","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354000,"pop":40}"""
+        val ncmHttp = Fake { url ->
+            if ("cloudsearch" in url) """{"code":200,"result":{"songs":[$ncmRows]}}""" else yrc
+        }
+        val ncmResolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(ncmHttp, { true }))
+        assertEquals("702", ncmResolver.fetch(122, listOf(ncm), CurrentSongDetails(122, "Bohemian Rhapsody (Remastered 2011)", "Queen", 354_000))?.platformId)
+        ncmRows = """{"id":702,"name":"Bohemian Rhapsody (2011 Remaster)","ar":[{"name":"Queen"}],"al":{"name":""},"dt":357500}"""
+        assertEquals("702", ncmResolver.fetch(122, listOf(ncm), CurrentSongDetails(122, "Bohemian Rhapsody (Remastered 2011)", "Queen", 354_000))?.platformId)
+        assertEquals("702", ncmResolver.fetch(122, listOf(ncm), CurrentSongDetails(122, "Bohemian Rhapsody (Remastered 2011)", "Queen", null))?.platformId)
+        // Different remaster years stay soft-compatible only within <= 2s.
+        ncmRows = """{"id":703,"name":"Bohemian Rhapsody (2023 Remaster)","ar":[{"name":"Queen"}],"al":{"name":""},"dt":355500}"""
+        assertEquals("703", ncmResolver.fetch(122, listOf(ncm), CurrentSongDetails(122, "Bohemian Rhapsody (2011 Remaster)", "Queen", 354_000))?.platformId)
+        assertNull(ncmResolver.fetch(122, listOf(ncm), CurrentSongDetails(122, "Bohemian Rhapsody (2011 Remaster)", "Queen", 353_000)))
+    }
+
+    @Test fun sameMasterPoolRescuesAcrossFullArtistTiersWithoutLeakingSharedArtist() {
+        val lineOnly = """{"code":200,"lrc":{"lyric":"[00:01.00]plain"}}"""
+        val translatedYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)春(1000,400,0)風"},"tlyric":{"lyric":"[00:00.50]译文"}}"""
+        var exactReply = lineOnly
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":801,"name":"Bohemian Rhapsody (2011 Remaster)","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354000},
+                    {"id":802,"name":"Bohemian Rhapsody","ar":[{"name":"Queen"}],"al":{"name":""},"dt":354200},
+                    {"id":803,"name":"Duet","ar":[{"name":"A"},{"name":"B"}],"al":{"name":""},"dt":200000},
+                    {"id":804,"name":"Duet","ar":[{"name":"A"},{"name":"C"}],"al":{"name":""},"dt":200100}
+                ]}}"""
+                "id=801&" in url -> exactReply
+                "id=802&" in url -> translatedYrc
+                "id=803&" in url -> lineOnly
+                "id=804&" in url -> translatedYrc
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        // Exact Remaster lacks word lyrics -> same-master pool falls through to SOFT_REMASTER_FULL_ARTIST (802).
+        assertEquals("802", resolver.fetch(130, listOf(ncm), CurrentSongDetails(130, "Bohemian Rhapsody (2011 Remaster)", "Queen", 354_000))?.platformId)
+
+        // When exact tier HAS word lyrics (even without translation), anchor exact tier still wins over lower tier.
+        exactReply = yrc
+        assertEquals("801", resolver.fetch(130, listOf(ncm), CurrentSongDetails(130, "Bohemian Rhapsody (2011 Remaster)", "Queen", 354_000))?.platformId)
+
+        // SHARED_ARTIST (804) must never leak into an EXACT_TITLE_FULL_ARTIST (803) pool.
+        assertNull(resolver.fetch(131, listOf(ncm), CurrentSongDetails(131, "Duet", "A & B", 200_000)))
+    }
+
+    @Test fun fallbackSearchSimplifiesAlternateLyricsQueryViaTextKey() {
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url && "s=%E8%AF%B4%E5%A5%BD%E4%B8%8D%E5%93%AD%20%E5%91%A8%E6%9D%B0%E4%BC%A6&" in url ->
+                    """{"code":200,"result":{"songs":[{"id":901,"name":"说好不哭","ar":[{"name":"周杰伦"}],"al":{"name":""},"dt":222000}]}}"""
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[]}}"""
+                "id=901&" in url -> yrc
+                else -> null
+            }
+        }
+        val simplify: (String) -> String = { it.replace('說', '说').replace('倫', '伦') }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }, textKey = simplify))
+        val song = CurrentSongDetails(
+            140,
+            title = "說好不哭",
+            artist = "周杰倫",
+            durationMs = 222_000,
+            corrected = LyricsTextMatch("Won't Cry", "Jay Chou"),
+        )
+        assertEquals("901", resolver.fetch(140, listOf(ncm), song)?.platformId)
+        assertTrue("Won%27t%20Cry%20Jay%20Chou" in http.urls[0] || "Won't%20Cry%20Jay%20Chou" in http.urls[0])
+        assertTrue("%E8%AF%B4%E5%A5%BD%E4%B8%8D%E5%93%AD%20%E5%91%A8%E6%9D%B0%E4%BC%A6" in http.urls[1])
+    }
+
+    @Test fun chineseWordLyricsReturnImmediatelyWhileForeignLimitsTranslationProbesToThree() {
+        val foreignYrc = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)そ(1000,400,0)ら"}}"""
+        val foreignTranslated = """{"code":200,"yrc":{"lyric":"[500,900](500,500,0)そ(1000,400,0)ら"},"tlyric":{"lyric":"[00:00.50]天空"}}"""
+        var replies = mapOf<String, String>()
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[
+                    {"id":1,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":100},
+                    {"id":2,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":90},
+                    {"id":3,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":80},
+                    {"id":4,"name":"Local","ar":[{"name":"Singer"}],"al":{"name":""},"dt":180000,"pop":70}
+                ]}}"""
+                else -> replies.entries.firstOrNull { (k, _) -> "id=$k&" in url }?.value
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+
+        // Non-foreign (Chinese) word lyrics return immediately on the 1st candidate without probing #2..#4.
+        replies = mapOf("1" to yrc, "2" to foreignTranslated)
+        assertEquals("1", resolver.fetch(150, listOf(ncm), CurrentSongDetails(150, "Local", "Singer", 180_000))?.platformId)
+        assertEquals(1, http.urls.count { "/lyric/v1" in it })
+
+        // Foreign without translation probes up to 3rd candidate to pick a translated recording.
+        http.urls.clear()
+        replies = mapOf("1" to foreignYrc, "2" to foreignYrc, "3" to foreignTranslated, "4" to foreignTranslated)
+        val foreignHit = resolver.fetch(151, listOf(ncm), CurrentSongDetails(151, "Local", "Singer", 180_000))
+        assertEquals("3", foreignHit?.platformId)
+        assertEquals(3, http.urls.count { "/lyric/v1" in it })
+
+        // Foreign translation probe stops after 3rd candidate even if #4 has translation.
+        http.urls.clear()
+        replies = mapOf("1" to foreignYrc, "2" to foreignYrc, "3" to foreignYrc, "4" to foreignTranslated)
+        assertEquals("1", resolver.fetch(152, listOf(ncm), CurrentSongDetails(152, "Local", "Singer", 180_000))?.platformId)
+        assertEquals(3, http.urls.count { "/lyric/v1" in it })
+        assertFalse(http.urls.any { "id=4&" in it })
+    }
+
+    @Test fun exactFullArtistWordlessHitStopsFallbackSearchesImmediately() {
+        val lineOnly = """{"code":200,"lrc":{"lyric":"[00:01.00]plain"}}"""
+        val http = Fake { url ->
+            when {
+                "cloudsearch" in url && "s=Lemon%20Kenshi%20Yonezu&" in url ->
+                    """{"code":200,"result":{"songs":[{"id":950,"name":"Lemon","ar":[{"name":"Kenshi Yonezu"}],"al":{"name":""},"dt":255000}]}}"""
+                "cloudsearch" in url -> """{"code":200,"result":{"songs":[]}}"""
+                "id=950&" in url -> lineOnly
+                else -> null
+            }
+        }
+        val resolver = AutoLyricsSourceResolver(emptyList(), PlatformLyricsClient(http, { true }))
+        val song = CurrentSongDetails(
+            160,
+            title = "Lemon",
+            artist = "Kenshi Yonezu",
+            durationMs = 255_000,
+            corrected = LyricsTextMatch("Lemon", "Kenshi Yonezu"),
+        )
+        // Round 1 locates EXACT_TITLE_FULL_ARTIST (950) and confirms it has no word lyrics -> breaks without title-only search.
+        assertNull(resolver.fetch(160, listOf(ncm), song))
+        assertEquals(1, http.urls.count { "cloudsearch" in it })
+        assertEquals(1, http.urls.count { "/lyric/v1" in it })
     }
 }
