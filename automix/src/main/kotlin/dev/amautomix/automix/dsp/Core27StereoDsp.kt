@@ -50,16 +50,17 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
     private var time = 0.0
     private val minBpm = parameters["remixfx_beats_per_minute"]?.minOf { minOf(it.startValue, it.endValue) }
         ?.coerceIn(30.0, 260.0) ?: 120.0
+    private val minEffectiveBpm = (minBpm * 0.75).coerceAtLeast(30.0)
     private val repeater = if (parameters.containsKey("remixfx_repeater_on")) {
         val beats = parameters["remixfx_repeater_rate"]?.maxOf {
             REMIX_REPEATER_BEATS[minOf(it.startValue, it.endValue).toInt().coerceIn(0, 7)]
         } ?: REMIX_REPEATER_BEATS[1]
         AutoMixRepeaterDsp(core27 = true).apply {
-            configure(sampleRate, 2, ceil(sampleRate * 60.0 * beats / minBpm).toInt() + 1)
+            configure(sampleRate, 2, ceil(sampleRate * 60.0 * beats / minEffectiveBpm).toInt() + 16)
         }
     } else null
     private val freeze = if (parameters.containsKey("remixfx_reverb_on")) AutoMixReverb2(sampleRate.toDouble(), clampRingWrite = true) else null
-    private val tape = if (parameters.containsKey("remixfx_delay_on")) Delay(ceil(sampleRate * 240.0 / minBpm).toInt() + 1) else null
+    private val tape = if (parameters.containsKey("remixfx_delay_on")) Delay(ceil(sampleRate * 240.0 / minEffectiveBpm).toInt() + 4) else null
     private val delay = if (ramps.any { it.instructionName == "AUX_DELAY" }) Delay(maxOf(2048, ceil(sampleRate * 2.5).toInt())) else null
     private val aux = if (ramps.any { it.instructionName == "AUX_REVERB" }) {
         AutoMixReverb2(sampleRate.toDouble(), clampRingWrite = true).apply {
@@ -101,11 +102,12 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
 
     fun processStereo(pcm: FloatArray, offset: Int, frames: Int, renderedSong: Double, blockRate: Double) {
         require(offset >= 0 && frames >= 0 && offset <= pcm.size && frames <= (pcm.size - offset) / 2)
-        val perFrame = (if (blockRate > 0.1 && blockRate < 4.0) blockRate else 1.0) / sampleRate
+        val rate = if (blockRate > 0.1 && blockRate < 4.0) blockRate else 1.0
+        val perFrame = rate / sampleRate
         var pos = 0
         while (pos < frames) {
             val count = minOf(64, frames - pos)
-            processSubBlock(pcm, offset + 2 * pos, count, renderedSong + pos * perFrame, perFrame)
+            processSubBlock(pcm, offset + 2 * pos, count, renderedSong + pos * perFrame, perFrame, rate)
             pos += count
         }
     }
@@ -117,7 +119,7 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
 
     private fun unit(id: String, default: Double = 0.0) = value(id, default).coerceIn(0.0, 1.0).toFloat()
 
-    private fun processSubBlock(pcm: FloatArray, base: Int, count: Int, start: Double, step: Double) {
+    private fun processSubBlock(pcm: FloatArray, base: Int, count: Int, start: Double, step: Double, blockRate: Double) {
         time = start + count * 0.5 * step
         val playerGain = value("player_gain", 1.0).toFloat()
         val outGain = value("out_gain", 1.0).toFloat()
@@ -143,7 +145,7 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
                 value("fx_reverb_high_frequency_decay_time", 0.5).coerceIn(0.1, 20.0).toFloat(),
                 value("fx_reverb_dry_wet").coerceIn(0.0, 100.0).toFloat(), value("fx_reverb_gain").coerceIn(-24.0, 24.0).toFloat())
         }
-        val bpm = value("remixfx_beats_per_minute", 120.0).coerceIn(30.0, 260.0)
+        val bpm = (value("remixfx_beats_per_minute", 120.0).coerceIn(30.0, 260.0) * blockRate).coerceIn(30.0, 260.0)
         val reverbSend = unit("remixfx_reverb_send")
         val reverbWet = unit("remixfx_reverb_wet", 1.0)
         val reverbDry = unit("remixfx_reverb_dry", 1.0)
@@ -278,8 +280,8 @@ class Core27StereoDsp(private val sampleRate: Int, ramps: List<ResolvedRamp>) {
 
         fun process(frame: FloatArray, tape: Boolean) {
             seconds += (target - seconds) * 0.002f
-            val frames = if (tape) (target * sampleRate).roundToInt().toFloat()
-                else (seconds * sampleRate).coerceIn(1f, capacity - 3f)
+            val frames = (if (tape) (target * sampleRate).roundToInt().toFloat()
+                else seconds * sampleRate).coerceIn(1f, capacity - 3f)
             val position = (write - frames).let { if (it < 0) it + capacity else it }
             val i = position.toInt() % capacity
             val j = (i + 1) % capacity

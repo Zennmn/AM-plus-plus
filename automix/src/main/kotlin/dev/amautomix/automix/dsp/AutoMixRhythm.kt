@@ -169,7 +169,7 @@ internal class AutoMixGaterDsp(private val core27: Boolean = false) {
 internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
     private var sampleRate = 0
     private var channelCount = 0
-    /** repLoopLen: current loop length in frames. */
+    /** repLoopLen: current loop length in nominal frames at captureBpm. */
     private var loopSamples = 1
     private var lastRateIndex = -1
     private var dryGain = 1f
@@ -179,8 +179,14 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
     /** repCapturing: true while the loop is being filled; capturePos is where the next frame goes. */
     private var capturing = false
     private var capturePos = 0
-    /** repLoopPos: read cursor while loop playback is active. */
-    private var loopPos = 0
+    /** Cumulative logical frames captured at captureBpm timebase. */
+    private var capturePhase = 0.0
+    private var captureBpm = 120.0
+    private var currentBpm = 120.0
+    /** Physical frames per logical frame in the captured buffer (1.0 at constant tempo). */
+    private var capturedScale = 1.0
+    /** Continuous read cursor in logical frames [0, loopSamples) while loop playback is active. */
+    private var loopPhase = 0.0
     private var drySmoothed = 1f
     private var wetSmoothed = 0f
     private var smoothAlpha = 1f
@@ -195,7 +201,11 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
         active = false
         capturing = false
         capturePos = 0
-        loopPos = 0
+        capturePhase = 0.0
+        captureBpm = 120.0
+        currentBpm = 120.0
+        capturedScale = 1.0
+        loopPhase = 0.0
         drySmoothed = 1f
         wetSmoothed = 0f
         dryGain = 1f
@@ -218,9 +228,9 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
     }
 
     fun updateLoop(safeBpm: Double, rate: Float, on: Boolean) {
-        val beatFrames = 60.0 * sampleRate / safeBpm
-        val index = remixRateIndex(rate, REMIX_REPEATER_BEATS.size)
         if (sampleRate <= 0) return
+        val bpm = if (safeBpm.isFinite()) safeBpm.coerceIn(MIN_REMIX_BPM, MAX_REMIX_BPM) else MIN_REMIX_BPM
+        val index = remixRateIndex(rate, REMIX_REPEATER_BEATS.size)
 
         // TahoeDsp27 updateRepeater L550-555: while disabled only clear active/capturing and
         // leave the loop/capture positions untouched.
@@ -229,21 +239,33 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
             capturing = false
             return
         }
+        currentBpm = bpm
         // L559: once active, the loop length is only recomputed when the rate index changes.
         if (active && index == lastRateIndex) return
 
+        if (!active) {
+            captureBpm = bpm
+        }
+        val beatFrames = 60.0 * sampleRate / captureBpm
         val newLoop = max(1, (REMIX_REPEATER_BEATS[index] * beatFrames).roundToInt())
-        if (!core27) ensureCapacity(newLoop)
+        if (!core27 || buffers.isEmpty() || buffers[0].size < newLoop) ensureCapacity(newLoop)
         loopSamples = min(newLoop, buffers[0].size)
+        val wasCapturing = capturing
         if (!active) {
             capturePos = 0
-            loopPos = 0
+            capturePhase = 0.0
+            capturedScale = 1.0
+            loopPhase = 0.0
         } else {
-            loopPos %= loopSamples
-            if (capturing && capturePos >= loopSamples) loopPos = 0
+            loopPhase %= loopSamples.toDouble()
+            if (wasCapturing && capturePhase >= loopSamples) loopPhase = 0.0
         }
         // L573-576: a longer loop can finish capturing past the existing phrase prefix.
-        capturing = capturePos < loopSamples
+        val capLimit = buffers[0].size
+        capturing = capturePhase < loopSamples && capturePos < capLimit
+        if (wasCapturing && !capturing) {
+            capturedScale = computeCapturedScale()
+        }
         active = true
         lastRateIndex = index
     }
@@ -255,7 +277,11 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
         active = false
         capturing = false
         capturePos = 0
-        loopPos = 0
+        capturePhase = 0.0
+        captureBpm = 120.0
+        currentBpm = 120.0
+        capturedScale = 1.0
+        loopPhase = 0.0
         drySmoothed = 1f
         wetSmoothed = 0f
         dryGain = 1f
@@ -280,6 +306,24 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
         }
     }
 
+    private fun computeCapturedScale(): Double {
+        val denom = max(capturePhase, loopSamples.toDouble())
+        if (denom <= 0.0) return 1.0
+        val scale = capturePos.toDouble() / denom
+        return if (abs(scale - 1.0) <= 1e-12) 1.0 else scale
+    }
+
+    private fun readLinear(buffer: FloatArray, pos: Double, validLen: Int): Float {
+        if (validLen <= 0) return 0f
+        if (validLen == 1) return buffer[0]
+        val clamped = pos.coerceIn(0.0, validLen.toDouble())
+        val i0 = clamped.toInt().coerceAtMost(validLen - 1)
+        val frac = (clamped - i0).toFloat().coerceIn(0f, 1f)
+        if (frac == 0f) return buffer[i0]
+        val i1 = if (i0 + 1 < validLen) i0 + 1 else 0
+        return buffer[i0] + (buffer[i1] - buffer[i0]) * frac
+    }
+
     fun process(input: Float, channel: Int): Float {
         if (sampleRate <= 0 || channelCount <= 0) return input
         // L398-403: dry/wet targets (1/0 while inactive) are smoothed every frame. The native
@@ -302,28 +346,55 @@ internal class AutoMixRepeaterDsp(private val core27: Boolean = false) {
                 output = input
             } else {
                 // L411-426: loop playback with the 2 ms raised-cosine wrap splice.
-                val index = loopPos % loopSamples
-                var looped = buffer[index]
                 val xfadeSamples = min(loopSamples / 4, (sampleRate * 0.002).toInt())
-                val remain = loopSamples - index
-                if (remain < xfadeSamples) {
-                    val w = (0.5 - 0.5 * cos(PI * remain / xfadeSamples)).toFloat()
-                    val head = if (core27) xfadeSamples - remain else 0
-                    looped = looped * w + buffer[head] * (1f - w)
+                val exactInt = capturedScale == 1.0 && currentBpm == captureBpm &&
+                    loopPhase == loopPhase.toInt().toDouble()
+                val looped = if (exactInt) {
+                    val index = loopPhase.toInt() % loopSamples
+                    var sample = buffer[index]
+                    val remain = loopSamples - index
+                    if (remain < xfadeSamples) {
+                        val w = (0.5 - 0.5 * cos(PI * remain / xfadeSamples)).toFloat()
+                        val head = if (core27) xfadeSamples - remain else 0
+                        sample = sample * w + buffer[head] * (1f - w)
+                    }
+                    sample
+                } else {
+                    val validLen = min(capturePos, buffer.size)
+                    var sample = readLinear(buffer, loopPhase * capturedScale, validLen)
+                    val remain = loopSamples - loopPhase
+                    if (xfadeSamples > 0 && remain < xfadeSamples) {
+                        val w = (0.5 - 0.5 * cos(PI * remain / xfadeSamples)).toFloat()
+                        val headPhase = if (core27) xfadeSamples - remain else 0.0
+                        val headSample = readLinear(buffer, headPhase * capturedScale, validLen)
+                        sample = sample * w + headSample * (1f - w)
+                    }
+                    sample
                 }
                 output = input * drySmoothed + looped * wetSmoothed
             }
         }
 
         if (channel == channelCount - 1 && active) {
+            val step = if (currentBpm == captureBpm) 1.0 else currentBpm / captureBpm
             if (capturing) {
-                if (++capturePos >= loopSamples) {
+                capturePos += 1
+                capturePhase += step
+                val capLimit = buffers.firstOrNull()?.size ?: 0
+                if (capturePhase >= loopSamples || (capLimit > 0 && capturePos >= capLimit)) {
+                    capturedScale = computeCapturedScale()
                     capturing = false
-                    loopPos = 0
+                    loopPhase = if (capturePhase >= loopSamples) {
+                        (capturePhase - loopSamples) % loopSamples
+                    } else {
+                        0.0
+                    }
                 }
             } else {
-                loopPos += 1
-                if (loopPos >= loopSamples) loopPos = 0
+                loopPhase += step
+                if (loopPhase >= loopSamples) {
+                    loopPhase %= loopSamples
+                }
             }
         }
         return output

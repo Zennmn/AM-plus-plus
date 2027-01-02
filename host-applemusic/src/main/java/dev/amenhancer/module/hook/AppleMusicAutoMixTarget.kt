@@ -2,6 +2,8 @@ package dev.amenhancer.module.hook
 
 import android.app.Application
 import android.graphics.Color
+import android.media.AudioTimestamp
+import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -9,6 +11,7 @@ import android.view.View
 import dev.amautomix.automix.bridge.AppleAudioAnalysis
 import dev.amautomix.automix.bridge.CupertinoAutoMixBridge
 import dev.amautomix.automix.bridge.CupertinoAutoMixDecision
+import dev.amautomix.automix.bridge.CupertinoAutoMixSource
 import dev.amautomix.automix.bridge.CupertinoTrack
 import dev.amautomix.automix.bridge.SmartAutoMixPlan
 import dev.amautomix.automix.bridge.autoMixEffectAt
@@ -249,6 +252,7 @@ internal class AutoMixPlayback(
         var pausedAtMs = 0L
         var refreshVisual = false
         var lastVisual: AutoMixVisualSample? = null
+        var playoutAligned = false
 
         fun progressAt(aPosSec: Double, bPosSec: Double): Double {
             val outTime = autoMixRateLaneTransitionSec(plan.outgoingRateLane, aPosSec)
@@ -379,7 +383,7 @@ internal class AutoMixPlayback(
         }
         after("rendererPosition") { p ->
             val proc = processors[p.thisObject] ?: return@after
-            if (!proc.isTimePitchEngaged) return@after
+            if (!proc.hasClockCorrection) return@after
             val raw = p.result as? Long ?: return@after
             p.result = proc.correctRendererPositionUs(raw)
         }
@@ -887,6 +891,7 @@ internal class AutoMixPlayback(
             event(player, mix.id, "start", "style=${mix.decision.styleId}")
         }
         val aPosSec = contentPosition(mix.a, mix.lead)
+        tryAlignPlayout(mix, aPosSec)
         val bPosSec = contentPosition(mix.b, mix.follow)
         if (mix.inPreRoll) {
             if (aPosSec < mix.entranceSec - 0.005 && bPosSec < mix.followStartSec - 0.005) {
@@ -926,6 +931,67 @@ internal class AutoMixPlayback(
             }
         } else {
             publishVisual(mix, aPosSec, bPosSec)
+        }
+    }
+
+    private fun tryAlignPlayout(mix: Mix, aPosSec: Double) {
+        if (mix.playoutAligned) return
+        if (mix.decision.source != CupertinoAutoMixSource.BeatMatched) {
+            mix.playoutAligned = true
+            return
+        }
+        val followEnt = mix.b.proc.entranceOutFrame
+        if (followEnt == AutoMixDeckAudioProcessor.ENTRANCE_UNSET) return
+        val leadTrack = read("audioTrack", mix.a.sink) as? AudioTrack ?: return
+        val followTrack = read("audioTrack", mix.b.sink) as? AudioTrack ?: return
+        if (leadTrack.playState != AudioTrack.PLAYSTATE_PLAYING ||
+            followTrack.playState != AudioTrack.PLAYSTATE_PLAYING) return
+        val leadHead = leadTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        val followHead = followTrack.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+        if (followHead <= 0L) return
+        val leadSr = leadTrack.sampleRate
+        val followSr = followTrack.sampleRate
+        if (leadSr <= 0 || followSr <= 0) return
+
+        val leadTs = AudioTimestamp()
+        val followTs = AudioTimestamp()
+        val hasLeadTs = leadTrack.getTimestamp(leadTs)
+        val hasFollowTs = followTrack.getTimestamp(followTs)
+        val nowNs = System.nanoTime()
+        val leadTsFrame = if (hasLeadTs) {
+            interpolateTimestampFrame(leadTs.framePosition, leadTs.nanoTime, nowNs, leadSr)
+        } else {
+            Double.NaN
+        }
+        val followTsFrame = if (hasFollowTs) {
+            interpolateTimestampFrame(followTs.framePosition, followTs.nanoTime, nowNs, followSr)
+        } else {
+            Double.NaN
+        }
+        val clock = selectPlayoutClock(leadHead, leadTsFrame, followHead, followTsFrame, followSr) ?: return
+
+        val procLeadEnt = mix.a.proc.entranceOutFrame
+        val emittedLead = mix.a.proc.emittedOutputFramesSinceFlush
+        val useProc = isProcLeadEntranceTrusted(procLeadEnt, emittedLead, leadHead, leadSr)
+        val leadEnt = if (useProc) {
+            procLeadEnt
+        } else if (leadTsFrame.isFinite()) {
+            val outT = if (aPosSec >= mix.plan.outgoingStartMs / 1_000.0) {
+                autoMixRateLaneTransitionSec(mix.plan.outgoingRateLane, aPosSec)
+            } else {
+                null
+            }
+            val leadDacElapsedSec = if (outT != null) outT - mix.plan.incomingDelaySec else aPosSec - mix.entranceSec
+            computeLeadEntranceFromTimestamp(leadTs.framePosition, leadTs.nanoTime, nowNs, leadSr, leadDacElapsedSec)
+        } else {
+            AutoMixDeckAudioProcessor.ENTRANCE_UNSET
+        }
+        if (leadEnt == AutoMixDeckAudioProcessor.ENTRANCE_UNSET) return
+
+        val result = computePlayoutAlign(clock.leadFrame, leadEnt, leadSr, clock.followFrame, followEnt, followSr) ?: return
+        mix.playoutAligned = true
+        if (result.alignFrames != 0L) {
+            mix.b.proc.schedulePlayoutAlignFrames(result.alignFrames)
         }
     }
 
@@ -1528,16 +1594,119 @@ internal class AutoMixPlayback(
         log("pair=${id.lead}>${id.follow} event=$state$extra $fields".trimEnd())
     }
 
-    private companion object {
-        const val OFF = 2
-        const val LOSSLESS_MIME = "audio/alac"
-        const val PRE_ROLL_SONG_SEC = 4096.0 / 48_000.0
-        const val EMERGENCY_FALLBACK_WINDOW_SEC = 3.5
+    internal data class PlayoutClock(
+        val leadFrame: Long,
+        val followFrame: Long,
+        val source: String,
+    )
+
+    internal data class PlayoutAlignComputation(
+        val leadElapsedSec: Double,
+        val followElapsedSec: Double,
+        val lagSec: Double,
+        val alignFrames: Long,
+    )
+
+    internal companion object {
+        private const val OFF = 2
+        private const val LOSSLESS_MIME = "audio/alac"
+        private const val PRE_ROLL_SONG_SEC = 4096.0 / 48_000.0
+        private const val EMERGENCY_FALLBACK_WINDOW_SEC = 3.5
         // Matches the request margin in CupertinoAutoMixBridge.planWithFallback.
-        const val CORE27_PLANNING_MARGIN_MS = 10_500L
-        const val ANALYSIS_ERROR_BACKOFF_MS = 5_000L
-        const val SMART_TAIL_HOLD_MS = 8_000L
-        const val SMART_TAIL_MIN_FOLLOW_REMAINING_SEC = 12.0
-        const val MAX_TEMPO_STRETCH_RATIO = 1.18
+        private const val CORE27_PLANNING_MARGIN_MS = 10_500L
+        private const val ANALYSIS_ERROR_BACKOFF_MS = 5_000L
+        private const val SMART_TAIL_HOLD_MS = 8_000L
+        private const val SMART_TAIL_MIN_FOLLOW_REMAINING_SEC = 12.0
+        private const val MAX_TEMPO_STRETCH_RATIO = 1.18
+        internal const val ALIGN_DEADBAND_SEC = 0.008
+        internal const val MAX_ALIGN_LAG_SEC = 1.5
+        internal const val MAX_ALIGN_LEAD_ELAPSED_SEC = 10.0
+        internal const val MAX_LEAD_TIMESTAMP_AGE_SEC = 0.5
+        internal const val MAX_FOLLOW_TS_WAIT_SEC = 0.35
+        internal const val MAX_PROC_BUFFER_LEAD_SEC = 2L
+        internal const val PROC_BUFFER_UNDERFLOW_TOLERANCE_FRAMES = 4096L
+
+        internal fun interpolateTimestampFrame(
+            tsFramePosition: Long,
+            tsNanoTime: Long,
+            nowNs: Long,
+            sampleRate: Int,
+        ): Double {
+            if (tsFramePosition <= 0L || sampleRate <= 0) return Double.NaN
+            val ageSec = (nowNs - tsNanoTime) / 1_000_000_000.0
+            if (ageSec < 0.0 || ageSec > MAX_LEAD_TIMESTAMP_AGE_SEC) return Double.NaN
+            return tsFramePosition.toDouble() + ageSec * sampleRate.toDouble()
+        }
+
+        internal fun isProcLeadEntranceTrusted(
+            procLeadEnt: Long,
+            emittedFrames: Long,
+            leadHead: Long,
+            leadSampleRate: Int,
+        ): Boolean {
+            if (procLeadEnt == AutoMixDeckAudioProcessor.ENTRANCE_UNSET || leadSampleRate <= 0) return false
+            val buffered = emittedFrames - leadHead
+            return buffered >= -PROC_BUFFER_UNDERFLOW_TOLERANCE_FRAMES &&
+                buffered <= leadSampleRate.toLong() * MAX_PROC_BUFFER_LEAD_SEC
+        }
+
+        internal fun selectPlayoutClock(
+            leadHead: Long,
+            leadTsFrame: Double,
+            followHead: Long,
+            followTsFrame: Double,
+            followSampleRate: Int,
+        ): PlayoutClock? {
+            if (followHead <= 0L || followSampleRate <= 0) return null
+            if (leadTsFrame.isFinite()) {
+                if (followTsFrame.isFinite()) {
+                    return PlayoutClock(leadTsFrame.roundToLong(), followTsFrame.roundToLong(), "ts")
+                }
+                if (followHead.toDouble() / followSampleRate.toDouble() < MAX_FOLLOW_TS_WAIT_SEC) {
+                    return null
+                }
+            }
+            return PlayoutClock(leadHead, followHead, "head")
+        }
+
+        internal fun computeLeadEntranceFromTimestamp(
+            tsFramePosition: Long,
+            tsNanoTime: Long,
+            nowNs: Long,
+            leadSampleRate: Int,
+            leadDacElapsedSec: Double,
+        ): Long {
+            if (!leadDacElapsedSec.isFinite()) return AutoMixDeckAudioProcessor.ENTRANCE_UNSET
+            val leadDacFrame = interpolateTimestampFrame(tsFramePosition, tsNanoTime, nowNs, leadSampleRate)
+            if (!leadDacFrame.isFinite()) return AutoMixDeckAudioProcessor.ENTRANCE_UNSET
+            return (leadDacFrame - leadDacElapsedSec * leadSampleRate.toDouble()).roundToLong()
+        }
+
+        internal fun computePlayoutAlign(
+            leadHead: Long,
+            leadEntranceOutFrame: Long,
+            leadSampleRate: Int,
+            followHead: Long,
+            followEntranceOutFrame: Long,
+            followSampleRate: Int,
+        ): PlayoutAlignComputation? {
+            if (leadEntranceOutFrame == AutoMixDeckAudioProcessor.ENTRANCE_UNSET ||
+                followEntranceOutFrame == AutoMixDeckAudioProcessor.ENTRANCE_UNSET ||
+                leadSampleRate <= 0 || followSampleRate <= 0 || followHead <= 0L) {
+                return null
+            }
+            val leadElapsedSec = (leadHead - leadEntranceOutFrame).toDouble() / leadSampleRate.toDouble()
+            val followElapsedSec = (followHead - followEntranceOutFrame).toDouble() / followSampleRate.toDouble()
+            val lagSec = leadElapsedSec - followElapsedSec
+            val alignFrames = when {
+                !lagSec.isFinite() -> 0L
+                abs(leadElapsedSec) >= MAX_ALIGN_LEAD_ELAPSED_SEC -> 0L
+                abs(lagSec) <= ALIGN_DEADBAND_SEC + 1e-9 -> 0L
+                abs(lagSec) > MAX_ALIGN_LAG_SEC -> 0L
+                lagSec > 0.0 -> (lagSec * followSampleRate.toDouble()).roundToLong()
+                else -> -((-lagSec) * followSampleRate.toDouble()).roundToLong()
+            }
+            return PlayoutAlignComputation(leadElapsedSec, followElapsedSec, lagSec, alignFrames)
+        }
     }
 }
